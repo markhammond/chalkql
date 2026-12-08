@@ -848,8 +848,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         context = context?.Bound(Binding);
 
         var rewriter = ParameterRewriter.Parse(sql);
+        ParameterBinder.CheckDeclared(rewriter.Parameters, rewriter.Style, options.ParameterTypes);
         var rendered = rewriter.Render(rewriter.PrepareShape());
-        var result = await PlanAsync(rendered.Sql, options, context, ct).ConfigureAwait(false);
+        var result = await PlanAsync(
+            rendered.Sql, ParameterBinder.ForPlaceholders(options, rewriter.Parameters, rendered.Slots), context, ct)
+            .ConfigureAwait(false);
         return result.Extensions;
     }
 
@@ -900,6 +903,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         var shape = rewriter.PrepareShape();
         var rendered = rewriter.Render(shape);
 
+        // Declared types are one per parameter, a name written twice counted once (F307); the planner
+        // takes one per placeholder, so each rendering repeats them where it repeats a parameter.
+        ParameterBinder.CheckDeclared(rewriter.Parameters, rewriter.Style, options.ParameterTypes);
+
         // What the caller expects each parameter to be worth, resolved against this statement's own
         // parameters and expanded to the placeholders the planner numbers (D284). Every refusal —
         // an unknown name, a list, a value with no IR type — happens here, before anything is sent.
@@ -909,7 +916,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PlanResult result;
         try
         {
-            result = await PlanAsync(rendered.Sql, options, context, hints, ct).ConfigureAwait(false);
+            result = await PlanAsync(
+                rendered.Sql, ParameterBinder.ForPlaceholders(options, rewriter.Parameters, rendered.Slots), context, hints, ct)
+                .ConfigureAwait(false);
         }
         catch (PlanningException untyped) when (Untyped(untyped, rewriter, rendered) is { } named)
         {

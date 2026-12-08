@@ -299,9 +299,10 @@ with the wrong number of values.
 A value bound to a parameter or a context value that its type does not hold exactly (a fraction
 to an integer, text to a number, a value out of range), a NULL bound to a parameter declared NOT
 NULL, a malformed LIKE pattern, a converter that failed, or a list bound where no list fits. The
-message names what was bound and its CLR type, never the value.
+message names what was bound and its CLR type, never the value. The same code refuses, at prepare,
+declared parameter types that are not one per parameter.
 
-**What to do:** Bind a value of the parameter's type.
+**What to do:** Bind a value of the parameter's type, or declare one type for each parameter.
 
 ## Statements
 

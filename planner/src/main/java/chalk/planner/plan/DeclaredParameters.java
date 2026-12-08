@@ -25,6 +25,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * parameter its declared type instead ({@link ChalkPlanner#declareParameterTypes}), and the plan
  * carries the parameter as it is, with no cast around it.
  *
+ * <p>The planner sees one entry per {@code ?} of the statement as the client rendered it. A host
+ * declares one type per parameter; the client repeats it for each placeholder the parameter renders
+ * as, an occurrence of a name written twice or an element of a list (F307), and refuses a host's list
+ * of any other count before planning, so the count refused here is a client's error, not a host's.
+ *
  * <p>Two kinds keep the type Calcite infers. A row count in {@code LIMIT}, {@code OFFSET} or {@code
  * FETCH} must be declared an integer type, and a parameter declared a LIST keeps the list handling
  * it has today.

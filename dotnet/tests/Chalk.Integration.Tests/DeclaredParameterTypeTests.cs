@@ -104,6 +104,120 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
         Assert.Contains("Parameter 2 is a row count", refused.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A parameter written twice is one parameter and takes one declared type, at both places, as
+    /// <see cref="PreparedQuery.Parameters"/> counts it; so does a <c>$1</c> written twice. Declared
+    /// BIGINT, it binds a value no INTEGER holds, which the type inferred from <c>id</c> would refuse.
+    /// </summary>
+    [Fact]
+    public async Task A_parameter_written_twice_takes_one_declared_type()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+
+        var named = await engine.PrepareAsync(
+            "SELECT id FROM trades WHERE id >= @low AND id < @low + 3 ORDER BY id",
+            new PrepareOptions { ParameterTypes = [ChalkType.Int64()] });
+        var ordinal = await engine.PrepareAsync(
+            "SELECT id FROM trades WHERE id >= $1 AND id < $1 + 3 ORDER BY id",
+            new PrepareOptions { ParameterTypes = [ChalkType.Int64()] });
+
+        Assert.Single(named.Parameters);
+        Assert.Equal([ChalkType.Int64(), ChalkType.Int64()], named.ParameterTypes);
+        Assert.Equal([5L, 6L, 7L], await RowsAsync(engine, named, new { low = 5L }));
+        Assert.Empty(await RowsAsync(engine, named, new { low = 5_000_000_000L }));
+        Assert.Equal([5L, 6L, 7L], await RowsAsync(engine, ordinal, (IReadOnlyList<object?>)[5L]));
+
+        var inferred = await engine.PrepareAsync("SELECT id FROM trades WHERE id >= @low AND id < @low + 3 ORDER BY id");
+        await Assert.ThrowsAsync<ParameterBindingException>(
+            () => RowsAsync(engine, inferred, new { low = 5_000_000_000L }));
+    }
+
+    /// <summary>
+    /// <c>$n</c> parameters take their declared types by number, however the statement orders them:
+    /// in <c>ts &gt;= $2 AND id &gt;= $1</c> the first type is <c>$1</c>'s, though <c>$2</c> comes
+    /// first in the text.
+    /// </summary>
+    [Fact]
+    public async Task Ordinal_parameters_take_their_declared_types_by_number()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+
+        var prepared = await engine.PrepareAsync(
+            "SELECT id FROM trades WHERE ts >= $2 AND id >= $1 ORDER BY id",
+            new PrepareOptions { ParameterTypes = [ChalkType.Int64(), ChalkType.Timestamp(6)] });
+
+        Assert.Equal([ChalkType.Timestamp(6), ChalkType.Int64()], prepared.ParameterTypes);
+        Assert.Equal([3L, 4L], await RowsAsync(engine, prepared, (IReadOnlyList<object?>)[3L, Now.AddSeconds(-100)]));
+    }
+
+    /// <summary>
+    /// A list after <c>IN</c> is declared by its element type, which holds for every element of a list
+    /// of any length, each length planned when first bound; an empty list still gives no rows for
+    /// <c>IN</c> and every row for <c>NOT IN</c>, though the element type is declared NOT NULL.
+    /// </summary>
+    [Fact]
+    public async Task A_list_after_IN_takes_its_element_type_for_every_element()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+        var declared = new PrepareOptions { ParameterTypes = [ChalkType.Int64()] };
+        var within = await engine.PrepareAsync("SELECT id FROM trades WHERE id IN @ids ORDER BY id", declared);
+        var outside = await engine.PrepareAsync("SELECT id FROM trades WHERE id NOT IN @ids ORDER BY id", declared);
+
+        Assert.Equal([2L], await RowsAsync(engine, within, new { ids = new[] { 2L } }));
+        Assert.Equal([2L, 7L], await RowsAsync(engine, within, new { ids = new[] { 2L, 5_000_000_000L, 7L } }));
+        Assert.Empty(await RowsAsync(engine, within, new { ids = Array.Empty<long>() }));
+        Assert.Equal(10, (await RowsAsync(engine, outside, new { ids = Array.Empty<long>() })).Count);
+        Assert.Equal(8, (await RowsAsync(engine, outside, new { ids = new[] { 0L, 9L } })).Count);
+
+        var inferred = await engine.PrepareAsync("SELECT id FROM trades WHERE id IN @ids ORDER BY id");
+        await Assert.ThrowsAsync<ParameterBindingException>(
+            () => RowsAsync(engine, inferred, new { ids = new[] { 2L, 5_000_000_000L, 7L } }));
+    }
+
+    /// <summary>
+    /// A declaration of one type per occurrence, which a name written twice once needed, is refused at
+    /// prepare, naming the statement's parameters as it counts them.
+    /// </summary>
+    [Fact]
+    public async Task A_type_per_occurrence_is_refused_naming_the_parameters()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+
+        var refused = await Assert.ThrowsAsync<PlanningException>(async () => await engine.PrepareAsync(
+            "SELECT id FROM trades WHERE id >= @low AND id < @low + 3",
+            new PrepareOptions { ParameterTypes = [ChalkType.Int64(), ChalkType.Int64()] }));
+
+        Assert.Equal(ChalkErrorCodes.ParameterBinding, refused.Code);
+        Assert.Contains(
+            "The statement has 1 parameter (@low), and 2 types were declared for them.",
+            refused.Message,
+            StringComparison.Ordinal);
+    }
+
+    private static async Task<List<long>> RowsAsync(ChalkEngine engine, PreparedQuery prepared, object parameters)
+    {
+        var ids = new List<long>();
+        await using var execution = parameters is IReadOnlyList<object?> positional
+            ? await engine.ExecuteAsync(prepared, positional)
+            : await engine.ExecuteAsync(prepared, parameters);
+        await foreach (var batch in execution.Batches)
+        {
+            var column = (Apache.Arrow.Int32Array)batch.Column(0);
+            for (var i = 0; i < batch.Length; i++)
+            {
+                ids.Add(column.GetValue(i)!.Value);
+            }
+
+            batch.Dispose();
+        }
+
+        return ids;
+    }
+
     private async Task<ChalkEngine> CreateEngineAsync() =>
         await ChalkEngine.CreateAsync(new ChalkEngineOptions
         {

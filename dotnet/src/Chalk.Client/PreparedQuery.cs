@@ -474,7 +474,7 @@ public sealed class PreparedQuery
             ? more.Bound(_engine.Binding)
             : Context.Narrow(more).Bound(_engine.Binding, more.Names().ToHashSet(StringComparer.Ordinal));
         var result = await _engine
-            .PlanAsync(_prepared.Sql, _options, union, PlanDigest, _hints, ct)
+            .PlanAsync(_prepared.Sql, PlannerOptions(_prepared), union, PlanDigest, _hints, ct)
             .ConfigureAwait(false);
         return new PreparedQuery(
             _engine,
@@ -620,7 +620,7 @@ public sealed class PreparedQuery
         var result = await _engine
             .PlanAgainAsync(
                 _prepared.Sql,
-                _options,
+                PlannerOptions(_prepared),
                 Context,
                 _hints,
                 current.Plan.PlanDigest,
@@ -763,7 +763,7 @@ public sealed class PreparedQuery
         var current = Volatile.Read(ref _state);
         await _engine
             .PlanAgainAsync(
-                _prepared.Sql, _options, Context, _hints, current.Plan.PlanDigest, pricePlans: true, cheaperBy: null, ct)
+                _prepared.Sql, PlannerOptions(_prepared), Context, _hints, current.Plan.PlanDigest, pricePlans: true, cheaperBy: null, ct)
             .ConfigureAwait(false);
     }
 
@@ -983,6 +983,13 @@ public sealed class PreparedQuery
     }
 
     /// <summary>
+    /// This statement's options as the planner takes them for <paramref name="rendered"/>: the types
+    /// the host declared, one per parameter, repeated for each placeholder the rendering has.
+    /// </summary>
+    private PrepareOptions PlannerOptions(RenderedStatement rendered) =>
+        ParameterBinder.ForPlaceholders(_options, _rewriter.Parameters, rendered.Slots);
+
+    /// <summary>
     /// The plan for the shape of <paramref name="values"/>: a list parameter's length, say, which the
     /// statement is planned for once and then keeps.
     /// </summary>
@@ -996,7 +1003,7 @@ public sealed class PreparedQuery
         }
 
         var rendered = _rewriter.Render(shape);
-        var result = await _engine.PlanAsync(rendered.Sql, _options, Context, ct).ConfigureAwait(false);
+        var result = await _engine.PlanAsync(rendered.Sql, PlannerOptions(rendered), Context, ct).ConfigureAwait(false);
 
         // A plan the prepare never saw is checked as the prepare's was, and refuses the execution
         // when it fails.

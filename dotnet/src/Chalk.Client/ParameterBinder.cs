@@ -156,6 +156,69 @@ internal static class ParameterBinder
     }
 
     /// <summary>
+    /// <paramref name="options"/> as the planner takes them for one rendering of the statement: the
+    /// declared types, one per parameter as <see cref="PrepareOptions.ParameterTypes"/> holds them,
+    /// repeated for every placeholder each parameter renders as. The options themselves when nothing
+    /// is declared.
+    /// </summary>
+    /// <remarks>
+    /// The planner numbers parameters by the <c>?</c> it sees, as it does a hint's. So an <c>@name</c>
+    /// or <c>$1</c> written twice takes its type at both placeholders, a list after <c>IN</c> takes it
+    /// at each element, and the NULL that stands for an empty list takes it nullable, since that NULL
+    /// is how an empty list gives no rows. A host declares a list parameter by its element type.
+    /// </remarks>
+    public static PrepareOptions ForPlaceholders(
+        PrepareOptions options,
+        IReadOnlyList<ParameterDescriptor> parameters,
+        IReadOnlyList<PlaceholderSlot> slots)
+    {
+        if (options.ParameterTypes is not { Count: > 0 } declared)
+        {
+            return options;
+        }
+
+        var types = new ChalkType[slots.Count];
+        for (var i = 0; i < types.Length; i++)
+        {
+            var slot = slots[i];
+            var type = declared[slot.ParameterIndex];
+            types[i] = slot.ElementIndex == PlaceholderSlot.EmptyListNull && type.Kind != TypeKind.Unspecified
+                ? type with { Nullable = true }
+                : type;
+        }
+
+        return options with { ParameterTypes = types };
+    }
+
+    /// <summary>
+    /// Refuses declared types that are not one per parameter, counting a parameter written twice
+    /// once, as <see cref="PreparedQuery.Parameters"/> counts it.
+    /// </summary>
+    public static void CheckDeclared(
+        IReadOnlyList<ParameterDescriptor> parameters, ParameterStyle style, IReadOnlyList<ChalkType>? declared)
+    {
+        if (declared is not { Count: > 0 } || declared.Count == parameters.Count)
+        {
+            return;
+        }
+
+        var order = style is ParameterStyle.Named or ParameterStyle.Ordinal && parameters.Count > 0
+            ? " (" + string.Join(", ", parameters.Select(p => p.ToString())) + ")"
+            : string.Empty;
+        var has = parameters.Count.ToString(CultureInfo.InvariantCulture)
+            + (parameters.Count == 1 ? " parameter" : " parameters");
+        var given = declared.Count.ToString(CultureInfo.InvariantCulture)
+            + (declared.Count == 1 ? " type was" : " types were");
+        throw new PlanningException(
+            ChalkErrorCodes.ParameterBinding,
+            PlanErrorKinds.Validation,
+            "The statement has " + has + order + ", and " + given + " declared for them. Declare one type "
+            + "for each parameter, in order, or none: a parameter written twice is one parameter, and a "
+            + "list after IN is declared by its element type.",
+            position: null);
+    }
+
+    /// <summary>
     /// What the caller expects each rendered <c>?</c> to be worth, for planning only (D284).
     /// </summary>
     /// <remarks>
