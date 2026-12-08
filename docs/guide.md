@@ -1213,10 +1213,15 @@ function it is passed to. Beside an interval, it is the date or timestamp its ar
 is compared with: in `ts >= ? - INTERVAL '60' SECOND` the parameter is `ts`'s type. With
 nothing to compare with, as in `SELECT ? - INTERVAL '1' HOUR`, it could as well be an
 interval, and is typed as one. Or you declare it, in `PrepareOptions.ParameterTypes`, one
-type for each parameter in order. A declared type holds when the statement is checked,
-over whatever the statement would give it. A declared type's nullability holds too. A
-row count in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared
-an integer type.
+type for each parameter, in order: `@name` parameters in the order they first appear, `$n`
+ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is one
+parameter and takes one type, and a list after `IN` is declared by its element type, which
+holds for every element, however many you bind. Any other count is refused when the
+statement is prepared. A declared type holds when the statement is checked, over whatever
+the statement would give it. A declared type's nullability holds too, except for the NULL
+that stands for an empty list, so an empty list still gives no rows for `IN`. A row count
+in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
+type.
 
 A value binds only if the parameter's type holds it
 **exactly**. Anything else is refused by `ExecuteAsync` with a `ParameterBindingException`,

@@ -332,6 +332,11 @@ public sealed record PrepareOptions
     public bool? IncludeRedactedSql { get; init; }
 
     /// <summary>Declare the parameter types instead of letting the planner infer them.</summary>
+    /// <remarks>
+    /// One type for each parameter, in the order <see cref="PreparedQuery.Parameters"/> lists them, or
+    /// none: a parameter written twice is one parameter, and a list after <c>IN</c> is declared by its
+    /// element type, which holds for every element. Any other count is refused at prepare.
+    /// </remarks>
     public IReadOnlyList<ChalkType>? ParameterTypes { get; init; }
 
     /// <summary>
