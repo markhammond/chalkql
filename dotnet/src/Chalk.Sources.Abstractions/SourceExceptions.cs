@@ -252,7 +252,10 @@ public sealed class PolicyIndeterminateException : ChalkException
     /// <summary>The execution's, shared with every decision a host's observer is handed for it.</summary>
     public Guid CorrelationId { get; }
 
-    /// <summary>The source's error class where a source raised and its provider gives one; else null.</summary>
-    public string? SqlState { get; }
+    /// <summary>
+    /// The source's error class where a source raised and its provider gives one; else null. It is the
+    /// <see cref="System.Data.Common.DbException.SqlState"/> every ADO.NET error carries (D379).
+    /// </summary>
+    public override string? SqlState { get; }
 }
 

@@ -11,8 +11,14 @@ namespace Chalk;
 /// it meets and what to do about it, naming nothing a host cannot see. See
 /// <c>docs/design/04-client.md</c> §10 and design 61. Each ends with its <see cref="Code"/> in
 /// brackets, so a log line carries the code a host can look up and branch on.
+/// <para>
+/// It is a <see cref="System.Data.Common.DbException"/>, as every ADO.NET provider's error is, so a
+/// caller that reaches ChalkQL through <c>System.Data</c> catches it where it catches any other
+/// (D379). <see cref="System.Data.Common.DbException.IsTransient"/> is true where trying again can
+/// succeed: an unavailable planner.
+/// </para>
 /// </remarks>
-public abstract class ChalkException : Exception
+public abstract class ChalkException : System.Data.Common.DbException
 {
     /// <summary>An error that breaks the rule <paramref name="code"/>, one of <see cref="ChalkErrorCodes"/>.</summary>
     protected ChalkException(string code, string message)
