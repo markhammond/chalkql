@@ -309,6 +309,27 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A parameter written twice is declared once, and a list after <c>IN</c> by its element type, which
+    /// holds for every element: declared BIGINT, both bind a value no INTEGER holds.
+    /// </summary>
+    [Fact]
+    public async Task A_repeated_parameter_and_a_list_are_each_declared_once()
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var repeated = new ChalkCommand(
+            "SELECT COUNT(*) FROM trades WHERE Id >= @low AND Qty >= @low * 100", connection);
+        repeated.Parameters.Add(new ChalkParameter("low", ChalkType.Int64()) { Value = 10L });
+        await using var listed = new ChalkCommand("SELECT Id FROM trades WHERE Id IN @ids ORDER BY Id", connection);
+        listed.Parameters.Add(new ChalkParameter("ids", ChalkType.Int64()) { Value = new[] { 2L, 5_000_000_000L, 9L } });
+
+        Assert.Equal(3L, repeated.ExecuteScalar());
+        repeated.Parameters["low"].Value = 5_000_000_000L;
+        Assert.Equal(0L, repeated.ExecuteScalar());
+        Assert.Equal([2, 9], await IntsAsync(listed));
+    }
+
+    /// <summary>
     /// <see cref="DbType.DateTime"/> declares nothing, since every tool writes it for any
     /// <see cref="DateTime"/>: a UTC instant compared with a <c>TIMESTAMP WITH TIME ZONE</c> binds,
     /// typed from the column.

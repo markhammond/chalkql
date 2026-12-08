@@ -1373,6 +1373,8 @@ the command declares it, which it does where the caller states one:
   or without a time zone; nor does a `Decimal` without a precision.
 - The rest are typed from the statement. So `SELECT @bump + 1` needs a declared type, and
   `WHERE ts >= @since` does not.
+- A parameter written twice is declared once, and one bound to a list after `IN` is declared by
+  its element type, as [What a value binds to](#what-a-value-binds-to) says.
 
 **Readers.** A reader holds one of the result's Arrow batches at a time and disposes it once it
 has moved past it. A getter reads what a parameter of the column's type would bind from: an

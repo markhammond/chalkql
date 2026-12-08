@@ -53,7 +53,8 @@ public sealed class ChalkParameter : DbParameter
     /// <summary>
     /// The type the parameter is declared as: a ChalkQL type, for what <see cref="DbType"/> cannot
     /// say, such as which of the two timestamps, or a <c>DECIMAL</c>'s precision and scale. Null when
-    /// it is not declared this way.
+    /// it is not declared this way. A parameter bound to a list after <c>IN</c> is declared by its
+    /// element type, which holds for every element.
     /// </summary>
     public ChalkType? ChalkType { get; set; }
 

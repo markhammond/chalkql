@@ -1,24 +1,17 @@
-using System.Collections;
 using Chalk.Catalog;
 using Chalk.Client;
 
 namespace Chalk.Data;
 
 /// <summary>
-/// The types a command declares for its statement's parameters, one entry per placeholder the planner
-/// sees (D379 (c)).
+/// The types a command declares for its statement's parameters: one entry per parameter, in the order
+/// <see cref="PreparedQuery.Parameters"/> lists them (D379 (c)).
 /// </summary>
 /// <remarks>
-/// <para>
-/// The planner takes one entry for each placeholder of the statement as rendered, or none, and an
-/// entry left as <c>default(ChalkType)</c> declares nothing for its placeholder. An <c>@name</c> or a
-/// <c>$1</c> written twice is two placeholders, both taking the one parameter's type.
-/// </para>
-/// <para>
-/// Nothing is declared when a parameter is bound to a list: a list after <c>IN</c> is expanded into a
-/// placeholder per element, so the statement is planned again for each length, and a declaration made
-/// for one length would not fit another.
-/// </para>
+/// The engine repeats each entry for every placeholder its parameter renders as, an <c>@name</c>
+/// written twice or each element of a list after <c>IN</c>, so a list parameter is declared by its
+/// element type. An entry left as <c>default(ChalkType)</c> declares nothing for its parameter, which
+/// is then typed from the statement.
 /// </remarks>
 internal static class DeclaredTypes
 {
@@ -33,11 +26,6 @@ internal static class DeclaredTypes
         var any = false;
         foreach (ChalkParameter parameter in parameters)
         {
-            if (IsList(parameter.Bound))
-            {
-                return null;
-            }
-
             any |= parameter.Declared is not null;
         }
 
@@ -52,13 +40,11 @@ internal static class DeclaredTypes
             return null;
         }
 
-        var rendered = rewriter.Render(rewriter.PrepareShape());
-        var types = new ChalkType[rendered.Slots.Count];
+        var types = new ChalkType[rewriter.Parameters.Count];
         var declared = false;
         for (var i = 0; i < types.Length; i++)
         {
-            var descriptor = rewriter.Parameters[rendered.Slots[i].ParameterIndex];
-            if (Match(descriptor, rewriter.Style, parameters)?.Declared is { } type)
+            if (Match(rewriter.Parameters[i], rewriter.Style, parameters)?.Declared is { } type)
             {
                 types[i] = type;
                 declared = true;
@@ -84,8 +70,4 @@ internal static class DeclaredTypes
         var index = descriptor.Ordinal - 1;
         return index < parameters.Count ? parameters[index] : null;
     }
-
-    /// <summary>A value an <c>IN</c> parameter expands: any enumerable but text and bytes.</summary>
-    internal static bool IsList(object? value) =>
-        value is IEnumerable and not string and not byte[];
 }
