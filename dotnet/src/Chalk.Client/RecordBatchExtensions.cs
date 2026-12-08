@@ -281,6 +281,12 @@ public static class RecordBatchExtensions
     }
 
     /// <summary>One value. Null for a null slot.</summary>
+    /// <remarks>
+    /// Each value is the CLR type <see cref="SchemaTableExtensions.ToDataTable"/> gives its column: a
+    /// day-time interval a <see cref="TimeSpan"/>, a year-month interval an <see cref="int"/> of months,
+    /// a <c>LIST</c> an <c>object?[]</c> of its elements, each read as this reads it, and a composite an
+    /// <c>object?[]</c> of its fields.
+    /// </remarks>
     public static object? ValueAt(IArrowArray array, int index)
     {
         ArgumentNullException.ThrowIfNull(array);
@@ -305,10 +311,12 @@ public static class RecordBatchExtensions
             Time64Array a => TimeOnly.FromTimeSpan(TimeSpan.FromTicks(a.GetValue(index)!.Value * 10)),
             TimestampArray a => Timestamp(a, index),
             Decimal128Array a => a.GetValue(index),
-            DurationArray a => a.GetValue(index),
+            DurationArray a => a.GetTimeSpan(index)!.Value,
+            YearMonthIntervalArray a => Months(a, index),
             Apache.Arrow.Arrays.FixedSizeBinaryArray a => Uuid(a, index),
             BinaryArray a => a.GetBytes(index).ToArray(),
             StructArray a => Fields(a, index),
+            ListArray a => Elements(a, index),
             _ => throw new NotSupportedException(
                 $"no CLR mapping for Arrow array {array.GetType().Name}."),
         };
@@ -331,6 +339,24 @@ public static class RecordBatchExtensions
 
         return fields;
     }
+
+    /// <summary>A <c>LIST</c>'s elements, in order, each read as a column of the element type would be.</summary>
+    private static object?[] Elements(ListArray array, int index)
+    {
+        // A view of the list's own child data, which the list owns: not disposed here.
+        var values = array.GetSlicedValues(index);
+        var elements = new object?[values.Length];
+        for (var i = 0; i < elements.Length; i++)
+        {
+            elements[i] = ValueAt(values, i);
+        }
+
+        return elements;
+    }
+
+    /// <summary>A year-month interval's count of months: an Arrow <c>INTERVAL(YEAR_MONTH)</c> is one Int32.</summary>
+    private static int Months(YearMonthIntervalArray array, int index) =>
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>(array.Data.Buffers[1].Span)[array.Offset + index];
 
     /// <summary>
     /// A zone-less TIMESTAMP is a <see cref="DateTime"/> with <see cref="DateTimeKind.Unspecified"/>;
