@@ -218,6 +218,31 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
         return ids;
     }
 
+    /// <summary>
+    /// An entry left as <c>default(ChalkType)</c> declares nothing for its parameter, which is typed from
+    /// the statement as if no list had been given, while the others hold as declared (D379). A row count
+    /// keeps the type it has always had, declared or left open.
+    /// </summary>
+    [Fact]
+    public async Task An_entry_left_open_is_typed_from_the_statement()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+        const string Top = "SELECT id FROM trades WHERE ts >= ? ORDER BY id LIMIT ?";
+
+        var inferred = await engine.PrepareAsync(Top);
+        var first = await engine.PrepareAsync(
+            Top, new PrepareOptions { ParameterTypes = [ChalkType.Timestamp(6), default] });
+        var second = await engine.PrepareAsync(
+            Top, new PrepareOptions { ParameterTypes = [default, ChalkType.Int64()] });
+        var neither = await engine.PrepareAsync(
+            Top, new PrepareOptions { ParameterTypes = [default, default] });
+
+        Assert.Equal([ChalkType.Timestamp(6), inferred.ParameterTypes[1]], first.ParameterTypes);
+        Assert.Equal(inferred.ParameterTypes, second.ParameterTypes);
+        Assert.Equal(inferred.ParameterTypes, neither.ParameterTypes);
+    }
+
     private async Task<ChalkEngine> CreateEngineAsync() =>
         await ChalkEngine.CreateAsync(new ChalkEngineOptions
         {

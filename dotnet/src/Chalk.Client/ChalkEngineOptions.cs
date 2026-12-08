@@ -335,7 +335,9 @@ public sealed record PrepareOptions
     /// <remarks>
     /// One type for each parameter, in the order <see cref="PreparedQuery.Parameters"/> lists them, or
     /// none: a parameter written twice is one parameter, and a list after <c>IN</c> is declared by its
-    /// element type, which holds for every element. Any other count is refused at prepare.
+    /// element type, which holds for every element. An entry left as <c>default(ChalkType)</c> declares
+    /// nothing for its parameter, which is then typed from the statement as if no list had been given
+    /// (D379). Any other count is refused at prepare.
     /// </remarks>
     public IReadOnlyList<ChalkType>? ParameterTypes { get; init; }
 
