@@ -1,0 +1,548 @@
+# Every ChalkDataReader getter against every ChalkQL type. Recorded, not hand-written:
+# see AdoNetReaderMatrixTests. A diff here is a change to what a column may be read as.
+
+== BOOLEAN  SELECT TRUE
+   IsDBNull                      false
+   GetFieldType                  Boolean
+   GetDataTypeName               BOOLEAN
+   GetValue                      true
+   GetBoolean                    true
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== TINYINT  SELECT CAST(1 AS TINYINT)
+   IsDBNull                      false
+   GetFieldType                  SByte
+   GetDataTypeName               TINYINT
+   GetValue                      SByte 1
+   GetBoolean                    refused
+   GetByte                       Byte 1
+   GetInt16                      Int16 1
+   GetInt32                      Int32 1
+   GetInt64                      Int64 1
+   GetFloat                      Single 1
+   GetDouble                     Double 1
+   GetDecimal                    Decimal 1
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          SByte 1
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           Int32 1
+
+== SMALLINT  SELECT CAST(1 AS SMALLINT)
+   IsDBNull                      false
+   GetFieldType                  Int16
+   GetDataTypeName               SMALLINT
+   GetValue                      Int16 1
+   GetBoolean                    refused
+   GetByte                       Byte 1
+   GetInt16                      Int16 1
+   GetInt32                      Int32 1
+   GetInt64                      Int64 1
+   GetFloat                      Single 1
+   GetDouble                     Double 1
+   GetDecimal                    Decimal 1
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          SByte 1
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           Int32 1
+
+== INTEGER  SELECT 1
+   IsDBNull                      false
+   GetFieldType                  Int32
+   GetDataTypeName               INTEGER
+   GetValue                      Int32 1
+   GetBoolean                    refused
+   GetByte                       Byte 1
+   GetInt16                      Int16 1
+   GetInt32                      Int32 1
+   GetInt64                      Int64 1
+   GetFloat                      Single 1
+   GetDouble                     Double 1
+   GetDecimal                    Decimal 1
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          SByte 1
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           Int32 1
+
+== BIGINT  SELECT CAST(1 AS BIGINT)
+   IsDBNull                      false
+   GetFieldType                  Int64
+   GetDataTypeName               BIGINT
+   GetValue                      Int64 1
+   GetBoolean                    refused
+   GetByte                       Byte 1
+   GetInt16                      Int16 1
+   GetInt32                      Int32 1
+   GetInt64                      Int64 1
+   GetFloat                      Single 1
+   GetDouble                     Double 1
+   GetDecimal                    Decimal 1
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          SByte 1
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           Int32 1
+
+== BIGINT past Int32  SELECT CAST(5000000000 AS BIGINT)
+   IsDBNull                      false
+   GetFieldType                  Int64
+   GetDataTypeName               BIGINT
+   GetValue                      Int64 5000000000
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      Int64 5000000000
+   GetFloat                      Single 5E+09
+   GetDouble                     Double 5000000000
+   GetDecimal                    Decimal 5000000000
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== DECIMAL  SELECT CAST(1.5 AS DECIMAL(5, 2))
+   IsDBNull                      false
+   GetFieldType                  Decimal
+   GetDataTypeName               DECIMAL(5, 2)
+   GetValue                      Decimal 1.50
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     Double 1.5
+   GetDecimal                    Decimal 1.50
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== REAL  SELECT CAST(1.5 AS REAL)
+   IsDBNull                      false
+   GetFieldType                  Single
+   GetDataTypeName               REAL
+   GetValue                      Single 1.5
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      Single 1.5
+   GetDouble                     Double 1.5
+   GetDecimal                    Decimal 1.5
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== DOUBLE  SELECT CAST(1.5 AS DOUBLE)
+   IsDBNull                      false
+   GetFieldType                  Double
+   GetDataTypeName               DOUBLE
+   GetValue                      Double 1.5
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      Single 1.5
+   GetDouble                     Double 1.5
+   GetDecimal                    Decimal 1.5
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== DOUBLE a third  SELECT CAST(1 AS DOUBLE) / 3
+   IsDBNull                      false
+   GetFieldType                  Double
+   GetDataTypeName               DOUBLE
+   GetValue                      Double 0.3333333333333333
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     Double 0.3333333333333333
+   GetDecimal                    Decimal 0.3333333333333333
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== VARCHAR of one  SELECT 'a'
+   IsDBNull                      false
+   GetFieldType                  String
+   GetDataTypeName               VARCHAR
+   GetValue                      String "a"
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     String "a"
+   GetChar                       Char a
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== VARCHAR  SELECT 'abc'
+   IsDBNull                      false
+   GetFieldType                  String
+   GetDataTypeName               VARCHAR
+   GetValue                      String "abc"
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     String "abc"
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== VARBINARY  SELECT X'0102'
+   IsDBNull                      false
+   GetFieldType                  Byte[]
+   GetDataTypeName               VARBINARY
+   GetValue                      Byte[] 0102
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      Int64 2
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         Byte[] 0102
+   GetFieldValue<int?>           refused
+
+== DATE  SELECT DATE '2026-12-08'
+   IsDBNull                      false
+   GetFieldType                  DateOnly
+   GetDataTypeName               DATE
+   GetValue                      DateOnly 2026-12-08
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   DateTime 2026-12-08T00:00:00.0000000 Unspecified
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       DateOnly 2026-12-08
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== TIME  SELECT TIME '09:30:15'
+   IsDBNull                      false
+   GetFieldType                  TimeOnly
+   GetDataTypeName               TIME
+   GetValue                      TimeOnly 09:30:15.0000000
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       TimeOnly 09:30:15.0000000
+   GetFieldValue<TimeSpan>       TimeSpan 09:30:15
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== TIMESTAMP  SELECT TIMESTAMP '2026-12-08 09:30:15'
+   IsDBNull                      false
+   GetFieldType                  DateTime
+   GetDataTypeName               TIMESTAMP
+   GetValue                      DateTime 2026-12-08T09:30:15.0000000 Unspecified
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   DateTime 2026-12-08T09:30:15.0000000 Unspecified
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== TIMESTAMP WITH TIME ZONE  SELECT CAST(TIMESTAMP '2026-12-08 09:30:15' AS TIMESTAMP WITH LOCAL TIME ZONE)
+   IsDBNull                      false
+   GetFieldType                  DateTimeOffset
+   GetDataTypeName               TIMESTAMP WITH TIME ZONE
+   GetValue                      DateTimeOffset 2026-12-08T09:30:15.0000000+00:00
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   DateTime 2026-12-08T09:30:15.0000000Z Utc
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> DateTimeOffset 2026-12-08T09:30:15.0000000+00:00
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== UUID  SELECT CAST('00000005-0000-0000-0000-000000000005' AS UUID)
+   IsDBNull                      false
+   GetFieldType                  Guid
+   GetDataTypeName               UUID
+   GetValue                      Guid 00000005-0000-0000-0000-000000000005
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       Guid 00000005-0000-0000-0000-000000000005
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== INTERVAL DAY TO SECOND  SELECT INTERVAL '1 02:03:04' DAY TO SECOND
+   IsDBNull                      false
+   GetFieldType                  TimeSpan
+   GetDataTypeName               INTERVAL DAY TO SECOND
+   GetValue                      TimeSpan 1.02:03:04
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       TimeSpan 1.02:03:04
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+
+== INTERVAL YEAR TO MONTH  SELECT INTERVAL '1-2' YEAR TO MONTH
+   IsDBNull                      false
+   GetFieldType                  Int32
+   GetDataTypeName               INTERVAL YEAR TO MONTH
+   GetValue                      Int32 14
+   GetBoolean                    refused
+   GetByte                       Byte 14
+   GetInt16                      Int16 14
+   GetInt32                      Int32 14
+   GetInt64                      Int64 14
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          SByte 14
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           Int32 14
+
+== NULL INTEGER  SELECT CAST(NULL AS INTEGER)
+   IsDBNull                      true
+   GetFieldType                  Int32
+   GetDataTypeName               INTEGER
+   GetValue                      DBNull
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           null

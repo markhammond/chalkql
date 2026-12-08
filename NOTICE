@@ -61,6 +61,24 @@ Derived from that project, and each carrying a provenance line at its head:
           <- src/Apache.Calcite.Data.Tests/CalciteTypeCoverageTests.cs
           <- src/Apache.Calcite.Adapter.AdoNet.Tests/AdoReaderUtilTests.cs
 
+    dotnet/tests/Chalk.Integration.Tests/Data/    the ADO.NET contract facts
+        AdoNetContractTests.cs                    asked of a connection,
+          <- src/Apache.Calcite.Data.Tests/       command, reader, parameter,
+             Calcite{Command,Connection,          collection, factory, data
+             DataReader,Parameter,                source, builder, exception,
+             ParameterBinding,                    schema collections and
+             ConnectionGetSchema,                 cancellation
+             ProviderFactory,DataSource,
+             Transaction,Exception,
+             ConnectionStringBuilder,Batch,
+             TypeIntrospection}Tests.cs,
+             StatementCancellationTests.cs
+
+    dotnet/tests/Chalk.Integration.Tests/Data/    the method of a recorded
+        AdoNetReaderMatrixTests.cs                grid of reader accessors
+          <- src/Apache.Calcite.Data.Tests/       against types
+             CalciteReaderMatrixTests.cs
+
     corpus/queries/m7-pushdown/                   the operator-substitution
         14_duck_operator_substitution.sql,        expression shapes
         15_sqlite_operator_substitution.sql

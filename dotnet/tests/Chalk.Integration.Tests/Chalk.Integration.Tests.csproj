@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Chalk.Client/Chalk.Client.csproj" />
+    <ProjectReference Include="../../src/Chalk.Data/Chalk.Data.csproj" />
     <ProjectReference Include="../../src/Chalk.Incremental/Chalk.Incremental.csproj" />
     <ProjectReference Include="../../src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
     <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />
@@ -28,6 +29,7 @@
     any shipped package. The tests skip themselves when that library cannot load.
   -->
   <ItemGroup>
+    <PackageReference Include="Dapper" />
     <PackageReference Include="DuckDB.NET.Data.Full" />
 
     <!--
