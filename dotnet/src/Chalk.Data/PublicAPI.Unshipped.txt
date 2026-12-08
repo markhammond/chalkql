@@ -1,0 +1,216 @@
+#nullable enable
+Chalk.Data.ChalkCommand
+Chalk.Data.ChalkCommand.ChalkCommand() -> void
+Chalk.Data.ChalkCommand.ChalkCommand(string? commandText) -> void
+Chalk.Data.ChalkCommand.ChalkCommand(string? commandText, Chalk.Data.ChalkConnection? connection) -> void
+Chalk.Data.ChalkCommand.Connection.get -> Chalk.Data.ChalkConnection?
+Chalk.Data.ChalkCommand.Connection.set -> void
+Chalk.Data.ChalkCommand.CreateParameter() -> Chalk.Data.ChalkParameter!
+Chalk.Data.ChalkCommand.ExecuteReader() -> Chalk.Data.ChalkDataReader!
+Chalk.Data.ChalkCommand.ExecuteReader(System.Data.CommandBehavior behavior) -> Chalk.Data.ChalkDataReader!
+Chalk.Data.ChalkCommand.ExecuteReaderAsync() -> System.Threading.Tasks.Task<Chalk.Data.ChalkDataReader!>!
+Chalk.Data.ChalkCommand.ExecuteReaderAsync(System.Data.CommandBehavior behavior) -> System.Threading.Tasks.Task<Chalk.Data.ChalkDataReader!>!
+Chalk.Data.ChalkCommand.ExecuteReaderAsync(System.Data.CommandBehavior behavior, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Chalk.Data.ChalkDataReader!>!
+Chalk.Data.ChalkCommand.ExecuteReaderAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Chalk.Data.ChalkDataReader!>!
+Chalk.Data.ChalkCommand.Parameters.get -> Chalk.Data.ChalkParameterCollection!
+Chalk.Data.ChalkConnection
+Chalk.Data.ChalkConnection.ChalkConnection() -> void
+Chalk.Data.ChalkConnection.ChalkConnection(string? connectionString) -> void
+Chalk.Data.ChalkConnection.Context.get -> Chalk.Client.RequestContext?
+Chalk.Data.ChalkConnection.Context.set -> void
+Chalk.Data.ChalkConnection.CreateCommand() -> Chalk.Data.ChalkCommand!
+Chalk.Data.ChalkConnection.PreparedFor.get -> Chalk.Client.RequestContext?
+Chalk.Data.ChalkConnection.PreparedFor.set -> void
+Chalk.Data.ChalkConnectionStringBuilder
+Chalk.Data.ChalkConnectionStringBuilder.ChalkConnectionStringBuilder() -> void
+Chalk.Data.ChalkConnectionStringBuilder.ChalkConnectionStringBuilder(string? connectionString) -> void
+Chalk.Data.ChalkConnectionStringBuilder.DataSource.get -> string!
+Chalk.Data.ChalkConnectionStringBuilder.DataSource.set -> void
+Chalk.Data.ChalkDataAdapter
+Chalk.Data.ChalkDataAdapter.ChalkDataAdapter() -> void
+Chalk.Data.ChalkDataAdapter.ChalkDataAdapter(Chalk.Data.ChalkCommand! selectCommand) -> void
+Chalk.Data.ChalkDataAdapter.ChalkDataAdapter(string! selectCommandText, Chalk.Data.ChalkConnection! connection) -> void
+Chalk.Data.ChalkDataAdapter.SelectCommand.get -> Chalk.Data.ChalkCommand?
+Chalk.Data.ChalkDataAdapter.SelectCommand.set -> void
+Chalk.Data.ChalkDataReader
+Chalk.Data.ChalkDataReader.GetChalkType(int ordinal) -> Chalk.Catalog.ChalkType
+Chalk.Data.ChalkDataReader.GetColumnSchema() -> System.Collections.ObjectModel.ReadOnlyCollection<System.Data.Common.DbColumn!>!
+Chalk.Data.ChalkDataReader.GetUtf8(int ordinal) -> System.ReadOnlySpan<byte>
+Chalk.Data.ChalkDataReader.Stats.get -> Chalk.Sources.ExecutionStats?
+Chalk.Data.ChalkDataSource
+Chalk.Data.ChalkDataSource.CachedStatements.get -> int
+Chalk.Data.ChalkDataSource.CreateCommand(string? commandText = null) -> Chalk.Data.ChalkCommand!
+Chalk.Data.ChalkDataSource.CreateConnection() -> Chalk.Data.ChalkConnection!
+Chalk.Data.ChalkDataSource.Engine.get -> Chalk.Client.ChalkEngine!
+Chalk.Data.ChalkDataSource.IsEntitled.get -> bool
+Chalk.Data.ChalkDataSource.Name.get -> string?
+Chalk.Data.ChalkDataSource.OpenConnection() -> Chalk.Data.ChalkConnection!
+Chalk.Data.ChalkDataSource.OpenConnectionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Chalk.Data.ChalkConnection!>
+Chalk.Data.ChalkDataSourceExtensions
+Chalk.Data.ChalkDataSourceOptions
+Chalk.Data.ChalkDataSourceOptions.<Clone>$() -> Chalk.Data.ChalkDataSourceOptions!
+Chalk.Data.ChalkDataSourceOptions.ChalkDataSourceOptions() -> void
+Chalk.Data.ChalkDataSourceOptions.Equals(Chalk.Data.ChalkDataSourceOptions? other) -> bool
+Chalk.Data.ChalkDataSourceOptions.Prepare.get -> Chalk.Client.PrepareOptions!
+Chalk.Data.ChalkDataSourceOptions.Prepare.init -> void
+Chalk.Data.ChalkDataSourceOptions.StatementCacheSize.get -> int
+Chalk.Data.ChalkDataSourceOptions.StatementCacheSize.init -> void
+Chalk.Data.ChalkDbColumn
+Chalk.Data.ChalkDbColumn.ChalkType.get -> Chalk.Catalog.ChalkType
+Chalk.Data.ChalkDbColumn.Disclosure.get -> string?
+Chalk.Data.ChalkDbColumn.Fields.get -> System.Collections.Generic.IReadOnlyList<System.Data.Common.DbColumn!>!
+Chalk.Data.ChalkParameter
+Chalk.Data.ChalkParameter.ChalkParameter() -> void
+Chalk.Data.ChalkParameter.ChalkParameter(string? parameterName, Chalk.Catalog.ChalkType chalkType) -> void
+Chalk.Data.ChalkParameter.ChalkParameter(string? parameterName, System.Data.DbType dbType) -> void
+Chalk.Data.ChalkParameter.ChalkParameter(string? parameterName, object? value) -> void
+Chalk.Data.ChalkParameter.ChalkType.get -> Chalk.Catalog.ChalkType?
+Chalk.Data.ChalkParameter.ChalkType.set -> void
+Chalk.Data.ChalkParameter.IsDbTypeSet.get -> bool
+Chalk.Data.ChalkParameterCollection
+Chalk.Data.ChalkParameterCollection.Add(Chalk.Data.ChalkParameter! parameter) -> Chalk.Data.ChalkParameter!
+Chalk.Data.ChalkParameterCollection.AddWithValue(string! parameterName, object? value) -> Chalk.Data.ChalkParameter!
+Chalk.Data.ChalkParameterCollection.this[int index].get -> Chalk.Data.ChalkParameter!
+Chalk.Data.ChalkParameterCollection.this[int index].set -> void
+Chalk.Data.ChalkParameterCollection.this[string! parameterName].get -> Chalk.Data.ChalkParameter!
+Chalk.Data.ChalkParameterCollection.this[string! parameterName].set -> void
+Chalk.Data.ChalkProviderFactory
+Chalk.Data.CommandTimeoutException
+Chalk.Data.CommandTimeoutException.Timeout.get -> System.TimeSpan
+const Chalk.Data.ChalkDbColumn.DisclosureProperty = "ChalkDisclosure" -> string!
+const Chalk.Data.ChalkDbColumn.FieldsProperty = "ChalkFields" -> string!
+override Chalk.Data.ChalkCommand.Cancel() -> void
+override Chalk.Data.ChalkCommand.CommandText.get -> string!
+override Chalk.Data.ChalkCommand.CommandText.set -> void
+override Chalk.Data.ChalkCommand.CommandTimeout.get -> int
+override Chalk.Data.ChalkCommand.CommandTimeout.set -> void
+override Chalk.Data.ChalkCommand.CommandType.get -> System.Data.CommandType
+override Chalk.Data.ChalkCommand.CommandType.set -> void
+override Chalk.Data.ChalkCommand.DesignTimeVisible.get -> bool
+override Chalk.Data.ChalkCommand.DesignTimeVisible.set -> void
+override Chalk.Data.ChalkCommand.ExecuteNonQuery() -> int
+override Chalk.Data.ChalkCommand.ExecuteNonQueryAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<int>!
+override Chalk.Data.ChalkCommand.ExecuteScalar() -> object?
+override Chalk.Data.ChalkCommand.ExecuteScalarAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<object?>!
+override Chalk.Data.ChalkCommand.Prepare() -> void
+override Chalk.Data.ChalkCommand.PrepareAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+override Chalk.Data.ChalkCommand.UpdatedRowSource.get -> System.Data.UpdateRowSource
+override Chalk.Data.ChalkCommand.UpdatedRowSource.set -> void
+override Chalk.Data.ChalkConnection.ChangeDatabase(string! databaseName) -> void
+override Chalk.Data.ChalkConnection.Close() -> void
+override Chalk.Data.ChalkConnection.ConnectionString.get -> string!
+override Chalk.Data.ChalkConnection.ConnectionString.set -> void
+override Chalk.Data.ChalkConnection.DataSource.get -> string!
+override Chalk.Data.ChalkConnection.Database.get -> string!
+override Chalk.Data.ChalkConnection.GetSchema() -> System.Data.DataTable!
+override Chalk.Data.ChalkConnection.GetSchema(string! collectionName) -> System.Data.DataTable!
+override Chalk.Data.ChalkConnection.GetSchema(string! collectionName, string?[]! restrictionValues) -> System.Data.DataTable!
+override Chalk.Data.ChalkConnection.Open() -> void
+override Chalk.Data.ChalkConnection.OpenAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+override Chalk.Data.ChalkConnection.ServerVersion.get -> string!
+override Chalk.Data.ChalkConnection.State.get -> System.Data.ConnectionState
+override Chalk.Data.ChalkConnectionStringBuilder.this[string! keyword].get -> object!
+override Chalk.Data.ChalkConnectionStringBuilder.this[string! keyword].set -> void
+override Chalk.Data.ChalkDataReader.Close() -> void
+override Chalk.Data.ChalkDataReader.CloseAsync() -> System.Threading.Tasks.Task!
+override Chalk.Data.ChalkDataReader.Depth.get -> int
+override Chalk.Data.ChalkDataReader.DisposeAsync() -> System.Threading.Tasks.ValueTask
+override Chalk.Data.ChalkDataReader.FieldCount.get -> int
+override Chalk.Data.ChalkDataReader.GetBoolean(int ordinal) -> bool
+override Chalk.Data.ChalkDataReader.GetByte(int ordinal) -> byte
+override Chalk.Data.ChalkDataReader.GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) -> long
+override Chalk.Data.ChalkDataReader.GetChar(int ordinal) -> char
+override Chalk.Data.ChalkDataReader.GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) -> long
+override Chalk.Data.ChalkDataReader.GetDataTypeName(int ordinal) -> string!
+override Chalk.Data.ChalkDataReader.GetDateTime(int ordinal) -> System.DateTime
+override Chalk.Data.ChalkDataReader.GetDecimal(int ordinal) -> decimal
+override Chalk.Data.ChalkDataReader.GetDouble(int ordinal) -> double
+override Chalk.Data.ChalkDataReader.GetEnumerator() -> System.Collections.IEnumerator!
+override Chalk.Data.ChalkDataReader.GetFieldType(int ordinal) -> System.Type!
+override Chalk.Data.ChalkDataReader.GetFieldValue<T>(int ordinal) -> T
+override Chalk.Data.ChalkDataReader.GetFieldValueAsync<T>(int ordinal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<T>!
+override Chalk.Data.ChalkDataReader.GetFloat(int ordinal) -> float
+override Chalk.Data.ChalkDataReader.GetGuid(int ordinal) -> System.Guid
+override Chalk.Data.ChalkDataReader.GetInt16(int ordinal) -> short
+override Chalk.Data.ChalkDataReader.GetInt32(int ordinal) -> int
+override Chalk.Data.ChalkDataReader.GetInt64(int ordinal) -> long
+override Chalk.Data.ChalkDataReader.GetName(int ordinal) -> string!
+override Chalk.Data.ChalkDataReader.GetOrdinal(string! name) -> int
+override Chalk.Data.ChalkDataReader.GetSchemaTable() -> System.Data.DataTable!
+override Chalk.Data.ChalkDataReader.GetString(int ordinal) -> string!
+override Chalk.Data.ChalkDataReader.GetValue(int ordinal) -> object!
+override Chalk.Data.ChalkDataReader.GetValues(object![]! values) -> int
+override Chalk.Data.ChalkDataReader.HasRows.get -> bool
+override Chalk.Data.ChalkDataReader.IsClosed.get -> bool
+override Chalk.Data.ChalkDataReader.IsDBNull(int ordinal) -> bool
+override Chalk.Data.ChalkDataReader.IsDBNullAsync(int ordinal, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<bool>!
+override Chalk.Data.ChalkDataReader.NextResult() -> bool
+override Chalk.Data.ChalkDataReader.NextResultAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<bool>!
+override Chalk.Data.ChalkDataReader.Read() -> bool
+override Chalk.Data.ChalkDataReader.ReadAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<bool>!
+override Chalk.Data.ChalkDataReader.RecordsAffected.get -> int
+override Chalk.Data.ChalkDataReader.this[int ordinal].get -> object!
+override Chalk.Data.ChalkDataReader.this[string! name].get -> object!
+override Chalk.Data.ChalkDataSource.ConnectionString.get -> string!
+override Chalk.Data.ChalkDataSourceOptions.Equals(object? obj) -> bool
+override Chalk.Data.ChalkDataSourceOptions.GetHashCode() -> int
+override Chalk.Data.ChalkDataSourceOptions.ToString() -> string!
+override Chalk.Data.ChalkDbColumn.this[string! property].get -> object?
+override Chalk.Data.ChalkParameter.DbType.get -> System.Data.DbType
+override Chalk.Data.ChalkParameter.DbType.set -> void
+override Chalk.Data.ChalkParameter.Direction.get -> System.Data.ParameterDirection
+override Chalk.Data.ChalkParameter.Direction.set -> void
+override Chalk.Data.ChalkParameter.IsNullable.get -> bool
+override Chalk.Data.ChalkParameter.IsNullable.set -> void
+override Chalk.Data.ChalkParameter.ParameterName.get -> string!
+override Chalk.Data.ChalkParameter.ParameterName.set -> void
+override Chalk.Data.ChalkParameter.Precision.get -> byte
+override Chalk.Data.ChalkParameter.Precision.set -> void
+override Chalk.Data.ChalkParameter.ResetDbType() -> void
+override Chalk.Data.ChalkParameter.Scale.get -> byte
+override Chalk.Data.ChalkParameter.Scale.set -> void
+override Chalk.Data.ChalkParameter.Size.get -> int
+override Chalk.Data.ChalkParameter.Size.set -> void
+override Chalk.Data.ChalkParameter.SourceColumn.get -> string!
+override Chalk.Data.ChalkParameter.SourceColumn.set -> void
+override Chalk.Data.ChalkParameter.SourceColumnNullMapping.get -> bool
+override Chalk.Data.ChalkParameter.SourceColumnNullMapping.set -> void
+override Chalk.Data.ChalkParameter.SourceVersion.get -> System.Data.DataRowVersion
+override Chalk.Data.ChalkParameter.SourceVersion.set -> void
+override Chalk.Data.ChalkParameter.Value.get -> object?
+override Chalk.Data.ChalkParameter.Value.set -> void
+override Chalk.Data.ChalkParameterCollection.Add(object! value) -> int
+override Chalk.Data.ChalkParameterCollection.AddRange(System.Array! values) -> void
+override Chalk.Data.ChalkParameterCollection.Clear() -> void
+override Chalk.Data.ChalkParameterCollection.Contains(object! value) -> bool
+override Chalk.Data.ChalkParameterCollection.Contains(string! value) -> bool
+override Chalk.Data.ChalkParameterCollection.CopyTo(System.Array! array, int index) -> void
+override Chalk.Data.ChalkParameterCollection.Count.get -> int
+override Chalk.Data.ChalkParameterCollection.GetEnumerator() -> System.Collections.IEnumerator!
+override Chalk.Data.ChalkParameterCollection.IndexOf(object! value) -> int
+override Chalk.Data.ChalkParameterCollection.IndexOf(string! parameterName) -> int
+override Chalk.Data.ChalkParameterCollection.Insert(int index, object! value) -> void
+override Chalk.Data.ChalkParameterCollection.Remove(object! value) -> void
+override Chalk.Data.ChalkParameterCollection.RemoveAt(int index) -> void
+override Chalk.Data.ChalkParameterCollection.RemoveAt(string! parameterName) -> void
+override Chalk.Data.ChalkParameterCollection.SyncRoot.get -> object!
+override Chalk.Data.ChalkProviderFactory.CanCreateBatch.get -> bool
+override Chalk.Data.ChalkProviderFactory.CanCreateCommandBuilder.get -> bool
+override Chalk.Data.ChalkProviderFactory.CanCreateDataAdapter.get -> bool
+override Chalk.Data.ChalkProviderFactory.CanCreateDataSourceEnumerator.get -> bool
+override Chalk.Data.ChalkProviderFactory.CreateCommand() -> System.Data.Common.DbCommand!
+override Chalk.Data.ChalkProviderFactory.CreateConnection() -> System.Data.Common.DbConnection!
+override Chalk.Data.ChalkProviderFactory.CreateConnectionStringBuilder() -> System.Data.Common.DbConnectionStringBuilder!
+override Chalk.Data.ChalkProviderFactory.CreateDataAdapter() -> System.Data.Common.DbDataAdapter!
+override Chalk.Data.ChalkProviderFactory.CreateDataSource(string! connectionString) -> System.Data.Common.DbDataSource!
+override Chalk.Data.ChalkProviderFactory.CreateParameter() -> System.Data.Common.DbParameter!
+static Chalk.Data.ChalkDataSource.Find(string! name) -> Chalk.Data.ChalkDataSource?
+static Chalk.Data.ChalkDataSource.Register(string! name, Chalk.Data.ChalkDataSource! dataSource) -> void
+static Chalk.Data.ChalkDataSource.Unregister(string! name) -> bool
+static Chalk.Data.ChalkDataSourceExtensions.AsDataSource(this Chalk.Client.ChalkEngine! engine) -> Chalk.Data.ChalkDataSource!
+static Chalk.Data.ChalkDataSourceExtensions.AsDataSource(this Chalk.Client.ChalkEngine! engine, Chalk.Data.ChalkDataSourceOptions! options) -> Chalk.Data.ChalkDataSource!
+static Chalk.Data.ChalkDataSourceExtensions.AsDataSource(this Chalk.Entitlements.EntitledEngine! engine) -> Chalk.Data.ChalkDataSource!
+static Chalk.Data.ChalkDataSourceExtensions.AsDataSource(this Chalk.Entitlements.EntitledEngine! engine, Chalk.Data.ChalkDataSourceOptions! options) -> Chalk.Data.ChalkDataSource!
+static Chalk.Data.ChalkDataSourceOptions.operator !=(Chalk.Data.ChalkDataSourceOptions? left, Chalk.Data.ChalkDataSourceOptions? right) -> bool
+static Chalk.Data.ChalkDataSourceOptions.operator ==(Chalk.Data.ChalkDataSourceOptions? left, Chalk.Data.ChalkDataSourceOptions? right) -> bool
+static readonly Chalk.Data.ChalkProviderFactory.Instance -> Chalk.Data.ChalkProviderFactory!

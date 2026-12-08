@@ -236,6 +236,9 @@ public static class ChalkErrorCodes
     /// <summary>An operator failed while the query ran; the inner exception says why.</summary>
     public const string ExecutionFailed = nameof(ExecutionFailed);
 
+    /// <summary>An ADO.NET command ran past its <c>CommandTimeout</c>, and was cancelled.</summary>
+    public const string CommandTimeout = nameof(CommandTimeout);
+
     /// <summary>
     /// An access policy met data it could not decide for a row, and the statement's result is withheld
     /// (F302, design 82). Nothing in ChalkQL failed; the reason is not reported, as it could quote a

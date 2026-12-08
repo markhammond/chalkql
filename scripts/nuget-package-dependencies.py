@@ -36,6 +36,7 @@ GROUPS = {
         "Chalk",
         "Chalk.Catalog",
         "Chalk.Client",
+        "Chalk.Data",
         "Chalk.Entitlements",
         "Chalk.Entitlements.Tenancy",
         "Chalk.Execution",

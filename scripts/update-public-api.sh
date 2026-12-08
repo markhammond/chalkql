@@ -26,6 +26,7 @@ projects=(
   "$root/dotnet/src/Chalk.Sources.DuckDb"
   "$root/dotnet/src/Chalk.Sources.Conformance"
   "$root/dotnet/src/Chalk.Client"
+  "$root/dotnet/src/Chalk.Data"
   "$root/dotnet/src/Chalk.Entitlements"
   "$root/dotnet/src/Chalk.Entitlements.Tenancy"
   "$root/dotnet/src/Chalk.Incremental"

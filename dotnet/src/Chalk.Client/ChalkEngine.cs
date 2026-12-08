@@ -1770,6 +1770,21 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     }
 
     /// <summary>
+    /// An ADO.NET command's named values, under the connection's context when it has one (D379): what
+    /// the public named overloads do, which take no context.
+    /// </summary>
+    internal ValueTask<QueryExecution> ExecuteNamedAsync(
+        PreparedQuery query,
+        RequestContext? context,
+        IReadOnlyDictionary<string, object?> parameters,
+        CancellationToken ct)
+    {
+        RequireNamed(query);
+        var (values, clock) = Named(query, parameters);
+        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock);
+    }
+
+    /// <summary>
     /// A statement's named values, with the engine's clock left to bind the parameter named after it
     /// when the host binds none (D341): the values, with a placeholder of the right type there, and that
     /// parameter's position among the statement's, or -1. The execution writes the clock in when it pins.
