@@ -73,7 +73,7 @@ Operations are pushed down where supported; the remainder executes locally. A si
 - ADO.NET and DuckDB sources
 - Custom sources through `ISourceRuntime`
 
-### Turtles all the way down.
+### A veritable database sandwich.
 
 ChalkQL reads from ADO.NET sources, and quacks like one too. `engine.AsDataSource()` presents an engine as an ADO.NET `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools query ChalkQL as they would a database:
 
@@ -86,7 +86,7 @@ var rates = await connection.QueryAsync<UsdRate>(
     new { currencies = new[] { "EUR", "JPY" } });
 ```
 
-An ADO.NET database below, ChalkQL in the middle, ADO.NET on top, and the entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Statements are prepared once and kept, so ADO.NET's habit of sending the same text with every execution costs no planning.
+ADO.NET on top, ChalkQL in the middle, ADO.NET databases at the bottom, and entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Statements are prepared once and kept, so ADO.NET's habit of sending the same text with every execution costs no planning.
 
 ### Sovereignty at the seams.
 
