@@ -143,6 +143,11 @@ public sealed class ChalkCommand : DbCommand
         {
             throw run.Timeout(e);
         }
+        catch (ChalkException e)
+        {
+            DataLog.Refused(run.Source.Log, e.Code, e.SqlState);
+            throw;
+        }
     }
 
     public new ChalkDataReader ExecuteReader() => (ChalkDataReader)base.ExecuteReader();
@@ -202,7 +207,7 @@ public sealed class ChalkCommand : DbCommand
         var run = Start(ct);
         try
         {
-            var (statement, key) = await StatementAsync(run).ConfigureAwait(false);
+            var (statement, key, outcome) = await StatementAsync(run).ConfigureAwait(false);
             if (behavior.HasFlag(CommandBehavior.SchemaOnly))
             {
                 return ChalkDataReader.SchemaOnly(this, statement, behavior, run);
@@ -217,16 +222,23 @@ public sealed class ChalkCommand : DbCommand
             {
                 // A table the statement reads changed shape after the cache looked: prepare once more.
                 run.Source.Statements.Drop(key, statement);
-                (statement, key) = await StatementAsync(run).ConfigureAwait(false);
+                (statement, key, outcome) = await StatementAsync(run, stale: true).ConfigureAwait(false);
                 execution = await RunAsync(statement, run).ConfigureAwait(false);
             }
 
+            execution.Activity?.SetTag("chalkql.statement_cache.hit", outcome == StatementOutcome.Held);
             return new ChalkDataReader(this, statement, execution, behavior, run);
         }
         catch (OperationCanceledException e) when (run.TimedOut)
         {
             run.Dispose();
             throw run.Timeout(e);
+        }
+        catch (ChalkException e)
+        {
+            DataLog.Refused(run.Source.Log, e.Code, e.SqlState);
+            run.Dispose();
+            throw;
         }
         catch
         {
@@ -262,7 +274,8 @@ public sealed class ChalkCommand : DbCommand
 
     internal void Finished(CommandRun run) => Interlocked.CompareExchange(ref _running, null, run);
 
-    private async ValueTask<(PreparedQuery Statement, StatementKey Key)> StatementAsync(CommandRun run)
+    private async ValueTask<(PreparedQuery Statement, StatementKey Key, StatementOutcome Outcome)> StatementAsync(
+        CommandRun run, bool stale = false)
     {
         var declared = DeclaredTypes.For(_text, Parameters);
         var preparedFor = run.PreparedFor;
@@ -274,10 +287,25 @@ public sealed class ChalkCommand : DbCommand
         }
 
         var text = _text;
-        var statement = await run.Source.Statements
+        var (statement, outcome) = await run.Source.Statements
             .GetAsync(key, token => run.Source.Host.PrepareAsync(text, preparedFor, options, token), run.Token)
             .ConfigureAwait(false);
-        return (statement, key);
+        if (stale && outcome == StatementOutcome.Prepared)
+        {
+            outcome = StatementOutcome.PreparedAgain;
+        }
+
+        switch (outcome)
+        {
+            case StatementOutcome.Prepared:
+                DataLog.Prepared(run.Source.Log, statement.PlanDigest);
+                break;
+            case StatementOutcome.PreparedAgain:
+                DataLog.PreparedAgain(run.Source.Log, statement.PlanDigest);
+                break;
+        }
+
+        return (statement, key, outcome);
     }
 
     private ValueTask<QueryExecution> RunAsync(PreparedQuery statement, CommandRun run)
@@ -381,7 +409,12 @@ internal sealed class CommandRun : IDisposable
         }
     }
 
-    public CommandTimeoutException Timeout(Exception inner) => new(TimeSpan.FromSeconds(_timeout), inner);
+    public CommandTimeoutException Timeout(Exception inner)
+    {
+        DataMetrics.Timeouts.Add(1);
+        DataLog.TimedOut(Source.Log, _timeout);
+        return new(TimeSpan.FromSeconds(_timeout), inner);
+    }
 
     public void Dispose()
     {

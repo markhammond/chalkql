@@ -8,6 +8,14 @@ namespace Chalk.Data;
 /// </summary>
 internal readonly record struct StatementKey(string Sql, string Declared, string Context);
 
+/// <summary>Whether a command found its statement held, prepared it, or prepared it again because it was stale.</summary>
+internal enum StatementOutcome
+{
+    Held,
+    Prepared,
+    PreparedAgain,
+}
+
 /// <summary>
 /// A data source's prepared statements, by key, the least recently used dropped first (D379).
 /// </summary>
@@ -55,19 +63,22 @@ internal sealed class StatementCache(int capacity)
     public long Evictions => Interlocked.Read(ref _evictions);
 
     /// <summary>The statement for <paramref name="key"/>, prepared now if none is held or it is stale.</summary>
-    public async ValueTask<PreparedQuery> GetAsync(
+    public async ValueTask<(PreparedQuery Query, StatementOutcome Outcome)> GetAsync(
         StatementKey key, Func<CancellationToken, ValueTask<PreparedQuery>> prepare, CancellationToken ct)
     {
-        if (TryGet(key) is { } held)
+        var (held, stale) = TryGet(key);
+        if (held is not null)
         {
             Interlocked.Increment(ref _hits);
-            return held;
+            DataMetrics.CacheHits.Add(1);
+            return (held, StatementOutcome.Held);
         }
 
         Interlocked.Increment(ref _misses);
+        DataMetrics.CacheMisses.Add(1);
         var prepared = await prepare(ct).ConfigureAwait(false);
         Put(key, prepared);
-        return prepared;
+        return (prepared, stale ? StatementOutcome.PreparedAgain : StatementOutcome.Prepared);
     }
 
     /// <summary>Drops <paramref name="key"/>'s statement, when it is <paramref name="query"/>.</summary>
@@ -92,25 +103,25 @@ internal sealed class StatementCache(int capacity)
         }
     }
 
-    private PreparedQuery? TryGet(StatementKey key)
+    private (PreparedQuery? Held, bool Stale) TryGet(StatementKey key)
     {
         lock (_gate)
         {
             if (!_byKey.TryGetValue(key, out var node))
             {
-                return null;
+                return (null, false);
             }
 
             if (node.Value.Query.IsStale)
             {
                 _byKey.Remove(key);
                 _byUse.Remove(node);
-                return null;
+                return (null, true);
             }
 
             _byUse.Remove(node);
             _byUse.AddFirst(node);
-            return node.Value.Query;
+            return (node.Value.Query, false);
         }
     }
 
@@ -136,6 +147,7 @@ internal sealed class StatementCache(int capacity)
                 _byUse.RemoveLast();
                 _byKey.Remove(last.Value.Key);
                 Interlocked.Increment(ref _evictions);
+                DataMetrics.CacheEvictions.Add(1);
             }
         }
     }

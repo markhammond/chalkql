@@ -932,6 +932,34 @@ public sealed class PreparedQuery
         int clockParameter = -1,
         long? version = null)
     {
+        // A span from the call to the end of the result, where a listener asks (D380): binding is in
+        // it, and so is the reading, since nothing runs until the batches are read.
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var activity = ChalkTelemetry.Start(ChalkTelemetry.Execute, PlanDigest, RedactedSql);
+        try
+        {
+            var execution = await ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version)
+                .ConfigureAwait(false);
+            execution.Observe(activity, started);
+            return execution;
+        }
+        catch (Exception failure)
+        {
+            ChalkTelemetry.Failed(activity, ChalkTelemetry.Execute, started, failure);
+            activity?.Dispose();
+            throw;
+        }
+    }
+
+    private async ValueTask<QueryExecution> ExecuteCoreAsync(
+        object?[] values,
+        RequestContext? context,
+        ExecutionArena? arena,
+        CancellationToken ct,
+        ArenaPool? pool,
+        int clockParameter,
+        long? version)
+    {
         // An execution's own context is checked as a prepare's is, once, here (D317, D323).
         var bindings = Bindings(context?.Bound(_engine.Binding));
         if (bindings is null && RequiredContext.Count > 0)
@@ -1715,7 +1743,36 @@ public sealed class QueryExecution : IAsyncDisposable
     /// </summary>
     internal long PinnedCommit { get; private set; } = -1;
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    /// <summary>The execution's span, where a listener asked for one: an extension may tag it.</summary>
+    internal System.Diagnostics.Activity? Activity { get; private set; }
+
+    private long _started;
+    private int _observed;
+
+    /// <summary>Takes over the span and the start of the call that made this execution (D380).</summary>
+    internal void Observe(System.Diagnostics.Activity? activity, long started)
+    {
+        Activity = activity;
+        _started = started;
+    }
+
+    /// <summary>Ends the span: once, when the batches end, or at dispose for an execution never read.</summary>
+    private void Finish(Exception? failure)
+    {
+        if (Interlocked.Exchange(ref _observed, 1) != 0)
+        {
+            return;
+        }
+
+        ChalkTelemetry.Executed(Activity, _started, Stats, failure);
+        Activity?.Dispose();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Finish(failure: null);
+        return ValueTask.CompletedTask;
+    }
 
     private async IAsyncEnumerable<RecordBatch> Enumerate()
     {
@@ -1738,13 +1795,31 @@ public sealed class QueryExecution : IAsyncDisposable
         arena.ReadAt = _readAt;
         var ledger = _compiled.Quarantined ? new Chalk.Sources.IndeterminateLedger() : null;
         arena.Indeterminate = ledger;
+        Exception? failure = null;
         try
         {
-            await foreach (var batch in _compiled
-                .ExecuteAsync(_parameters, Stats, _relations, arena, _ct)
-                .ConfigureAwait(false))
+            // Moved by hand rather than with await foreach, so a failure can be seen for the span: an
+            // iterator may not yield inside a try that catches.
+            var batches = _compiled.ExecuteAsync(_parameters, Stats, _relations, arena, _ct).GetAsyncEnumerator(_ct);
+            await using (batches.ConfigureAwait(false))
             {
-                yield return batch;
+                while (true)
+                {
+                    try
+                    {
+                        if (!await batches.MoveNextAsync().ConfigureAwait(false))
+                        {
+                            break;
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        failure = e;
+                        throw;
+                    }
+
+                    yield return batches.Current;
+                }
             }
         }
         finally
@@ -1778,6 +1853,7 @@ public sealed class QueryExecution : IAsyncDisposable
                 Stats.BatchesProduced,
                 Stats.PeakPooledBytes,
                 Stats.Elapsed.TotalMilliseconds);
+            Finish(failure);
         }
     }
 }

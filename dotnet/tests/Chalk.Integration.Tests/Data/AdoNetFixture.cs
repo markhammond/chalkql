@@ -54,7 +54,9 @@ public sealed class AdoNetDesk : IAsyncDisposable
         IReadOnlyList<Trade>? trades = null,
         ChalkDataSourceOptions? options = null,
         TableEntitlementDescriptor? entitlement = null,
-        int batchSize = 4096)
+        int batchSize = 4096,
+        Microsoft.Extensions.Logging.ILoggerFactory? loggers = null,
+        RedactionOptions? redaction = null)
     {
         var source = new PocoSourceBuilder("desk")
             .AddTable("trades", trades ?? Trades(12), t =>
@@ -72,6 +74,8 @@ public sealed class AdoNetDesk : IAsyncDisposable
                 Sources = [source],
                 Planner = sidecar.CreatePlanner(),
                 Execution = new ExecutionOptions { BatchSize = batchSize },
+                LoggerFactory = loggers,
+                Redaction = redaction ?? new RedactionOptions(),
             },
             TestContext.Current.CancellationToken);
         return new AdoNetDesk

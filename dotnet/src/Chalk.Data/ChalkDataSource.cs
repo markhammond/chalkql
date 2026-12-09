@@ -51,6 +51,7 @@ public sealed class ChalkDataSource : DbDataSource
         Host = host;
         Options = options;
         Statements = new StatementCache(options.StatementCacheSize);
+        Log = host.Engine.LoggerFactory.CreateLogger(DataLog.Category);
     }
 
     /// <summary>The engine the data source runs statements on.</summary>
@@ -96,6 +97,9 @@ public sealed class ChalkDataSource : DbDataSource
     internal ChalkDataSourceOptions Options { get; }
 
     internal StatementCache Statements { get; }
+
+    /// <summary>The provider's logger, from the engine's factory, under <c>Chalk.Data</c>.</summary>
+    internal Microsoft.Extensions.Logging.ILogger Log { get; }
 
     /// <summary>
     /// Registers <paramref name="dataSource"/> as <paramref name="name"/>, for a tool that takes only a

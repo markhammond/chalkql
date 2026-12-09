@@ -1728,3 +1728,5 @@ Chalk.Client.ChalkEngine.VersionOf(long epoch) -> long?
 override Chalk.Client.PlannerUnavailableException.IsTransient.get -> bool
 Chalk.Client.ContextRequiredException.SqlState.get -> string!
 Chalk.Client.PlanningCancelledException.SqlState.get -> string!
+Chalk.Client.ChalkTelemetry
+const Chalk.Client.ChalkTelemetry.Name = "ChalkQL" -> string!

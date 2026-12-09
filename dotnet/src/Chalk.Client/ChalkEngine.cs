@@ -138,6 +138,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         _judgedStatisticsVersion = versions.StatisticsVersion;
         PlannerInfo = plannerInfo;
         var loggers = options.LoggerFactory ?? NullLoggerFactory.Instance;
+        LoggerFactory = loggers;
         _log = loggers.CreateLogger<ChalkEngine>();
         PlanningLog = loggers.CreateLogger("Chalk.Client.Planning");
         _observer = options.PlanningObserver;
@@ -877,6 +878,31 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// hint overload passed; null falls back to the options', which is the same mechanism (D284).
     /// </summary>
     private async ValueTask<PreparedQuery> PrepareAsync(
+        string sql,
+        RequestContext? context,
+        PrepareOptions? options,
+        object? parameterValueHints,
+        PrepareReason reason,
+        CancellationToken ct)
+    {
+        // A span for the prepare, and its duration, where a listener asks (D380).
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var activity = ChalkTelemetry.Start(ChalkTelemetry.Prepare);
+        try
+        {
+            var prepared = await PrepareCoreAsync(sql, context, options, parameterValueHints, reason, ct)
+                .ConfigureAwait(false);
+            ChalkTelemetry.Prepared(activity, started, prepared.PlanDigest, prepared.RedactedSql);
+            return prepared;
+        }
+        catch (Exception failure)
+        {
+            ChalkTelemetry.Failed(activity, ChalkTelemetry.Prepare, started, failure);
+            throw;
+        }
+    }
+
+    private async ValueTask<PreparedQuery> PrepareCoreAsync(
         string sql,
         RequestContext? context,
         PrepareOptions? options,
@@ -2372,6 +2398,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     public ArenaPool Arenas => _arenas;
 
     internal ILogger Log => _log;
+
+    /// <summary>The host's logger factory, or a null one: what an extension such as the ADO.NET provider logs through.</summary>
+    internal ILoggerFactory LoggerFactory { get; }
 
     /// <summary>
     /// The engine's planning log, under its own category so that a host can keep it alone: background
