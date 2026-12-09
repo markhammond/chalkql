@@ -86,7 +86,7 @@ var rates = await connection.QueryAsync<UsdRate>(
     new { currencies = new[] { "EUR", "JPY" } });
 ```
 
-ADO.NET on top, ChalkQL in the middle, ADO.NET databases at the bottom, and entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Statements are prepared once and kept, so ADO.NET's habit of sending the same text with every execution costs no planning.
+ADO.NET on top, ChalkQL in the middle, ADO.NET databases at the bottom, and entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Prepared statements are cached, so ADO.NET's habit of sending the same text with every execution costs no planning.
 
 ### Sovereignty at the seams.
 
