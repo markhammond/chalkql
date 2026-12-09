@@ -431,7 +431,12 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
     {
         await using var desk = await DeskAsync(AdoNetDesk.Trades(400), batchSize: 2);
         await using var connection = desk.DataSource.OpenConnection();
-        await using var command = new ChalkCommand("SELECT Id FROM trades", connection) { CommandTimeout = 1 };
+        await using var command = new ChalkCommand("SELECT Id FROM trades", connection);
+
+        // Planned first, under the default timeout: a busy planner must not spend the second the test
+        // gives the reading.
+        await command.PrepareAsync(Ct);
+        command.CommandTimeout = 1;
         await using var reader = await command.ExecuteReaderAsync(Ct);
         Assert.True(await reader.ReadAsync(Ct));
 
