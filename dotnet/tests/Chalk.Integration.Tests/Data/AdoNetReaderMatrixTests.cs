@@ -52,6 +52,8 @@ public sealed class AdoNetReaderMatrixTests(SharedSidecar sidecar)
         ("INTERVAL DAY TO SECOND", "INTERVAL '1 02:03:04' DAY TO SECOND"),
         ("INTERVAL YEAR TO MONTH", "INTERVAL '1-2' YEAR TO MONTH"),
         ("NULL INTEGER", "CAST(NULL AS INTEGER)"),
+        ("LIST", "ARRAY[1, 2]"),
+        ("LIST with a NULL", "ARRAY[1, NULL]"),
     ];
 
     private static readonly (string Name, Func<ChalkDataReader, object?> Read)[] Getters =
@@ -80,6 +82,10 @@ public sealed class AdoNetReaderMatrixTests(SharedSidecar sidecar)
         ("GetFieldValue<DateTimeOffset>", r => r.GetFieldValue<DateTimeOffset>(0)),
         ("GetFieldValue<byte[]>", r => r.GetFieldValue<byte[]>(0)),
         ("GetFieldValue<int?>", r => r.GetFieldValue<int?>(0)),
+        ("GetFieldValue<int[]>", r => r.GetFieldValue<int[]>(0)),
+        ("GetFieldValue<long[]>", r => r.GetFieldValue<long[]>(0)),
+        ("GetFieldValue<int?[]>", r => r.GetFieldValue<int?[]>(0)),
+        ("GetFieldValue<List<int>>", r => r.GetFieldValue<List<int>>(0)),
     ];
 
     [Fact]
@@ -155,12 +161,22 @@ public sealed class AdoNetReaderMatrixTests(SharedSidecar sidecar)
         Plain p => p.Text,
         string s => "String \"" + s + "\"",
         byte[] bytes => "Byte[] " + Convert.ToHexString(bytes),
+        System.Collections.IEnumerable items and not string =>
+            Name(value.GetType()) + " [" + string.Join(", ", items.Cast<object?>().Select(Format)) + "]",
         DateTime d => "DateTime " + d.ToString("O", CultureInfo.InvariantCulture) + " " + d.Kind,
         DateTimeOffset d => "DateTimeOffset " + d.ToString("O", CultureInfo.InvariantCulture),
         DateOnly d => "DateOnly " + d.ToString("O", CultureInfo.InvariantCulture),
         TimeOnly t => "TimeOnly " + t.ToString("O", CultureInfo.InvariantCulture),
         IFormattable f => value.GetType().Name + " " + f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.GetType().Name + " " + value,
+    };
+
+    private static string Name(Type type) => type switch
+    {
+        { IsArray: true } => Name(type.GetElementType()!) + "[]",
+        { IsGenericType: true } when Nullable.GetUnderlyingType(type) is { } underlying => Name(underlying) + "?",
+        { IsGenericType: true } => type.Name[..type.Name.IndexOf('`')] + "<" + string.Join(", ", type.GetGenericArguments().Select(Name)) + ">",
+        _ => type.Name,
     };
 
     /// <summary>A name the grid shows as it is, not as a string value.</summary>

@@ -26,6 +26,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == TINYINT  SELECT CAST(1 AS TINYINT)
    IsDBNull                      false
@@ -52,6 +56,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           Int32 1
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == SMALLINT  SELECT CAST(1 AS SMALLINT)
    IsDBNull                      false
@@ -78,6 +86,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           Int32 1
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == INTEGER  SELECT 1
    IsDBNull                      false
@@ -104,6 +116,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           Int32 1
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == BIGINT  SELECT CAST(1 AS BIGINT)
    IsDBNull                      false
@@ -130,6 +146,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           Int32 1
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == BIGINT past Int32  SELECT CAST(5000000000 AS BIGINT)
    IsDBNull                      false
@@ -156,6 +176,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == DECIMAL  SELECT CAST(1.5 AS DECIMAL(5, 2))
    IsDBNull                      false
@@ -182,6 +206,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == REAL  SELECT CAST(1.5 AS REAL)
    IsDBNull                      false
@@ -208,6 +236,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == DOUBLE  SELECT CAST(1.5 AS DOUBLE)
    IsDBNull                      false
@@ -234,6 +266,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == DOUBLE a third  SELECT CAST(1 AS DOUBLE) / 3
    IsDBNull                      false
@@ -260,6 +296,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == VARCHAR of one  SELECT 'a'
    IsDBNull                      false
@@ -286,6 +326,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == VARCHAR  SELECT 'abc'
    IsDBNull                      false
@@ -312,6 +356,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == VARBINARY  SELECT X'0102'
    IsDBNull                      false
@@ -338,6 +386,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         Byte[] 0102
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == DATE  SELECT DATE '2026-12-08'
    IsDBNull                      false
@@ -364,6 +416,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == TIME  SELECT TIME '09:30:15'
    IsDBNull                      false
@@ -390,6 +446,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == TIMESTAMP  SELECT TIMESTAMP '2026-12-08 09:30:15'
    IsDBNull                      false
@@ -416,6 +476,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == TIMESTAMP WITH TIME ZONE  SELECT CAST(TIMESTAMP '2026-12-08 09:30:15' AS TIMESTAMP WITH LOCAL TIME ZONE)
    IsDBNull                      false
@@ -442,6 +506,10 @@
    GetFieldValue<DateTimeOffset> DateTimeOffset 2026-12-08T09:30:15.0000000+00:00
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == UUID  SELECT CAST('00000005-0000-0000-0000-000000000005' AS UUID)
    IsDBNull                      false
@@ -468,6 +536,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == INTERVAL DAY TO SECOND  SELECT INTERVAL '1 02:03:04' DAY TO SECOND
    IsDBNull                      false
@@ -494,6 +566,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == INTERVAL YEAR TO MONTH  SELECT INTERVAL '1-2' YEAR TO MONTH
    IsDBNull                      false
@@ -520,6 +596,10 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           Int32 14
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
 
 == NULL INTEGER  SELECT CAST(NULL AS INTEGER)
    IsDBNull                      true
@@ -546,3 +626,67 @@
    GetFieldValue<DateTimeOffset> refused
    GetFieldValue<byte[]>         refused
    GetFieldValue<int?>           null
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         refused
+   GetFieldValue<List<int>>      refused
+
+== LIST  SELECT ARRAY[1, 2]
+   IsDBNull                      false
+   GetFieldType                  Object
+   GetDataTypeName               INTEGER ARRAY
+   GetValue                      Object[] [Int32 1, Int32 2]
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         Byte[] 0102
+   GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          Int32[] [Int32 1, Int32 2]
+   GetFieldValue<long[]>         Int64[] [Int64 1, Int64 2]
+   GetFieldValue<int?[]>         Int32?[] [Int32 1, Int32 2]
+   GetFieldValue<List<int>>      List<Int32> [Int32 1, Int32 2]
+
+== LIST with a NULL  SELECT ARRAY[1, NULL]
+   IsDBNull                      false
+   GetFieldType                  Object
+   GetDataTypeName               INTEGER ARRAY
+   GetValue                      Object[] [Int32 1, null]
+   GetBoolean                    refused
+   GetByte                       refused
+   GetInt16                      refused
+   GetInt32                      refused
+   GetInt64                      refused
+   GetFloat                      refused
+   GetDouble                     refused
+   GetDecimal                    refused
+   GetString                     refused
+   GetChar                       refused
+   GetGuid                       refused
+   GetDateTime                   refused
+   GetBytes                      refused
+   GetFieldValue<sbyte>          refused
+   GetFieldValue<DateOnly>       refused
+   GetFieldValue<TimeOnly>       refused
+   GetFieldValue<TimeSpan>       refused
+   GetFieldValue<DateTimeOffset> refused
+   GetFieldValue<byte[]>         refused
+   GetFieldValue<int?>           refused
+   GetFieldValue<int[]>          refused
+   GetFieldValue<long[]>         refused
+   GetFieldValue<int?[]>         Int32?[] [Int32 1, null]
+   GetFieldValue<List<int>>      refused

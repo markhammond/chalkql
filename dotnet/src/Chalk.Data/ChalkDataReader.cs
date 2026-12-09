@@ -3,6 +3,10 @@ using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Text.Json.Serialization.Metadata;
+using System.Text.Json;
+using System.Reflection;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Apache.Arrow;
 using Chalk.Arrow;
@@ -43,6 +47,19 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
     private bool _ended;
     private bool _closed;
     private long _rowsRead;
+    private Reading _reading;
+
+    private const string JsonByReflection =
+        "JSON read by reflection may need types that trimming removes, or code made at run time. Pass a "
+        + "JsonTypeInfo<T> from a JsonSerializerContext instead.";
+
+    /// <summary>What a reader reads, once it has begun: rows or batches, not both (D380).</summary>
+    private enum Reading
+    {
+        NotYet,
+        Rows,
+        Batches,
+    }
 
     internal ChalkDataReader(
         ChalkCommand command, PreparedQuery statement, QueryExecution? execution, CommandBehavior behavior, CommandRun run)
@@ -103,6 +120,7 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override async Task<bool> ReadAsync(CancellationToken cancellationToken)
     {
         ThrowIfClosed();
+        Begin(Reading.Rows);
         if (_ended)
         {
             return false;
@@ -137,6 +155,68 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         _row = 0;
         _rowsRead++;
         return true;
+    }
+
+    /// <summary>
+    /// The next of the result's Arrow batches, or null at the end: the batches the execution yields,
+    /// neither copied nor boxed, the caller's to keep and to dispose (D380).
+    /// </summary>
+    /// <remarks>
+    /// A reader reads rows or batches: once <see cref="Read"/> has been called this is refused, and
+    /// <see cref="Read"/> is refused once this has. The command's timeout, <c>Cancel</c> and the
+    /// connection's context hold as they do for rows. <see cref="CommandBehavior.SingleRow"/> asks for
+    /// one row, so a reader opened with it reads rows.
+    /// </remarks>
+    public RecordBatch? ReadBatch() => Blocking.Run(() => ReadBatchAsync(CancellationToken.None));
+
+    /// <inheritdoc cref="ReadBatch"/>
+    public async ValueTask<RecordBatch?> ReadBatchAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfClosed();
+        if (_behavior.HasFlag(CommandBehavior.SingleRow))
+        {
+            throw new InvalidOperationException(
+                "This reader was opened with CommandBehavior.SingleRow, which asks for one row. Read it with "
+                + "Read, or open the reader without SingleRow to read batches.");
+        }
+
+        Begin(Reading.Batches);
+        if (_peeked)
+        {
+            var peeked = _batch!;
+            _batch = null;
+            _peeked = false;
+            return peeked;
+        }
+
+        if (_ended || _batches is null)
+        {
+            return null;
+        }
+
+        using var cancel = cancellationToken.CanBeCanceled
+            ? cancellationToken.Register(static run => ((CommandRun)run!).Cancel(), _run)
+            : default;
+        try
+        {
+            while (await _batches.MoveNextAsync().ConfigureAwait(false))
+            {
+                var batch = _batches.Current;
+                if (batch.Length > 0)
+                {
+                    return batch;
+                }
+
+                batch.Dispose();
+            }
+        }
+        catch (OperationCanceledException e) when (_run.TimedOut)
+        {
+            throw _run.Timeout(e);
+        }
+
+        End();
+        return null;
     }
 
     /// <summary>False: a statement has one result.</summary>
@@ -199,7 +279,7 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
             return DBNull.Value;
         }
 
-        return Value(array, _row, Type(ordinal)) ?? DBNull.Value;
+        return Value(array, _row) ?? DBNull.Value;
     }
 
     public override int GetValues(object[] values)
@@ -214,124 +294,43 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         return count;
     }
 
-    public override bool GetBoolean(int ordinal) => NotNull(ordinal) switch
-    {
-        BooleanArray a => a.GetValue(_row)!.Value,
-        _ => throw Refused(ordinal, nameof(GetBoolean)),
-    };
+    public override bool GetBoolean(int ordinal) => Cells.ReadBoolean(Cell(ordinal), nameof(GetBoolean));
 
-    public override byte GetByte(int ordinal)
-    {
-        var value = Integer(ordinal, nameof(GetByte));
-        return value is >= byte.MinValue and <= byte.MaxValue ? (byte)value : throw DoesNotFit(ordinal, "Byte");
-    }
+    public override byte GetByte(int ordinal) => Cells.ReadByte(Cell(ordinal), nameof(GetByte));
 
-    public override short GetInt16(int ordinal)
-    {
-        var value = Integer(ordinal, nameof(GetInt16));
-        return value is >= short.MinValue and <= short.MaxValue ? (short)value : throw DoesNotFit(ordinal, "Int16");
-    }
+    public override short GetInt16(int ordinal) => Cells.ReadInt16(Cell(ordinal), nameof(GetInt16));
 
-    public override int GetInt32(int ordinal)
-    {
-        var value = Integer(ordinal, nameof(GetInt32));
-        return value is >= int.MinValue and <= int.MaxValue ? (int)value : throw DoesNotFit(ordinal, "Int32");
-    }
+    public override int GetInt32(int ordinal) => Cells.ReadInt32(Cell(ordinal), nameof(GetInt32));
 
-    public override long GetInt64(int ordinal) => Integer(ordinal, nameof(GetInt64));
+    public override long GetInt64(int ordinal) => Cells.ReadInteger(Cell(ordinal), nameof(GetInt64));
 
-    public override float GetFloat(int ordinal)
-    {
-        var array = NotNull(ordinal);
-        switch (array)
-        {
-            case FloatArray a:
-                return a.GetValue(_row)!.Value;
-            case DoubleArray a:
-                var d = a.GetValue(_row)!.Value;
-                return (float)d == d || double.IsNaN(d) ? (float)d : throw DoesNotFit(ordinal, "Single");
-            default:
-                if (IsInteger(array))
-                {
-                    var v = Integer(ordinal, nameof(GetFloat));
-                    var f = (float)v;
-                    return f is >= -9.2233720368547758E18f and < 9.2233720368547758E18f && (long)f == v
-                        ? f
-                        : throw DoesNotFit(ordinal, "Single");
-                }
+    public override float GetFloat(int ordinal) => Cells.ReadSingle(Cell(ordinal), nameof(GetFloat));
 
-                throw Refused(ordinal, nameof(GetFloat));
-        }
-    }
+    public override double GetDouble(int ordinal) => Cells.ReadDouble(Cell(ordinal), nameof(GetDouble));
 
-    public override double GetDouble(int ordinal)
-    {
-        var array = NotNull(ordinal);
-        return array switch
-        {
-            DoubleArray a => a.GetValue(_row)!.Value,
-            FloatArray a => a.GetValue(_row)!.Value,
-            Decimal128Array a => (double)a.GetValue(_row)!.Value,
-            _ when IsInteger(array) => Integer(ordinal, nameof(GetDouble)),
-            _ => throw Refused(ordinal, nameof(GetDouble)),
-        };
-    }
+    public override decimal GetDecimal(int ordinal) => Cells.ReadDecimal(Cell(ordinal), nameof(GetDecimal));
 
-    public override decimal GetDecimal(int ordinal)
-    {
-        var array = NotNull(ordinal);
-        return array switch
-        {
-            Decimal128Array a => a.GetValue(_row)!.Value,
-            DoubleArray a => RoundTrip(ordinal, a.GetValue(_row)!.Value),
-            FloatArray a => RoundTrip(ordinal, a.GetValue(_row)!.Value),
-            _ when IsInteger(array) => Integer(ordinal, nameof(GetDecimal)),
-            _ => throw Refused(ordinal, nameof(GetDecimal)),
-        };
-    }
+    public override string GetString(int ordinal) => Cells.ReadString(Cell(ordinal), nameof(GetString));
 
-    public override string GetString(int ordinal) => Type(ordinal).Kind == TypeKind.String
-        ? (string)RecordBatchExtensions.ValueAt(NotNull(ordinal), _row)!
-        : throw Refused(ordinal, nameof(GetString));
+    public override char GetChar(int ordinal) => Cells.ReadChar(Cell(ordinal), nameof(GetChar));
 
-    public override char GetChar(int ordinal)
-    {
-        var text = GetString(ordinal);
-        return text.Length == 1
-            ? text[0]
-            : throw new InvalidCastException(
-                $"Column '{GetName(ordinal)}' holds {text.Length} characters in this row, and GetChar reads one.");
-    }
-
-    public override Guid GetGuid(int ordinal) => Type(ordinal).Kind == TypeKind.Uuid
-        ? (Guid)RecordBatchExtensions.ValueAt(NotNull(ordinal), _row)!
-        : throw Refused(ordinal, nameof(GetGuid));
+    public override Guid GetGuid(int ordinal) => Cells.ReadGuid(Cell(ordinal), nameof(GetGuid));
 
     /// <summary>
     /// A <c>TIMESTAMP</c> as a <see cref="DateTimeKind.Unspecified"/> wall clock, a <c>TIMESTAMP WITH
     /// TIME ZONE</c> as a <see cref="DateTimeKind.Utc"/> instant, and a <c>DATE</c> at midnight.
     /// </summary>
-    public override DateTime GetDateTime(int ordinal)
-    {
-        var array = NotNull(ordinal);
-        return Type(ordinal).Kind switch
-        {
-            TypeKind.Timestamp => (DateTime)RecordBatchExtensions.ValueAt(array, _row)!,
-            TypeKind.TimestampTz => ((DateTimeOffset)RecordBatchExtensions.ValueAt(array, _row)!).UtcDateTime,
-            TypeKind.Date => ((Date32Array)array).GetDateOnly(_row)!.Value.ToDateTime(TimeOnly.MinValue),
-            _ => throw Refused(ordinal, nameof(GetDateTime)),
-        };
-    }
+    public override DateTime GetDateTime(int ordinal) => Cells.ReadDateTime(Cell(ordinal), nameof(GetDateTime));
 
     public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
     {
-        if (NotNull(ordinal) is not BinaryArray binary || Type(ordinal).Kind != TypeKind.Binary)
+        var cell = Cell(ordinal);
+        if (cell.Array is not BinaryArray binary || cell.Type.Kind != TypeKind.Binary)
         {
-            throw Refused(ordinal, nameof(GetBytes));
+            throw Cells.Refused(cell, nameof(GetBytes));
         }
 
-        var bytes = binary.GetBytes(_row);
-        return Copy(bytes, dataOffset, buffer, bufferOffset, length);
+        return Copy(binary.GetBytes(_row), dataOffset, buffer, bufferOffset, length);
     }
 
     public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) =>
@@ -339,10 +338,41 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     /// <summary>The column's UTF-8 bytes in this row, read from the batch without a string.</summary>
     /// <remarks>The span is valid until the reader moves to another row.</remarks>
-    public ReadOnlySpan<byte> GetUtf8(int ordinal) => Type(ordinal).Kind == TypeKind.String
-        ? NotNull(ordinal).GetUtf8(_row)
-        : throw Refused(ordinal, nameof(GetUtf8));
+    public ReadOnlySpan<byte> GetUtf8(int ordinal) => Utf8(ordinal, nameof(GetUtf8));
 
+    /// <summary>
+    /// The column's text, as JSON, deserialised into <typeparamref name="T"/> from its UTF-8 bytes, with
+    /// no string between the batch and the object (D380). The default of <typeparamref name="T"/> for
+    /// NULL. A column that is not <c>VARCHAR</c> is refused; text that is not JSON throws
+    /// <see cref="JsonException"/>.
+    /// </summary>
+    [RequiresUnreferencedCode(JsonByReflection)]
+    [RequiresDynamicCode(JsonByReflection)]
+    public T? GetFromJson<T>(int ordinal) => GetFromJson<T>(ordinal, (JsonSerializerOptions?)null);
+
+    /// <summary>The same, with the serializer's options.</summary>
+    [RequiresUnreferencedCode(JsonByReflection)]
+    [RequiresDynamicCode(JsonByReflection)]
+    public T? GetFromJson<T>(int ordinal, JsonSerializerOptions? options) =>
+        IsDBNull(ordinal) ? default : JsonSerializer.Deserialize<T>(Utf8(ordinal, nameof(GetFromJson)), options);
+
+    /// <summary>
+    /// The same, with the metadata <c>System.Text.Json</c>'s source generator writes, so nothing is found
+    /// by reflection: safe to trim and to compile ahead of time.
+    /// </summary>
+    public T? GetFromJson<T>(int ordinal, JsonTypeInfo<T> typeInfo)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        return IsDBNull(ordinal) ? default : JsonSerializer.Deserialize(Utf8(ordinal, nameof(GetFromJson)), typeInfo);
+    }
+
+    /// <summary>
+    /// The value as <typeparamref name="T"/>, by the getters' rules. A <c>LIST</c> reads as
+    /// <c>T[]</c> or <c>List&lt;T&gt;</c>, each element by the same rules and none boxed, a NULL element
+    /// only into a nullable <c>T</c>; a composite as a record, through
+    /// <see cref="RecordBatchExtensions.GetComposite{T}"/>; <see cref="object"/> as
+    /// <see cref="GetValue"/> gives it.
+    /// </summary>
     public override T GetFieldValue<T>(int ordinal)
     {
         if (typeof(T) == typeof(object))
@@ -350,12 +380,17 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
             return (T)GetValue(ordinal);
         }
 
-        if (Nullable.GetUnderlyingType(typeof(T)) is { } underlying)
+        if (Type(ordinal).Kind == TypeKind.List && Lists<T>.Read is { } list)
         {
-            return IsDBNull(ordinal) ? default! : (T)Read(ordinal, underlying);
+            return list(this, ordinal);
         }
 
-        return (T)Read(ordinal, typeof(T));
+        if (Nullable.GetUnderlyingType(typeof(T)) is not null)
+        {
+            return IsDBNull(ordinal) ? default! : Nullables<T>.Read(Cell(ordinal), Getter<T>.Name);
+        }
+
+        return Cells.Read<T>(Cell(ordinal), Getter<T>.Name);
     }
 
     public override Task<T> GetFieldValueAsync<T>(int ordinal, CancellationToken cancellationToken) =>
@@ -521,6 +556,20 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         _row = -1;
     }
 
+    private void Begin(Reading reading)
+    {
+        if (_reading == Reading.NotYet)
+        {
+            _reading = reading;
+        }
+        else if (_reading != reading)
+        {
+            throw new InvalidOperationException(_reading == Reading.Rows
+                ? "This reader is reading rows, so it cannot read batches. A reader reads rows or batches, not both."
+                : "This reader is reading batches, so it cannot read rows. A reader reads rows or batches, not both.");
+        }
+    }
+
     private void ThrowIfClosed()
     {
         if (_closed)
@@ -567,122 +616,115 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
             : array;
     }
 
-    private long Integer(int ordinal, string getter)
+    /// <summary>The current row's value in a column, which is not NULL.</summary>
+    private Cell Cell(int ordinal) => new(NotNull(ordinal), _row, _types[ordinal], _schema.FieldsList[ordinal].Name);
+
+    private ReadOnlySpan<byte> Utf8(int ordinal, string getter)
     {
-        var array = NotNull(ordinal);
-        return array switch
-        {
-            Int8Array a => a.GetValue(_row)!.Value,
-            Int16Array a => a.GetValue(_row)!.Value,
-            Int32Array a => a.GetValue(_row)!.Value,
-            Int64Array a => a.GetValue(_row)!.Value,
-            YearMonthIntervalArray a => Months(a, _row),
-            _ => throw Refused(ordinal, getter),
-        };
-    }
-
-    private static bool IsInteger(IArrowArray array) => array is Int8Array or Int16Array or Int32Array or Int64Array;
-
-    private object Read(int ordinal, Type type)
-    {
-        if (type == typeof(bool)) return GetBoolean(ordinal);
-        if (type == typeof(byte)) return GetByte(ordinal);
-        if (type == typeof(short)) return GetInt16(ordinal);
-        if (type == typeof(int)) return GetInt32(ordinal);
-        if (type == typeof(long)) return GetInt64(ordinal);
-        if (type == typeof(float)) return GetFloat(ordinal);
-        if (type == typeof(double)) return GetDouble(ordinal);
-        if (type == typeof(decimal)) return GetDecimal(ordinal);
-        if (type == typeof(string)) return GetString(ordinal);
-        if (type == typeof(char)) return GetChar(ordinal);
-        if (type == typeof(Guid)) return GetGuid(ordinal);
-        if (type == typeof(DateTime)) return GetDateTime(ordinal);
-
-        if (type == typeof(sbyte))
-        {
-            var number = Integer(ordinal, "GetFieldValue<sbyte>");
-            return number is >= sbyte.MinValue and <= sbyte.MaxValue ? (sbyte)number : throw DoesNotFit(ordinal, "SByte");
-        }
-
-        var kind = Type(ordinal).Kind;
-        var array = NotNull(ordinal);
-        if (type == typeof(DateOnly) && kind == TypeKind.Date)
-        {
-            return ((Date32Array)array).GetDateOnly(_row)!.Value;
-        }
-
-        if (type == typeof(TimeOnly) && kind == TypeKind.Time)
-        {
-            return RecordBatchExtensions.ValueAt(array, _row)!;
-        }
-
-        if (type == typeof(TimeSpan))
-        {
-            if (kind == TypeKind.IntervalDay && array is DurationArray duration)
-            {
-                return duration.GetTimeSpan(_row)!.Value;
-            }
-
-            if (kind == TypeKind.Time)
-            {
-                return ((TimeOnly)RecordBatchExtensions.ValueAt(array, _row)!).ToTimeSpan();
-            }
-        }
-
-        if (type == typeof(DateTimeOffset) && kind == TypeKind.TimestampTz)
-        {
-            return RecordBatchExtensions.ValueAt(array, _row)!;
-        }
-
-        if (type == typeof(byte[]) && kind == TypeKind.Binary && array is BinaryArray binary)
-        {
-            return binary.GetBytes(_row).ToArray();
-        }
-
-        if (Value(array, _row, Type(ordinal)) is { } value && type.IsInstanceOfType(value))
-        {
-            return value;
-        }
-
-        throw Refused(ordinal, $"GetFieldValue<{type.Name}>");
+        var cell = Cell(ordinal);
+        return cell.Type.Kind == TypeKind.String ? cell.Array.GetUtf8(cell.Row) : throw Cells.Refused(cell, getter);
     }
 
     /// <summary>A value as <see cref="GetValue"/> gives it; the caller has seen it is not NULL.</summary>
-    private static object? Value(IArrowArray array, int row, ChalkType type) => type.Kind switch
-    {
-        TypeKind.IntervalYear when array is YearMonthIntervalArray months => Months(months, row),
-        TypeKind.IntervalDay when array is DurationArray duration => duration.GetTimeSpan(row),
-        TypeKind.List when array is ListArray list => Elements(list, row, type.Element!.Value),
-        _ => RecordBatchExtensions.ValueAt(array, row),
-    };
+    private static object? Value(IArrowArray array, int row) => RecordBatchExtensions.ValueAt(array, row);
 
-    private static object?[] Elements(ListArray list, int row, ChalkType element)
+    /// <summary>
+    /// A <c>LIST</c>'s elements as <typeparamref name="TElement"/>, each by the getters' rules: one array,
+    /// no element boxed but a nullable one.
+    /// </summary>
+    private TElement[] Elements<TElement>(int ordinal, string getter)
     {
-        var values = list.GetSlicedValues(row);
-        var elements = new object?[values.Length];
+        var list = (ListArray)NotNull(ordinal);
+        var type = _types[ordinal].Element!.Value;
+        var name = _schema.FieldsList[ordinal].Name;
+        var values = list.GetSlicedValues(_row);
+        var elements = new TElement[values.Length];
+        var nullable = !typeof(TElement).IsValueType || Nullable.GetUnderlyingType(typeof(TElement)) is not null;
         for (var i = 0; i < elements.Length; i++)
         {
-            elements[i] = values.IsNull(i) ? null : Value(values, i, element);
+            var cell = new Cell(values, i, type, name, i);
+            if (values.IsNull(i))
+            {
+                elements[i] = nullable
+                    ? default!
+                    : throw new InvalidCastException(
+                        $"{Cells.Subject(cell)} is NULL, which a {typeof(TElement).Name} cannot hold. Read the "
+                        + $"list as {typeof(TElement).Name}?[] to keep its NULLs.");
+                continue;
+            }
+
+            elements[i] = Nullable.GetUnderlyingType(typeof(TElement)) is null
+                ? Cells.Read<TElement>(cell, getter)
+                : Nullables<TElement>.Read(cell, getter);
         }
 
         return elements;
     }
 
-    /// <summary>A year-month interval's count of months: an Arrow <c>INTERVAL(YEAR_MONTH)</c> is one Int32.</summary>
-    private static int Months(YearMonthIntervalArray array, int row) =>
-        MemoryMarshal.Cast<byte, int>(array.Data.Buffers[1].Span)[array.Offset + row];
+    private static TElement[] ArrayOf<TElement>(ChalkDataReader reader, int ordinal) =>
+        reader.Elements<TElement>(ordinal, Getter<TElement[]>.Name);
 
-    private decimal RoundTrip(int ordinal, double value) =>
-        double.IsFinite(value)
-            ? decimal.Parse(value.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture)
-            : throw DoesNotFit(ordinal, "Decimal");
+    private static List<TElement> ListOf<TElement>(ChalkDataReader reader, int ordinal) =>
+        [.. reader.Elements<TElement>(ordinal, Getter<List<TElement>>.Name)];
 
-    private InvalidCastException Refused(int ordinal, string getter) =>
-        new($"Column '{GetName(ordinal)}' is {SqlTypeNames.Of(Type(ordinal))}, which {getter} does not read. "
-            + $"Read it with {SqlTypeNames.Getter(Type(ordinal))}.");
+    /// <summary>How a <c>LIST</c> reads as <typeparamref name="T"/>, if <typeparamref name="T"/> is an array or a list; built once.</summary>
+    private static class Lists<T>
+    {
+        public static readonly Func<ChalkDataReader, int, T>? Read = Build();
 
-    private InvalidCastException DoesNotFit(int ordinal, string type) =>
-        new($"Column '{GetName(ordinal)}' holds a value in this row that a {type} cannot hold exactly.");
+        private static Func<ChalkDataReader, int, T>? Build()
+        {
+            var type = typeof(T);
+            var (method, element) = type switch
+            {
+                { IsSZArray: true } => (nameof(ArrayOf), type.GetElementType()!),
+                { IsGenericType: true } when type.GetGenericTypeDefinition() == typeof(List<>) =>
+                    (nameof(ListOf), type.GetGenericArguments()[0]),
+                _ => (null, null),
+            };
+
+            return method is null
+                ? null
+                : typeof(ChalkDataReader)
+                    .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Static)!
+                    .MakeGenericMethod(element!)
+                    .CreateDelegate<Func<ChalkDataReader, int, T>>();
+        }
+    }
+
+    /// <summary>How a value reads as a nullable <typeparamref name="T"/>: as its underlying type, built once.</summary>
+    private static class Nullables<T>
+    {
+        private static readonly Func<Cell, string, T> Reader = Build();
+
+        public static T Read(in Cell cell, string getter) => Reader(cell, getter);
+
+        private static Func<Cell, string, T> Build()
+        {
+            var underlying = Nullable.GetUnderlyingType(typeof(T))!;
+            return typeof(ChalkDataReader)
+                .GetMethod(nameof(ReadNullable), BindingFlags.NonPublic | BindingFlags.Static)!
+                .MakeGenericMethod(underlying)
+                .CreateDelegate<Func<Cell, string, T>>();
+        }
+    }
+
+    private static TValue? ReadNullable<TValue>(Cell cell, string getter)
+        where TValue : struct => Cells.Read<TValue>(cell, getter);
+
+    /// <summary>The getter a refusal names for <typeparamref name="T"/>: <c>GetFieldValue&lt;Int32[]&gt;</c>.</summary>
+    private static class Getter<T>
+    {
+        public static readonly string Name = $"GetFieldValue<{Describe(typeof(T))}>";
+
+        private static string Describe(Type type) => type switch
+        {
+            { IsGenericType: true } when Nullable.GetUnderlyingType(type) is { } underlying => Describe(underlying) + "?",
+            { IsGenericType: true } => type.Name[..type.Name.IndexOf('`')] + "<" + string.Join(", ", type.GetGenericArguments().Select(Describe)) + ">",
+            { IsArray: true } => Describe(type.GetElementType()!) + "[]",
+            _ => type.Name,
+        };
+    }
 
     private static long Copy<T>(ReadOnlySpan<T> source, long dataOffset, T[]? buffer, int bufferOffset, int length)
     {
