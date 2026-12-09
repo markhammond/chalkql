@@ -102,6 +102,9 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
     private Exception? _fault;
     private bool _disposed;
 
+    /// <summary>What the view's waits wait on (D381): see <see cref="Moved"/>. Null while nobody waits.</summary>
+    private TaskCompletionSource? _moved;
+
     /// <summary>
     /// The host's say on the view's plans — its veto on new plans and its margin — as the view puts it
     /// on its statement (design 70 §1, §3); null when it set neither.
@@ -631,6 +634,12 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
         {
             _rebound = false;
             _updating.Release();
+
+            // A read of a null field while nobody waits: an update pays nothing more for the waits.
+            if (Volatile.Read(ref _moved) is not null)
+            {
+                Wake();
+            }
         }
     }
 
@@ -957,6 +966,80 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
     }
 
     /// <summary>
+    /// Completes with the view's stamp once the view stands past <paramref name="after"/> (D381): once an
+    /// update or a rebind, by any caller, has moved it. At once where it has already. It updates nothing,
+    /// so the view moves only when someone updates it: <see cref="WhenBehindAsync"/> says when to.
+    /// </summary>
+    /// <remarks>
+    /// Any number of callers may wait, at any time. A wait compares the view's stamp with
+    /// <paramref name="after"/>, so a move between reading the stamp and waiting is not missed.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The view is disposed, before the call or during the wait.</exception>
+    /// <exception cref="StandingViewException">The view has faulted, before the call or during the wait.</exception>
+    public async Task<ViewStamp> WhenMovedAsync(ViewStamp after, CancellationToken ct = default)
+    {
+        while (true)
+        {
+            // Taken before the stamp is read, so a move from here on ends the wait.
+            var moved = Moved;
+            Usable();
+            var stamp = Stamp;
+            if (stamp > after)
+            {
+                return stamp;
+            }
+
+            await moved.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Completes once the engine has published a version the view does not hold (D381), at once where it
+    /// has already: the signal to update the view. A host keeps a view at the engine's latest with
+    /// <c>while (true) { await view.WhenBehindAsync(ct); await view.UpdateAsync(ct); }</c>.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The view is disposed, before the call or during the wait.</exception>
+    /// <exception cref="StandingViewException">The view has faulted, before the call or during the wait.</exception>
+    public async Task WhenBehindAsync(CancellationToken ct = default)
+    {
+        while (true)
+        {
+            // Both taken before the versions are read: a publication, or the view's disposal or fault, from
+            // here on ends the wait.
+            var published = _engine.NextPublished;
+            var moved = Moved;
+            Usable();
+            if (_engine.Version > Version)
+            {
+                return;
+            }
+
+            await Task.WhenAny(published, moved).WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Completes once an update ends, the view is disposed, or an update faults it: what the view's waits
+    /// wait on (D381), each checking again what it waits for. Made only when someone waits, so an update
+    /// nobody waits on allocates nothing for it.
+    /// </summary>
+    private Task Moved
+    {
+        get
+        {
+            if (Volatile.Read(ref _moved) is { } waited)
+            {
+                return waited.Task;
+            }
+
+            var made = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return (Interlocked.CompareExchange(ref _moved, made, null) ?? made).Task;
+        }
+    }
+
+    private void Wake() => Interlocked.Exchange(ref _moved, null)?.TrySetResult();
+
+    /// <summary>
     /// Sends <paramref name="sink"/> every key changed since <paramref name="cursor"/>, with its
     /// latest row, in change order, and a deleted key as a delete; then commits the view's version
     /// and checksum, and moves the cursor on. At most <paramref name="budget"/> keys a call: out of
@@ -1086,6 +1169,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
         finally
         {
             _updating.Release();
+            Wake();
         }
     }
 

@@ -170,3 +170,7 @@ Chalk.Incremental.ViewOptions<TKey, TRow>.Versions.get -> Chalk.Incremental.View
 Chalk.Incremental.ViewOptions<TKey, TRow>.Versions.init -> void
 Chalk.Incremental.ViewOptions<TKey, TRow>.MaxBacklog.get -> int
 Chalk.Incremental.ViewOptions<TKey, TRow>.MaxBacklog.init -> void
+Chalk.Incremental.StandingView<TKey, TRow>.WhenBehindAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Chalk.Incremental.StandingView<TKey, TRow>.WhenMovedAsync(Chalk.Incremental.ViewStamp after, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.Incremental.ViewStamp>!
+Chalk.Incremental.ViewStreams
+static Chalk.Incremental.ViewStreams.UpdatesAsync<TKey, TRow>(this Chalk.Incremental.StandingView<TKey, TRow>! view, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Chalk.Incremental.ViewStamp>!
