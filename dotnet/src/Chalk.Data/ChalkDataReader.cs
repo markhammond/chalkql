@@ -457,7 +457,7 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         return table;
     }
 
-    public ReadOnlyCollection<DbColumn> GetColumnSchema() => new([.. Columns()]);
+    public ReadOnlyCollection<DbColumn> GetColumnSchema() => new(Columns());
 
     protected override void Dispose(bool disposing)
     {
@@ -469,13 +469,17 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         base.Dispose(disposing);
     }
 
-    private IEnumerable<ChalkDbColumn> Columns()
-    {
-        for (var i = 0; i < _types.Length; i++)
-        {
-            yield return new ChalkDbColumn(_schema.FieldsList[i], i, _types[i]);
-        }
-    }
+    /// <summary>
+    /// The result's columns, built once per statement's schema and shared, since a column cannot change
+    /// (D380). The schema table itself is built per call: measured, a copy of a kept table costs as much
+    /// as building one.
+    /// </summary>
+    private ChalkDbColumn[] Columns() =>
+        ColumnsBySchema.GetValue(_schema, static schema =>
+            [.. schema.FieldsList.Select((field, i) =>
+                new ChalkDbColumn(field, i, ArrowTypeMapping.FromArrow(field.DataType, field.IsNullable)))]);
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ArrowSchema, ChalkDbColumn[]> ColumnsBySchema = new();
 
     private async ValueTask CloseCoreAsync()
     {

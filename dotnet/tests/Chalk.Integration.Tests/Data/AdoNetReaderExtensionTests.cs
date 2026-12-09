@@ -313,6 +313,29 @@ public sealed class AdoNetReaderExtensionTests(SharedSidecar sidecar)
         Assert.Equal(new JsonLine("EUR", 300), reader.GetFromJson(0, AdoNetJsonContext.Default.JsonLine));
     }
 
+    /// <summary>
+    /// The column schema is built once per statement and shared by its readers, since a column cannot
+    /// change; another statement gets its own.
+    /// </summary>
+    [Fact]
+    public async Task The_column_schema_is_built_once_per_statement()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar);
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var command = new ChalkCommand("SELECT Id, Symbol FROM trades", connection);
+        await using var other = new ChalkCommand("SELECT Symbol, Id FROM trades", connection);
+
+        System.Collections.ObjectModel.ReadOnlyCollection<System.Data.Common.DbColumn> first, second, third;
+        await using (var reader = command.ExecuteReader(CommandBehavior.SchemaOnly)) first = reader.GetColumnSchema();
+        await using (var reader = command.ExecuteReader()) second = reader.GetColumnSchema();
+        await using (var reader = other.ExecuteReader(CommandBehavior.SchemaOnly)) third = reader.GetColumnSchema();
+
+        Assert.Same(first[0], second[0]);
+        Assert.NotSame(first[0], third[1]);
+        Assert.Equal("Id", third[1].ColumnName);
+    }
+
     private async Task<ChalkEngine> BasketsAsync() =>
         await ChalkEngine.CreateAsync(
             new ChalkEngineOptions
