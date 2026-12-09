@@ -75,7 +75,7 @@ Operations are pushed down where supported; the remainder executes locally. A si
 
 ### Turtles all the way down.
 
-ChalkQL reads from ADO.NET sources, and now it is one too. `engine.AsDataSource()` presents an engine as an ADO.NET `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools query ChalkQL as they would any other database:
+ChalkQL reads from ADO.NET sources, and quacks like one too. `engine.AsDataSource()` presents an engine as an ADO.NET `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools query ChalkQL as they would a database:
 
 ```csharp
 await using var dataSource = engine.AsDataSource();
