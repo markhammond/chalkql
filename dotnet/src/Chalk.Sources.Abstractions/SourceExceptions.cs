@@ -243,8 +243,10 @@ public sealed class PolicyIndeterminateException : ChalkException
     {
         Tables = tables;
         CorrelationId = correlationId;
-        SqlState = sqlState;
+        _sourceState = sqlState;
     }
+
+    private readonly string? _sourceState;
 
     /// <summary>The entitled tables whose policy reached no decision, <c>schema.table</c>.</summary>
     public string Tables { get; }
@@ -253,9 +255,10 @@ public sealed class PolicyIndeterminateException : ChalkException
     public Guid CorrelationId { get; }
 
     /// <summary>
-    /// The source's error class where a source raised and its provider gives one; else null. It is the
+    /// The source's error class where a source raised and its provider gives one; else
+    /// <c>42501</c>, as every access refusal answers (D380). It is the
     /// <see cref="System.Data.Common.DbException.SqlState"/> every ADO.NET error carries (D379).
     /// </summary>
-    public override string? SqlState { get; }
+    public override string? SqlState => _sourceState ?? base.SqlState;
 }
 

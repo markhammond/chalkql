@@ -1726,3 +1726,5 @@ Chalk.Client.ChalkEngine.PrepareReplaceAsync<T>(Chalk.Sources.ISourceRuntime! so
 Chalk.Client.ChalkEngine.PrepareReplaceAsync<T>(Chalk.Sources.ITableTarget<T>! table, T[]! rows, int count, int through, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Chalk.Client.PreparedReplacement!>
 Chalk.Client.ChalkEngine.VersionOf(long epoch) -> long?
 override Chalk.Client.PlannerUnavailableException.IsTransient.get -> bool
+Chalk.Client.ContextRequiredException.SqlState.get -> string!
+Chalk.Client.PlanningCancelledException.SqlState.get -> string!

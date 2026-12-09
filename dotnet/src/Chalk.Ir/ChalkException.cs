@@ -68,6 +68,24 @@ public abstract class ChalkException : System.Data.Common.DbException
     public string? Code => Violations.Count > 0 ? Violations[0].Code : null;
 
     /// <summary>
+    /// The SQLSTATE of this error's <see cref="Code"/>, as <see cref="ChalkSqlStates"/> lists it, or null
+    /// for an error no code names (D380).
+    /// </summary>
+    /// <remarks>
+    /// Where a source or a host's code raised an error of its own and that error carries a SQLSTATE, as a
+    /// database provider's does, a <see cref="ChalkErrorCodes.SourceFailed"/> or
+    /// <see cref="ChalkErrorCodes.ExecutionFailed"/> error answers the source's instead: it says more
+    /// than ChalkQL's class for "the source failed".
+    /// </remarks>
+    public override string? SqlState =>
+        Code switch
+        {
+            null => null,
+            ChalkErrorCodes.SourceFailed or ChalkErrorCodes.ExecutionFailed => Raised() ?? ChalkSqlStates.Of(Code),
+            var code => ChalkSqlStates.Of(code),
+        };
+
+    /// <summary>
     /// The message, led, for an error raised while a query ran, by the operator it was raised in, as
     /// an execution failure names it: <c>Execution failed at root/Sort (plan …): …</c>.
     /// </summary>
@@ -88,6 +106,20 @@ public abstract class ChalkException : System.Data.Common.DbException
     /// A message ending with its code in brackets, or as it is when there is none, or when it already
     /// ends with it: an exception that passes on the message of one it wraps, under the same code.
     /// </summary>
+    /// <summary>The SQLSTATE of the first error under this one that is not ChalkQL's and carries one.</summary>
+    private string? Raised()
+    {
+        for (var inner = InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is System.Data.Common.DbException { SqlState: { Length: > 0 } state } and not ChalkException)
+            {
+                return state;
+            }
+        }
+
+        return null;
+    }
+
     private static string WithCode(string? code, string message) =>
         code is null || message.EndsWith($"[{code}]", StringComparison.Ordinal)
             ? message
