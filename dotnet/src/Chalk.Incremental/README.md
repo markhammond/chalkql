@@ -71,6 +71,19 @@ public interface IViewSink<TKey, TRow>
 }
 ```
 
+Or let the view say when, and update it as it does:
+
+```csharp
+await foreach (var stamp in view.UpdatesAsync(ct))         // each time the view moves, once
+{
+    view.Drain(ref cursor, sink);
+}
+```
+
+`UpdatesAsync` is built on two waits any host can use alone: `WhenMovedAsync(stamp)`, once the
+view stands past a stamp, whoever moved it, and `WhenBehindAsync()`, once the engine has published
+a version the view does not hold. An update nobody waits on pays nothing for them.
+
 A reader is sent the whole result when it is new, and when its changes reach `ResetWhen` of the
 view's rows (1 by default). A host resets one at any moment by starting its cursor over. A view
 prepares its statement again once it is stale, after a shape change or a tenfold move in a table's

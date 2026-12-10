@@ -2137,6 +2137,46 @@ while (view.Version < engine.Version)
   Its readers are then sent the same changes, at the same versions, on every run of the same
   refreshes.
 
+#### Following a view
+
+A view moves only when something updates it. Two waits say when, and an extension puts them
+together as a stream:
+
+```csharp
+var cursor = ViewCursor.Start;
+await foreach (var stamp in view.UpdatesAsync(ct))
+{
+    view.Drain(ref cursor, sink);   // what changed, then a commit at the stamp
+}
+```
+
+- **`UpdatesAsync`** gives where the view stands, then each later stamp once. It updates the view
+  when the engine has published a version the view does not hold, and only as the reader asks for
+  the next stamp: a reader that falls behind is given the latest, and a view of every version gives
+  each in turn, so the loop above is sent every one. A rebind, or an update another caller made, is
+  given as soon as it is done. A refresh that writes nothing the view reads moves the stamp too, and
+  the drain then sends only a commit.
+- **`WhenMovedAsync(after)`** completes with the view's stamp once it stands past `after`, whoever
+  moved it, and updates nothing. A reader of a view the host already updates waits on it, as a cache
+  waits to hear that its query's answer has changed.
+- **`WhenBehindAsync()`** completes once the engine has published a version the view does not hold:
+  the signal to update it. A host keeps a view at the engine's latest with a loop of its own:
+
+```csharp
+while (true)
+{
+    await view.WhenBehindAsync(ct);
+    await view.UpdateAsync(ct);
+}
+```
+
+- **What they cost.** An update nobody waits on reads one field and pays nothing more. Each wait
+  allocates a little, and a drain still allocates nothing. Any number of callers may wait, at any
+  time.
+- **How they end.** The waits and the stream throw what the view's own calls throw:
+  `ObjectDisposedException` once it is disposed, and its fault once it has one. A token cancels
+  them.
+
 #### A pipe for a slow reader
 
 A drain only copies the host's structs into the sink, so it is quick; what is slow is what a reader
