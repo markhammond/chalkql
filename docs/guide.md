@@ -1426,6 +1426,12 @@ The command keeps its statement cache, its connection's context and policy, its 
 `Cancel`. A reader reads rows or batches: once one has begun, the other is refused. A reader
 opened with `CommandBehavior.SingleRow` reads rows.
 
+**Pooled output suits the provider.** An engine with `ExecutionOptions.OutputMemory = OutputMemory.Pooled`
+hands out batches whose buffers go back to a pool when they are disposed, and the reader disposes each
+batch as it moves past it. So a host reading rows, through ADO.NET, Dapper or EF Core, allocates only
+the objects it makes, not the result's buffers. A batch from `ReadBatchAsync` is the caller's to
+dispose, promptly.
+
 **Synchronous calls** wait on the asynchronous ones. Under a synchronization context, as in a UI
 application, the work is started on the thread pool so the waiting thread cannot deadlock it. The
 asynchronous methods are still the better choice.

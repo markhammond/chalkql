@@ -53,7 +53,14 @@ public class AccessBenchmarks
         }
 
         var source = new PocoSourceBuilder("desk").AddTable("trades", Trades(), t => t.UniqueKey(x => x.Id)).Build();
-        _engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions { Sources = [source], Planner = _sidecar.CreatePlanner() });
+        // The execution options the indicative numbers use: pooled output, so a batch's buffers go back to the pool
+        // when it is disposed, which ChalkQL's own path and the ADO.NET reader both do as they move past it.
+        _engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            Sources = [source],
+            Planner = _sidecar.CreatePlanner(),
+            Execution = new ExecutionOptions { BatchSize = 4096, OutputMemory = OutputMemory.Pooled },
+        });
         _dataSource = _engine.AsDataSource();
         _connection = await _dataSource.OpenConnectionAsync();
         _prepared = await _engine.PrepareAsync(Sql.Replace("@q", "?", StringComparison.Ordinal));
