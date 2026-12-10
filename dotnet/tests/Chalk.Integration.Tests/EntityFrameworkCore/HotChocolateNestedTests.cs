@@ -61,10 +61,10 @@ public sealed class FillsContext(DbContextOptions<FillsContext> options) : DbCon
 }
 
 /// <summary>
-/// HotChocolate through a navigation (design 83 §12.1, §12.6, D382): filters through a one-to-many
-/// navigation, a projected nested list, and paged nested lists in one batch, which ChalkQL answers with a
-/// window per parent. Offset paging is <c>Skip</c> and <c>Take</c>, which <see cref="EfCoreQueryTests"/>
-/// reads. Expected answers come from LINQ to objects (D163).
+/// The query API of <see cref="HotChocolateTests"/>, through a navigation (design 83 §12.1, §12.6, D382):
+/// filters through a one-to-many navigation, a projected nested list, and paged nested lists in one batch,
+/// which ChalkQL answers with a window per parent. Offset paging is <c>Skip</c> and <c>Take</c>, which
+/// <see cref="EfCoreQueryTests"/> reads. Expected answers come from LINQ to objects (D163).
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class HotChocolateNestedTests(SharedSidecar sidecar)

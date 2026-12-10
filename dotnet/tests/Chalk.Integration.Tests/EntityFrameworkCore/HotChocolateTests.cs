@@ -58,9 +58,11 @@ public sealed class TradeRowsContext(DbContextOptions<TradeRowsContext> options)
 }
 
 /// <summary>
-/// HotChocolate's GraphQL filtering, sorting and Relay keyset paging over the read-only EF Core provider
-/// (design 83 §12, D382), run in process with no web server. Expected answers come from LINQ to objects
-/// over the same trades (D163).
+/// A GraphQL query API built the way HotChocolate's documentation builds one over EF Core, its standard data
+/// integration: <c>[UsePaging]</c>, <c>[UseFiltering]</c> and <c>[UseSorting]</c> over a <c>DbContext</c>, paged by
+/// keyset through <c>ToPageAsync</c> into a Relay connection. Pointed at ChalkQL, the same schema reads across every
+/// source under the principal's policy (design 83 §12, D382). Run in process, with no web server; expected answers
+/// come from LINQ to objects over the same trades (D163).
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class HotChocolateTests(SharedSidecar sidecar)
