@@ -1,0 +1,32 @@
+#nullable enable
+Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder
+Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.ChalkDbContextOptionsBuilder(Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder) -> void
+Chalk.EntityFrameworkCore.ChalkOptionsExtension
+Chalk.EntityFrameworkCore.ChalkOptionsExtension.ChalkOptionsExtension() -> void
+Chalk.EntityFrameworkCore.ChalkOptionsExtension.ChalkOptionsExtension(Chalk.EntityFrameworkCore.ChalkOptionsExtension! copyFrom) -> void
+Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions
+Microsoft.Extensions.DependencyInjection.ChalkServiceCollectionExtensions
+override Chalk.EntityFrameworkCore.ChalkOptionsExtension.ApplyServices(Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> void
+override Chalk.EntityFrameworkCore.ChalkOptionsExtension.Clone() -> Microsoft.EntityFrameworkCore.Infrastructure.RelationalOptionsExtension!
+override Chalk.EntityFrameworkCore.ChalkOptionsExtension.Info.get -> Microsoft.EntityFrameworkCore.Infrastructure.DbContextOptionsExtensionInfo!
+override Chalk.EntityFrameworkCore.ChalkOptionsExtension.Validate(Microsoft.EntityFrameworkCore.Infrastructure.IDbContextOptions! options) -> void
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, Chalk.Data.ChalkDataSource! dataSource) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, Chalk.Data.ChalkDataSource! dataSource, System.Action<Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!>? configure) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, System.Data.Common.DbConnection! connection) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, System.Data.Common.DbConnection! connection, System.Action<Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!>? configure) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, Chalk.Data.ChalkDataSource! dataSource) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, Chalk.Data.ChalkDataSource! dataSource, System.Action<Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!>? configure) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, System.Data.Common.DbConnection! connection) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalk<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, System.Data.Common.DbConnection! connection, System.Action<Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!>? configure) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+static Microsoft.Extensions.DependencyInjection.ChalkServiceCollectionExtensions.AddEntityFrameworkChalk(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+virtual Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.Context(Chalk.Client.RequestContext? context) -> Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!
+virtual Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.PreparedFor(Chalk.Client.RequestContext? preparedFor) -> Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.Context.get -> Chalk.Client.RequestContext?
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.DataSource.get -> Chalk.Data.ChalkDataSource?
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.PreparedFor.get -> Chalk.Client.RequestContext?
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.WithContext(Chalk.Client.RequestContext? context) -> Chalk.EntityFrameworkCore.ChalkOptionsExtension!
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.WithDataSource(Chalk.Data.ChalkDataSource! dataSource) -> Chalk.EntityFrameworkCore.ChalkOptionsExtension!
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.WithPreparedFor(Chalk.Client.RequestContext? preparedFor) -> Chalk.EntityFrameworkCore.ChalkOptionsExtension!
+Microsoft.EntityFrameworkCore.ChalkDatabaseFacadeExtensions
+static Microsoft.EntityFrameworkCore.ChalkDatabaseFacadeExtensions.SetChalkContext(this Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade! database, Chalk.Client.RequestContext? context) -> void
+static Microsoft.EntityFrameworkCore.ChalkDatabaseFacadeExtensions.SetChalkPreparedFor(this Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade! database, Chalk.Client.RequestContext? preparedFor) -> void

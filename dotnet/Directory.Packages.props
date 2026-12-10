@@ -17,7 +17,8 @@
     <PackageVersion Include="Grpc.Core.Api" Version="2.83.0" />
     <PackageVersion Include="Grpc.AspNetCore.Server" Version="2.83.0" />
     <PackageVersion Include="Grpc.Tools" Version="2.83.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" />
+    <!-- 10.0.16 with EF Core, which needs it at least (transitive pinning holds every Microsoft.Extensions.* here). -->
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
     <!-- D148a (25-coverage-graft.md §0a): the shipping DuckDB source references DuckDB.NET.Data,
@@ -29,6 +30,8 @@
     <!-- Test-only: Dapper over the ADO.NET provider (D379), as hosts use it. -->
     <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="DuckDB.NET.Data" Version="1.5.5" />
+    <!-- The read-only EF Core provider (design 83 level 2, D379): ChalkQL.EntityFrameworkCore alone. -->
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
   </ItemGroup>
 
   <!-- test-only -->
@@ -50,6 +53,11 @@
          rather than a 2.1.11 provider over a pinned newer library. -->
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="Npgsql" Version="10.0.1" />
+    <!-- EF Core's relational specification tests (design 83 §5), MIT, used as a package. They are built
+         on xUnit v2, so their project takes xunit.core and xunit.assert 2.x and not xunit.v3. -->
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" Version="10.0.16" />
+    <PackageVersion Include="xunit.core" Version="2.9.3" />
+    <PackageVersion Include="xunit.assert" Version="2.9.3" />
     <!-- Sample only, and MIT-licensed: samples/Chalk.Sample.AkadeIndexedSet wraps it as an
          IPocoIndex<T> to prove D35's extension point. No Chalk.* package references it. -->
     <PackageVersion Include="Akade.IndexedSet" Version="1.5.0" />

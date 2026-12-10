@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Chalk.Client/Chalk.Client.csproj" />
     <ProjectReference Include="../../src/Chalk.Data/Chalk.Data.csproj" />
+    <ProjectReference Include="../../src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../src/Chalk.Incremental/Chalk.Incremental.csproj" />
     <ProjectReference Include="../../src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
     <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />

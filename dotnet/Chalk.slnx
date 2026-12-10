@@ -22,6 +22,7 @@
     <Project Path="src/Chalk.Execution/Chalk.Execution.csproj" />
     <Project Path="src/Chalk.Client/Chalk.Client.csproj" />
     <Project Path="src/Chalk.Data/Chalk.Data.csproj" />
+    <Project Path="src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
     <Project Path="src/Chalk.Entitlements/Chalk.Entitlements.csproj" />
     <Project Path="src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
     <Project Path="src/Chalk.Incremental/Chalk.Incremental.csproj" />

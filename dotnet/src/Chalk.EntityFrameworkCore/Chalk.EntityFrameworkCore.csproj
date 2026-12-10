@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.EntityFrameworkCore</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>ChalkQL through EF Core: a read-only provider over the ADO.NET data source, for LINQ across every source.</Description>
+  </PropertyGroup>
+
+  <!--
+    The read-only EF Core provider (design 83 level 2, D379), over the ADO.NET provider below it. It
+    adds no rule of its own: a policy holds through EF Core exactly as it holds through ADO.NET.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Chalk.Data/Chalk.Data.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Integration.Tests" />
+    <InternalsVisibleTo Include="Chalk.EntityFrameworkCore.Specification.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+</Project>
