@@ -188,6 +188,106 @@ public sealed class HotChocolateTests(SharedSidecar sidecar)
         Assert.NotEmpty(errors);
     }
 
+    /// <summary>
+    /// What a client composes cannot read past the policy (design 83 §12.5): a sort and a filter on a masked
+    /// column work on the masked value, so a cursor holds only what the client was shown; a sort or a filter on
+    /// a population-only column is refused.
+    /// </summary>
+    [Fact]
+    public async Task Sorts_and_filters_work_on_what_the_policy_shows()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, Rows, entitlement: new TableEntitlementDescriptor
+        {
+            Columns =
+            [
+                new ColumnEntitlementDescriptor { Column = 1, Otherwise = Disclosure.Masked, Mask = "SUBSTRING(Symbol, 1, 1)" },
+                new ColumnEntitlementDescriptor { Column = 2, Otherwise = Disclosure.AggregateOnly, AggregateOnlyFunctions = ["SUM"] },
+            ],
+        });
+        await using var entitled = desk.Engine.WithEntitlements().AsDataSource();
+        var executor = await ExecutorAsync(entitled);
+        static string Masked(Trade t) => t.Symbol[..1];
+
+        // Sorted by the masked symbol, paged by keyset: every row once, in the masked order.
+        var read = new List<(int Id, string Symbol)>();
+        string? after = null;
+        do
+        {
+            var cursor = after is null ? string.Empty : $", after: \"{after}\"";
+            var data = await QueryAsync(
+                executor,
+                "{ trades(first: 6" + cursor + ", order: [{ symbol: DESC }]) { pageInfo { hasNextPage endCursor } nodes { id symbol } } }",
+                desk: 0);
+            var trades = data.GetProperty("trades");
+            read.AddRange(trades.GetProperty("nodes").EnumerateArray().Select(n => (n.GetProperty("id").GetInt32(), n.GetProperty("symbol").GetString()!)));
+            var info = trades.GetProperty("pageInfo");
+            after = info.GetProperty("hasNextPage").GetBoolean() ? info.GetProperty("endCursor").GetString() : null;
+        }
+        while (after is not null);
+        Assert.Equal(Rows.OrderByDescending(Masked).ThenBy(t => t.Id).Select(t => (t.Id, Masked(t))), read);
+
+        // A filter compares with the masked value: "EUR" matches nothing, "E" matches what was shown as E.
+        var exact = await QueryAsync(executor, "{ trades(first: 50, where: { symbol: { eq: \"EUR\" } }) { nodes { id } } }", desk: 0);
+        Assert.Empty(Ids(exact.GetProperty("trades")));
+        var shown = await QueryAsync(
+            executor, "{ trades(first: 50, where: { symbol: { eq: \"E\" } }, order: [{ id: ASC }]) { nodes { id } } }", desk: 0);
+        Assert.Equal(Rows.Where(t => Masked(t) == "E").Select(t => t.Id), Ids(shown.GetProperty("trades")));
+
+        // A population-only column may be summed, not sorted or filtered by.
+        foreach (var refused in new[]
+        {
+            "{ trades(first: 5, order: [{ qty: ASC }]) { nodes { id } } }",
+            "{ trades(first: 5, where: { qty: { gt: 100 } }) { nodes { id } } }",
+        })
+        {
+            var request = OperationRequestBuilder.New()
+                .SetDocument(refused)
+                .SetGlobalState(nameof(RequestContext), RequestContext.Empty.With("desk", 0))
+                .Build();
+            var result = (await executor.ExecuteAsync(request, Ct)).ExpectOperationResult();
+            var error = Assert.Single(result.Errors ?? []);
+            Assert.IsAssignableFrom<ChalkException>(error.Exception);
+        }
+    }
+
+    /// <summary>
+    /// A paging key the policy masks to values that repeat cannot order pages totally (design 83 §12.5, D382):
+    /// the next page's comparison cannot break the ties, so rows go missing between pages. Documented, since the
+    /// provider cannot tell which column a page is keyed on; the guide says to page by a key every principal
+    /// reads in full.
+    /// </summary>
+    [Fact]
+    public async Task A_masked_paging_key_loses_rows_between_pages()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, Rows, entitlement: new TableEntitlementDescriptor
+        {
+            Columns = [new ColumnEntitlementDescriptor { Column = 0, Otherwise = Disclosure.Masked, Mask = "CASE WHEN Id > 20 THEN 1 ELSE 0 END" }],
+        });
+        await using var entitled = desk.Engine.WithEntitlements().AsDataSource();
+        var executor = await ExecutorAsync(entitled);
+
+        var read = 0;
+        string? after = null;
+        for (var pages = 0; pages < 20; pages++)
+        {
+            var cursor = after is null ? string.Empty : $", after: \"{after}\"";
+            var data = await QueryAsync(executor, "{ trades(first: 5" + cursor + ") { pageInfo { hasNextPage endCursor } nodes { id } } }", desk: 0);
+            var trades = data.GetProperty("trades");
+            read += Ids(trades).Count;
+            var info = trades.GetProperty("pageInfo");
+            if (!info.GetProperty("hasNextPage").GetBoolean())
+            {
+                break;
+            }
+
+            after = info.GetProperty("endCursor").GetString();
+        }
+
+        Assert.True(read < Rows.Count, $"the pages read {read} of {Rows.Count} rows; ties under the mask should have lost some");
+    }
+
     private sealed record Page(List<int> Ids, int TotalCount, bool HasNext, bool HasPrevious, string? StartCursor, string? EndCursor);
 
     private static async Task<Page> PageAsync(
