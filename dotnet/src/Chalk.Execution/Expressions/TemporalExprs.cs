@@ -385,13 +385,19 @@ internal sealed class FloorTemporalExpr : VectorExprBase
     private readonly IVectorExpr _operand;
     private readonly TemporalUnit _unit;
     private readonly bool _wide;
+    private readonly bool _ceiling;
 
-    public FloorTemporalExpr(ChalkType type, TemporalUnit unit, IVectorExpr operand)
+    /// <param name="ceiling">
+    /// <c>CEIL(t TO unit)</c> rather than <c>FLOOR</c> (F308): a value already on a boundary of the unit
+    /// stays, and any other moves up to the next boundary, one unit above its floor.
+    /// </param>
+    public FloorTemporalExpr(ChalkType type, TemporalUnit unit, IVectorExpr operand, bool ceiling = false)
         : base(type)
     {
         _unit = unit;
         _operand = operand;
         _wide = ColumnKinds.Of(type) == ColumnKind.Int64;
+        _ceiling = ceiling;
     }
 
     public override Vector Evaluate(EvalContext context)
@@ -421,7 +427,13 @@ internal sealed class FloorTemporalExpr : VectorExprBase
                 continue;
             }
 
-            var truncated = Truncate(_wide ? wide[i] : narrow[i]);
+            var raw = _wide ? wide[i] : narrow[i];
+            var truncated = Truncate(raw);
+            if (_ceiling && truncated != raw)
+            {
+                truncated = NextBoundary(truncated);
+            }
+
             if (_wide)
             {
                 wideResult[i] = truncated;
@@ -433,6 +445,45 @@ internal sealed class FloorTemporalExpr : VectorExprBase
         }
 
         return Scratch.Finish(length, nulls);
+    }
+
+    /// <summary>The boundary one unit above <paramref name="floored"/>, which is on one.</summary>
+    private long NextBoundary(long floored)
+    {
+        var instant = TemporalLanes.Split(floored, Type);
+        var days = instant.Days;
+        var secondOfDay = instant.SecondOfDay;
+        switch (_unit)
+        {
+            case TemporalUnit.Second:
+                secondOfDay += 1;
+                break;
+            case TemporalUnit.Minute:
+                secondOfDay += 60;
+                break;
+            case TemporalUnit.Hour:
+                secondOfDay += 3600;
+                break;
+            case TemporalUnit.Day:
+                days += 1;
+                break;
+            default:
+            {
+                CivilTime.ToCivil((int)days, out var year, out var month, out _);
+                var months = (year * 12L) + (month - 1) + _unit switch
+                {
+                    TemporalUnit.Year => 12,
+                    TemporalUnit.Quarter => 3,
+                    _ => 1,
+                };
+                days = CivilTime.FromCivil((int)(months / 12), (int)(months % 12) + 1, 1);
+                break;
+            }
+        }
+
+        days += secondOfDay / 86_400;
+        secondOfDay %= 86_400;
+        return TemporalLanes.Combine(days, secondOfDay, 0, Type);
     }
 
     private long Truncate(long raw)

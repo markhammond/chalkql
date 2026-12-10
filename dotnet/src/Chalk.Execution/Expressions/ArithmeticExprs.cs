@@ -206,6 +206,7 @@ internal sealed class DecimalUnaryExpr : VectorExprBase
                 FunctionId.Abs => Math.Abs(x),
                 FunctionId.Floor => decimal.Floor(x),
                 FunctionId.Ceil => decimal.Ceiling(x),
+                FunctionId.Sign => Math.Sign(x),
                 _ => Rounding.Round(x, _digits is null ? 0 : d[i]),
             };
 

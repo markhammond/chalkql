@@ -45,8 +45,14 @@ internal static class KernelRegistry
                 Arithmetic(call, result, compile),
 
             FunctionId.Negate or FunctionId.Abs or FunctionId.Floor
-                or FunctionId.Ceil or FunctionId.Round =>
+                or FunctionId.Ceil or FunctionId.Round or FunctionId.Sign =>
                 Unary(call, result, compile),
+
+            // F308: over FP64, whatever numeric kind the operand is, following IEEE 754 as division does.
+            FunctionId.Ln => Transcendental<LnOp>(call, result, compile),
+            FunctionId.Log10 => Transcendental<Log10Op>(call, result, compile),
+            FunctionId.Exp => Transcendental<ExpOp>(call, result, compile),
+            FunctionId.Power => Power(call, result, compile),
 
             FunctionId.Concat => new ConcatExpr(result, Map(call.Args, compile)),
             FunctionId.Upper => new CaseMapExpr(result, compile(call.Args[0]), upper: true),
@@ -57,6 +63,15 @@ internal static class KernelRegistry
                 compile(call.Args[0]),
                 compile(call.Args[1]),
                 call.Args.Count > 2 ? compile(call.Args[2]) : null),
+            FunctionId.Trim => Trim(call, result, compile),
+            FunctionId.Ltrim => new TrimExpr(result, compile(call.Args[0]), null, leading: true, trailing: false),
+            FunctionId.Rtrim => new TrimExpr(result, compile(call.Args[0]), null, leading: false, trailing: true),
+            FunctionId.Position when call.Args.Count == 2 =>
+                new PositionExpr(result, compile(call.Args[0]), compile(call.Args[1])),
+            FunctionId.Replace =>
+                new ReplaceExpr(result, compile(call.Args[0]), compile(call.Args[1]), compile(call.Args[2])),
+            FunctionId.StartsWith or FunctionId.EndsWith =>
+                new AffixExpr(result, compile(call.Args[0]), compile(call.Args[1]), ends: call.Function == FunctionId.EndsWith),
             FunctionId.Like => Like(call, result, compile, fold: false),
             FunctionId.Ilike => Like(call, result, compile, fold: true),
 
@@ -76,7 +91,8 @@ internal static class KernelRegistry
                     compile(call.Args[1]))),
 
             FunctionId.Extract => Extract(call, result, compile),
-            FunctionId.FloorTemporal => FloorTemporal(call, result, compile),
+            FunctionId.FloorTemporal => FloorTemporal(call, result, compile, ceiling: false),
+            FunctionId.CeilTemporal => FloorTemporal(call, result, compile, ceiling: true),
             FunctionId.TimeBucket => TimeBucket(call, result, compile),
             FunctionId.TimestampDiff => TimestampDiff(call, result, compile),
             FunctionId.CurrentTimestamp or FunctionId.CurrentDate => new CurrentTimeExpr(result),
@@ -432,6 +448,7 @@ internal static class KernelRegistry
             where T : unmanaged, INumber<T> => function switch
             {
                 FunctionId.Negate => new UnaryNumericExpr<T, NegateOp<T>>(result, operand),
+                FunctionId.Sign => new UnaryNumericExpr<T, SignOp<T>>(result, operand),
                 _ => new UnaryNumericExpr<T, AbsOp<T>>(result, operand),
             };
 
@@ -441,6 +458,7 @@ internal static class KernelRegistry
             {
                 FunctionId.Negate => new UnaryNumericExpr<T, NegateOp<T>>(result, operand),
                 FunctionId.Abs => new UnaryNumericExpr<T, AbsOp<T>>(result, operand),
+                FunctionId.Sign => new UnaryNumericExpr<T, SignOp<T>>(result, operand),
                 FunctionId.Floor => new UnaryNumericExpr<T, FloorOp<T>>(result, operand),
                 FunctionId.Ceil => new UnaryNumericExpr<T, CeilOp<T>>(result, operand),
                 _ => digits is null
@@ -525,21 +543,90 @@ internal static class KernelRegistry
         return new ExtractExpr(result, unit, operand);
     }
 
-    private static IVectorExpr FloorTemporal(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    /// <summary>LN, LOG10 and EXP over FP64 (F308), the operand cast to it where it is another numeric kind.</summary>
+    private static IVectorExpr Transcendental<TOp>(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+        where TOp : struct, IUnaryNumericOp<double>
     {
+        RequireDouble(call, result);
+        return new UnaryNumericExpr<double, TOp>(result, AsDouble(call, compile(call.Args[0])));
+    }
+
+    /// <summary>POWER over FP64 (F308): SQRT reaches here as POWER(x, 0.5).</summary>
+    private static IVectorExpr Power(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    {
+        RequireDouble(call, result);
+        return new BinaryNumericExpr<double, PowerOp>(
+            result, AsDouble(call, compile(call.Args[0])), AsDouble(call, compile(call.Args[1])));
+    }
+
+    private static void RequireDouble(ScalarCall call, ChalkType result)
+    {
+        if (result.Kind != TypeKind.Fp64)
+        {
+            throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction,
+                $"{call.Function} returning {result}",
+                "LN, LOG10, EXP and POWER return FP64.");
+        }
+    }
+
+    private static IVectorExpr AsDouble(ScalarCall call, IVectorExpr operand)
+    {
+        if (operand.Type.Kind == TypeKind.Fp64)
+        {
+            return operand;
+        }
+
+        if (!IrTypes.IsNumeric(operand.Type.Kind))
+        {
+            throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction,
+                $"{call.Function}({operand.Type})",
+                "LN, LOG10, EXP and POWER take numbers.");
+        }
+
+        return new FixedCastExpr(ChalkType.Float64(nullable: operand.Type.Nullable), operand, CastFailure.Error);
+    }
+
+    /// <summary>
+    /// TRIM in its SQL form, <c>(BOTH | LEADING | TRAILING, chars, value)</c>, or its short one,
+    /// <c>(value)</c>, which cuts spaces from both ends (F308).
+    /// </summary>
+    private static IVectorExpr Trim(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    {
+        if (call.Args.Count == 1)
+        {
+            return new TrimExpr(result, compile(call.Args[0]), null, leading: true, trailing: true);
+        }
+
+        var flag = EnumArgument(call, 0, "TRIM").ToUpperInvariant();
+        var (leading, trailing) = flag switch
+        {
+            "BOTH" => (true, true),
+            "LEADING" => (true, false),
+            "TRAILING" => (false, true),
+            _ => throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction, $"TRIM({flag} …)", "TRIM takes BOTH, LEADING or TRAILING."),
+        };
+        return new TrimExpr(result, compile(call.Args[2]), compile(call.Args[1]), leading, trailing);
+    }
+
+    private static IVectorExpr FloorTemporal(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile, bool ceiling)
+    {
+        var name = ceiling ? "CEIL" : "FLOOR";
         var operand = compile(call.Args[0]);
-        var unit = TemporalUnits.Parse(EnumArgument(call, 1, "FLOOR"), "FLOOR");
+        var unit = TemporalUnits.Parse(EnumArgument(call, 1, name), name);
         if (unit is not (TemporalUnit.Year or TemporalUnit.Quarter or TemporalUnit.Month
             or TemporalUnit.Day or TemporalUnit.Hour or TemporalUnit.Minute or TemporalUnit.Second))
         {
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
-                $"FLOOR(… TO {unit})",
+                $"{name}(… TO {unit})",
                 "This executor implements YEAR, QUARTER, MONTH, DAY, HOUR, MINUTE and SECOND.");
         }
 
-        RequireTemporal(operand.Type, "FLOOR");
-        return new FloorTemporalExpr(result, unit, operand);
+        RequireTemporal(operand.Type, name);
+        return new FloorTemporalExpr(result, unit, operand, ceiling);
     }
 
     private static void RequireTemporal(ChalkType type, string function)
