@@ -308,7 +308,7 @@ public static class RecordBatchExtensions
             StringViewArray a => a.GetString(index),
             Date32Array a => a.GetDateOnly(index),
             // Arrow 23's Time64Array exposes the raw unit count, not a TimeOnly.
-            Time64Array a => TimeOnly.FromTimeSpan(TimeSpan.FromTicks(a.GetValue(index)!.Value * 10)),
+            Time64Array a => TimeAt(a, index),
             TimestampArray a => Timestamp(a, index),
             Decimal128Array a => a.GetValue(index),
             DurationArray a => a.GetTimeSpan(index)!.Value,
@@ -364,23 +364,40 @@ public static class RecordBatchExtensions
     /// </summary>
     private static object Timestamp(TimestampArray array, int index)
     {
-        var value = array.GetTimestamp(index)!.Value;
-        var type = (TimestampType)array.Data.DataType;
-
         // Boxed apart on purpose (F189): as one conditional, the DateTime would widen to a
         // DateTimeOffset, converted as local time, and move by the machine's offset.
-        if (string.IsNullOrEmpty(type.Timezone))
+        if (IsWallClock(array))
         {
-            return DateTime.SpecifyKind(value.UtcDateTime, DateTimeKind.Unspecified);
+            return WallClockAt(array, index);
         }
 
-        return value.ToUniversalTime();
+        return InstantAt(array, index);
     }
 
     /// <summary>UUID is a 16-byte fixed-size binary in RFC 4122 order (02-ir.md §3).</summary>
     private static object Uuid(Apache.Arrow.Arrays.FixedSizeBinaryArray array, int index)
     {
         var bytes = array.GetBytes(index);
-        return bytes.Length == 16 ? new Guid(bytes, bigEndian: true) : bytes.ToArray();
+        return bytes.Length == 16 ? UuidAt(array, index) : bytes.ToArray();
     }
+
+    // The typed decoders, which ValueAt boxes and the ADO.NET reader's getters return as they are: one
+    // reading of each type, so a getter and ValueAt cannot disagree, and a getter boxes nothing.
+
+    /// <summary>Whether a timestamp column is a wall clock, a <c>TIMESTAMP</c>, rather than an instant.</summary>
+    internal static bool IsWallClock(TimestampArray array) => string.IsNullOrEmpty(((TimestampType)array.Data.DataType).Timezone);
+
+    /// <summary>A <c>TIMESTAMP</c>: the wall clock, of kind <see cref="DateTimeKind.Unspecified"/>.</summary>
+    internal static DateTime WallClockAt(TimestampArray array, int index) =>
+        DateTime.SpecifyKind(array.GetTimestamp(index)!.Value.UtcDateTime, DateTimeKind.Unspecified);
+
+    /// <summary>A <c>TIMESTAMP WITH TIME ZONE</c>: the instant, at UTC.</summary>
+    internal static DateTimeOffset InstantAt(TimestampArray array, int index) => array.GetTimestamp(index)!.Value.ToUniversalTime();
+
+    /// <summary>A <c>TIME</c>, which Arrow 23 gives as its raw count of microseconds.</summary>
+    internal static TimeOnly TimeAt(Time64Array array, int index) =>
+        TimeOnly.FromTimeSpan(TimeSpan.FromTicks(array.GetValue(index)!.Value * 10));
+
+    /// <summary>A <c>UUID</c>, from its 16 bytes in RFC 4122 order.</summary>
+    internal static Guid UuidAt(Apache.Arrow.Arrays.FixedSizeBinaryArray array, int index) => new(array.GetBytes(index), bigEndian: true);
 }
