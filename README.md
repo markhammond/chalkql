@@ -75,7 +75,7 @@ Operations are pushed down where supported; the remainder executes locally. A si
 
 ### A veritable database sandwich.
 
-ChalkQL reads from ADO.NET sources, and quacks like one too. `engine.AsDataSource()` presents an engine as an ADO.NET `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools query ChalkQL as they would a database:
+ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()` exposes an engine as an ADO.NET `DbDataSource`, allowing Dapper, `DataTable`, data adapters and reporting tools to query it just like a database:
 
 ```csharp
 await using var dataSource = engine.AsDataSource();
@@ -86,7 +86,23 @@ var rates = await connection.QueryAsync<UsdRate>(
     new { currencies = new[] { "EUR", "JPY" } });
 ```
 
-ADO.NET on top, ChalkQL in the middle, ADO.NET databases at the bottom, and entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Prepared statements are cached, so ADO.NET's habit of sending the same text with every execution costs no planning.
+EF Core uses the same data source through `ChalkQL.EntityFrameworkCore`, a read-only provider. LINQ queries in, no `SaveChanges`, and one model spanning every source federated by the engine:
+
+```csharp
+services.AddDbContext<RatesContext>(o => o.UseChalk(dataSource));
+
+var latest = await db.UsdRates
+    .Where(r => r.Currency == "EUR" || r.Currency == "JPY")
+    .OrderByDescending(r => r.Ts)
+    .Take(10)
+    .ToListAsync();
+```
+
+And with EF Core in place, ChalkQL makes a rather capable GraphQL backend too: [Hot Chocolate](https://chillicream.com/docs/hotchocolate)’s filtering, sorting, projection and Relay cursor paging all work over the same federated query engine.
+
+ADO.NET or a dollop of EF Core on top, ChalkQL in the middle, ADO.NET sources at the bottom. Entitlements survive every layer. Open the data source from an entitled engine and set the principal’s context, on the connection or with `Database.SetChalkContext` under EF Core, and every command receives the same policy-aware rewriting as a native ChalkQL query.
+
+Prepared statements are cached, so repeatedly sending the same SQL text (as ADO.NET clients are fond of doing) doesn’t mean repeatedly paying the cost of planning.
 
 ### Sovereignty at the seams.
 
