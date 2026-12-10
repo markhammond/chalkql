@@ -244,6 +244,9 @@ enum FunctionId {
   FUNCTION_ID_CEIL = 28;
   // (x) or (x, I32 digits).
   FUNCTION_ID_ROUND = 29;
+  // POWER, SQRT, LN, LOG10 and EXP answer FP64 whatever numeric kind their operands are, following
+  // IEEE 754: LN(0) is -infinity and a negative's NaN. SQRT is planned as POWER(x, 0.5). SIGN answers
+  // -1, 0 or 1 in its operand's kind, and a NaN stays NaN.
   FUNCTION_ID_POWER = 30;
   FUNCTION_ID_SQRT = 31;
   FUNCTION_ID_LN = 32;
@@ -263,14 +266,16 @@ enum FunctionId {
   FUNCTION_ID_SUBSTRING = 44;
   // Length in code points.
   FUNCTION_ID_CHAR_LENGTH = 45;
-  // (value) trims ASCII space both sides; (EnumArg BOTH|LEADING|TRAILING, chars, value) is the SQL form.
+  // (value) trims ASCII space both sides; (EnumArg BOTH|LEADING|TRAILING, chars, value) is the SQL form,
+  // which cuts any of chars' code points, as PostgreSQL and DuckDB do. LTRIM and RTRIM take (value).
   FUNCTION_ID_TRIM = 46;
   FUNCTION_ID_LTRIM = 47;
   FUNCTION_ID_RTRIM = 48;
   // (needle, haystack) -> I32, 1-based code point position, 0 if absent.
   FUNCTION_ID_POSITION = 49;
-  // (value, search, replacement).
+  // (value, search, replacement): every occurrence, left to right; an empty search leaves the value.
   FUNCTION_ID_REPLACE = 50;
+  // (value, affix) -> BOOL, code point for code point; an empty affix is true.
   FUNCTION_ID_STARTS_WITH = 51;
   FUNCTION_ID_ENDS_WITH = 52;
 

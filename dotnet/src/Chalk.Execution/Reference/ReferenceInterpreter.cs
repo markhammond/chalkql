@@ -420,6 +420,27 @@ internal sealed class ReferenceInterpreter
                     Evaluate(call.Args[0], row),
                     ChalkType.FromProto(call.Args[0].Type));
 
+            // F308: a value on a boundary stays; any other goes up to the next.
+            case FunctionId.CeilTemporal:
+                return Temporal.Ceil(
+                    call.Args[1].EnumArg.Value,
+                    Evaluate(call.Args[0], row),
+                    ChalkType.FromProto(call.Args[0].Type));
+
+            // F308: TRIM's SQL form, (BOTH | LEADING | TRAILING, chars, value).
+            case FunctionId.Trim when call.Args.Count == 3:
+            {
+                var chars = Evaluate(call.Args[1], row);
+                var value = Evaluate(call.Args[2], row);
+                if (chars is null || value is null)
+                {
+                    return null;
+                }
+
+                var flag = call.Args[0].EnumArg.Value.ToUpperInvariant();
+                return Text.Trim((string)value, (string)chars, leading: flag != "TRAILING", trailing: flag != "LEADING");
+            }
+
             case FunctionId.CurrentTimestamp or FunctionId.CurrentDate:
                 return Chalk.Execution.Expressions.CurrentTime.Units(Now, type);
 
@@ -518,8 +539,14 @@ internal sealed class ReferenceInterpreter
                         type)
                     : Arithmetic.Binary(call.Function, operands[0]!, operands[1]!, type),
             FunctionId.Negate or FunctionId.Abs or FunctionId.Floor
-                or FunctionId.Ceil or FunctionId.Round =>
+                or FunctionId.Ceil or FunctionId.Round or FunctionId.Sign =>
                 Arithmetic.Unary(call.Function, operands, type),
+
+            // F308: over FP64, following IEEE 754, whatever numeric kind the operands are.
+            FunctionId.Ln => Math.Log(AsDouble(operands[0]!)),
+            FunctionId.Log10 => Math.Log10(AsDouble(operands[0]!)),
+            FunctionId.Exp => Math.Exp(AsDouble(operands[0]!)),
+            FunctionId.Power => Math.Pow(AsDouble(operands[0]!), AsDouble(operands[1]!)),
 
             // The entitlement layer's own (16-entitlements.md §4), computed the obvious way: the
             // oracle hashes and formats per row and shares nothing with the vectorised kernel.
@@ -529,6 +556,17 @@ internal sealed class ReferenceInterpreter
             FunctionId.Upper => ((string)operands[0]!).ToUpperInvariant(),
             FunctionId.Lower => ((string)operands[0]!).ToLowerInvariant(),
             FunctionId.CharLength => (long)CodePoints((string)operands[0]!),
+
+            // F308, in code points and ordinal, as the kernels compare UTF-8 bytes.
+            FunctionId.Trim => Text.Trim((string)operands[0]!, " ", leading: true, trailing: true),
+            FunctionId.Ltrim => Text.Trim((string)operands[0]!, " ", leading: true, trailing: false),
+            FunctionId.Rtrim => Text.Trim((string)operands[0]!, " ", leading: false, trailing: true),
+            FunctionId.Position when operands.Length == 2 => Text.Position((string)operands[0]!, (string)operands[1]!),
+            FunctionId.Replace => ((string)operands[1]!).Length == 0
+                ? (string)operands[0]!
+                : ((string)operands[0]!).Replace((string)operands[1]!, (string)operands[2]!, StringComparison.Ordinal),
+            FunctionId.StartsWith => ((string)operands[0]!).StartsWith((string)operands[1]!, StringComparison.Ordinal),
+            FunctionId.EndsWith => ((string)operands[0]!).EndsWith((string)operands[1]!, StringComparison.Ordinal),
             FunctionId.Substring => Text.Substring(
                 (string)operands[0]!,
                 (long)operands[1]!,
@@ -821,6 +859,7 @@ internal sealed class ReferenceInterpreter
                     {
                         FunctionId.Negate => -a,
                         FunctionId.Abs => Math.Abs(a),
+                        FunctionId.Sign => a > 0 ? 1f : a < 0 ? -1f : a,
                         FunctionId.Floor => MathF.Floor(a),
                         FunctionId.Ceil => MathF.Ceiling(a),
                         _ => (float)RoundAway((double)a, digits),
@@ -834,6 +873,7 @@ internal sealed class ReferenceInterpreter
                     {
                         FunctionId.Negate => -a,
                         FunctionId.Abs => Math.Abs(a),
+                        FunctionId.Sign => a > 0 ? 1d : a < 0 ? -1d : a,
                         FunctionId.Floor => Math.Floor(a),
                         FunctionId.Ceil => Math.Ceiling(a),
                         _ => RoundAway(a, digits),
@@ -847,6 +887,7 @@ internal sealed class ReferenceInterpreter
                     {
                         FunctionId.Negate => -a,
                         FunctionId.Abs => Math.Abs(a),
+                        FunctionId.Sign => Math.Sign(a),
                         FunctionId.Floor => decimal.Floor(a),
                         FunctionId.Ceil => decimal.Ceiling(a),
                         _ => RoundAway(a, digits),
@@ -861,6 +902,7 @@ internal sealed class ReferenceInterpreter
                     {
                         FunctionId.Negate => checked(-a),
                         FunctionId.Abs => a == long.MinValue ? throw new OverflowException() : Math.Abs(a),
+                        FunctionId.Sign => Math.Sign(a),
                         _ => a,
                     };
                     return Conversions.CheckRange(result, type);
@@ -876,9 +918,39 @@ internal sealed class ReferenceInterpreter
             Numeric.ExactRounding.Round(value, digits, MidpointRounding.AwayFromZero);
     }
 
+    /// <summary>A number as FP64, as LN, LOG10, EXP and POWER take it (F308).</summary>
+    private static double AsDouble(object value) => Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>SUBSTRING and LIKE, in code points, spelled out against SQL:2011 (<c>02-ir.md</c> §6).</summary>
     private static class Text
     {
+        /// <summary>The code points of <paramref name="chars"/> cut from either end, as PostgreSQL cuts them (F308).</summary>
+        public static string Trim(string value, string chars, bool leading, bool trailing)
+        {
+            var set = chars.EnumerateRunes().ToHashSet();
+            var runes = value.EnumerateRunes().ToList();
+            var start = 0;
+            var end = runes.Count;
+            while (leading && start < end && set.Contains(runes[start]))
+            {
+                start++;
+            }
+
+            while (trailing && end > start && set.Contains(runes[end - 1]))
+            {
+                end--;
+            }
+
+            return string.Concat(runes.Skip(start).Take(end - start).Select(r => r.ToString()));
+        }
+
+        /// <summary>POSITION: 1-based, in code points; 0 where absent, 1 for an empty needle (F308).</summary>
+        public static long Position(string needle, string haystack)
+        {
+            var at = haystack.IndexOf(needle, StringComparison.Ordinal);
+            return at < 0 ? 0 : haystack[..at].EnumerateRunes().Count() + 1;
+        }
+
         public static string Substring(string value, long start, long? length)
         {
             var runes = ToRunes(value);
@@ -1113,6 +1185,49 @@ internal sealed class ReferenceInterpreter
             return perSecond >= 1_000_000L
                 ? microseconds * (perSecond / 1_000_000L)
                 : microseconds / (1_000_000L / perSecond);
+        }
+
+        /// <summary>CEIL(t TO unit) (F308): the floor where the value is on a boundary, else the next boundary.</summary>
+        public static object? Ceil(string unit, object? value, ChalkType source)
+        {
+            if (Floor(unit, value, source) is not long floored || floored == (long)value!)
+            {
+                return value is null ? null : Floor(unit, value, source);
+            }
+
+            var (days, secondOfDay, _, unitsPerSecond) = Split(floored, source);
+            switch (unit.ToUpperInvariant())
+            {
+                case "SECOND":
+                    secondOfDay += 1;
+                    break;
+                case "MINUTE":
+                    secondOfDay += 60;
+                    break;
+                case "HOUR":
+                    secondOfDay += 3600;
+                    break;
+                case "DAY":
+                    days += 1;
+                    break;
+                default:
+                {
+                    var date = DateOnly.FromDayNumber((int)days + 719_162).AddMonths(unit.ToUpperInvariant() switch
+                    {
+                        "YEAR" => 12,
+                        "QUARTER" => 3,
+                        _ => 1,
+                    });
+                    days = date.DayNumber - 719_162;
+                    break;
+                }
+            }
+
+            days += secondOfDay / 86_400;
+            secondOfDay %= 86_400;
+            return source.Kind == TypeKind.Date
+                ? days
+                : (((days * 86_400L) + secondOfDay) * unitsPerSecond);
         }
 
         public static object? Floor(string unit, object? value, ChalkType source)

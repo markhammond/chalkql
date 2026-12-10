@@ -150,7 +150,13 @@ public final class ChalkOperatorTable {
           FINGERPRINT,
           PRESENT,
           org.apache.calcite.sql.fun.SqlLibraryOperators.ILIKE,
-          org.apache.calcite.sql.fun.SqlLibraryOperators.NOT_ILIKE);
+          org.apache.calcite.sql.fun.SqlLibraryOperators.NOT_ILIKE,
+          // F308: FunctionMapping maps these four and the executor runs them, so they are ChalkQL's
+          // own, as ILIKE is, rather than a dialect library a request must ask for (D60).
+          org.apache.calcite.sql.fun.SqlLibraryOperators.LTRIM,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.RTRIM,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH);
 
   /** The precision of {@code CURRENT_TIMESTAMP} and {@code LOCALTIMESTAMP} when none is written. */
   public static final int DEFAULT_TIMESTAMP_PRECISION = 6;

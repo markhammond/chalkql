@@ -573,3 +573,261 @@ internal sealed class LikeMatcher
         return token == _kinds.Length;
     }
 }
+
+/// <summary>
+/// <c>TRIM</c>, <c>LTRIM</c> and <c>RTRIM</c> (F308): the code points of <c>chars</c> cut from the start,
+/// the end or both, as PostgreSQL and DuckDB cut them, so <c>TRIM(BOTH 'xy' FROM s)</c> cuts any run of
+/// x and y. With no <c>chars</c>, a space.
+/// </summary>
+internal sealed class TrimExpr : VectorExprBase
+{
+    private static readonly byte[] Space = [(byte)' '];
+
+    private readonly IVectorExpr _value;
+    private readonly IVectorExpr? _chars;
+    private readonly bool _leading;
+    private readonly bool _trailing;
+
+    public TrimExpr(ChalkType type, IVectorExpr value, IVectorExpr? chars, bool leading, bool trailing)
+        : base(type)
+    {
+        _value = value;
+        _chars = chars;
+        _leading = leading;
+        _trailing = trailing;
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var value = _value.Evaluate(context);
+        var chars = _chars?.Evaluate(context);
+        var rows = context.Length;
+        var values = VarOperand.From(value);
+        var sets = chars is { } given ? VarOperand.From(given) : default;
+
+        Scratch.BeginVarLen(rows, nullable: true);
+        for (var i = 0; i < rows; i++)
+        {
+            if (!IsValidAt(value, i) || (chars is { } c && !IsValidAt(c, i)))
+            {
+                Scratch.AppendNull();
+                continue;
+            }
+
+            var text = values[i];
+            var set = chars is null ? Space : sets[i];
+            var start = 0;
+            var end = text.Length;
+            if (_leading)
+            {
+                while (start < end && Utf8Text.CodePointLength(text, start) is var width && Contains(set, text.Slice(start, width)))
+                {
+                    start += width;
+                }
+            }
+
+            if (_trailing)
+            {
+                while (end > start && LastCodePoint(text[start..end]) is var last && Contains(set, last))
+                {
+                    end -= last.Length;
+                }
+            }
+
+            Scratch.AppendValue(text[start..end]);
+        }
+
+        return Scratch.FinishVarLen();
+    }
+
+    /// <summary>Whether <paramref name="codePoint"/>, one code point's bytes, is one of <paramref name="set"/>'s.</summary>
+    private static bool Contains(ReadOnlySpan<byte> set, ReadOnlySpan<byte> codePoint)
+    {
+        for (var at = 0; at < set.Length;)
+        {
+            var width = Utf8Text.CodePointLength(set, at);
+            if (set.Slice(at, width).SequenceEqual(codePoint))
+            {
+                return true;
+            }
+
+            at += width;
+        }
+
+        return false;
+    }
+
+    /// <summary>The last code point's bytes: the continuation bytes back to its lead byte.</summary>
+    private static ReadOnlySpan<byte> LastCodePoint(ReadOnlySpan<byte> text)
+    {
+        var start = text.Length - 1;
+        while (start > 0 && (text[start] & 0xC0) == 0x80)
+        {
+            start--;
+        }
+
+        return text[start..];
+    }
+}
+
+/// <summary>
+/// <c>POSITION(needle IN haystack)</c> (F308): the 1-based code point where the needle first starts, 0
+/// where it does not, and 1 for an empty needle, as SQL has it. UTF-8 matches only at code point
+/// boundaries, so the search is on bytes.
+/// </summary>
+internal sealed class PositionExpr : VectorExprBase
+{
+    private readonly IVectorExpr _needle;
+    private readonly IVectorExpr _haystack;
+
+    public PositionExpr(ChalkType type, IVectorExpr needle, IVectorExpr haystack)
+        : base(type)
+    {
+        _needle = needle;
+        _haystack = haystack;
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var needle = _needle.Evaluate(context);
+        var haystack = _haystack.Evaluate(context);
+        var length = context.Length;
+        var nulls = IntersectValidity(length, needle, haystack, context.SelectionMask);
+        var result = Scratch.Values<int>(length);
+        var needles = VarOperand.From(needle);
+        var haystacks = VarOperand.From(haystack);
+        for (var i = 0; i < length; i++)
+        {
+            if (!IsValidAt(needle, i) || !IsValidAt(haystack, i))
+            {
+                result[i] = 0;
+                continue;
+            }
+
+            var text = haystacks[i];
+            var at = text.IndexOf(needles[i]);
+            result[i] = at < 0 ? 0 : Utf8Text.CodePointCount(text[..at]) + 1;
+        }
+
+        return Scratch.Finish(length, nulls);
+    }
+}
+
+/// <summary>
+/// <c>REPLACE(value, search, replacement)</c> (F308): every occurrence of <c>search</c>, left to right and
+/// not overlapping, replaced; an empty <c>search</c> leaves the value as it is, as PostgreSQL does.
+/// </summary>
+internal sealed class ReplaceExpr : VectorExprBase
+{
+    private readonly IVectorExpr _value;
+    private readonly IVectorExpr _search;
+    private readonly IVectorExpr _replacement;
+    private byte[] _buffer = new byte[256];
+
+    public ReplaceExpr(ChalkType type, IVectorExpr value, IVectorExpr search, IVectorExpr replacement)
+        : base(type)
+    {
+        _value = value;
+        _search = search;
+        _replacement = replacement;
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var value = _value.Evaluate(context);
+        var search = _search.Evaluate(context);
+        var replacement = _replacement.Evaluate(context);
+        var rows = context.Length;
+        var values = VarOperand.From(value);
+        var searches = VarOperand.From(search);
+        var replacements = VarOperand.From(replacement);
+
+        Scratch.BeginVarLen(rows, nullable: true);
+        for (var i = 0; i < rows; i++)
+        {
+            if (!IsValidAt(value, i) || !IsValidAt(search, i) || !IsValidAt(replacement, i))
+            {
+                Scratch.AppendNull();
+                continue;
+            }
+
+            var text = values[i];
+            var find = searches[i];
+            if (find.IsEmpty || text.IndexOf(find) < 0)
+            {
+                Scratch.AppendValue(text);
+                continue;
+            }
+
+            Scratch.AppendValue(Replace(text, find, replacements[i]));
+        }
+
+        return Scratch.FinishVarLen();
+    }
+
+    private ReadOnlySpan<byte> Replace(ReadOnlySpan<byte> text, ReadOnlySpan<byte> find, ReadOnlySpan<byte> with)
+    {
+        var written = 0;
+        while (true)
+        {
+            var at = text.IndexOf(find);
+            var take = at < 0 ? text.Length : at;
+            Write(text[..take], ref written);
+            if (at < 0)
+            {
+                return _buffer.AsSpan(0, written);
+            }
+
+            Write(with, ref written);
+            text = text[(at + find.Length)..];
+        }
+    }
+
+    private void Write(ReadOnlySpan<byte> bytes, ref int written)
+    {
+        if (written + bytes.Length > _buffer.Length)
+        {
+            Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, written + bytes.Length));
+        }
+
+        bytes.CopyTo(_buffer.AsSpan(written));
+        written += bytes.Length;
+    }
+}
+
+/// <summary>
+/// <c>STARTS_WITH(value, prefix)</c> and <c>ENDS_WITH(value, suffix)</c> (F308): byte for byte, which in
+/// UTF-8 is code point for code point. An empty affix is true.
+/// </summary>
+internal sealed class AffixExpr : VectorExprBase
+{
+    private readonly IVectorExpr _value;
+    private readonly IVectorExpr _affix;
+    private readonly bool _ends;
+
+    public AffixExpr(ChalkType type, IVectorExpr value, IVectorExpr affix, bool ends)
+        : base(type)
+    {
+        _value = value;
+        _affix = affix;
+        _ends = ends;
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var value = _value.Evaluate(context);
+        var affix = _affix.Evaluate(context);
+        var length = context.Length;
+        var nulls = IntersectValidity(length, value, affix, context.SelectionMask);
+        var result = Scratch.Values<byte>(length);
+        var values = VarOperand.From(value);
+        var affixes = VarOperand.From(affix);
+        for (var i = 0; i < length; i++)
+        {
+            result[i] = (byte)(IsValidAt(value, i) && IsValidAt(affix, i)
+                && (_ends ? values[i].EndsWith(affixes[i]) : values[i].StartsWith(affixes[i])) ? 1 : 0);
+        }
+
+        return Scratch.Finish(length, nulls);
+    }
+}

@@ -132,6 +132,57 @@ public sealed class DifferentialTests
         await AssertAgreeAsync(IrBuilder.Plan(project), batchSize);
     }
 
+    /// <summary>
+    /// The scalar functions F308 gave kernels: numbers over FP64 whatever their kind, SIGN in the operand's
+    /// own kind, the trims, POSITION, REPLACE and the affix tests in code points, and CEIL to a unit.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task The_kernels_F308_added_agree(int batchSize)
+    {
+        var row = TestData.Numbers.RowType();
+        var project = IrBuilder.Project(
+            IrBuilder.Read(TestData.Numbers.Name, row),
+            [
+                ("pow", IrBuilder.Call(FunctionId.Power, IrBuilder.Fp64(true), IrBuilder.Ref(row, 2), IrBuilder.Lit(2d))),
+                ("powint", IrBuilder.Call(FunctionId.Power, IrBuilder.Fp64(true), IrBuilder.Ref(row, 1), IrBuilder.Lit(2L))),
+                ("ln", IrBuilder.Call(FunctionId.Ln, IrBuilder.Fp64(true), IrBuilder.Ref(row, 2))),
+                ("lndec", IrBuilder.Call(FunctionId.Ln, IrBuilder.Fp64(true), IrBuilder.Ref(row, 4))),
+                ("log10", IrBuilder.Call(FunctionId.Log10, IrBuilder.Fp64(true), IrBuilder.Ref(row, 1))),
+                ("exp", IrBuilder.Call(FunctionId.Exp, IrBuilder.Fp64(true), IrBuilder.Ref(row, 0))),
+                ("signi", IrBuilder.Call(FunctionId.Sign, IrBuilder.I32(true), IrBuilder.Ref(row, 0))),
+                ("signd", IrBuilder.Call(FunctionId.Sign, IrBuilder.Fp64(true), IrBuilder.Ref(row, 2))),
+                ("signdec", IrBuilder.Call(FunctionId.Sign, IrBuilder.Dec(18, 4, true), IrBuilder.Ref(row, 4))),
+                ("trim", IrBuilder.Call(
+                    FunctionId.Trim, IrBuilder.Str(true), IrBuilder.EnumArg("BOTH"), IrBuilder.Lit("ae"), IrBuilder.Ref(row, 5))),
+                ("lead", IrBuilder.Call(
+                    FunctionId.Trim, IrBuilder.Str(true), IrBuilder.EnumArg("LEADING"), IrBuilder.Lit("a"), IrBuilder.Ref(row, 5))),
+                ("ltrim", IrBuilder.Call(FunctionId.Ltrim, IrBuilder.Str(true), IrBuilder.Ref(row, 5))),
+                ("rtrim", IrBuilder.Call(FunctionId.Rtrim, IrBuilder.Str(true), IrBuilder.Ref(row, 5))),
+                ("pos", IrBuilder.Call(FunctionId.Position, IrBuilder.I32(true), IrBuilder.Lit("e"), IrBuilder.Ref(row, 5))),
+                ("replace", IrBuilder.Call(
+                    FunctionId.Replace, IrBuilder.Str(true), IrBuilder.Ref(row, 5), IrBuilder.Lit("a"), IrBuilder.Lit("AA"))),
+                ("starts", IrBuilder.Call(FunctionId.StartsWith, IrBuilder.Bool(true), IrBuilder.Ref(row, 5), IrBuilder.Lit("a"))),
+                ("ends", IrBuilder.Call(FunctionId.EndsWith, IrBuilder.Bool(true), IrBuilder.Ref(row, 5), IrBuilder.Lit("a"))),
+            ]);
+        await AssertAgreeAsync(IrBuilder.Plan(project), batchSize);
+
+        var instants = TestData.Instants.RowType();
+        var ceilings = IrBuilder.Project(
+            IrBuilder.Read(TestData.Instants.Name, instants),
+            [
+                ("hour", IrBuilder.Call(
+                    FunctionId.CeilTemporal, instants.Fields[1].Type, IrBuilder.Ref(instants, 1), IrBuilder.EnumArg("HOUR"))),
+                ("day", IrBuilder.Call(
+                    FunctionId.CeilTemporal, instants.Fields[1].Type, IrBuilder.Ref(instants, 1), IrBuilder.EnumArg("DAY"))),
+                ("quarter", IrBuilder.Call(
+                    FunctionId.CeilTemporal, instants.Fields[1].Type, IrBuilder.Ref(instants, 1), IrBuilder.EnumArg("QUARTER"))),
+                ("month", IrBuilder.Call(
+                    FunctionId.CeilTemporal, instants.Fields[0].Type, IrBuilder.Ref(instants, 0), IrBuilder.EnumArg("MONTH"))),
+            ]);
+        await AssertAgreeAsync(IrBuilder.Plan(ceilings), batchSize);
+    }
+
     [Theory]
     [MemberData(nameof(BatchSizes))]
     public async Task The_temporal_kernels_agree(int batchSize)

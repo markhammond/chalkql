@@ -177,3 +177,40 @@ internal readonly struct RoundOp<T> : IUnaryNumericOp<T>
 {
     public static T Apply(T value) => T.Round(value, 0, MidpointRounding.AwayFromZero);
 }
+
+/// <summary>
+/// SIGN: one, zero or minus one in the operand's own type (F308). A zero keeps its sign and a NaN stays
+/// NaN, as IEEE 754 has them, rather than raising as <see cref="Math.Sign(double)"/> would.
+/// </summary>
+internal readonly struct SignOp<T> : IUnaryNumericOp<T>
+    where T : INumber<T>
+{
+    public static T Apply(T value) => value > T.Zero ? T.One : value < T.Zero ? T.Zero - T.One : value;
+}
+
+/// <summary>LN, over FP64 and following IEEE 754 as division does: zero is minus infinity and a negative is NaN (F308).</summary>
+internal readonly struct LnOp : IUnaryNumericOp<double>
+{
+    public static double Apply(double value) => Math.Log(value);
+}
+
+/// <summary>LOG10, over FP64 and following IEEE 754 (F308).</summary>
+internal readonly struct Log10Op : IUnaryNumericOp<double>
+{
+    public static double Apply(double value) => Math.Log10(value);
+}
+
+/// <summary>EXP, over FP64 and following IEEE 754 (F308).</summary>
+internal readonly struct ExpOp : IUnaryNumericOp<double>
+{
+    public static double Apply(double value) => Math.Exp(value);
+}
+
+/// <summary>POWER, over FP64 and following IEEE 754 (F308); SQRT is planned as POWER(x, 0.5).</summary>
+internal readonly struct PowerOp : IBinaryNumericOp<double>
+{
+    public static double Apply(double left, double right) => Math.Pow(left, right);
+
+    /// <summary>Math.Pow never raises, so a NULL lane's garbage costs nothing.</summary>
+    public static bool NeedsValidLanes => false;
+}
