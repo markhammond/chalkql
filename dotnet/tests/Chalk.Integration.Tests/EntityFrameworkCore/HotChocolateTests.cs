@@ -143,6 +143,31 @@ public sealed class HotChocolateTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// The string filters read as LINQ to objects: <c>contains</c>, <c>startsWith</c> and <c>endsWith</c> and their
+    /// negations, which become ChalkQL's POSITION, STARTS_WITH and ENDS_WITH (F308).
+    /// </summary>
+    [Fact]
+    public async Task String_filters_read_as_linq_to_objects()
+    {
+        await using var desk = await DeskAsync();
+        var executor = await ExecutorAsync(desk);
+
+        foreach (var (filter, predicate) in new (string, Func<Trade, bool>)[]
+        {
+            ("{ symbol: { contains: \"U\" } }", t => t.Symbol.Contains('U')),
+            ("{ symbol: { ncontains: \"U\" } }", t => !t.Symbol.Contains('U')),
+            ("{ symbol: { startsWith: \"J\" } }", t => t.Symbol.StartsWith('J')),
+            ("{ symbol: { nstartsWith: \"J\" } }", t => !t.Symbol.StartsWith('J')),
+            ("{ symbol: { endsWith: \"P\" } }", t => t.Symbol.EndsWith('P')),
+            ("{ note: { contains: \"1\" } }", t => t.Note?.Contains('1') == true),
+        })
+        {
+            var data = await QueryAsync(executor, "{ trades(first: 100, where: " + filter + ", order: [{ id: ASC }]) { nodes { id } } }");
+            Assert.Equal(Rows.Where(predicate).Select(t => t.Id), Ids(data.GetProperty("trades")));
+        }
+    }
+
+    /// <summary>
     /// A keyset cursor carries on from the same row across a refresh that adds and removes rows before
     /// it: the next page starts after the last row read, whatever moved.
     /// </summary>
