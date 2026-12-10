@@ -23,16 +23,21 @@ internal sealed class ChalkRelationalConnection : RelationalConnection
     private RequestContext? _context;
     private RequestContext? _preparedFor;
 
+    /// <summary>The connection this context holds, made or given; null before the first is made.</summary>
+    private ChalkConnection? _held;
+
     public ChalkRelationalConnection(RelationalConnectionDependencies dependencies)
         : base(dependencies)
     {
         _options = dependencies.ContextOptions.FindExtension<ChalkOptionsExtension>() ?? throw Refusals.NoDataSource();
+
         var given = _options.Connection as ChalkConnection;
         _configuredContext = _options.Context ?? given?.Context;
         _context = _configuredContext;
         _preparedFor = _options.PreparedFor;
         if (given is not null)
         {
+            _held = given;
             Carry(given);
         }
     }
@@ -54,6 +59,7 @@ internal sealed class ChalkRelationalConnection : RelationalConnection
     protected override DbConnection CreateDbConnection()
     {
         var connection = (_options.DataSource ?? throw Refusals.NoDataSource()).CreateConnection();
+        _held = connection;
         Carry(connection);
         return connection;
     }
@@ -61,21 +67,32 @@ internal sealed class ChalkRelationalConnection : RelationalConnection
     protected override void ResetState(bool disposeDbConnection)
     {
         base.ResetState(disposeDbConnection);
-        Restore();
+        Restore(disposeDbConnection);
     }
 
     protected override async ValueTask ResetStateAsync(bool disposeDbConnection)
     {
         await base.ResetStateAsync(disposeDbConnection).ConfigureAwait(false);
-        Restore();
+        Restore(disposeDbConnection);
     }
 
-    /// <summary>Back to the configured context and preparation, as a pooled context leaves a request.</summary>
-    private void Restore()
+    /// <summary>
+    /// Back to the configured context and preparation, as a pooled context leaves a request or a context is
+    /// disposed: carried to the connection held, if any, and never by making one, which a reset must not do.
+    /// A connection the provider made and EF Core has just disposed is let go.
+    /// </summary>
+    private void Restore(bool disposed)
     {
         _context = _configuredContext;
         _preparedFor = _options.PreparedFor;
-        Carry((ChalkConnection)DbConnection);
+        if (_held is { } held)
+        {
+            Carry(held);
+            if (disposed && !ReferenceEquals(held, _options.Connection))
+            {
+                _held = null;
+            }
+        }
     }
 
     private void Carry(ChalkConnection connection)
