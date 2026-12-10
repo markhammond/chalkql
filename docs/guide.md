@@ -1491,6 +1491,176 @@ services.AddOpenTelemetry()
 - **Nobody listening costs nothing:** without a listener no span is made, and a metric records
   nothing.
 
+## EF Core: LINQ over ChalkQL
+
+`ChalkQL.EntityFrameworkCore` is a read-only EF Core provider over the ADO.NET data source. LINQ reads
+across every source the engine federates, as one model, and an access policy holds over whatever a query
+composes. It is a package of its own, since it is the only part of ChalkQL that depends on EF Core
+(EF Core 10, which matches ChalkQL's `net10.0`).
+
+```csharp
+using Microsoft.EntityFrameworkCore;
+
+await using var dataSource = engine.AsDataSource();
+services.AddDbContext<TradesContext>(o => o.UseChalk(dataSource));
+
+var page = await db.Trades
+    .Where(t => t.Symbol != "GBP" && t.Qty > 300)
+    .OrderByDescending(t => t.Price).ThenBy(t => t.Id)
+    .Skip(20).Take(10)
+    .ToListAsync();
+```
+
+`UseChalk` takes a data source, or a `ChalkConnection` the host made and owns. A table in a database
+source is named with its source's schema, `ToTable("fills", "db")`, and one query may join it to an
+in-process table.
+
+**Queries do not track.** A ChalkQL context reads, so `UseChalk` sets `QueryTrackingBehavior.NoTracking`.
+A context that wants identities resolved asks for tracking after `UseChalk`, or per query with
+`AsTracking()`.
+
+**Types.** One mapping per ChalkQL type, each declaring its parameters' type, so a parameter binds exactly
+(see [What a value binds to](#what-a-value-binds-to)):
+
+| CLR | ChalkQL |
+|---|---|
+| `bool` | `BOOLEAN` |
+| `sbyte`, `short`, `int`, `long` | `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` |
+| `float`, `double` | `REAL`, `DOUBLE` |
+| `decimal` | `DECIMAL(28, 10)`, or the precision `HasPrecision` gives |
+| `string` | `VARCHAR` |
+| `byte[]` | `VARBINARY` |
+| `DateOnly`, `TimeOnly` | `DATE`, `TIME` |
+| `DateTime` | `TIMESTAMP`, or `TIMESTAMP WITH TIME ZONE` where `HasColumnType` says so |
+| `DateTimeOffset` | `TIMESTAMP WITH TIME ZONE` |
+| `Guid` | `UUID` |
+| `TimeSpan` | `INTERVAL DAY TO SECOND` |
+
+A property of any other CLR type is refused when the model is built, naming it, and so is a list or a
+JSON property in this build.
+
+**The SQL.** EF Core's relational writer already writes what ChalkQL reads: quoted identifiers, `@name`
+parameters, `OFFSET … ROWS FETCH NEXT … ROWS ONLY`. The provider writes `CROSS APPLY` and `OUTER APPLY` as
+`CROSS JOIN LATERAL` and `LEFT JOIN LATERAL … ON TRUE`, which ChalkQL decorrelates or refuses by name,
+string concatenation as `||`, `%` as `MOD`, and literals as ChalkQL reads them: `TRUE`, `DATE '…'`,
+`TIMESTAMP '…'`.
+
+**Lists.** `ids.Contains(t.Id)` sends one parameter per element, EF Core's default, or constants with
+`UseParameterizedCollectionMode(ParameterTranslationMode.Constant)`. A list as one array parameter is
+refused as it is configured: ChalkQL binds no array parameter.
+
+**Functions.** LINQ translates to ChalkQL's built-ins:
+
+- `string`: `ToUpper`, `ToLower`, `Trim`, `TrimStart`, `TrimEnd`, `Substring`, `Replace`, `Contains`,
+  `StartsWith`, `EndsWith`, `IndexOf`, `Length`, `string.IsNullOrEmpty` and `+`;
+- `Math`: `Abs`, `Ceiling`, `Floor`, `Round`, `Pow`, `Sqrt`, `Log`, `Log10`, `Exp`, `Sign`, `Max`, `Min`;
+- dates and times: `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `DayOfYear`, `DateTime.Date`, the
+  `Add…` methods, and `DateTime.Now` and `Today`, which read the engine's clock, as every query's
+  `CURRENT_TIMESTAMP` does;
+- `Count`, `Sum`, `Min`, `Max`, `Average`, `GroupBy`, and `ROW_NUMBER` where EF Core uses it.
+
+A method with no built-in is reported by EF Core as untranslatable when the query is compiled, before
+anything runs. A host's own function, registered with the engine, is mapped with EF Core's
+`HasDbFunction`.
+
+**Raw ChalkQL.** `FromSql` and `Database.SqlQuery<T>` take ChalkQL, such as an `ASOF JOIN` or `GROUPING SETS`,
+and LINQ composes over it:
+
+```csharp
+var live = await db.Trades
+    .FromSql($"SELECT * FROM trades WHERE \"Symbol\" = {symbol}")
+    .Where(t => t.Live)
+    .ToListAsync();
+```
+
+**Nothing is written.** `SaveChanges` with changes is refused, naming why, and with none returns 0;
+`ExecuteUpdate` and `ExecuteDelete` are refused when the query is translated; so are migrations,
+`EnsureCreated`, `EnsureDeleted` and transactions. A host that writes keeps a second context on the
+database's own provider.
+
+**Under an access policy,** make the data source from the entitled engine, and give each context its
+principal. A context made per request takes it in `UseChalk`; a pooled one, whose options are fixed, takes
+it per request:
+
+```csharp
+services.AddDbContext<TradesContext>(o => o.UseChalk(entitled, chalk => chalk.Context(principal)));
+
+// or, on a context from a pool:
+dbContext.Database.SetChalkContext(principal);
+```
+
+A pooled context forgets its principal when it goes back to its pool, so a request that sets none on an
+entitled data source is refused, `ContextRequired`, and never served as the last request's principal. A
+mask can make a column nullable where the entity's property is not; map such a property as nullable.
+
+### HotChocolate: GraphQL filtering, sorting and Relay paging
+
+HotChocolate's filtering, sorting and projection build an `IQueryable`, and its keyset paging,
+`ToPageAsync` (`GreenDonut.Data.EntityFramework`), works over any EF Core provider. So a client composes
+its own query through GraphQL, and ChalkQL holds the principal's policy over whatever it composed. Page by
+keyset: a cursor holds the last row's sort keys, so a page carries on from the same row across a refresh
+that adds or removes rows before it, which an offset cursor would skip or repeat.
+
+```csharp
+[UsePaging(IncludeTotalCount = true)]
+[UseFiltering]
+[UseSorting]
+public async Task<Connection<Trade>> GetTrades(
+    PagingArguments paging, QueryContext<Trade> query, IDbContextFactory<TradesContext> contexts,
+    [GlobalState] RequestContext principal, CancellationToken ct)
+{
+    await using var db = await contexts.CreateDbContextAsync(ct);
+    db.Database.SetChalkContext(principal);
+
+    var sorting = (query.Sorting ?? SortDefinition<Trade>.Empty).AddAscending(t => t.Id);   // the key last
+    var keyed = query with { Sorting = sorting };
+    foreach (var sortBy in sorting.Operations)
+    {
+        keyed = IncludeSortKey(keyed, sortBy.KeySelector);   // each sort key projected
+    }
+
+    return (await db.Trades.With(keyed, sort => sort).ToPageAsync(paging, ct)).ToConnection();
+}
+
+// The sort key added to the projection, where there is one.
+static QueryContext<T> IncludeSortKey<T>(QueryContext<T> query, LambdaExpression key) =>
+    query.Selector is null
+        ? query
+        : (QueryContext<T>)typeof(GreenDonutQueryContextExtensions).GetMethod("Include")!
+            .MakeGenericMethod(typeof(T), key.ReturnType).Invoke(null, [query, key])!;
+```
+
+- **The key goes last,** so every page's order is total: the entity's key, which every principal reads in
+  full.
+- **Project the sort keys.** A keyset cursor is made of the values a page is sorted by. HotChocolate projects
+  only the fields the client asked for, so a sort key left out of the projection would be its default in
+  the cursor, and the next page would start from the wrong place. `QueryContext.Include` adds one; the
+  helper above calls it for each sort key's selector. An entity HotChocolate projects needs a parameterless
+  constructor.
+- **Under a policy,** a sort and a filter on a masked column work on the masked value, so a cursor holds
+  only what the client was shown, and a sort or a filter on a column the principal may only aggregate is
+  refused. Page by a key the policy does not mask: a key masked to values that repeat makes ties the next
+  page cannot break, and rows go missing between pages. The provider cannot tell which column a page is
+  keyed on, so it cannot refuse this itself.
+- **Each page reads the tables as they stand,** so `totalCount` may differ from one page to the next.
+- **Nested lists** come from a correlated subquery, and paged nested lists batched through a DataLoader from
+  one statement with a window per parent.
+
+A ChalkQL refusal is a `ChalkException`, with a code and a SQLSTATE. HotChocolate hides an exception's
+message outside development, which suits it: the message can name tables, columns and principals, and the
+code says why without them. An error filter puts the code in the GraphQL error:
+
+```csharp
+services.AddGraphQL()
+    .AddErrorFilter(error => error.Exception is ChalkException chalk
+        ? ErrorBuilder.FromError(error)
+            .SetMessage("The query was refused.")
+            .SetCode(chalk.Code)
+            .SetExtension("sqlState", chalk.SqlState)
+            .Build()
+        : error);
+```
+
 ## UTF-8 strings
 
 Inside Chalk, all text is already UTF-8. A STRING column is Arrow UTF-8 data in the
