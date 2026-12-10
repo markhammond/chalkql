@@ -31,6 +31,7 @@
   -->
   <ItemGroup>
     <PackageReference Include="Dapper" />
+    <PackageReference Include="HotChocolate.Data.EntityFramework" />
     <PackageReference Include="DuckDB.NET.Data.Full" />
 
     <!--

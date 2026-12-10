@@ -56,6 +56,9 @@
     <!-- EF Core's relational specification tests (design 83 §5), MIT, used as a package. They are built
          on xUnit v2, so their project takes xunit.core and xunit.assert 2.x and not xunit.v3. -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" Version="10.0.16" />
+    <!-- HotChocolate's filtering, sorting, projection and keyset paging over the EF Core provider
+         (design 83 §12, D382), in process. Test-only: ChalkQL.EntityFrameworkCore does not reference it. -->
+    <PackageVersion Include="HotChocolate.Data.EntityFramework" Version="16.8.1" />
     <PackageVersion Include="xunit.core" Version="2.9.3" />
     <PackageVersion Include="xunit.assert" Version="2.9.3" />
     <!-- Sample only, and MIT-licensed: samples/Chalk.Sample.AkadeIndexedSet wraps it as an
