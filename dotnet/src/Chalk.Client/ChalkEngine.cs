@@ -877,7 +877,18 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// The one prepare underneath all of them. <paramref name="parameterValueHints"/> is what the
     /// hint overload passed; null falls back to the options', which is the same mechanism (D284).
     /// </summary>
-    private async ValueTask<PreparedQuery> PrepareAsync(
+    private ValueTask<PreparedQuery> PrepareAsync(
+        string sql,
+        RequestContext? context,
+        PrepareOptions? options,
+        object? parameterValueHints,
+        PrepareReason reason,
+        CancellationToken ct) =>
+        ChalkTelemetry.Listening
+            ? PrepareObservedAsync(sql, context, options, parameterValueHints, reason, ct)
+            : PrepareCoreAsync(sql, context, options, parameterValueHints, reason, ct);
+
+    private async ValueTask<PreparedQuery> PrepareObservedAsync(
         string sql,
         RequestContext? context,
         PrepareOptions? options,

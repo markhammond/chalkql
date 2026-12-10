@@ -120,6 +120,35 @@ public sealed class AdoNetTelemetryTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A failure while the batches are read, after the call that executed returned, marks the execution's span
+    /// too: its code as its type, and an error status.
+    /// </summary>
+    [Fact]
+    public async Task A_failure_while_reading_is_marked_on_its_span()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar);
+        const string Sql = "SELECT 100 / (Id - Id) AS boom FROM trades";
+        var digest = Digest((await desk.Engine.PrepareAsync(Sql, ct: Ct)).PlanDigest);
+        using var heard = new Heard();
+
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var command = new ChalkCommand(Sql, connection);
+        var failure = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+            while (await reader.ReadAsync(Ct))
+            {
+            }
+        });
+
+        var failed = Assert.Single(heard.Spans(digest), s => s.OperationName == "EXECUTE");
+        Assert.Equal(ActivityStatusCode.Error, failed.Status);
+        Assert.NotNull(failed.GetTagItem("error.type"));
+        Assert.Equal(failure is ChalkException chalk ? chalk.Code : failure.GetType().FullName, failed.GetTagItem("error.type"));
+    }
+
+    /// <summary>
     /// The provider logs through the engine's logger, under <c>Chalk.Data</c>: a statement prepared and
     /// prepared again, a refusal by its code and SQLSTATE, and a timeout, never a message or a value.
     /// </summary>

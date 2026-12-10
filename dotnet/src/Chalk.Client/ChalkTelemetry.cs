@@ -24,8 +24,8 @@ namespace Chalk.Client;
 /// <see cref="RedactionOptions.IncludeRedactedSql"/> is on: with redaction off, a span carries no text.
 /// </para>
 /// <para>
-/// Nothing is made when nobody listens: a span starts only with a listener, and a metric with none
-/// records nothing.
+/// Nothing is made when nobody listens: a prepare and an execution check once whether anyone does, and
+/// otherwise take no timestamp, start no span and record nothing.
 /// </para>
 /// </remarks>
 public static class ChalkTelemetry
@@ -49,6 +49,13 @@ public static class ChalkTelemetry
 
     private static readonly Histogram<long> ReturnedRows = Meter.CreateHistogram<long>(
         "db.client.response.returned_rows", unit: "{row}", description: "The rows an execution returned.");
+
+    /// <summary>
+    /// Whether anyone listens, for a span or for either metric: read once per prepare and per execution, which
+    /// take their instrumented path only where it is true, so a host that listens to nothing pays one check and
+    /// nothing else (D380).
+    /// </summary>
+    internal static bool Listening => Source.HasListeners() || Duration.Enabled || ReturnedRows.Enabled;
 
     /// <summary>A span for an operation, or null when nobody listens.</summary>
     internal static Activity? Start(string operation, ulong digest = 0, string? queryText = null)

@@ -923,14 +923,28 @@ public sealed class PreparedQuery
     /// For an update of a standing view, the version of the epoch it reads, which the run is heard
     /// with (D361); null for any other execution.
     /// </param>
-    internal async ValueTask<QueryExecution> ExecuteAsync(
+    internal ValueTask<QueryExecution> ExecuteAsync(
         object?[] values,
         RequestContext? context,
         ExecutionArena? arena,
         CancellationToken ct,
         ArenaPool? pool = null,
         int clockParameter = -1,
-        long? version = null)
+        long? version = null) =>
+        // With nobody listening, the execution itself and nothing more: no timestamp, no span, and no
+        // second state machine around it (D380).
+        ChalkTelemetry.Listening
+            ? ExecuteObservedAsync(values, context, arena, ct, pool, clockParameter, version)
+            : ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version);
+
+    private async ValueTask<QueryExecution> ExecuteObservedAsync(
+        object?[] values,
+        RequestContext? context,
+        ExecutionArena? arena,
+        CancellationToken ct,
+        ArenaPool? pool,
+        int clockParameter,
+        long? version)
     {
         // A span from the call to the end of the result, where a listener asks (D380): binding is in
         // it, and so is the reading, since nothing runs until the batches are read.
@@ -1744,33 +1758,87 @@ public sealed class QueryExecution : IAsyncDisposable
     internal long PinnedCommit { get; private set; } = -1;
 
     /// <summary>The execution's span, where a listener asked for one: an extension may tag it.</summary>
-    internal System.Diagnostics.Activity? Activity { get; private set; }
+    internal System.Diagnostics.Activity? Activity => _observation?.Activity;
 
-    private long _started;
-    private int _observed;
+    /// <summary>
+    /// What a listener asked to be told of this execution (D380), made only where one did: an execution nobody
+    /// observes carries this one reference and nothing else of telemetry.
+    /// </summary>
+    private Observation? _observation;
 
     /// <summary>Takes over the span and the start of the call that made this execution (D380).</summary>
-    internal void Observe(System.Diagnostics.Activity? activity, long started)
-    {
-        Activity = activity;
-        _started = started;
-    }
+    internal void Observe(System.Diagnostics.Activity? activity, long started) =>
+        _observation = new Observation(activity, started);
 
-    /// <summary>Ends the span: once, when the batches end, or at dispose for an execution never read.</summary>
-    private void Finish(Exception? failure)
+    /// <summary>
+    /// Ends the span: once, when the batches end, or at dispose for an execution never read. An execution
+    /// nobody observed has nothing to end.
+    /// </summary>
+    private void Finish()
     {
-        if (Interlocked.Exchange(ref _observed, 1) != 0)
+        if (_observation is not { } observation || Interlocked.Exchange(ref observation.Finished, 1) != 0)
         {
             return;
         }
 
-        ChalkTelemetry.Executed(Activity, _started, Stats, failure);
-        Activity?.Dispose();
+        ChalkTelemetry.Executed(observation.Activity, observation.Started, Stats, observation.Failure);
+        observation.Activity?.Dispose();
+    }
+
+    /// <summary>
+    /// The batches as they come, or, for an execution a listener observes, through a reader that notes how they
+    /// failed for the span (D380). Only an observed execution pays for the reader.
+    /// </summary>
+    private IAsyncEnumerable<RecordBatch> Watched(IAsyncEnumerable<RecordBatch> batches) =>
+        _observation is { } observation ? Noting(batches, observation, _ct) : batches;
+
+    /// <summary>
+    /// Moved by hand rather than with await foreach, so a failure is seen: an iterator may not yield inside a try
+    /// that catches.
+    /// </summary>
+    private static async IAsyncEnumerable<RecordBatch> Noting(
+        IAsyncEnumerable<RecordBatch> batches, Observation observation, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var reader = batches.GetAsyncEnumerator(ct);
+        await using (reader.ConfigureAwait(false))
+        {
+            while (true)
+            {
+                try
+                {
+                    if (!await reader.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        yield break;
+                    }
+                }
+                catch (Exception failure)
+                {
+                    observation.Fail(failure);
+                    throw;
+                }
+
+                yield return reader.Current;
+            }
+        }
+    }
+
+    /// <summary>An observed execution's span, the start it is timed from, how it failed, and whether it has ended.</summary>
+    private sealed class Observation(System.Diagnostics.Activity? activity, long started)
+    {
+        public System.Diagnostics.Activity? Activity { get; } = activity;
+
+        public long Started { get; } = started;
+
+        public Exception? Failure { get; private set; }
+
+        public int Finished;
+
+        public void Fail(Exception failure) => Failure = failure;
     }
 
     public ValueTask DisposeAsync()
     {
-        Finish(failure: null);
+        Finish();
         return ValueTask.CompletedTask;
     }
 
@@ -1795,31 +1863,13 @@ public sealed class QueryExecution : IAsyncDisposable
         arena.ReadAt = _readAt;
         var ledger = _compiled.Quarantined ? new Chalk.Sources.IndeterminateLedger() : null;
         arena.Indeterminate = ledger;
-        Exception? failure = null;
         try
         {
-            // Moved by hand rather than with await foreach, so a failure can be seen for the span: an
-            // iterator may not yield inside a try that catches.
-            var batches = _compiled.ExecuteAsync(_parameters, Stats, _relations, arena, _ct).GetAsyncEnumerator(_ct);
-            await using (batches.ConfigureAwait(false))
+            await foreach (var batch in Watched(_compiled
+                .ExecuteAsync(_parameters, Stats, _relations, arena, _ct))
+                .ConfigureAwait(false))
             {
-                while (true)
-                {
-                    try
-                    {
-                        if (!await batches.MoveNextAsync().ConfigureAwait(false))
-                        {
-                            break;
-                        }
-                    }
-                    catch (Exception e)
-                    {
-                        failure = e;
-                        throw;
-                    }
-
-                    yield return batches.Current;
-                }
+                yield return batch;
             }
         }
         finally
@@ -1853,7 +1903,7 @@ public sealed class QueryExecution : IAsyncDisposable
                 Stats.BatchesProduced,
                 Stats.PeakPooledBytes,
                 Stats.Elapsed.TotalMilliseconds);
-            Finish(failure);
+            Finish();
         }
     }
 }
