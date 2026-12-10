@@ -247,7 +247,12 @@ public sealed class HotChocolateTests(SharedSidecar sidecar)
                 .Build();
             var result = (await executor.ExecuteAsync(request, Ct)).ExpectOperationResult();
             var error = Assert.Single(result.Errors ?? []);
-            Assert.IsAssignableFrom<ChalkException>(error.Exception);
+            var chalk = Assert.IsAssignableFrom<ChalkException>(error.Exception);
+
+            // The error filter: the code, and a message that names neither the table nor the column.
+            Assert.Equal(chalk.Code, error.Code);
+            Assert.Equal("The query was refused.", error.Message);
+            Assert.DoesNotContain("Qty", result.ToJson(), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -336,9 +341,23 @@ public sealed class HotChocolateTests(SharedSidecar sidecar)
             .AddFiltering()
             .AddSorting()
             .AddProjections()
-            .AddPagingArguments();
+            .AddPagingArguments()
+            .AddErrorFilter(ChalkErrors);
         return await services.BuildServiceProvider().GetRequestExecutorAsync(cancellationToken: Ct);
     }
+
+    /// <summary>
+    /// A ChalkQL error as a GraphQL error (design 83 §12.7, D382): its code, and its SQLSTATE where it has one,
+    /// in the error's extensions, and no message, which can name tables, columns and principals.
+    /// </summary>
+    internal static IError ChalkErrors(IError error) =>
+        error.Exception is ChalkException chalk
+            ? ErrorBuilder.FromError(error)
+                .SetMessage("The query was refused.")
+                .SetCode(chalk.Code)
+                .SetExtension("sqlState", chalk.SqlState)
+                .Build()
+            : error;
 
     private static Task<IRequestExecutor> ExecutorAsync(AdoNetDesk desk) => ExecutorAsync(desk.DataSource);
 
