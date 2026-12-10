@@ -329,6 +329,28 @@ GC counts are BenchmarkDotNet collections per 1,000 benchmark operations. They a
 
 These are not intended as a database shoot-out. They compare single-threaded execution characteristics rather than maximum system throughput.
 
+### Ways in, weighed.
+
+The same query of twelve columns over 2,000 in-process rows, through each way into ChalkQL. ChalkQL’s own API hands back Arrow batches and makes no objects; every other way maps each row to the same record, so the gap to the first is what objects cost, and the gaps between the rest are what each layer adds.
+
+| Method                              | Rows | Ratio | Gen0    | Allocated | Alloc Ratio |
+|-------------------------------------|-----:|------:|--------:|----------:|------------:|
+| ChalkQL, Arrow batches              |   10 |  1.00 |  0.4883 |   5.85 KB |        1.00 |
+| ADO.NET reader, typed getters       |   10 |  0.99 |  0.9766 |  10.66 KB |        1.82 |
+| Dapper                              |   10 |  1.05 |  1.4648 |  15.53 KB |        2.65 |
+| EF Core, LINQ                       |   10 |  1.05 |  1.9531 |  23.22 KB |        3.97 |
+| EF Core, compiled query             |   10 |  1.08 |  1.9531 |  16.76 KB |        2.86 |
+| EF Core, LINQ on a pooled context   |   10 |  1.09 |  1.9531 |  23.29 KB |        3.98 |
+|                                     |      |       |         |           |             |
+| ChalkQL, Arrow batches              | 1000 |  1.00 | 13.1836 |  110.5 KB |        1.00 |
+| ADO.NET reader, typed getters       | 1000 |  2.56 | 47.8516 | 394.18 KB |        3.57 |
+| Dapper                              | 1000 |  2.88 | 66.4063 | 546.01 KB |        4.94 |
+| EF Core, LINQ                       | 1000 |  3.25 | 70.3125 | 592.37 KB |        5.36 |
+| EF Core, compiled query             | 1000 |  3.05 | 68.3594 | 570.02 KB |        5.16 |
+| EF Core, LINQ on a pooled context   | 1000 |  3.23 | 70.3125 | 592.44 KB |        5.36 |
+
+At ten rows the query dominates, and every way is within a tenth of ChalkQL’s own. At a thousand, making objects at all is the cost: EF Core spends about what Dapper does, a little more than a hand-written reader, and pooled contexts cost nothing extra. Hosts that want the Arrow path through ADO.NET read whole batches with `ReadBatchAsync`. Measured with `bench/Chalk.Benchmarks -- --access`.
+
 ### Predictable execution
 
 ChalkQL deliberately prioritises predictable memory use and low managed allocation alongside execution throughput.
