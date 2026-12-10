@@ -187,6 +187,7 @@ public sealed class EfCoreQueryTests(SharedSidecar sidecar)
         await Same(db, t => Math.Round(t.Price, 0) == 5m);
         await Same(db, t => Math.Pow(t.Score, 2) > 4);
         await Same(db, t => Math.Max(t.Score, 1.0) == 1.0);
+        await Same(db, t => Math.Min(t.Id, 5) == t.Id);
         await Same(db, t => t.Id % 3 == 0);
     }
 

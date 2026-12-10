@@ -8,8 +8,8 @@ namespace Chalk.EntityFrameworkCore.Query;
 
 /// <summary>
 /// <c>Math</c>'s methods as ChalkQL's built-ins (design 83 §3.5): <c>ABS</c>, <c>CEIL</c>, <c>FLOOR</c>,
-/// <c>ROUND</c>, <c>POWER</c>, <c>SQRT</c>, <c>LN</c>, <c>LOG10</c>, <c>EXP</c>, <c>SIGN</c>, <c>GREATEST</c>
-/// and <c>LEAST</c>.
+/// <c>ROUND</c>, <c>POWER</c>, <c>SQRT</c>, <c>LN</c>, <c>LOG10</c>, <c>EXP</c> and <c>SIGN</c>. <c>Math.Max</c> and
+/// <c>Math.Min</c> EF Core asks of the translating visitor, <see cref="ChalkSqlTranslatingExpressionVisitor"/>.
 /// </summary>
 internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTranslator
 {
@@ -41,8 +41,6 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
             (nameof(Math.Round), 2) when arguments[1].Type == typeof(int) => f.Call("ROUND", returnType, mapping, arguments[0], arguments[1]),
             (nameof(Math.Pow), 2) => f.Call("POWER", returnType, mapping, arguments[0], arguments[1]),
             (nameof(Math.Sign), 1) => f.AsInt(f.Call("SIGN", arguments[0].Type, mapping, arguments[0])),
-            (nameof(Math.Max), 2) => f.Call("GREATEST", returnType, mapping, arguments[0], arguments[1]),
-            (nameof(Math.Min), 2) => f.Call("LEAST", returnType, mapping, arguments[0], arguments[1]),
             _ => null,
         };
     }
