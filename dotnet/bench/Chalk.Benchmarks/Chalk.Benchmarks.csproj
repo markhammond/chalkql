@@ -11,11 +11,15 @@
     <PackageReference Include="BenchmarkDotNet" />
     <!-- The PostgreSQL leg of §8's per-query report; the fixture starts a cluster of its own. -->
     <PackageReference Include="Npgsql" />
+    <!-- AccessBenchmarks: Dapper over the ADO.NET provider, beside EF Core and ChalkQL's own API. -->
+    <PackageReference Include="Dapper" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Chalk.Client/Chalk.Client.csproj" />
     <ProjectReference Include="../../src/Chalk.Execution/Chalk.Execution.csproj" />
+    <ProjectReference Include="../../src/Chalk.Data/Chalk.Data.csproj" />
+    <ProjectReference Include="../../src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../tests/Chalk.TestKit/Chalk.TestKit.csproj" />
   </ItemGroup>
 

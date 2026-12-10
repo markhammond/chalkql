@@ -466,6 +466,16 @@ internal static class Program
             return await MeasureAllocationAsync();
         }
 
+        // One query through each way into ChalkQL, ChalkQL's own API, ADO.NET, Dapper and EF Core: the README's
+        // second table. The rest of the command line is BenchmarkDotNet's.
+        if (args.Contains("--access"))
+        {
+            BenchmarkRunner.Run<AccessBenchmarks>(
+                DefaultConfig.Instance.WithOptions(ConfigOptions.DisableOptimizationsValidator),
+                [.. args.Where(a => a != "--access")]);
+            return 0;
+        }
+
         // The rest of the command line is BenchmarkDotNet's, so one case can be measured on its own:
         // `-- --filter "*group by*"` is how the aggregate work of D255 was read.
         BenchmarkRunner.Run<ExecutionBenchmarks>(

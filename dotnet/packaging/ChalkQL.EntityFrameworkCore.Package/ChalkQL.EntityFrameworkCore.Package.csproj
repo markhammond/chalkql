@@ -1,0 +1,108 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The read-only EF Core provider (design 83 level 2, D379): its own package, since it is the only
+    part of ChalkQL that depends on EF Core.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <PackageId>ChalkQL.EntityFrameworkCore</PackageId>
+    <PackageTags>
+      sql;federated-sql;query-engine;entity-framework-core;efcore;linq;graphql;hotchocolate;read-only
+    </PackageTags>
+    <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageReleaseNotes>
+      ChalkQL.EntityFrameworkCore accompanies ChalkQL $(PackageVersion): a read-only EF Core provider over ChalkQL's ADO.NET data source.
+
+      Requires exactly ChalkQL $(PackageVersion).
+    </PackageReleaseNotes>
+
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <RepositoryUrl>https://github.com/markhammond/chalkql.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+
+    <Authors>Mark Hammond</Authors>
+    <Description>
+      A read-only EF Core provider for ChalkQL: LINQ across every source ChalkQL federates, under its access policy, with HotChocolate's filtering, sorting and Relay keyset paging.
+    </Description>
+
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+
+    <!--
+      Packaging projects deliberately opt out of Central Package Management. They synthesise the
+      dependency manifest for several constituent assemblies.
+    -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS2008</NoWarn>
+
+    <RepoRoot Condition="'$(RepoRoot)' == ''">$(MSBuildThisFileDirectory)../../../</RepoRoot>
+    <PackageTfm>net10.0</PackageTfm>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md"
+          Pack="true"
+          PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The repository's own licence, packed at the package's root as the file PackageLicenseFile
+      names: one text, so the package can never carry a copy that has drifted from it, or an empty
+      one.
+    -->
+    <None Include="$(RepoRoot)LICENSE"
+          Pack="true"
+          PackagePath="" />
+  </ItemGroup>
+  
+  <!--
+    Exact-version coupling is intentional: ChalkQL and ChalkQL.EntityFrameworkCore are one release train.
+    pack.sh packs ChalkQL first and adds the output directory as an additional restore source
+    before restoring/packing this project.
+  -->
+  <ItemGroup>
+    <PackageReference Include="ChalkQL" Version="[$(PackageVersion)]" />
+  </ItemGroup>
+
+  <!-- Direct third-party dependencies of Chalk.EntityFrameworkCore: EF Core's relational package. -->
+  <Import Project="../generated/ChalkQL.EntityFrameworkCore.Dependencies.props"
+          Condition="Exists('../generated/ChalkQL.EntityFrameworkCore.Dependencies.props')" />
+  
+  <ItemGroup>
+    <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.EntityFrameworkCore/bin/$(Configuration)/$(PackageTfm)/Chalk.EntityFrameworkCore.dll" />
+
+    <None Include="@(_ManagedAssembly)"
+          Pack="true"
+          PackagePath="lib/$(PackageTfm)/" />
+
+    <None Include="$(RepoRoot)dotnet/src/Chalk.EntityFrameworkCore/bin/$(Configuration)/$(PackageTfm)/Chalk.EntityFrameworkCore.xml"
+          Pack="true" PackagePath="lib/$(PackageTfm)/"
+          Condition="Exists('$(RepoRoot)dotnet/src/Chalk.EntityFrameworkCore/bin/$(Configuration)/$(PackageTfm)/Chalk.EntityFrameworkCore.xml')" />
+  </ItemGroup>
+
+  <Target Name="ValidateChalkQLEntityFrameworkCorePackageInputs" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('../generated/ChalkQL.EntityFrameworkCore.Dependencies.props')"
+           Text="Missing generated/ChalkQL.EntityFrameworkCore.Dependencies.props. Run scripts/nuget-package-dependencies.py (pack.sh does this)." />
+    
+    <Error Condition="!Exists('%(_ManagedAssembly.Identity)')"
+           Text="Missing ChalkQL.EntityFrameworkCore package input: %(_ManagedAssembly.Identity). Build dotnet/Chalk.slnx first." />
+  </Target>
+  <!-- A package whose licence is empty states no terms at all; refuse to pack it. -->
+  <Target Name="RequireLicenceText" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(RepoRoot)LICENSE')"
+           Text="The licence to pack, $(RepoRoot)LICENSE, does not exist." />
+    <Error Condition="Exists('$(RepoRoot)LICENSE') And '$([System.IO.File]::ReadAllText(`$(RepoRoot)LICENSE`).Trim())' == ''"
+           Text="The licence to pack, $(RepoRoot)LICENSE, is empty." />
+  </Target>
+
+</Project>
