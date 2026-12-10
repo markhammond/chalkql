@@ -329,7 +329,7 @@ GC counts are BenchmarkDotNet collections per 1,000 benchmark operations. They a
 
 These are not intended as a database shoot-out. They compare single-threaded execution characteristics rather than maximum system throughput.
 
-### Ways in, weighed.
+### Weighing the cost of API abstractions.
 
 The same query of twelve columns over 2,000 in-process rows, through each way into ChalkQL. ChalkQL’s own API hands back Arrow batches and makes no objects; every other way maps each row to the same record, so the gap to the first is what objects cost, and the gaps between the rest are what each layer adds.
 
@@ -351,7 +351,7 @@ The same query of twelve columns over 2,000 in-process rows, through each way in
 
 At ten rows the query dominates, and every way is within a tenth of ChalkQL’s own. At a thousand, making objects at all is the cost: EF Core spends about what Dapper does, a little more than a hand-written reader, and pooled contexts cost nothing extra. Hosts that want the Arrow path through ADO.NET read whole batches with `ReadBatchAsync`. Measured with `bench/Chalk.Benchmarks -- --access`.
 
-### Predictable execution
+### Predictable execution.
 
 ChalkQL deliberately prioritises predictable memory use and low managed allocation alongside execution throughput.
 
