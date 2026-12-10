@@ -132,6 +132,13 @@ public sealed class PlanningCancelledException : OperationCanceledException
 
     /// <summary>Always <see cref="ChalkErrorCodes.PlanningCancelled"/>, as a ChalkQL exception would carry it.</summary>
     public string Code => ChalkErrorCodes.PlanningCancelled;
+
+    /// <summary>
+    /// <c>57014</c>, the SQLSTATE of <see cref="Code"/>, as a ChalkQL exception would answer it (D380).
+    /// This exception is an <see cref="OperationCanceledException"/>, not a <c>DbException</c>, so it
+    /// carries the SQLSTATE here.
+    /// </summary>
+    public string SqlState => ChalkSqlStates.Of(Code)!;
 }
 
 /// <summary>

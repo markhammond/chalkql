@@ -96,6 +96,37 @@ public sealed class MessageTests
     }
 
     /// <summary>
+    /// Every code answers a SQLSTATE, five characters of digits and capitals, as
+    /// <c>DbException.SqlState</c> is read (D380).
+    /// </summary>
+    [Fact]
+    public void Every_code_has_a_sqlstate()
+    {
+        foreach (var field in Constants(typeof(ChalkErrorCodes)))
+        {
+            var state = ChalkSqlStates.Of(field.Name);
+            Assert.True(
+                state is { Length: 5 } && state.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'Z'),
+                $"{field.Name} answers '{state}', not a five-character SQLSTATE.");
+        }
+    }
+
+    /// <summary>The glossary lists each code's SQLSTATE, the one <see cref="ChalkSqlStates"/> answers.</summary>
+    [Fact]
+    public void The_glossary_lists_each_codes_sqlstate()
+    {
+        var glossary = File.ReadAllText(Path.Combine(RepoLayout.Root.FullName, "docs", "errors.md"));
+        var listed = Regex.Matches(glossary, @"^### (\w+)\s*\n\nSQLSTATE `([0-9A-Z]{5})`", RegexOptions.Multiline)
+            .ToDictionary(match => match.Groups[1].Value, match => match.Groups[2].Value, StringComparer.Ordinal);
+
+        foreach (var field in Constants(typeof(ChalkErrorCodes)))
+        {
+            Assert.True(listed.TryGetValue(field.Name, out var state), $"The glossary lists no SQLSTATE for {field.Name}.");
+            Assert.Equal(ChalkSqlStates.Of(field.Name), state);
+        }
+    }
+
+    /// <summary>
     /// A constant's value is its own name, so a code reads the same in a host's code, at the end of
     /// a message and on the wire.
     /// </summary>

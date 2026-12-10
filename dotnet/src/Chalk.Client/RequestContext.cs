@@ -1015,6 +1015,13 @@ public sealed class ContextRequiredException : InvalidOperationException
     /// <summary>Always <see cref="ChalkErrorCodes.ContextRequired"/>, as a ChalkQL exception would carry it.</summary>
     public string Code => ChalkErrorCodes.ContextRequired;
 
+    /// <summary>
+    /// <c>28000</c>, the SQLSTATE of <see cref="Code"/>, as a ChalkQL exception would answer it (D380).
+    /// This exception is an <see cref="InvalidOperationException"/>, not a <c>DbException</c>, so it
+    /// carries the SQLSTATE here.
+    /// </summary>
+    public string SqlState => ChalkSqlStates.Of(Code)!;
+
     private static string Describe(IReadOnlyList<string> names) =>
         "this plan was prepared for execute-time context binding and needs "
         + string.Join(", ", names ?? [])

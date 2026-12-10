@@ -214,3 +214,8 @@ static Chalk.Data.ChalkDataSourceExtensions.AsDataSource(this Chalk.Entitlements
 static Chalk.Data.ChalkDataSourceOptions.operator !=(Chalk.Data.ChalkDataSourceOptions? left, Chalk.Data.ChalkDataSourceOptions? right) -> bool
 static Chalk.Data.ChalkDataSourceOptions.operator ==(Chalk.Data.ChalkDataSourceOptions? left, Chalk.Data.ChalkDataSourceOptions? right) -> bool
 static readonly Chalk.Data.ChalkProviderFactory.Instance -> Chalk.Data.ChalkProviderFactory!
+Chalk.Data.ChalkDataReader.GetFromJson<T>(int ordinal) -> T?
+Chalk.Data.ChalkDataReader.GetFromJson<T>(int ordinal, System.Text.Json.JsonSerializerOptions? options) -> T?
+Chalk.Data.ChalkDataReader.GetFromJson<T>(int ordinal, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo) -> T?
+Chalk.Data.ChalkDataReader.ReadBatch() -> Apache.Arrow.RecordBatch?
+Chalk.Data.ChalkDataReader.ReadBatchAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Apache.Arrow.RecordBatch?>

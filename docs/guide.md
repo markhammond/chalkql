@@ -1388,6 +1388,44 @@ its ChalkQL type, with its disclosure where a policy reports one; `CommandBehavi
 gives them without running the statement. `GetUtf8(ordinal)` reads a string column's bytes without
 making a string, and `Stats` is the execution's statistics.
 
+A `TIMESTAMP WITH TIME ZONE` is an instant, so its offset is not kept: a `DateTimeOffset` bound at
+`+02:00` reads back at `+00:00`, the same instant. A host that needs the offset stores it beside
+the instant, in a column of its own.
+
+**Lists, composites and JSON.** `GetFieldValue<T>` reads a `LIST` as `T[]` or `List<T>`, each
+element by the same rules as a column and none boxed: `GetFieldValue<int[]>`,
+`GetFieldValue<List<long>>`. A NULL element reads only into a nullable element type (`int?[]`),
+and is refused otherwise, naming it. A composite column reads as a record whose members name its
+fields, `GetFieldValue<Priced>`, as `RecordBatchExtensions.GetComposite<T>` reads it. `GetValue`
+still gives both as an `object?[]`. A text column that holds JSON deserialises from its UTF-8
+bytes with no string in between:
+
+```csharp
+var line = reader.GetFromJson<OrderLine>(2);                              // by reflection
+var line = reader.GetFromJson(2, AppJsonContext.Default.OrderLine);       // source generated, AOT-safe
+```
+
+A NULL is the default of `T`, text that is not JSON throws `JsonException`, and a column that is
+not text is refused.
+
+**Batches.** A reader can hand over the result's Arrow batches whole, neither copied nor boxed,
+each the caller's to dispose:
+
+```csharp
+await using var reader = await command.ExecuteReaderAsync();
+while (await reader.ReadBatchAsync() is { } batch)
+{
+    using (batch)
+    {
+        // Apache.Arrow.RecordBatch, as the engine produced it
+    }
+}
+```
+
+The command keeps its statement cache, its connection's context and policy, its timeout and
+`Cancel`. A reader reads rows or batches: once one has begun, the other is refused. A reader
+opened with `CommandBehavior.SingleRow` reads rows.
+
 **Synchronous calls** wait on the asynchronous ones. Under a synchronization context, as in a UI
 application, the work is started on the thread pool so the waiting thread cannot deadlock it. The
 asynchronous methods are still the better choice.
@@ -1417,7 +1455,41 @@ context may read across the whole catalog: a statement's shape says what it may 
 **What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes
 data; transactions, since ChalkQL cannot yet hold one version of the tables across commands, and
 each command reads the tables as they stand when it starts; a command that is not text; output
-parameters; batches; and `ChangeDatabase`.
+parameters; `DbBatch`, several commands in one; and `ChangeDatabase`.
+
+**Logging, traces and metrics.** The provider logs through the engine's `LoggerFactory`, under
+`Chalk.Data`: a statement prepared, and prepared again when it went stale, at `Debug`; a refusal,
+by its code and SQLSTATE, at `Information`; a timeout at `Warning`. A line names a statement by its
+plan's digest and an error by its code, never by a message, which can name tables, columns and
+principals. Each execution's span (see [Traces and metrics](#traces-and-metrics)) carries
+`chalkql.statement_cache.hit`, and the meter counts the cache's hits, misses and evictions
+(`chalkql.statement_cache.*`) and timeouts (`chalkql.command.timeouts`).
+
+### Traces and metrics
+
+ChalkQL emits a span for each prepare and each execution, and the metrics OpenTelemetry's database
+conventions name, on an activity source and a meter both called `ChalkTelemetry.Name`, `ChalkQL`.
+With OpenTelemetry:
+
+```csharp
+services.AddOpenTelemetry()
+    .WithTracing(tracing => tracing.AddSource(ChalkTelemetry.Name))
+    .WithMetrics(metrics => metrics.AddMeter(ChalkTelemetry.Name));
+```
+
+- **A span** is `PREPARE` or `EXECUTE`, of kind client, carrying `db.system.name` (`chalkql`),
+  `db.operation.name`, `chalkql.plan.digest`, and for an execution `db.response.returned_rows` and
+  `chalkql.rows_scanned`. An execution's span runs from the call that executes the statement to
+  the end of its batches, since nothing runs until they are read.
+- **A failure** sets the span's status to error, `error.type` to the code and
+  `db.response.status_code` to the SQLSTATE.
+- **The query text** is ChalkQL's redacted SQL, in `db.query.text`, and only where the engine's
+  `Redaction.IncludeRedactedSql` is on (see [Logging a statement safely](#logging-a-statement-safely)):
+  without redaction a span carries no text, so a trace never holds a value.
+- **The metrics** are `db.client.operation.duration`, a histogram in seconds by operation and, on
+  failure, `error.type`, and `db.client.response.returned_rows`.
+- **Nobody listening costs nothing:** without a listener no span is made, and a metric records
+  nothing.
 
 ## UTF-8 strings
 
@@ -3990,7 +4062,13 @@ catch (ChalkException failure) when (failure.Code == ChalkErrorCodes.DuplicateNa
 
 Every `ChalkException` is a `System.Data.Common.DbException`, as any ADO.NET provider's error
 is, so code that catches `DbException` catches ChalkQL's too. `IsTransient` is true where the
-same call can succeed when made again: an unavailable planner.
+same call can succeed when made again: an unavailable planner. `SqlState` is the code's SQLSTATE,
+the SQL standard's where it has one and PostgreSQL's where it does not, as
+[the glossary](errors.md) lists them: `42` for the statement or access (every access refusal is
+`42501`), `22` for a value, `57` for a cancellation, `08` for the planner's connection. Where a
+source raised an error of its own that carries a SQLSTATE, as a database provider's does, that one
+passes through. `ContextRequiredException` and `PlanningCancelledException` derive from framework
+types, and carry theirs as a `SqlState` property.
 
 A code names the rule an error meets and the remedy that goes with it; the message names the
 case. Logging the code alone records why something was refused without the table, column and
