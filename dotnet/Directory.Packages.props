@@ -26,6 +26,8 @@
          DuckDB.NET.Bindings.Full at *this* version or supplies its own build of the same DuckDB
          release. The test kit and the integration tests keep `.Full` below, because they have to
          run. Both packages carry the same DuckDB.NET.Data.dll, so the two versions must match. -->
+    <!-- Test-only: Dapper over the ADO.NET provider (D379), as hosts use it. -->
+    <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="DuckDB.NET.Data" Version="1.5.5" />
   </ItemGroup>
 

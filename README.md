@@ -73,6 +73,21 @@ Operations are pushed down where supported; the remainder executes locally. A si
 - ADO.NET and DuckDB sources
 - Custom sources through `ISourceRuntime`
 
+### A veritable database sandwich.
+
+ChalkQL reads from ADO.NET sources, and quacks like one too. `engine.AsDataSource()` presents an engine as an ADO.NET `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools query ChalkQL as they would a database:
+
+```csharp
+await using var dataSource = engine.AsDataSource();
+await using var connection = await dataSource.OpenConnectionAsync();
+
+var rates = await connection.QueryAsync<UsdRate>(
+    "SELECT currency, ts, rate FROM usd_rates WHERE currency IN @currencies",
+    new { currencies = new[] { "EUR", "JPY" } });
+```
+
+ADO.NET on top, ChalkQL in the middle, ADO.NET databases at the bottom, and entitlements hold all the way through: open the data source from an entitled engine, set the principal's context on the connection, and every command is rewritten just as a native query would be. Prepared statements are cached, so ADO.NET's habit of sending the same text with every execution costs no planning.
+
 ### Sovereignty at the seams.
 
 Federation creates a subtle trust boundary: a query spanning independently governed data sources may inadvertently disclose information from one source to another simply through the work pushed down during execution.

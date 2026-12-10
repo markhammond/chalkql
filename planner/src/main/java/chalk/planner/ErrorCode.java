@@ -168,6 +168,11 @@ public enum ErrorCode {
   /** An operator failed while the query ran; the inner exception says why. */
   EXECUTION_FAILED("ExecutionFailed"),
   /**
+   * An ADO.NET command ran past its {@code CommandTimeout}, and was cancelled (D379). Raised by the
+   * client's provider; named here so the two lists agree.
+   */
+  COMMAND_TIMEOUT("CommandTimeout"),
+  /**
    * An access policy met data it could not decide for a row, and the statement's result is withheld
    * (F302, design 82). Raised by the client's executor; named here so the two lists agree.
    */

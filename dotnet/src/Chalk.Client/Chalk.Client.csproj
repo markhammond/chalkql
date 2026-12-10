@@ -54,6 +54,8 @@
     <!-- The one extension package in the tree; the seam it uses is documented on PreparedQuery.Decorate. -->
     <InternalsVisibleTo Include="Chalk.Entitlements" />
     <InternalsVisibleTo Include="Chalk.Incremental" />
+    <!-- The ADO.NET provider (D379): the statement rewriter, to declare a command's parameter types per placeholder, and named binding under a context. -->
+    <InternalsVisibleTo Include="Chalk.Data" />
     <InternalsVisibleTo Include="Chalk.Integration.Tests" />
     <InternalsVisibleTo Include="Chalk.TestKit" />
     <InternalsVisibleTo Include="Chalk.CorpusTool" />

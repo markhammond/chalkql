@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Data</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>ChalkQL through ADO.NET: a DbDataSource over an engine, with its connections, commands, parameters and readers.</Description>
+  </PropertyGroup>
+
+  <!--
+    The ADO.NET provider (design 83, D379). It sits on the surface a host already has: the engine, or
+    the entitled engine that wraps it (D213), so a policy holds through ADO.NET exactly as it holds
+    through ChalkEngine. It adds no rule of its own, and nothing below it knows it exists.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Chalk.Client/Chalk.Client.csproj" />
+    <ProjectReference Include="../Chalk.Entitlements/Chalk.Entitlements.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Apache.Arrow" />
+  </ItemGroup>
+
+  <!-- The words the parser reserves, for GetSchema("ReservedWords"): the tenancy package's list, one file. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../Chalk.Entitlements.Tenancy/ReservedWords.txt" LogicalName="Chalk.Data.ReservedWords.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Integration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+</Project>

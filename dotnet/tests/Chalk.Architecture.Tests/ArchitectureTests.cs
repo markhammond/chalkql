@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using ClrType = System.Type;
 using CatalogContext = Chalk.Catalog.CatalogContext;
 using Chalk.Client;
+using Chalk.Data;
 using Chalk.Entitlements;
 using Chalk.Entitlements.Tenancy;
 using Chalk.Incremental;
@@ -32,6 +33,7 @@ public sealed class ArchitectureTests
         typeof(EntitledEngine).Assembly,       // Chalk.Entitlements
         typeof(TenancyPolicy).Assembly,        // Chalk.Entitlements.Tenancy
         typeof(ViewCursor).Assembly,           // Chalk.Incremental
+        typeof(ChalkDataSource).Assembly,      // Chalk.Data
     ];
 
     private static Assembly ExecutionAssembly =>
@@ -123,6 +125,16 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Client", "Chalk.Incremental")]
     [InlineData("Chalk.Incremental", "Chalk.Entitlements")]
     [InlineData("Chalk.Entitlements", "Chalk.Incremental")]
+    // D379: the ADO.NET provider sits above the client and the entitlement wrapper, and nothing of
+    // ours below it knows it exists.
+    [InlineData("Chalk.Ir", "Chalk.Data")]
+    [InlineData("Chalk.Catalog", "Chalk.Data")]
+    [InlineData("Chalk.Sources.Abstractions", "Chalk.Data")]
+    [InlineData("Chalk.Execution", "Chalk.Data")]
+    [InlineData("Chalk.Client", "Chalk.Data")]
+    [InlineData("Chalk.Entitlements", "Chalk.Data")]
+    [InlineData("Chalk.Entitlements.Tenancy", "Chalk.Data")]
+    [InlineData("Chalk.Incremental", "Chalk.Data")]
     public void The_package_graph_has_no_reverse_edge(string lower, string higher)
     {
         var lowerAssembly = ClientAssemblies.Single(a => a.GetName().Name == lower);
@@ -343,6 +355,27 @@ public sealed class ArchitectureTests
                     StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// The ADO.NET provider (D379) is built on the surface a host already has: the client, the
+    /// entitlement wrapper, and what is below them. Not the executor, not the incremental views, not a
+    /// source.
+    /// </summary>
+    [Fact]
+    public void The_ado_net_provider_references_only_the_client_the_wrapper_and_what_is_below_them()
+    {
+        Assert.Empty(
+            Ours(typeof(ChalkDataSource).Assembly)
+                .Except(
+                    [
+                        "Chalk.Catalog",
+                        "Chalk.Client",
+                        "Chalk.Entitlements",
+                        "Chalk.Ir",
+                        "Chalk.Sources.Abstractions",
+                    ],
+                    StringComparer.Ordinal));
+    }
+
     /// <summary>The Chalk.* assemblies one of ours references, sorted.</summary>
     private static string[] Ours(Assembly assembly) =>
         [.. assembly.GetReferencedAssemblies()
@@ -366,6 +399,7 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Client")]
     [InlineData("Chalk.Entitlements")]
     [InlineData("Chalk.Incremental")]
+    [InlineData("Chalk.Data")]
     public void Public_types_are_sealed_or_abstract(string assemblyName)
     {
         var assembly = ClientAssemblies.Single(a => a.GetName().Name == assemblyName);

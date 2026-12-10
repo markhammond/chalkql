@@ -509,6 +509,14 @@ code.
 
 **What to do:** See the inner exception.
 
+### CommandTimeout
+
+An ADO.NET command (`ChalkCommand`) ran past its `CommandTimeout`, counted from the start of the
+call that prepares or runs it, and was cancelled (`CommandTimeoutException`). Reading a result
+counts too, until the reader is closed.
+
+**What to do:** Raise the command's `CommandTimeout`, or set it to 0 for no limit.
+
 ### PolicyIndeterminate
 
 An access policy met data it could not decide for a row, and the statement's result is withheld

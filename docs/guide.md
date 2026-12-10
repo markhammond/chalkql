@@ -31,6 +31,7 @@ ChalkQL is split between your .NET application and the Calcite planner:
 ```text
 host application · .NET
   Chalk.Client                SQL in, Arrow RecordBatch out; IQueryPlanner, gRPC transport
+  Chalk.Data                  ChalkQL through ADO.NET: a DbDataSource over an engine
   Chalk.Ir                    Plan IR (protobuf) + validator, walker, printer, digest
   Chalk.Catalog               CatalogContext, TableDescriptor, capabilities
   Chalk.Execution             internal: vectorised operators, kernels, reference executor
@@ -1318,6 +1319,105 @@ var query = await engine.PrepareAsync("SELECT id FROM items WHERE sku LIKE ? ESC
 var pattern = input.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
 await using var execution = await engine.ExecuteAsync(query, [pattern]);
 ```
+
+## ADO.NET: ChalkQL as a data source
+
+A host that speaks `System.Data` reaches ChalkQL through `Chalk.Data`: a `DbDataSource` over an
+engine, with the connections, commands, parameters and readers ADO.NET defines. Dapper, linq2db,
+`DataAdapter` and reporting tools then read ChalkQL as they read any database.
+
+```csharp
+using Chalk.Data;
+using Dapper;
+
+await using var dataSource = engine.AsDataSource();
+await using var connection = await dataSource.OpenConnectionAsync();
+
+var rates = await connection.QueryAsync<UsdRate>(
+    "SELECT currency, ts, rate FROM usd_rates WHERE currency IN @currencies AND ts >= @since",
+    new { currencies = new[] { "EUR", "JPY" }, since = new DateOnly(2026, 1, 3) });
+```
+
+`dotnet/samples/Chalk.Sample.AdoNet` runs this, a plain reader and a `DataTable`.
+
+**The engine is the data source.** A connection string cannot build an engine: it cannot name
+POCO tables, a planner or a policy. So a connection comes from the data source, and opening or
+closing one does no I/O. The engine stays yours: disposing the data source does not dispose it. A
+tool that takes only a connection string can open a data source registered under a name:
+
+```csharp
+ChalkDataSource.Register("rates", dataSource);
+using var connection = new ChalkConnection("Data Source=rates");
+```
+
+`ChalkProviderFactory.Instance` registers with `DbProviderFactories` for such tools, and
+`CreateDataSource("Data Source=rates")` finds the registered one.
+
+**Statements are kept.** ADO.NET sends a statement's text with every execution, so the data
+source keeps what it prepares, keyed by the text, the parameter types the command declares and
+the context it was prepared for. The same text runs again without planning, until the statement
+goes stale (see [Preparing again](#preparing-again)), when it is prepared again.
+`ChalkDataSourceOptions.StatementCacheSize` bounds how many are kept, 256 by default, and
+`ChalkDataSourceOptions.Prepare` is the `PrepareOptions` every statement is prepared with, its
+conformance among them.
+
+**Parameters.** The text chooses the style: `@name` binds by name, regardless of case or a leading
+`@`, and `?` and `$1` bind by position in `Parameters`. A value binds exactly, as every ChalkQL
+parameter does, and a `DBNull` binds as NULL. A parameter's type comes from the statement unless
+the command declares it, which it does where the caller states one:
+
+- `ChalkParameter.ChalkType`, a ChalkQL type, declares exactly that type.
+- A `DbType` set explicitly declares the one ChalkQL type it names: `Int32` an `INTEGER`,
+  `DateTimeOffset` a `TIMESTAMP WITH TIME ZONE`, `Decimal` a `DECIMAL` when its precision and scale
+  are set. `DbType.DateTime` declares nothing, since every tool writes it for any `DateTime`, with
+  or without a time zone; nor does a `Decimal` without a precision.
+- The rest are typed from the statement. So `SELECT @bump + 1` needs a declared type, and
+  `WHERE ts >= @since` does not.
+- A parameter written twice is declared once, and one bound to a list after `IN` is declared by
+  its element type, as [What a value binds to](#what-a-value-binds-to) says.
+
+**Readers.** A reader holds one of the result's Arrow batches at a time and disposes it once it
+has moved past it. A getter reads what a parameter of the column's type would bind from: an
+integer column as any integer type its value fits, a `DECIMAL` as a `decimal` or at the nearest
+`double`, a `TIMESTAMP` as a `DateTime` of kind `Unspecified` and a `TIMESTAMP WITH TIME ZONE` as a
+UTC `DateTime` or `DateTimeOffset`, a `DATE` as a `DateOnly` through `GetFieldValue<DateOnly>`. A
+type with fractions never reads as an integer. Anything else is refused with an
+`InvalidCastException` naming the column, its type and the getter that reads it.
+`GetSchemaTable()` and `GetColumnSchema()` describe each column by its CLR type, its SQL name and
+its ChalkQL type, with its disclosure where a policy reports one; `CommandBehavior.SchemaOnly`
+gives them without running the statement. `GetUtf8(ordinal)` reads a string column's bytes without
+making a string, and `Stats` is the execution's statistics.
+
+**Synchronous calls** wait on the asynchronous ones. Under a synchronization context, as in a UI
+application, the work is started on the thread pool so the waiting thread cannot deadlock it. The
+asynchronous methods are still the better choice.
+
+**Timeouts and cancellation.** `CommandTimeout` counts from the start of the call that prepares
+or runs a command until its reader is closed, 30 seconds by default and 0 for none; past it the
+command is cancelled with a `CommandTimeoutException`, code `CommandTimeout`. `Cancel()` and a
+cancellation token cancel a command as well.
+
+**Under an access policy,** make the data source from the entitled engine,
+`entitled.AsDataSource()`, and set the principal's context on the connection:
+
+```csharp
+await using var dataSource = engine.WithEntitlements(options).AsDataSource();
+await using var connection = await dataSource.OpenConnectionAsync();
+connection.Context = principalContext;
+```
+
+Each command is prepared for `connection.PreparedFor`, which is the context's shape unless you
+set it, so every principal of one shape shares one plan and runs it with its own values. Set
+`PreparedFor` to the context itself to fold its values into the plan, or to `Context.Shape(names)`
+to leave only those names open (see [Binding the context](#binding-the-context)). The policy's
+rules hold unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes`
+schema collections are refused under a policy, since nothing yet says which tables and columns a
+context may read across the whole catalog: a statement's shape says what it may read.
+
+**What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes
+data; transactions, since ChalkQL cannot yet hold one version of the tables across commands, and
+each command reads the tables as they stand when it starts; a command that is not text; output
+parameters; batches; and `ChangeDatabase`.
 
 ## UTF-8 strings
 
@@ -3887,6 +3987,10 @@ catch (ChalkException failure) when (failure.Code == ChalkErrorCodes.DuplicateNa
     log.LogWarning("catalog refused: {Code}", failure.Code);
 }
 ```
+
+Every `ChalkException` is a `System.Data.Common.DbException`, as any ADO.NET provider's error
+is, so code that catches `DbException` catches ChalkQL's too. `IsTransient` is true where the
+same call can succeed when made again: an unavailable planner.
 
 A code names the rule an error meets and the remedy that goes with it; the message names the
 case. Logging the code alone records why something was refused without the table, column and

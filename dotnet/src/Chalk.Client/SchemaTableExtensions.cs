@@ -96,7 +96,8 @@ public static class SchemaTableExtensions
         }
     }
 
-    private static Type ClrType(ChalkType type) => type.Kind switch
+    /// <summary>The CLR type Chalk reads a value of <paramref name="type"/> as.</summary>
+    internal static Type ClrType(ChalkType type) => type.Kind switch
     {
         TypeKind.Bool => typeof(bool),
         TypeKind.I8 => typeof(sbyte),

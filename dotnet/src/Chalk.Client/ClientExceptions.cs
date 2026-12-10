@@ -151,6 +151,9 @@ public sealed class PlannerUnavailableException : ChalkException
     }
 
     public string Address { get; }
+
+    /// <summary>True: the planner may be reachable when asked again (D379).</summary>
+    public override bool IsTransient => true;
 }
 
 /// <summary>

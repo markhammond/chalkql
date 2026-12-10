@@ -33,14 +33,20 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * <p>Two kinds keep the type Calcite infers. A row count in {@code LIMIT}, {@code OFFSET} or {@code
  * FETCH} must be declared an integer type, and a parameter declared a LIST keeps the list handling
  * it has today.
+ *
+ * <p>An entry left unspecified ({@code TYPE_KIND_UNSPECIFIED}) declares nothing for its parameter,
+ * which is typed as if no list had been sent. So a host can declare the types it knows and leave the
+ * rest to the statement, as an ADO.NET command whose parameters state some types and not others does
+ * (D379).
  */
 final class DeclaredParameters {
   private DeclaredParameters() {}
 
   /**
    * The type each of {@code statement}'s parameters takes at validation, by ordinal: its declared
-   * type, or null where it is inferred. Empty when nothing was declared. Refuses a declaration that
-   * does not have one type per parameter, and a row count declared other than an integer.
+   * type, or null where it is inferred, an unspecified entry among them. Empty when nothing was
+   * declared. Refuses a declaration that does not have one entry per parameter, and a row count
+   * declared other than an integer.
    */
   static List<@Nullable RelDataType> of(SqlNode statement, List<Type> declared, TypeMapper types) {
     if (declared.isEmpty()) {
@@ -64,7 +70,7 @@ final class DeclaredParameters {
     for (SqlNode bound : bounds) {
       int index = ((SqlDynamicParam) bound).getIndex();
       Type type = declared.get(index);
-      if (!isInteger(type.getKind())) {
+      if (type.getKind() != TypeKind.TYPE_KIND_UNSPECIFIED && !isInteger(type.getKind())) {
         throw new InvalidArgumentException(
             ErrorCode.PARAMETER_BINDING,
             "Parameter "
@@ -84,7 +90,9 @@ final class DeclaredParameters {
     for (int i = 0; i < declared.size(); i++) {
       Type type = declared.get(i);
       result.add(
-          inferred.contains(i) || type.getKind() == TypeKind.TYPE_KIND_LIST
+          inferred.contains(i)
+                  || type.getKind() == TypeKind.TYPE_KIND_LIST
+                  || type.getKind() == TypeKind.TYPE_KIND_UNSPECIFIED
               ? null
               : types.toCalcite(type));
     }

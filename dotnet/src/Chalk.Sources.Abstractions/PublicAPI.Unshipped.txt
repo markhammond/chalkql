@@ -576,5 +576,5 @@ Chalk.Sources.SourceRefreshKind.Upsert = 2 -> Chalk.Sources.SourceRefreshKind
 Chalk.Sources.PolicyIndeterminateException
 Chalk.Sources.PolicyIndeterminateException.CorrelationId.get -> System.Guid
 Chalk.Sources.PolicyIndeterminateException.PolicyIndeterminateException(string! tables, System.Guid correlationId, string? sqlState) -> void
-Chalk.Sources.PolicyIndeterminateException.SqlState.get -> string?
 Chalk.Sources.PolicyIndeterminateException.Tables.get -> string!
+override Chalk.Sources.PolicyIndeterminateException.SqlState.get -> string?

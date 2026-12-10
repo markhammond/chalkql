@@ -92,6 +92,7 @@
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk/bin/$(Configuration)/$(PackageTfm)/Chalk.dll" />
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Catalog/bin/$(Configuration)/$(PackageTfm)/Chalk.Catalog.dll" />
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Client/bin/$(Configuration)/$(PackageTfm)/Chalk.Client.dll" />
+    <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Data/bin/$(Configuration)/$(PackageTfm)/Chalk.Data.dll" />
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Entitlements/bin/$(Configuration)/$(PackageTfm)/Chalk.Entitlements.dll" />
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Entitlements.Tenancy/bin/$(Configuration)/$(PackageTfm)/Chalk.Entitlements.Tenancy.dll" />
     <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.Incremental/bin/$(Configuration)/$(PackageTfm)/Chalk.Incremental.dll" />
@@ -120,6 +121,11 @@
           Pack="true"
           PackagePath="lib/$(PackageTfm)/"
           Condition="Exists('$(RepoRoot)dotnet/src/Chalk.Client/bin/$(Configuration)/$(PackageTfm)/Chalk.Client.xml')" />
+
+    <None Include="$(RepoRoot)dotnet/src/Chalk.Data/bin/$(Configuration)/$(PackageTfm)/Chalk.Data.xml"
+          Pack="true"
+          PackagePath="lib/$(PackageTfm)/"
+          Condition="Exists('$(RepoRoot)dotnet/src/Chalk.Data/bin/$(Configuration)/$(PackageTfm)/Chalk.Data.xml')" />
 
     <None Include="$(RepoRoot)dotnet/src/Chalk.Entitlements/bin/$(Configuration)/$(PackageTfm)/Chalk.Entitlements.xml"
           Pack="true"
