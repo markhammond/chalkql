@@ -5,6 +5,7 @@ using ClrType = System.Type;
 using CatalogContext = Chalk.Catalog.CatalogContext;
 using Chalk.Client;
 using Chalk.Data;
+using Chalk.EntityFrameworkCore;
 using Chalk.Entitlements;
 using Chalk.Entitlements.Tenancy;
 using Chalk.Incremental;
@@ -34,6 +35,7 @@ public sealed class ArchitectureTests
         typeof(TenancyPolicy).Assembly,        // Chalk.Entitlements.Tenancy
         typeof(ViewCursor).Assembly,           // Chalk.Incremental
         typeof(ChalkDataSource).Assembly,      // Chalk.Data
+        typeof(ChalkOptionsExtension).Assembly, // Chalk.EntityFrameworkCore
     ];
 
     private static Assembly ExecutionAssembly =>
@@ -135,6 +137,12 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Entitlements", "Chalk.Data")]
     [InlineData("Chalk.Entitlements.Tenancy", "Chalk.Data")]
     [InlineData("Chalk.Incremental", "Chalk.Data")]
+    // D379, design 83 level 2: the EF Core provider sits above the ADO.NET one, and nothing of ours
+    // below it knows it exists.
+    [InlineData("Chalk.Client", "Chalk.EntityFrameworkCore")]
+    [InlineData("Chalk.Entitlements", "Chalk.EntityFrameworkCore")]
+    [InlineData("Chalk.Incremental", "Chalk.EntityFrameworkCore")]
+    [InlineData("Chalk.Data", "Chalk.EntityFrameworkCore")]
     public void The_package_graph_has_no_reverse_edge(string lower, string higher)
     {
         var lowerAssembly = ClientAssemblies.Single(a => a.GetName().Name == lower);
@@ -166,6 +174,22 @@ public sealed class ArchitectureTests
         Assert.True(
             offenders.Length == 0,
             "Chalk.Sources.Ado grants internals access to " + string.Join(", ", offenders));
+    }
+
+    /// <summary>
+    /// D379, decision a: EF Core is a dependency of <c>ChalkQL.EntityFrameworkCore</c> alone. No assembly in the
+    /// <c>ChalkQL</c> package references it, so a host that does not use EF Core does not load it.
+    /// </summary>
+    [Fact]
+    public void Only_the_ef_core_provider_references_ef_core()
+    {
+        var offenders = ClientAssemblies
+            .Where(a => a.GetName().Name != "Chalk.EntityFrameworkCore")
+            .Where(a => a.GetReferencedAssemblies().Any(r => r.Name!.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal)))
+            .Select(a => a.GetName().Name)
+            .ToArray();
+
+        Assert.True(offenders.Length == 0, "EF Core is referenced by " + string.Join(", ", offenders));
     }
 
     /// <summary><c>Chalk.Ir</c> depends on the protobuf runtime and nothing else of ours.</summary>

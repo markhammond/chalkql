@@ -50,6 +50,9 @@ GROUPS = {
         "Chalk.Sources.DuckDb",
         "Chalk.Sources.Poco",
     ],
+    "ChalkQL.EntityFrameworkCore": [
+        "Chalk.EntityFrameworkCore",
+    ],
 }
 
 
