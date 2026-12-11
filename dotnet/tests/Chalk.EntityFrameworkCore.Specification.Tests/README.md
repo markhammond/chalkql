@@ -13,6 +13,17 @@ providers configure their suites: tracking, which is EF Core's default and which
 by default, and one query per statement. The suites
 are built on xUnit v2, which is why they are a project of their own.
 
+## The SQL each test sends
+
+Each test's SQL is pinned as EF Core's own provider suites pin it with `AssertSql`: the statements the provider
+sent, recorded per suite in `Goldens/` and compared after every test (`SqlGoldens`). A change to the SQL the
+provider writes then fails as a diff, even when the answer stays the same. A test sends what EF Core's SQL logger
+captures between the suite's constructor and the end of the test, statements ChalkQL refuses included; a
+theory's synchronous and asynchronous runs send the same SQL, so they share one golden. A test that cancels a
+query part way sends what the cancellation leaves it time to, so it has none.
+
+To record the goldens after a deliberate change, run the suites with `CHALK_RECORD_SQL=1` and review the diff.
+
 ## Results
 
 | Suite | Passed | Skipped |
