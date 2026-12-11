@@ -91,6 +91,11 @@ public final class RuleSets {
         // this the constant that PROJECT_REDUCE_EXPRESSIONS substitutes hides the declared collation
         // and corpus query 06 sorts for no reason.
         CoreRules.SORT_REMOVE_CONSTANT_KEYS,
+        // And ordering by a column the keys before it decide adds nothing either: a join's equality,
+        // by join type, or a unique key (design 84, D383). EF Core orders a collection by the
+        // parent's key and again by the child's copy of it; without the copy a merge join's order is
+        // the answer's, and there is no sort to reorder its ties.
+        chalk.planner.plan.rules.DecidedSortKeysRule.INSTANCE,
 
         // 3. Aggregate normalisation. AVG becomes SUM0/COUNT so the executor never sees it (A12);
         //    AGGREGATE_REMOVE deletes a GROUP BY or DISTINCT over a declared unique key, which is the
@@ -217,6 +222,16 @@ public final class RuleSets {
    */
   public static List<RelOptRule> windows() {
     return ImmutableList.of(CoreRules.PROJECT_TO_LOGICAL_PROJECT_AND_WINDOW);
+  }
+
+  /**
+   * Design 84 again, after decorrelation, for the joins a decorrelated sub-query first becomes: a pass
+   * of its own once {@link #afterDecorrelation} has settled. In that collection it would shorten the
+   * bound {@code LimitCopyRules.UNION} copies into each branch of a {@code UNION ALL}, which then no
+   * longer delivers the order above it, so the rule would copy the bound again, without end.
+   */
+  public static List<RelOptRule> decidedSortKeys() {
+    return ImmutableList.of(chalk.planner.plan.rules.DecidedSortKeysRule.INSTANCE);
   }
 
   public static List<RelOptRule> afterDecorrelation() {

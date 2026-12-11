@@ -69,12 +69,15 @@ class LimitCopyRulesTest {
                 + " UNION ALL SELECT symbol, ts FROM bars_small WHERE symbol = 'ETHUSDT'"
                 + " ORDER BY ts, symbol LIMIT 10");
 
+    // Each branch pins `symbol`, so within it `ts` is unique and decides `symbol`: the copies carry
+    // the order the union's sort means there, `ts` alone (design 84), and the bound.
     assertThat(sorts(plan)).isEqualTo(3);
     assertThat(
             bounded(
                 plan,
                 "LogicalSort(sort0=[$1], sort1=[$0], dir0=[ASC], dir1=[ASC], fetch=[10])"))
-        .isEqualTo(3);
+        .isEqualTo(1);
+    assertThat(bounded(plan, "LogicalSort(sort0=[$1], dir0=[ASC], fetch=[10])")).isEqualTo(2);
   }
 
   /**
@@ -93,10 +96,8 @@ class LimitCopyRulesTest {
 
     assertThat(plan)
         .contains("LogicalSort(sort0=[$1], sort1=[$0], dir0=[ASC], dir1=[ASC], offset=[2], fetch=[4])");
-    assertThat(
-            bounded(
-                plan, "LogicalSort(sort0=[$1], sort1=[$0], dir0=[ASC], dir1=[ASC], fetch=[6])"))
-        .isEqualTo(2);
+    // `ts` alone in each copy, as above.
+    assertThat(bounded(plan, "LogicalSort(sort0=[$1], dir0=[ASC], fetch=[6])")).isEqualTo(2);
     assertThat(sorts(plan)).isEqualTo(3);
   }
 

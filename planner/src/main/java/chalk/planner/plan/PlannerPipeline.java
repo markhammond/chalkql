@@ -1453,6 +1453,7 @@ public final class PlannerPipeline implements AutoCloseable {
     // What decorrelation just produced: LEFT MARK joins to turn into semi/anti joins, and the
     // filters and projects that follow from doing so.
     reduced = rewrite(reduced, RuleSets.afterDecorrelation());
+    reduced = rewrite(reduced, RuleSets.decidedSortKeys());
 
     // F311: the decorrelator writes a correlated `ORDER BY … FETCH FIRST n` as a filter on
     // ROW_NUMBER, a window function in a projection it builds after the pre-pass's window rule has
