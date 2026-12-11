@@ -73,7 +73,7 @@ Operations are pushed down where supported; the remainder executes locally. A si
 - ADO.NET and DuckDB sources
 - Custom sources through `ISourceRuntime`
 
-### A veritable database sandwich.
+### A veritable club sandwich.
 
 ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()` exposes an engine as an ADO.NET `DbDataSource`, allowing Dapper, `DataTable`, data adapters and reporting tools to query it just like a database:
 
