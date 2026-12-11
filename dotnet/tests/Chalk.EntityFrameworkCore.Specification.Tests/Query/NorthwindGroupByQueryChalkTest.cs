@@ -7,13 +7,19 @@ using Xunit.Abstractions;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-public class NorthwindGroupByQueryChalkTest : NorthwindGroupByQueryRelationalTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>
+/// <summary>
+/// EF Core's NorthwindGroupByQuery suite over ChalkQL, the base every run of it derives from. An override asserts a statement
+/// ChalkQL or EF Core refuses, or skips a test naming its cause.
+/// </summary>
+public abstract class NorthwindGroupByQueryChalkTestBase<TFixture> : NorthwindGroupByQueryRelationalTestBase<TFixture>
+    where TFixture : NorthwindQueryChalkFixture<NoopModelCustomizer>, new()
 {
-    public NorthwindGroupByQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    protected NorthwindGroupByQueryChalkTestBase(TFixture fixture, ITestOutputHelper output, bool keepsGoldens)
         : base(fixture)
     {
         Fixture.TestSqlLoggerFactory.Clear();
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
+        SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 
     public override Task Complex_query_with_groupBy_in_subquery4(bool async)
@@ -28,3 +34,8 @@ public class NorthwindGroupByQueryChalkTest : NorthwindGroupByQueryRelationalTes
     public override Task AsEnumerable_in_subquery_for_GroupBy(bool async)
         => ChalkRefusals.AssertRefused(() => base.AsEnumerable_in_subquery_for_GroupBy(async), "a LATERAL sub-query that constrains");
 }
+
+/// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
+[SqlGoldens]
+public class NorthwindGroupByQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindGroupByQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);

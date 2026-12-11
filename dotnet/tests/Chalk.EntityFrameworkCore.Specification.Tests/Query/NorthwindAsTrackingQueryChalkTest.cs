@@ -6,12 +6,23 @@ using Xunit.Abstractions;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-public class NorthwindAsTrackingQueryChalkTest : NorthwindAsTrackingQueryTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>
+/// <summary>
+/// EF Core's NorthwindAsTrackingQuery suite over ChalkQL, the base every run of it derives from. An override asserts a statement
+/// ChalkQL or EF Core refuses, or skips a test naming its cause.
+/// </summary>
+public abstract class NorthwindAsTrackingQueryChalkTestBase<TFixture> : NorthwindAsTrackingQueryTestBase<TFixture>
+    where TFixture : NorthwindQueryChalkFixture<NoopModelCustomizer>, new()
 {
-    public NorthwindAsTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    protected NorthwindAsTrackingQueryChalkTestBase(TFixture fixture, ITestOutputHelper output, bool keepsGoldens)
         : base(fixture)
     {
         Fixture.TestSqlLoggerFactory.Clear();
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
+        SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 }
+
+/// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
+[SqlGoldens]
+public class NorthwindAsTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindAsTrackingQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
