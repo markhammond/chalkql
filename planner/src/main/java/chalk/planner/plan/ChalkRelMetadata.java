@@ -9,6 +9,7 @@ import java.util.List;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollationTraitDef;
+import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.metadata.BuiltInMetadata;
 import org.apache.calcite.rel.metadata.ChainedRelMetadataProvider;
@@ -20,8 +21,13 @@ import org.apache.calcite.rel.metadata.RelColumnOrigin;
 import org.apache.calcite.rel.metadata.RelMdUtil;
 import org.apache.calcite.rel.metadata.RelMetadataProvider;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
+import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexShuttle;
+import org.apache.calcite.rex.RexUtil;
+import java.util.ArrayList;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.util.ImmutableBitSet;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -311,6 +317,48 @@ public final class ChalkRelMetadata {
       return ChalkSelectivity.of(
               predicate, rel.chalkTable(), rel.projection(), rel.getCluster())
           .value();
+    }
+
+    /**
+     * A predicate over an aggregate's output (F312 (a)). Calcite's own handler tests the predicate's
+     * references, which are the aggregate's <em>output</em> positions, against the group set, which
+     * holds <em>input</em> positions, and hands what passes to the input unchanged. A {@code HAVING
+     * COUNT(*) > 4} over {@code GROUP BY "CustomerID"}, the second column of {@code "Orders"}, was so
+     * estimated as {@code "CustomerID" > 4}: a numeric bound read against a VARCHAR column, which
+     * failed the whole plan rather than the estimate. Here a conjunct over the group keys alone is
+     * rewritten to the input column each key is and estimated there; any other is guessed, as
+     * Calcite guesses it.
+     */
+    public @Nullable Double getSelectivity(
+        Aggregate rel, RelMetadataQuery mq, @Nullable RexNode predicate) {
+      if (rel.getGroupType() != Aggregate.Group.SIMPLE) {
+        return RelMdUtil.guessSelectivity(predicate);
+      }
+      RexBuilder rexBuilder = rel.getCluster().getRexBuilder();
+      ImmutableBitSet keys = ImmutableBitSet.range(rel.getGroupCount());
+      List<Integer> inputColumns = rel.getGroupSet().asList();
+      List<RexNode> pushable = new ArrayList<>();
+      List<RexNode> notPushable = new ArrayList<>();
+      for (RexNode conjunct : RelOptUtil.conjunctions(predicate)) {
+        if (keys.contains(RelOptUtil.InputFinder.bits(conjunct))) {
+          pushable.add(
+              conjunct.accept(
+                  new RexShuttle() {
+                    @Override
+                    public RexNode visitInputRef(RexInputRef ref) {
+                      return rexBuilder.makeInputRef(rel.getInput(), inputColumns.get(ref.getIndex()));
+                    }
+                  }));
+        } else {
+          notPushable.add(conjunct);
+        }
+      }
+      Double selectivity =
+          mq.getSelectivity(rel.getInput(), RexUtil.composeConjunction(rexBuilder, pushable, true));
+      return selectivity == null
+          ? null
+          : selectivity
+              * RelMdUtil.guessSelectivity(RexUtil.composeConjunction(rexBuilder, notPushable, true));
     }
 
     /**

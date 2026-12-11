@@ -70,6 +70,33 @@ public final class OperandCoercion {
     return target == null ? args : harmoniseTo(target, args);
   }
 
+  /**
+   * Temporal arithmetic with its timestamp operand at the result's precision (F310).
+   *
+   * <p>{@link #harmonise} leaves {@code TIMESTAMP + INTERVAL} alone, since the operands are of
+   * different kinds by definition. But Calcite can give the sum a finer precision than the timestamp
+   * it adds to: {@code TIMESTAMP(0) + INTERVAL MICROSECOND} is a {@code TIMESTAMP(6)}, which is what
+   * {@code TIMESTAMPADD(MICROSECOND, n, TIMESTAMP '2000-01-01 00:00:00')} becomes when {@code n} is not
+   * a constant. A timestamp's value is a count of units at its own precision (02-ir.md §3), and the
+   * executor reads the operand at the precision of the call, so a precision-0 literal's milliseconds
+   * were read as microseconds: the year 2000 became January 1970. Casting the operand to the result's
+   * precision first is exact, since the result is never coarser than the operand.
+   */
+  public static List<Expr> temporalAtResultPrecision(
+      FunctionId function, Type declared, List<Expr> args) {
+    if ((function != FunctionId.FUNCTION_ID_ADD && function != FunctionId.FUNCTION_ID_SUBTRACT)
+        || (declared.getKind() != TypeKind.TYPE_KIND_TIMESTAMP
+            && declared.getKind() != TypeKind.TYPE_KIND_TIMESTAMP_TZ)
+        || args.stream().noneMatch(a -> isInterval(kindOf(a)))) {
+      return args;
+    }
+    List<Expr> result = new ArrayList<>(args.size());
+    for (Expr arg : args) {
+      result.add(kindOf(arg) == declared.getKind() ? coerce(arg, declared) : arg);
+    }
+    return result;
+  }
+
   /** Arithmetic, whose result must be the kind its harmonised operands share. */
   private static final Set<FunctionId> ARITHMETIC =
       EnumSet.of(

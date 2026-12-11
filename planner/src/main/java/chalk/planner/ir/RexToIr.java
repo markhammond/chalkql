@@ -330,6 +330,7 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       args.add(convert(operand));
     }
     args = OperandCoercion.harmonise(function, args);
+    args = OperandCoercion.temporalAtResultPrecision(function, type, args);
 
     ScalarCall.Builder builder = ScalarCall.newBuilder().setFunction(function);
     builder.addAllArgs(args);

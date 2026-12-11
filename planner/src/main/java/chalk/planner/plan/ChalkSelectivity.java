@@ -255,16 +255,18 @@ public final class ChalkSelectivity {
     Comparable<?> wanted;
     boolean hinted = false;
     if (value instanceof RexLiteral rexLiteral) {
+      // Calcite asserts, rather than throws, when a literal cannot be read as the class a column's
+      // type asks for, and an estimate that cannot be made must never fail the plan (F312 (a)).
       try {
         wanted = LiteralValues.of(LiteralConverter.convert(rexLiteral, type));
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | AssertionError e) {
         return null;
       }
     } else if (ComputedEstimate.of(value, hints, cluster) instanceof RexLiteral computed) {
       // A bound computed once per execution, estimated with the clock and the hints (D337).
       try {
         wanted = LiteralValues.of(LiteralConverter.convert(computed, type));
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | AssertionError e) {
         return null;
       }
       hinted = hasParameter(value);
@@ -373,7 +375,7 @@ public final class ChalkSelectivity {
     } else {
       try {
         wanted = LiteralValues.of(LiteralConverter.convert(literal, type));
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | AssertionError e) {
         return guess(conjunct);
       }
     }

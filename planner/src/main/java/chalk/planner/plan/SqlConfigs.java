@@ -140,7 +140,13 @@ public final class SqlConfigs {
         .withTrimUnusedFields(true)
         .withExpand(false)
         .withDecorrelationEnabled(true)
-        .withInSubQueryThreshold(Integer.MAX_VALUE);
+        .withInSubQueryThreshold(Integer.MAX_VALUE)
+        // F314: the converter's RelBuilder keeps an aggregate whose keys are unique. Removing one there
+        // merges the projection beneath it into the select list, and a correlated sub-query in that
+        // list keeps the position its column had in the aggregate's row, so `c."City"` read
+        // `c."CompanyName"`: a wrong answer where the two share a type. AGGREGATE_REMOVE in the Hep
+        // pre-pass removes the same aggregate afterwards, keeping the row type it replaces.
+        .addRelBuilderConfigTransform(c -> c.withAggregateUnique(true));
   }
 
   /**

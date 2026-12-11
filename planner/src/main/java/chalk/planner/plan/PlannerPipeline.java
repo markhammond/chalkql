@@ -941,6 +941,11 @@ public final class PlannerPipeline implements AutoCloseable {
       logical = hep(logical);
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
+    } catch (RuntimeException e) {
+      if (thrownByDecorrelator(e)) {
+        throw decorrelatorFault(e);
+      }
+      throw e;
     }
 
     // What this milestone cannot express, refused on the logical tree so a caller gets UNSUPPORTED
@@ -1225,7 +1230,38 @@ public final class PlannerPipeline implements AutoCloseable {
       return planner.rel(validated);
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
+    } catch (RuntimeException e) {
+      throw outerAggregate(e).orElseThrow(() -> e);
     }
+  }
+
+  /**
+   * An aggregate of an outer query's column inside a sub-query, refused naming it (F312 (d)).
+   *
+   * <p>SQL evaluates {@code MIN(o.x)} written inside a sub-query over another table in the
+   * <em>outer</em> query, per group of it, when {@code o} is the outer query's grouped table: EF Core
+   * writes {@code (SELECT COUNT(*) + MIN(o."OrderID") FROM "Employees" …)} for a group's aggregate
+   * beside a query of its own. Calcite's converter does not place the aggregate there and fails its
+   * own assertion that {@code o.x} is a group expression, which reached the caller as an internal
+   * error.
+   */
+  private static java.util.Optional<chalk.planner.UnsupportedFeatureException> outerAggregate(
+      RuntimeException failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof AssertionError
+          && String.valueOf(cause.getMessage()).contains("is not a group expr")) {
+        return java.util.Optional.of(
+            new chalk.planner.UnsupportedFeatureException(
+                chalk.planner.ErrorCode.UNSUPPORTED_SQL,
+                "an aggregate of an outer query's column inside a sub-query ("
+                    + cause.getMessage()
+                    + ")",
+                "SQL computes such an aggregate in the outer query, per group, and Chalk's converter "
+                    + "does not. Compute it in the outer query's own select list and refer to it "
+                    + "from there."));
+      }
+    }
+    return java.util.Optional.empty();
   }
 
   /**
@@ -1250,6 +1286,37 @@ public final class PlannerPipeline implements AutoCloseable {
             + "on the inner side of a CROSS JOIN LATERAL is the shape Calcite 1.42 cannot rewrite; "
             + "LEFT JOIN LATERAL (…) ON TRUE decorrelates cleanly and means the same thing when "
             + "every left row has a match.");
+  }
+
+  /** Whether Calcite's decorrelator itself threw, rather than a rule or Chalk's own code. */
+  private static boolean thrownByDecorrelator(RuntimeException failure) {
+    for (StackTraceElement frame : failure.getStackTrace()) {
+      if (frame.getClassName().startsWith("org.apache.calcite.sql2rel.RelDecorrelator")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A fault inside Calcite's decorrelator, refused as the correlated sub-query it could not rewrite
+   * (F312 (b)). Top-1 sub-queries nested two deep, the inner one reading a column of each query
+   * outside it, end in a {@code NullPointerException} in its value generator
+   * ({@code cm.mapCorToCorRel}); that reached the caller as an internal error.
+   */
+  private static chalk.planner.UnsupportedFeatureException decorrelatorFault(
+      RuntimeException failure) {
+    return new chalk.planner.UnsupportedFeatureException(
+        chalk.planner.ErrorCode.UNSUPPORTED_SQL,
+        "correlated subquery could not be decorrelated: Calcite's decorrelator failed on it ("
+            + failure.getClass().getSimpleName()
+            + ": "
+            + failure.getMessage()
+            + ")",
+        "Chalk decorrelates correlated sub-queries into ordinary joins and never re-runs one per "
+            + "row. A sub-query nested inside another that reads columns of both queries outside it "
+            + "is a shape Calcite's decorrelator does not rewrite; read the inner one in its own "
+            + "sub-query of the outer query instead.");
   }
 
   /**
@@ -1377,12 +1444,23 @@ public final class PlannerPipeline implements AutoCloseable {
     // rewritten (V26) those rules can change a column's nullability and then fail Hep's own
     // type check — which is a failure about nothing, since there is no correlation left.
     if (hasCorrelation(reduced)) {
+      // F309: an aggregate grouping by constants over a sub-query that holds its own correlation
+      // loses its emptiness in the decorrelator, so it goes in as a filtered count instead.
+      reduced = ConstantKeyAggregates.rewrite(reduced, relBuilder);
       reduced = RelDecorrelator.decorrelateQuery(reduced, relBuilder);
     }
 
     // What decorrelation just produced: LEFT MARK joins to turn into semi/anti joins, and the
     // filters and projects that follow from doing so.
     reduced = rewrite(reduced, RuleSets.afterDecorrelation());
+
+    // F311: the decorrelator writes a correlated `ORDER BY … FETCH FIRST n` as a filter on
+    // ROW_NUMBER, a window function in a projection it builds after the pre-pass's window rule has
+    // run. Unconverted, it reaches RexToIr as an expression and is refused; a sub-query standing
+    // alone in a select list escaped only because nothing else merged into its projection.
+    if (containsOver(reduced)) {
+      reduced = rewrite(reduced, RuleSets.windows());
+    }
 
     // Too many joins for Volcano to enumerate: fix an order heuristically first (D44).
     reduced = orderJoins(reduced);
@@ -1493,6 +1571,19 @@ public final class PlannerPipeline implements AutoCloseable {
   }
 
   /** Whether anything under {@code rel} is still correlated. */
+  private static boolean containsOver(RelNode rel) {
+    if (rel instanceof org.apache.calcite.rel.core.Project project
+        && org.apache.calcite.rex.RexOver.containsOver(project.getProjects(), null)) {
+      return true;
+    }
+    for (RelNode input : rel.getInputs()) {
+      if (containsOver(input)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static boolean hasCorrelation(RelNode rel) {
     if (rel instanceof Correlate || !rel.getVariablesSet().isEmpty()) {
       return true;
