@@ -39,6 +39,7 @@
     <Project Path="tests/Chalk.Sources.Ado.Tests/Chalk.Sources.Ado.Tests.csproj" />
     <Project Path="tests/Chalk.Execution.Tests/Chalk.Execution.Tests.csproj" />
     <Project Path="tests/Chalk.Integration.Tests/Chalk.Integration.Tests.csproj" />
+    <Project Path="tests/Chalk.EntityFrameworkCore.Specification.Tests/Chalk.EntityFrameworkCore.Specification.Tests.csproj" />
     <Project Path="tests/Chalk.Architecture.Tests/Chalk.Architecture.Tests.csproj" />
     <Project Path="tests/Chalk.Sample.Blotter.Tests/Chalk.Sample.Blotter.Tests.csproj" />
   </Folder>

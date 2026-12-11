@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    EF Core's relational specification query suites over ChalkQL (design 83 §5, D382): the suites' own
+    Northwind classes and data in a POCO source, their expected answers from LINQ to objects over the
+    same data. The suites are built on xUnit v2, hence xunit.core and xunit.assert 2.x.
+  -->
+  <PropertyGroup>
+    <RootNamespace>Chalk.EntityFrameworkCore.Specification.Tests</RootNamespace>
+    <!-- A few suites format with named cultures, which invariant globalisation refuses. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" />
+    <PackageReference Include="xunit.core" />
+    <PackageReference Include="xunit.assert" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Chalk.Client/Chalk.Client.csproj" />
+    <ProjectReference Include="../../src/Chalk.Data/Chalk.Data.csproj" />
+    <ProjectReference Include="../../src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Poco/Chalk.Sources.Poco.csproj" />
+  </ItemGroup>
+
+</Project>

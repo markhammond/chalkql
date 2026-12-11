@@ -119,6 +119,10 @@ jobs:
         # downloaded artifact lands, and launches it through PlannerProcess, which is the only way
         # a sidecar is ever started (D21, D133).
         run: dotnet test dotnet/tests/Chalk.Integration.Tests -c Release --no-build
+      - name: EF Core's Northwind query suites
+        # EF Core's relational specification tests over the read-only provider (design 83 §5), on xUnit v2
+        # in a project of their own; the planner is the one built into Chalk.Client.
+        run: dotnet test dotnet/tests/Chalk.EntityFrameworkCore.Specification.Tests -c Release --no-build
       - name: the blotter sample's tests
         # The sample starts a PostgreSQL server of its own from the binaries this image carries
         # (PgServer finds /usr/lib/postgresql/16/bin), and its planner from the jar built into
