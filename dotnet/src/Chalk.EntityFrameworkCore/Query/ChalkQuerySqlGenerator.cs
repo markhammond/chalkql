@@ -10,26 +10,100 @@ namespace Chalk.EntityFrameworkCore.Query;
 /// <list type="bullet">
 /// <item><c>CROSS APPLY</c> and <c>OUTER APPLY</c> become <c>CROSS JOIN LATERAL</c> and
 /// <c>LEFT JOIN LATERAL … ON TRUE</c>, under the default conformance (decision h).</item>
-/// <item>String concatenation is <c>||</c>, and <c>%</c> is <c>MOD(a, b)</c>.</item>
+/// <item>String concatenation is <c>||</c>, <c>%</c> is <c>MOD(a, b)</c>, and one timestamp minus another is
+/// <c>(a - b) DAY TO SECOND</c>.</item>
 /// <item><c>POSITION</c>, <c>EXTRACT</c> and a temporal <c>FLOOR</c> are written in their standard
 /// forms, <c>POSITION(x IN s)</c>, <c>EXTRACT(YEAR FROM t)</c> and <c>FLOOR(t TO DAY)</c>.</item>
+/// <item>An <c>APPLY</c> over a bare table is an ordinary join, since a table reads nothing of the row beside
+/// it and ChalkQL's <c>LATERAL</c> takes a sub-query.</item>
+/// <item>A NULL is written with its type, <c>CAST(NULL AS VARCHAR)</c>: ChalkQL has no type for a bare one.</item>
+/// <item>SQL Server's <c>ORDER BY (SELECT 1)</c>, which EF Core writes where it needs an order and has none, is
+/// left out: ChalkQL numbers rows and fetches them without one.</item>
 /// </list>
 /// </summary>
 internal sealed class ChalkQuerySqlGenerator(QuerySqlGeneratorDependencies dependencies) : QuerySqlGenerator(dependencies)
 {
     protected override Expression VisitCrossApply(CrossApplyExpression crossApplyExpression)
     {
-        Sql.Append("CROSS JOIN LATERAL ");
+        Sql.Append(crossApplyExpression.Table is TableExpression ? "CROSS JOIN " : "CROSS JOIN LATERAL ");
         Visit(crossApplyExpression.Table);
         return crossApplyExpression;
     }
 
     protected override Expression VisitOuterApply(OuterApplyExpression outerApplyExpression)
     {
-        Sql.Append("LEFT JOIN LATERAL ");
+        Sql.Append(outerApplyExpression.Table is TableExpression ? "LEFT JOIN " : "LEFT JOIN LATERAL ");
         Visit(outerApplyExpression.Table);
         Sql.Append(" ON TRUE");
         return outerApplyExpression;
+    }
+
+    protected override Expression VisitSqlConstant(SqlConstantExpression sqlConstantExpression)
+    {
+        if (sqlConstantExpression is { Value: null, TypeMapping.StoreType: { Length: > 0 } storeType })
+        {
+            Sql.Append("CAST(NULL AS ").Append(storeType).Append(")");
+            return sqlConstantExpression;
+        }
+
+        return base.VisitSqlConstant(sqlConstantExpression);
+    }
+
+    protected override Expression VisitRowNumber(RowNumberExpression rowNumberExpression)
+    {
+        var orderings = Ordered(rowNumberExpression.Orderings);
+        Sql.Append("ROW_NUMBER() OVER(");
+        if (rowNumberExpression.Partitions.Count > 0)
+        {
+            Sql.Append("PARTITION BY ");
+            List(rowNumberExpression.Partitions);
+            if (orderings.Count > 0)
+            {
+                Sql.Append(" ");
+            }
+        }
+
+        if (orderings.Count > 0)
+        {
+            Sql.Append("ORDER BY ");
+            List(orderings);
+        }
+
+        Sql.Append(")");
+        return rowNumberExpression;
+    }
+
+    protected override void GenerateOrderings(SelectExpression selectExpression)
+    {
+        var orderings = Ordered(selectExpression.Orderings);
+        if (selectExpression is { Limit: null, Offset: null })
+        {
+            orderings.RemoveAll(o => o.Expression is SqlConstantExpression or SqlParameterExpression);
+        }
+
+        if (orderings.Count > 0)
+        {
+            Sql.AppendLine().Append("ORDER BY ");
+            List(orderings);
+        }
+    }
+
+    /// <summary>The orderings that order something: SQL Server's <c>(SELECT 1)</c> is not one.</summary>
+    private static List<OrderingExpression> Ordered(IReadOnlyList<OrderingExpression> orderings) =>
+        orderings.Where(o => o.Expression is not SqlFragmentExpression { Sql: "(SELECT 1)" }).ToList();
+
+    private void List<T>(IReadOnlyList<T> items)
+        where T : Expression
+    {
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i > 0)
+            {
+                Sql.Append(", ");
+            }
+
+            Visit(items[i]);
+        }
     }
 
     protected override string GetOperator(SqlBinaryExpression binaryExpression) =>
@@ -39,6 +113,20 @@ internal sealed class ChalkQuerySqlGenerator(QuerySqlGeneratorDependencies depen
 
     protected override Expression VisitSqlBinary(SqlBinaryExpression sqlBinaryExpression)
     {
+        // One timestamp minus another is the interval between them, written as SQL writes one.
+        if (sqlBinaryExpression is { OperatorType: ExpressionType.Subtract, TypeMapping.ClrType: var clr }
+            && clr == typeof(TimeSpan)
+            && sqlBinaryExpression.Left.TypeMapping?.ClrType is var left
+            && (left == typeof(DateTime) || left == typeof(DateTimeOffset)))
+        {
+            Sql.Append("(");
+            Visit(sqlBinaryExpression.Left);
+            Sql.Append(" - ");
+            Visit(sqlBinaryExpression.Right);
+            Sql.Append(") DAY TO SECOND");
+            return sqlBinaryExpression;
+        }
+
         if (sqlBinaryExpression.OperatorType != ExpressionType.Modulo)
         {
             return base.VisitSqlBinary(sqlBinaryExpression);
