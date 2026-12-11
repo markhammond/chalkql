@@ -10,7 +10,6 @@ import org.apache.calcite.plan.RelOptPlanner;
 import org.apache.calcite.plan.RelTraitSet;
 import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollationTraitDef;
-import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelWriter;
 import org.apache.calcite.rel.SingleRel;
@@ -155,10 +154,28 @@ public final class ChalkLimit extends SingleRel implements ChalkRel {
     return planner.getCostFactory().makeCost(rows, rows, 0);
   }
 
-  /** {@code Fetch} preserves input order, so a required collation goes straight down. */
+  /**
+   * A parent's required ordering goes down only where it keeps this limit's rows (F315). Which rows
+   * a limit keeps is decided by the order they arrive in, so its input must arrive in {@code order}:
+   * a requirement {@code order} already satisfies asks the input for {@code order}, and one that
+   * refines it (its keys first, then more) goes down as it is, since that is still {@code order}
+   * with its ties broken. Any other is refused, and Volcano sorts above the limit instead. Passing
+   * it regardless kept the first rows of the parent's order: {@code ORDER BY k FETCH FIRST 5} under
+   * {@code ORDER BY k DESC} answered the last five. A limit the statement gave no order keeps any
+   * rows, so every requirement goes down.
+   */
   @Override
   public @Nullable Pair<RelTraitSet, List<RelTraitSet>> passThroughTraits(RelTraitSet required) {
-    return sameCollation(required);
+    RelCollation wanted = required.getCollation();
+    if (wanted == null || wanted.getFieldCollations().isEmpty()) {
+      return null;
+    }
+
+    if (order.getFieldCollations().isEmpty() || wanted.satisfies(order)) {
+      return passing(wanted);
+    }
+
+    return order.satisfies(wanted) ? passing(order) : null;
   }
 
   /**
@@ -178,20 +195,15 @@ public final class ChalkLimit extends SingleRel implements ChalkRel {
    * anyway; the moment {@code ChalkTopN} started costing its heap pass, the derived twin became the
    * cheapest plan in the set and the answers changed.
    *
-   * <p>Pushing a requirement <em>down</em> stays: {@link #passThroughTraits} is the sound direction
-   * — sort the input, then take the first n — and is what serves every ordering a parent asks for.
+   * <p>Pushing a requirement <em>down</em> stays where it is sound: {@link #passThroughTraits} sorts
+   * the input, then takes the first n, for a requirement that keeps the limit's own order.
    */
   @Override
   public DeriveMode getDeriveMode() {
     return DeriveMode.PROHIBITED;
   }
 
-  private @Nullable Pair<RelTraitSet, List<RelTraitSet>> sameCollation(RelTraitSet other) {
-    RelCollation collation = other.getCollation();
-    if (collation == null || collation == RelCollations.EMPTY) {
-      return null;
-    }
-
+  private Pair<RelTraitSet, List<RelTraitSet>> passing(RelCollation collation) {
     RelTraitSet traits = traitSet.replace(collation);
     return Pair.of(traits, ImmutableList.of(traits));
   }
