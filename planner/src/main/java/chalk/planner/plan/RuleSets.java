@@ -210,6 +210,15 @@ public final class RuleSets {
    * distinct aggregate (or a unique key) becomes a semi join, and the tidying rules clean up after
    * both.
    */
+  /**
+   * A window function in a projection made into a window operator, for the projections the
+   * decorrelator builds after {@link #hep} has run (F311): it writes a correlated
+   * {@code ORDER BY … FETCH FIRST n} as a filter on {@code ROW_NUMBER}.
+   */
+  public static List<RelOptRule> windows() {
+    return ImmutableList.of(CoreRules.PROJECT_TO_LOGICAL_PROJECT_AND_WINDOW);
+  }
+
   public static List<RelOptRule> afterDecorrelation() {
     return ImmutableList.of(
         CoreRules.MARK_TO_SEMI_OR_ANTI_JOIN_RULE,

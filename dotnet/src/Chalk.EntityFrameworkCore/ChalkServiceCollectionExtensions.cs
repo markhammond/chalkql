@@ -39,6 +39,7 @@ public static class ChalkServiceCollectionExtensions
             .TryAdd<IMigrationsSqlGenerator, ChalkMigrationsSqlGenerator>()
             .TryAdd<IHistoryRepository, ChalkHistoryRepository>()
             .TryAdd<IQuerySqlGeneratorFactory, ChalkQuerySqlGeneratorFactory>()
+            .TryAdd<IRelationalParameterBasedSqlProcessorFactory, ChalkParameterBasedSqlProcessorFactory>()
             .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, ChalkQueryableMethodTranslatingExpressionVisitorFactory>()
             .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory, ChalkSqlTranslatingExpressionVisitorFactory>()
             .TryAdd<IMethodCallTranslatorProvider, ChalkMethodCallTranslatorProvider>()

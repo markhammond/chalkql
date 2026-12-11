@@ -19,7 +19,8 @@ internal sealed class ChalkFunctions(ISqlExpressionFactory sql, IRelationalTypeM
 
     /// <summary>A built-in call that is NULL when any argument is.</summary>
     public SqlExpression Call(string name, Type returnType, RelationalTypeMapping? mapping, params SqlExpression[] arguments) =>
-        Sql.Function(name, arguments, nullable: true, argumentsPropagateNullability: arguments.Select(_ => true), returnType, mapping);
+        // A word such as EXTRACT's unit is never NULL: given as nullable, EF Core writes `MONTH IS NULL`.
+        Sql.Function(name, arguments, nullable: true, argumentsPropagateNullability: arguments.Select(a => a is not SqlFragmentExpression), returnType, mapping);
 
     /// <summary>A word in a call, such as the unit in <c>EXTRACT(YEAR FROM t)</c>: never NULL.</summary>
     public SqlExpression Word(string word) => Sql.Fragment(word);
