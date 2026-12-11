@@ -6,15 +6,18 @@ Northwind query suites EF Core's own SQLite provider runs, over the suites' own 
 in an in-process source (`NorthwindTables`). Expected answers come from the suites' LINQ to objects over the
 same data, so nothing expected is written here.
 
-The fixture configures the provider as EF Core's own providers configure their suites: tracking, which is EF
-Core's default and which the ChalkQL provider turns off by default, and one query per statement. The suites
+The tables are declared as SQL Server's Northwind holds them: each clustered on its primary key (a declared
+collation, so a scan reads rows in key order), with the indexes EF Core's model declares and the foreign keys,
+checked against the data when the source is built. The fixture configures the provider as EF Core's own
+providers configure their suites: tracking, which is EF Core's default and which the ChalkQL provider turns off
+by default, and one query per statement. The suites
 are built on xUnit v2, which is why they are a project of their own.
 
 ## Results
 
 | Suite | Passed | Skipped |
 |---|---:|---:|
-| AggregateOperators | 412 | 5 |
+| AggregateOperators | 418 | 2 |
 | AsNoTracking | 24 | 0 |
 | AsTracking | 6 | 0 |
 | ChangeTracking | 17 | 0 |
@@ -27,20 +30,20 @@ are built on xUnit v2, which is why they are a project of their own.
 | IncludeNoTracking | 236 | 0 |
 | Join | 128 | 4 |
 | KeylessEntities | 40 | 0 |
-| Miscellaneous | 921 | 9 |
+| Miscellaneous | 925 | 7 |
 | Navigations | 146 | 0 |
 | QueryFilters | 33 | 0 |
 | QueryTagging | 9 | 0 |
-| Select | 368 | 2 |
+| Select | 372 | 0 |
 | SetOperations | 180 | 1 |
 | SplitInclude | 234 | 1 |
 | SplitIncludeNoTracking | 234 | 1 |
 | Sql | 8 | 0 |
 | StringInclude | 238 | 0 |
 | Where | 408 | 0 |
-| **All 24** | **4,704** | **28** |
+| **All 24** | **4,718** | **21** |
 
-Nothing fails. Nine of the skips are EF Core's own; the other nineteen name their cause below. A test whose
+Nothing fails. Nine of the skips are EF Core's own; the other twelve name their cause below. A test whose
 statement ChalkQL or EF Core refuses is overridden to assert the refusal, so it fails the day the statement
 plans and can become an ordinary test again.
 
@@ -65,10 +68,11 @@ a client projection captures (3), and five other refusals of its own (5).
 
 ## Skipped, with the cause
 
-- A first row taken with no order is any row in SQL; the suite expects the row its data holds first (6).
-- Rows with equal ordering keys come in no order: a collection ordered by its parent only (3), and tied rows (2).
+- ChalkQL's sort is not stable (`02-ir.md` §4): a collection ordered by its parent only, whose elements tie on
+  the sort key, leaves the sort in another order than the clustered one it arrived in (3). The clustered keys put
+  every first row taken with no order, and every tie the suites order by, in the order the suites expect.
+- NULLs sort last ascending, as in PostgreSQL (2), and `LIKE` compares case-sensitively (1).
 - The test creates a store of its own, and ChalkQL has no schema to create (2).
 - F312 (c): Calcite's field trimmer fails on a derived table trimmed to no columns (2).
-- `LIKE` compares case-sensitively and NULLs sort last ascending, as in PostgreSQL (1 each).
 - `CAST(REAL AS DECIMAL)` keeps the REAL's binary value, and averages of DOUBLE values cast to `DECIMAL(28, 10)`
   differ in the tenth decimal place (1 each).

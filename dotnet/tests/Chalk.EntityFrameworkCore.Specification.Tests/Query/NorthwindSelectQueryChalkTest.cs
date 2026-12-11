@@ -16,10 +16,6 @@ public class NorthwindSelectQueryChalkTest : NorthwindSelectQueryRelationalTestB
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
     }
 
-    [ConditionalTheory(Skip = "SQL leaves tied rows in no order: the suite expects the order its data holds them in")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task Reverse_after_orderBy_and_take(bool async)
-        => base.Reverse_after_orderBy_and_take(async);
 
     public override Task Projection_when_arithmetic_mixed_subqueries(bool async)
         => ChalkRefusals.AssertRefused(() => base.Projection_when_arithmetic_mixed_subqueries(async), "function ^ (BITXOR) is not supported");
@@ -33,10 +29,6 @@ public class NorthwindSelectQueryChalkTest : NorthwindSelectQueryRelationalTestB
     public override Task Set_operation_in_pending_collection(bool async)
         => ChalkRefusals.AssertRefused(() => base.Set_operation_in_pending_collection(async), "a LATERAL sub-query that constrains");
 
-    [ConditionalTheory(Skip = "A first row taken with no order is any row in SQL: the suite expects the row its data holds first")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task Client_projection_with_string_initialization_with_scalar_subquery(bool async)
-        => base.Client_projection_with_string_initialization_with_scalar_subquery(async);
 
     public override Task Select_nested_collection_multi_level5(bool async)
         => ChalkRefusals.AssertRefused(() => base.Select_nested_collection_multi_level5(async), "correlated subquery could not be decorrelated");

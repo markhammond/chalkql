@@ -16,25 +16,21 @@ public class NorthwindMiscellaneousQueryChalkTest : NorthwindMiscellaneousQueryR
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
     }
 
-    [ConditionalTheory(Skip = "SQL leaves rows with equal ordering keys in no order: the collection is ordered by its parent only, and its elements arrive in another order than the suite's data")]
+    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
     [MemberData(nameof(IsAsyncData))]
     public override Task Projection_skip_collection_projection(bool async)
         => base.Projection_skip_collection_projection(async);
 
-    [ConditionalTheory(Skip = "SQL leaves rows with equal ordering keys in no order: the collection is ordered by its parent only, and its elements arrive in another order than the suite's data")]
+    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
     [MemberData(nameof(IsAsyncData))]
     public override Task Projection_take_collection_projection(bool async)
         => base.Projection_take_collection_projection(async);
 
-    [ConditionalTheory(Skip = "A first row taken with no order is any row in SQL: the suite expects the row its data holds first")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task First_on_collection_in_projection(bool async)
-        => base.First_on_collection_in_projection(async);
 
     public override Task Max_on_empty_sequence_throws(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Max_on_empty_sequence_throws(async), "Nullable object must have a value.");
 
-    [ConditionalTheory(Skip = "A first row taken with no order is any row in SQL: the suite expects the row its data holds first")]
+    [ConditionalTheory(Skip = "ChalkQL sorts NULLs last in ascending order, as PostgreSQL does: the customer with no orders sorts last, where the suite expects it first")]
     [MemberData(nameof(IsAsyncData))]
     public override Task Entity_equality_orderby_subquery(bool async)
         => base.Entity_equality_orderby_subquery(async);
@@ -54,15 +50,11 @@ public class NorthwindMiscellaneousQueryChalkTest : NorthwindMiscellaneousQueryR
     public override Task Subquery_with_navigation_inside_inline_collection(bool async)
         => ChalkRefusals.AssertRefused(() => base.Subquery_with_navigation_inside_inline_collection(async), "correlated subquery could not be decorrelated");
 
-    [ConditionalTheory(Skip = "A first row taken with no order is any row in SQL: the suite expects the row its data holds first")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task FirstOrDefault_with_predicate_nested(bool async)
-        => base.FirstOrDefault_with_predicate_nested(async);
 
     public override Task Client_code_using_instance_in_anonymous_type(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Client_code_using_instance_in_anonymous_type(async), "The client projection contains a reference to a constant expression");
 
-    [ConditionalTheory(Skip = "SQL leaves rows with equal ordering keys in no order: the collection is ordered by its parent only, and its elements arrive in another order than the suite's data")]
+    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
     [MemberData(nameof(IsAsyncData))]
     public override Task Projection_skip_take_collection_projection(bool async)
         => base.Projection_skip_take_collection_projection(async);
