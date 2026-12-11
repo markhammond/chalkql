@@ -7,6 +7,7 @@ import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Correlate;
+import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
@@ -14,7 +15,7 @@ import org.apache.calcite.tools.RelBuilder;
 
 /**
  * An aggregate that groups only by constants, over a sub-query that holds a correlation of its own,
- * written so that Calcite's decorrelator keeps its emptiness (F309).
+ * written as the existence test it is, so that Calcite's decorrelator never sees it (F309).
  *
  * <p>Calcite's sub-query rules write {@code EXISTS (q)} taken as a value as a left join to
  * {@code SELECT DISTINCT TRUE FROM q}: an aggregate grouping by the constant {@code TRUE}, which is
@@ -30,19 +31,22 @@ import org.apache.calcite.tools.RelBuilder;
  * {@code NOT EXISTS} is false and {@code EXISTS} is true even when {@code q} is empty. EF Core writes
  * {@code All(…)} as exactly this, {@code NOT EXISTS (… WHERE NOT EXISTS (correlated))}.
  *
- * <p>So before decorrelation such an aggregate is written as the same rows by a different route:
- * {@code COUNT(*)} over {@code q}, kept where it is above zero, projecting the constants. One row when
- * {@code q} has rows and none when it has none, and an aggregate with no keys and a count is one the
- * decorrelator rewrites correctly. Only the shape the defect needs is touched: keys that are all
- * literals of the input's projection, no aggregate call, an input that holds a correlation the
- * decorrelator will rewrite, and an input that uses no variable from outside itself. An input that
- * does use one passes it up as a key, which is the case the decorrelator's comment describes, and an
- * input with no correlation is not rewritten by it at all; both are left as they are.
+ * <p>So before decorrelation such an aggregate is written as {@code SELECT TRUE WHERE EXISTS (q)}: a
+ * one-row table semi-joined to {@code q} on {@code TRUE}, projecting the constants. One row when
+ * {@code q} has rows and none when it has none, as the aggregate was, and there is no aggregate left
+ * for the decorrelator to drop a key from. The semi-join itself reads nothing of a row outside it, so
+ * the decorrelator rewrites only the correlation inside {@code q}.
+ *
+ * <p>Only the shape the defect needs is touched: keys that are all literals of the input's
+ * projection, no aggregate call, an input that holds a correlation the decorrelator will rewrite, and
+ * an input that uses no variable from outside itself. An input that does use one passes it up as a
+ * key, which is the case the decorrelator's comment describes, and an input with no correlation is
+ * not rewritten by it at all; both are left as they are.
  */
 final class ConstantKeyAggregates {
   private ConstantKeyAggregates() {}
 
-  /** {@code rel} with every such aggregate written as a filtered count. */
+  /** {@code rel} with every such aggregate written as an existence test. */
   static RelNode rewrite(RelNode rel, RelBuilder relBuilder) {
     return rel.accept(
         new RelHomogeneousShuttle() {
@@ -50,7 +54,7 @@ final class ConstantKeyAggregates {
           public RelNode visit(RelNode other) {
             RelNode visited = super.visit(other);
             return visited instanceof Aggregate aggregate && isConstantKeyed(aggregate)
-                ? countInstead(aggregate, relBuilder)
+                ? existenceInstead(aggregate, relBuilder)
                 : visited;
           }
         });
@@ -72,7 +76,8 @@ final class ConstantKeyAggregates {
         && RelOptUtil.getVariablesUsed(project.getInput()).isEmpty();
   }
 
-  private static RelNode countInstead(Aggregate aggregate, RelBuilder relBuilder) {
+  /** {@code SELECT <constants> FROM (VALUES (0)) WHERE EXISTS (q)}, as a semi-join. */
+  private static RelNode existenceInstead(Aggregate aggregate, RelBuilder relBuilder) {
     Project project = (Project) aggregate.getInput();
     List<RexNode> constants = new ArrayList<>();
     List<String> names = new ArrayList<>();
@@ -81,10 +86,9 @@ final class ConstantKeyAggregates {
       constants.add(project.getProjects().get(key));
       names.add(aggregate.getRowType().getFieldNames().get(position++));
     }
+    relBuilder.values(new String[] {"one_row"}, 0);
     relBuilder.push(project.getInput());
-    relBuilder.aggregate(relBuilder.groupKey(), relBuilder.countStar(null));
-    relBuilder.filter(
-        relBuilder.greaterThan(relBuilder.field(0), relBuilder.literal(0)));
+    relBuilder.join(JoinRelType.SEMI, relBuilder.literal(true));
     relBuilder.project(constants, names, true);
     return relBuilder.build();
   }
