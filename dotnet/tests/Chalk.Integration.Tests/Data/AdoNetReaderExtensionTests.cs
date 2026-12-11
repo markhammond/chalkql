@@ -336,6 +336,44 @@ public sealed class AdoNetReaderExtensionTests(SharedSidecar sidecar)
         Assert.Equal("Id", third[1].ColumnName);
     }
 
+    /// <summary>
+    /// The typed getters box nothing: reading a number, a date, a time, a timestamp of either kind or a UUID, by its
+    /// own getter or by <c>GetFieldValue</c>, nullable or not, allocates nothing, so a host that maps rows pays only
+    /// for its strings and its own objects.
+    /// </summary>
+    [Fact]
+    public async Task The_typed_getters_allocate_nothing()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar);
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var command = new ChalkCommand(
+            "SELECT Id, Qty, Price, Score, Live, Day, At, Stamped, Ref, CAST(At AS TIME(6)) AS T FROM trades ORDER BY Id", connection);
+        await using var reader = (ChalkDataReader)command.ExecuteReader();
+        Assert.True(reader.Read());
+
+        long Read()
+        {
+            return reader.GetInt32(0) + reader.GetInt64(1) + (long)reader.GetDecimal(2) + (long)reader.GetDouble(3)
+                + (reader.GetBoolean(4) ? 1 : 0) + reader.GetFieldValue<DateOnly>(5).Day
+                + reader.GetDateTime(6).Minute + reader.GetFieldValue<DateTime>(6).Minute + reader.GetFieldValue<DateTime?>(6)!.Value.Hour
+                + reader.GetFieldValue<DateTimeOffset>(7).Minute + reader.GetDateTime(7).Minute
+                + reader.GetFieldValue<DateTimeOffset?>(7)!.Value.Hour
+                + reader.GetGuid(8).GetHashCode() + reader.GetFieldValue<Guid>(8).GetHashCode()
+                + reader.GetFieldValue<TimeOnly>(9).Minute + reader.GetFieldValue<TimeSpan>(9).Minutes;
+        }
+
+        var sink = Read();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            sink += Read();
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.NotEqual(0, sink);
+    }
+
     private async Task<ChalkEngine> BasketsAsync() =>
         await ChalkEngine.CreateAsync(
             new ChalkEngineOptions

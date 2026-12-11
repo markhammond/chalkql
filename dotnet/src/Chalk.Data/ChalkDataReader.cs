@@ -385,9 +385,9 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
             return list(this, ordinal);
         }
 
-        if (Nullable.GetUnderlyingType(typeof(T)) is not null)
+        if (Cells.IsNullable<T>.Value)
         {
-            return IsDBNull(ordinal) ? default! : Nullables<T>.Read(Cell(ordinal), Getter<T>.Name);
+            return IsDBNull(ordinal) ? default! : Cells.ReadNullable<T>(Cell(ordinal), Getter<T>.Name);
         }
 
         return Cells.Read<T>(Cell(ordinal), Getter<T>.Name);
@@ -643,7 +643,7 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         var name = _schema.FieldsList[ordinal].Name;
         var values = list.GetSlicedValues(_row);
         var elements = new TElement[values.Length];
-        var nullable = !typeof(TElement).IsValueType || Nullable.GetUnderlyingType(typeof(TElement)) is not null;
+        var nullable = !typeof(TElement).IsValueType || Cells.IsNullable<TElement>.Value;
         for (var i = 0; i < elements.Length; i++)
         {
             var cell = new Cell(values, i, type, name, i);
@@ -657,9 +657,9 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
                 continue;
             }
 
-            elements[i] = Nullable.GetUnderlyingType(typeof(TElement)) is null
-                ? Cells.Read<TElement>(cell, getter)
-                : Nullables<TElement>.Read(cell, getter);
+            elements[i] = Cells.IsNullable<TElement>.Value
+                ? Cells.ReadNullable<TElement>(cell, getter)
+                : Cells.Read<TElement>(cell, getter);
         }
 
         return elements;
@@ -697,25 +697,6 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
     /// <summary>How a value reads as a nullable <typeparamref name="T"/>: as its underlying type, built once.</summary>
-    private static class Nullables<T>
-    {
-        private static readonly Func<Cell, string, T> Reader = Build();
-
-        public static T Read(in Cell cell, string getter) => Reader(cell, getter);
-
-        private static Func<Cell, string, T> Build()
-        {
-            var underlying = Nullable.GetUnderlyingType(typeof(T))!;
-            return typeof(ChalkDataReader)
-                .GetMethod(nameof(ReadNullable), BindingFlags.NonPublic | BindingFlags.Static)!
-                .MakeGenericMethod(underlying)
-                .CreateDelegate<Func<Cell, string, T>>();
-        }
-    }
-
-    private static TValue? ReadNullable<TValue>(Cell cell, string getter)
-        where TValue : struct => Cells.Read<TValue>(cell, getter);
-
     /// <summary>The getter a refusal names for <typeparamref name="T"/>: <c>GetFieldValue&lt;Int32[]&gt;</c>.</summary>
     private static class Getter<T>
     {

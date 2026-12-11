@@ -121,9 +121,10 @@ internal static class Cells
                 $"{Subject(cell)} holds {text.Length} characters in this row, and {getter} reads one.");
     }
 
-    public static Guid ReadGuid(in Cell cell, string getter) => cell.Type.Kind == TypeKind.Uuid
-        ? (Guid)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!
-        : throw Refused(cell, getter);
+    public static Guid ReadGuid(in Cell cell, string getter) =>
+        cell.Type.Kind == TypeKind.Uuid && cell.Array is Apache.Arrow.Arrays.FixedSizeBinaryArray uuid
+            ? RecordBatchExtensions.UuidAt(uuid, cell.Row)
+            : throw Refused(cell, getter);
 
     /// <summary>
     /// A <c>TIMESTAMP</c> as a <see cref="DateTimeKind.Unspecified"/> wall clock, a <c>TIMESTAMP WITH TIME
@@ -131,8 +132,8 @@ internal static class Cells
     /// </summary>
     public static DateTime ReadDateTime(in Cell cell, string getter) => cell.Type.Kind switch
     {
-        TypeKind.Timestamp => (DateTime)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!,
-        TypeKind.TimestampTz => ((DateTimeOffset)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!).UtcDateTime,
+        TypeKind.Timestamp => RecordBatchExtensions.WallClockAt((TimestampArray)cell.Array, cell.Row),
+        TypeKind.TimestampTz => RecordBatchExtensions.InstantAt((TimestampArray)cell.Array, cell.Row).UtcDateTime,
         TypeKind.Date => ((Date32Array)cell.Array).GetDateOnly(cell.Row)!.Value.ToDateTime(TimeOnly.MinValue),
         _ => throw Refused(cell, getter),
     };
@@ -142,18 +143,18 @@ internal static class Cells
         : throw Refused(cell, getter);
 
     public static TimeOnly ReadTimeOnly(in Cell cell, string getter) => cell.Type.Kind == TypeKind.Time
-        ? (TimeOnly)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!
+        ? RecordBatchExtensions.TimeAt((Time64Array)cell.Array, cell.Row)
         : throw Refused(cell, getter);
 
     public static TimeSpan ReadTimeSpan(in Cell cell, string getter) => cell.Type.Kind switch
     {
         TypeKind.IntervalDay when cell.Array is DurationArray duration => duration.GetTimeSpan(cell.Row)!.Value,
-        TypeKind.Time => ((TimeOnly)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!).ToTimeSpan(),
+        TypeKind.Time => RecordBatchExtensions.TimeAt((Time64Array)cell.Array, cell.Row).ToTimeSpan(),
         _ => throw Refused(cell, getter),
     };
 
     public static DateTimeOffset ReadDateTimeOffset(in Cell cell, string getter) => cell.Type.Kind == TypeKind.TimestampTz
-        ? (DateTimeOffset)RecordBatchExtensions.ValueAt(cell.Array, cell.Row)!
+        ? RecordBatchExtensions.InstantAt((TimestampArray)cell.Array, cell.Row)
         : throw Refused(cell, getter);
 
     public static byte[] ReadBytes(in Cell cell, string getter) => cell.Type.Kind == TypeKind.Binary && cell.Array is BinaryArray binary
@@ -186,6 +187,40 @@ internal static class Cells
             return Composite<T>(cell);
         }
 
+        return RecordBatchExtensions.ValueAt(cell.Array, cell.Row) is T value ? value : throw Refused(cell, getter);
+    }
+
+    /// <summary>
+    /// Whether <typeparamref name="T"/> is a nullable value type, worked out once: asked of the runtime on each call,
+    /// <see cref="Nullable.GetUnderlyingType"/> allocates its generic arguments, 32 bytes a call.
+    /// </summary>
+    public static class IsNullable<T>
+    {
+        public static readonly bool Value = Nullable.GetUnderlyingType(typeof(T)) is not null;
+    }
+
+    /// <summary>
+    /// The value as <typeparamref name="T"/>, a nullable value type, for a row where it is not NULL: by the same
+    /// getters as <see cref="Read{T}"/>, boxing nothing.
+    /// </summary>
+    public static T ReadNullable<T>(in Cell cell, string getter)
+    {
+        if (typeof(T) == typeof(bool?)) return As<bool?, T>(ReadBoolean(cell, getter));
+        if (typeof(T) == typeof(byte?)) return As<byte?, T>(ReadByte(cell, getter));
+        if (typeof(T) == typeof(sbyte?)) return As<sbyte?, T>(ReadSByte(cell, getter));
+        if (typeof(T) == typeof(short?)) return As<short?, T>(ReadInt16(cell, getter));
+        if (typeof(T) == typeof(int?)) return As<int?, T>(ReadInt32(cell, getter));
+        if (typeof(T) == typeof(long?)) return As<long?, T>(ReadInteger(cell, getter));
+        if (typeof(T) == typeof(float?)) return As<float?, T>(ReadSingle(cell, getter));
+        if (typeof(T) == typeof(double?)) return As<double?, T>(ReadDouble(cell, getter));
+        if (typeof(T) == typeof(decimal?)) return As<decimal?, T>(ReadDecimal(cell, getter));
+        if (typeof(T) == typeof(char?)) return As<char?, T>(ReadChar(cell, getter));
+        if (typeof(T) == typeof(Guid?)) return As<Guid?, T>(ReadGuid(cell, getter));
+        if (typeof(T) == typeof(DateTime?)) return As<DateTime?, T>(ReadDateTime(cell, getter));
+        if (typeof(T) == typeof(DateOnly?)) return As<DateOnly?, T>(ReadDateOnly(cell, getter));
+        if (typeof(T) == typeof(TimeOnly?)) return As<TimeOnly?, T>(ReadTimeOnly(cell, getter));
+        if (typeof(T) == typeof(TimeSpan?)) return As<TimeSpan?, T>(ReadTimeSpan(cell, getter));
+        if (typeof(T) == typeof(DateTimeOffset?)) return As<DateTimeOffset?, T>(ReadDateTimeOffset(cell, getter));
         return RecordBatchExtensions.ValueAt(cell.Array, cell.Row) is T value ? value : throw Refused(cell, getter);
     }
 
