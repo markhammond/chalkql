@@ -98,7 +98,7 @@ var latest = await db.UsdRates
     .ToListAsync();
 ```
 
-And with EF Core in place, ChalkQL makes a rather capable GraphQL backend too: [Hot Chocolate](https://chillicream.com/docs/hotchocolate)’s filtering, sorting, projection and Relay cursor paging all work over the same federated query engine.
+And with EF Core in place, ChalkQL makes a rather capable GraphQL backend too. Relax and enjoy [Hot Chocolate ☕️](https://chillicream.com/docs/hotchocolate) with filtering, sorting, projection and Relay cursor paging, all served by the same federated query engine.
 
 ADO.NET or a dollop of EF Core on top, ChalkQL in the middle, ADO.NET sources at the bottom. Entitlements survive every layer. Open the data source from an entitled engine and set the principal’s context, on the connection or with `Database.SetChalkContext` under EF Core, and every command receives the same policy-aware rewriting as a native ChalkQL query.
 
