@@ -30,7 +30,7 @@ are built on xUnit v2, which is why they are a project of their own.
 | IncludeNoTracking | 236 | 0 |
 | Join | 128 | 4 |
 | KeylessEntities | 40 | 0 |
-| Miscellaneous | 925 | 7 |
+| Miscellaneous | 931 | 4 |
 | Navigations | 146 | 0 |
 | QueryFilters | 33 | 0 |
 | QueryTagging | 9 | 0 |
@@ -41,9 +41,9 @@ are built on xUnit v2, which is why they are a project of their own.
 | Sql | 8 | 0 |
 | StringInclude | 238 | 0 |
 | Where | 408 | 0 |
-| **All 24** | **4,718** | **21** |
+| **All 24** | **4,724** | **18** |
 
-Nothing fails. Nine of the skips are EF Core's own; the other twelve name their cause below. A test whose
+Nothing fails. Nine of the skips are EF Core's own; the other nine name their cause below. A test whose
 statement ChalkQL or EF Core refuses is overridden to assert the refusal, so it fails the day the statement
 plans and can become an ordinary test again.
 
@@ -68,9 +68,10 @@ a client projection captures (3), and five other refusals of its own (5).
 
 ## Skipped, with the cause
 
-- ChalkQL's sort is not stable (`02-ir.md` §4): a collection ordered by its parent only, whose elements tie on
-  the sort key, leaves the sort in another order than the clustered one it arrived in (3). The clustered keys put
-  every first row taken with no order, and every tie the suites order by, in the order the suites expect.
+The clustered keys put every first row taken with no order, and every tie the suites order by, in the order the
+suites expect. A collection ordered by its parent's key and again by the child's copy of it keeps its clustered
+order too: the planner drops the copy, a key the parent's decides, so nothing sorts the merge join's rows.
+
 - NULLs sort last ascending, as in PostgreSQL (2), and `LIKE` compares case-sensitively (1).
 - The test creates a store of its own, and ChalkQL has no schema to create (2).
 - F312 (c): Calcite's field trimmer fails on a derived table trimmed to no columns (2).

@@ -16,15 +16,7 @@ public class NorthwindMiscellaneousQueryChalkTest : NorthwindMiscellaneousQueryR
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
     }
 
-    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task Projection_skip_collection_projection(bool async)
-        => base.Projection_skip_collection_projection(async);
 
-    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task Projection_take_collection_projection(bool async)
-        => base.Projection_take_collection_projection(async);
 
 
     public override Task Max_on_empty_sequence_throws(bool async)
@@ -54,10 +46,6 @@ public class NorthwindMiscellaneousQueryChalkTest : NorthwindMiscellaneousQueryR
     public override Task Client_code_using_instance_in_anonymous_type(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Client_code_using_instance_in_anonymous_type(async), "The client projection contains a reference to a constant expression");
 
-    [ConditionalTheory(Skip = "ChalkQL's sort is not stable (02-ir.md §4): a collection ordered by its parent only, whose elements tie on the sort key, leaves the sort in another order than the clustered one it arrived in")]
-    [MemberData(nameof(IsAsyncData))]
-    public override Task Projection_skip_take_collection_projection(bool async)
-        => base.Projection_skip_take_collection_projection(async);
 
     public override Task Collection_navigation_equal_to_null_for_subquery_using_ElementAtOrDefault_parameter(bool async)
         => ChalkRefusals.AssertRefused(() => base.Collection_navigation_equal_to_null_for_subquery_using_ElementAtOrDefault_parameter(async), "correlated subquery could not be decorrelated");
