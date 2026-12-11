@@ -7,7 +7,6 @@ import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Correlate;
-import org.apache.calcite.rel.core.JoinRelType;
 import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
@@ -15,7 +14,8 @@ import org.apache.calcite.tools.RelBuilder;
 
 /**
  * An aggregate that groups only by constants, over a sub-query that holds a correlation of its own,
- * written as the existence test it is, so that Calcite's decorrelator never sees it (F309).
+ * written as a test for the sub-query's first row, so that Calcite's decorrelator never sees it
+ * (F309).
  *
  * <p>Calcite's sub-query rules write {@code EXISTS (q)} taken as a value as a left join to
  * {@code SELECT DISTINCT TRUE FROM q}: an aggregate grouping by the constant {@code TRUE}, which is
@@ -31,11 +31,19 @@ import org.apache.calcite.tools.RelBuilder;
  * {@code NOT EXISTS} is false and {@code EXISTS} is true even when {@code q} is empty. EF Core writes
  * {@code All(…)} as exactly this, {@code NOT EXISTS (… WHERE NOT EXISTS (correlated))}.
  *
- * <p>So before decorrelation such an aggregate is written as {@code SELECT TRUE WHERE EXISTS (q)}: a
- * one-row table semi-joined to {@code q} on {@code TRUE}, projecting the constants. One row when
- * {@code q} has rows and none when it has none, as the aggregate was, and there is no aggregate left
- * for the decorrelator to drop a key from. The semi-join itself reads nothing of a row outside it, so
- * the decorrelator rewrites only the correlation inside {@code q}.
+ * <p>So before decorrelation such an aggregate is written as {@code SELECT TRUE FROM q FETCH FIRST 1
+ * ROW ONLY}, projecting the constants: one row when {@code q} has rows and none when it has none, as
+ * the aggregate was, with no aggregate left for the decorrelator to drop a key from. The fetch reads
+ * nothing of a row outside {@code q}, so it is not the correlated fetch the decorrelator writes as a
+ * filter on {@code ROW_NUMBER}; it decorrelates only what is inside {@code q}. And the executor's
+ * fetch stops reading its input once it has its row, so where {@code q} streams, the test stops
+ * after its first batch rather than reading all of it.
+ *
+ * <p>Future work: written as a semi-join, {@code SELECT TRUE WHERE EXISTS (q)} would read all of
+ * {@code q}, because the nested-loop join buffers its whole right side before it compares a row.
+ * Teaching it that a semi-join or anti-join whose condition ignores the left row needs only one
+ * matching right row would help every uncorrelated {@code EXISTS} written as a semi-join, not just
+ * this rewrite.
  *
  * <p>Only the shape the defect needs is touched: keys that are all literals of the input's
  * projection, no aggregate call, an input that holds a correlation the decorrelator will rewrite, and
@@ -46,7 +54,7 @@ import org.apache.calcite.tools.RelBuilder;
 final class ConstantKeyAggregates {
   private ConstantKeyAggregates() {}
 
-  /** {@code rel} with every such aggregate written as an existence test. */
+  /** {@code rel} with every such aggregate written as a test for {@code q}'s first row. */
   static RelNode rewrite(RelNode rel, RelBuilder relBuilder) {
     return rel.accept(
         new RelHomogeneousShuttle() {
@@ -76,7 +84,7 @@ final class ConstantKeyAggregates {
         && RelOptUtil.getVariablesUsed(project.getInput()).isEmpty();
   }
 
-  /** {@code SELECT <constants> FROM (VALUES (0)) WHERE EXISTS (q)}, as a semi-join. */
+  /** {@code SELECT <constants> FROM q FETCH FIRST 1 ROW ONLY}. */
   private static RelNode existenceInstead(Aggregate aggregate, RelBuilder relBuilder) {
     Project project = (Project) aggregate.getInput();
     List<RexNode> constants = new ArrayList<>();
@@ -86,9 +94,8 @@ final class ConstantKeyAggregates {
       constants.add(project.getProjects().get(key));
       names.add(aggregate.getRowType().getFieldNames().get(position++));
     }
-    relBuilder.values(new String[] {"one_row"}, 0);
     relBuilder.push(project.getInput());
-    relBuilder.join(JoinRelType.SEMI, relBuilder.literal(true));
+    relBuilder.limit(0, 1);
     relBuilder.project(constants, names, true);
     return relBuilder.build();
   }

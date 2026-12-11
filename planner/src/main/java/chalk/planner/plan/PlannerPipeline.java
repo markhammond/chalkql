@@ -1445,7 +1445,7 @@ public final class PlannerPipeline implements AutoCloseable {
     // type check — which is a failure about nothing, since there is no correlation left.
     if (hasCorrelation(reduced)) {
       // F309: an aggregate grouping by constants over a sub-query that holds its own correlation
-      // loses its emptiness in the decorrelator, so it goes in as the existence test it is.
+      // loses its emptiness in the decorrelator, so it goes in as a fetch of the first row instead.
       reduced = ConstantKeyAggregates.rewrite(reduced, relBuilder);
       reduced = RelDecorrelator.decorrelateQuery(reduced, relBuilder);
     }
