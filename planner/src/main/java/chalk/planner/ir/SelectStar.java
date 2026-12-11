@@ -83,12 +83,15 @@ final class SelectStar {
     if (list == null || list.size() != fields.size()) {
       return;
     }
+    boolean always = nestsAJoin(select.getFrom());
     List<SqlNode> named = new ArrayList<>(list.size());
     boolean changed = false;
     for (int i = 0; i < list.size(); i++) {
       SqlNode item = list.get(i);
       String field = fields.get(i);
-      if (field.isEmpty() || field.equals(nameOf(item))) {
+      boolean carries =
+          field.equals(nameOf(item)) && (!always || item.getKind() == SqlKind.AS);
+      if (field.isEmpty() || carries) {
         named.add(item);
         continue;
       }
@@ -100,6 +103,21 @@ final class SelectStar {
     if (changed) {
       select.setSelectList(new SqlNodeList(named, SqlParserPos.ZERO));
     }
+  }
+
+  /**
+   * Whether {@code from} holds a join nested inside another, which is written in parentheses:
+   * {@code a JOIN (b JOIN c ON …) ON …}. SQLite reads a parenthesised join as a sub-query of its
+   * own and names the second of two same-named columns in it {@code ProductID:1}, and a column the
+   * outer select reads without an alias takes that name, which the reader's check of the names
+   * refuses (F319). Every item is named there, whatever it would be called anyway.
+   */
+  private static boolean nestsAJoin(@Nullable SqlNode from) {
+    if (!(from instanceof SqlJoin join)) {
+      return false;
+    }
+    return join.getLeft() instanceof SqlJoin left && nestsAJoin(left)
+        || join.getRight() instanceof SqlJoin;
   }
 
   /** The name a select item already carries, or null when it carries none. */

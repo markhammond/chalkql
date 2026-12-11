@@ -354,10 +354,16 @@ public final class SourceSql {
      *   <li>The left's {@code FROM} is a <b>single item</b>. The qualifier is bound onto it at the
      *       end of this method ({@code FROM "members" AS "t"}), so the substituted expression's
      *       bare column references are qualified with it and the sub-query can no longer capture
-     *       them.
+     *       them. An item that already has an alias ({@code (SELECT …) AS "t"}) keeps it, and the
+     *       expressions are qualified with that one instead: a second alias, {@code AS "t" AS
+     *       "t1"}, is SQL no database parses (F317).
      *   <li>The left's {@code FROM} is a <b>join</b>. No qualifier is bound — Calcite does not
      *       alias a join — but a join's select list is written against its inputs' own aliases and
-     *       is therefore already qualified, so the substitution alone is sound.
+     *       is therefore already qualified, so the substitution alone is sound. A join whose
+     *       select list is still a star has it spelled out, each column qualified by its side,
+     *       because a {@code Project} above the semi-join would otherwise write the join's field
+     *       names bare, {@code "CustomerID0"} among them, which the database cannot resolve
+     *       (F318).
      * </ul>
      *
      * <p>Everything else is Calcite's method as it stands, reproduced rather than delegated to
@@ -374,6 +380,7 @@ public final class SourceSql {
 
       SqlNode from = select.getFrom();
       String outer = outerQualifier(left, from);
+      String named = aliasOf(from);
       if (outer != null) {
         boolean binds = from != null && from.getKind() != SqlKind.JOIN;
         condition =
@@ -382,7 +389,10 @@ public final class SourceSql {
                     outer,
                     join.getLeft().getRowType(),
                     select.getSelectList(),
-                    binds ? outer : null));
+                    binds ? (named != null ? named : outer) : null));
+      }
+      if (from != null && from.getKind() == SqlKind.JOIN && isStar(select.getSelectList())) {
+        select.setSelectList(columnsOfJoin(left, join.getLeft().getRowType()));
       }
 
       SqlNode rightFrom = right.asFrom();
@@ -420,10 +430,47 @@ public final class SourceSql {
         test = SqlStdOperatorTable.AND.createCall(POS, select.getWhere(), test);
       }
       select.setWhere(test);
-      if (outer != null && from != null && from.getKind() != SqlKind.JOIN) {
+      if (outer != null && named == null && from != null && from.getKind() != SqlKind.JOIN) {
         select.setFrom(as(from, outer));
       }
       return result(select, ImmutableList.of(SqlImplementor.Clause.FROM), join, null);
+    }
+
+    /** The alias a {@code FROM} item already carries, or null when it carries none. */
+    private static String aliasOf(SqlNode from) {
+      if (from != null
+          && from.getKind() == SqlKind.AS
+          && ((SqlCall) from).operand(1) instanceof SqlIdentifier alias) {
+        return alias.getSimple();
+      }
+      return null;
+    }
+
+    private static boolean isStar(SqlNodeList list) {
+      return list == null
+          || (list.size() == 1 && list.get(0) instanceof SqlIdentifier only && only.isStar());
+    }
+
+    /**
+     * A join's columns, each qualified by the side it comes from and named after the left row's
+     * field: {@code "t"."CustomerID", "t0"."CustomerID" AS "CustomerID0"}. What a {@code Project}
+     * above the semi-join reads its columns from (F318).
+     */
+    private static SqlNodeList columnsOfJoin(SqlImplementor.Result left, RelDataType row) {
+      SqlImplementor.Context sides = left.qualifiedContext();
+      List<SqlNode> items = new ArrayList<>(row.getFieldCount());
+      for (RelDataTypeField field : row.getFieldList()) {
+        SqlNode column = sides.field(field.getIndex());
+        boolean named =
+            column instanceof SqlIdentifier identifier
+                && identifier.names.get(identifier.names.size() - 1).equals(field.getName());
+        items.add(
+            named
+                ? column
+                : SqlStdOperatorTable.AS.createCall(
+                    POS, column, new SqlIdentifier(field.getName(), POS)));
+      }
+      return new SqlNodeList(items, POS);
     }
 
     /** The {@code 1} a generated {@code EXISTS} selects. */
@@ -492,9 +539,13 @@ public final class SourceSql {
         if (identifier.names.size() != 2 || !qualifier.equals(identifier.names.get(0))) {
           return identifier;
         }
-        // A star stands for the whole row and has no per-field expression to put in its place.
+        // A star stands for the whole row and has no per-field expression to put in its place: the
+        // column is the bound item's own, read under the name that binds it (F317).
         if (selectList.get(0) instanceof SqlIdentifier first && first.isStar()) {
-          return identifier;
+          return binds == null
+              ? identifier
+              : new SqlIdentifier(
+                  ImmutableList.of(binds, identifier.names.get(1)), identifier.getParserPosition());
         }
 
         RelDataTypeField field = leftType.getField(identifier.names.get(1), false, false);
