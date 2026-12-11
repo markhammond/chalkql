@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "12688336063761969778",
+  "planDigest": "8667027722331737339",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -121,20 +121,11 @@
                         }
                       },
                       "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                    },
-                    {
-                      "expr": {
-                        "type": {
-                          "kind": "TYPE_KIND_STRING"
-                        },
-                        "fieldRef": {}
-                      },
-                      "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
                     }
                   ]
                 }
               ],
-              "topN": {
+              "fetch": {
                 "input": {
                   "rowType": {
                     "fields": [
@@ -153,7 +144,7 @@
                       }
                     ]
                   },
-                  "estRowCount": 1000,
+                  "estRowCount": 10,
                   "collations": [
                     {
                       "fields": [
@@ -191,49 +182,8 @@
                           }
                         ]
                       },
-                      "estRowCount": 1000,
+                      "estRowCount": 10,
                       "collations": [
-                        {
-                          "fields": [
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_STRING"
-                                },
-                                "fieldRef": {}
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            },
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_TIMESTAMP",
-                                  "precision": 9
-                                },
-                                "fieldRef": {
-                                  "index": 1
-                                }
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            }
-                          ]
-                        },
-                        {
-                          "fields": [
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_TIMESTAMP",
-                                  "precision": 9
-                                },
-                                "fieldRef": {
-                                  "index": 1
-                                }
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            }
-                          ]
-                        },
                         {
                           "fields": [
                             {
@@ -260,43 +210,90 @@
                           ]
                         }
                       ],
-                      "indexLookup": {
-                        "table": {
-                          "sourceId": "mem",
-                          "schema": "main",
-                          "table": "bars_small"
-                        },
-                        "index": "ix_bars_small_symbol_ts",
-                        "ranges": [
-                          {
-                            "lower": [
+                      "filter": {
+                        "input": {
+                          "rowType": {
+                            "fields": [
                               {
+                                "name": "symbol",
                                 "type": {
                                   "kind": "TYPE_KIND_STRING"
-                                },
-                                "literal": {
-                                  "stringValue": "BTCUSDT"
                                 }
-                              }
-                            ],
-                            "lowerInclusive": true,
-                            "upper": [
+                              },
                               {
+                                "name": "ts",
                                 "type": {
-                                  "kind": "TYPE_KIND_STRING"
-                                },
-                                "literal": {
-                                  "stringValue": "BTCUSDT"
+                                  "kind": "TYPE_KIND_TIMESTAMP",
+                                  "precision": 9
                                 }
                               }
+                            ]
+                          },
+                          "estRowCount": 50,
+                          "collations": [
+                            {
+                              "fields": [
+                                {
+                                  "expr": {
+                                    "type": {
+                                      "kind": "TYPE_KIND_TIMESTAMP",
+                                      "precision": 9
+                                    },
+                                    "fieldRef": {
+                                      "index": 1
+                                    }
+                                  },
+                                  "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                                },
+                                {
+                                  "expr": {
+                                    "type": {
+                                      "kind": "TYPE_KIND_STRING"
+                                    },
+                                    "fieldRef": {}
+                                  },
+                                  "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                                }
+                              ]
+                            }
+                          ],
+                          "read": {
+                            "table": {
+                              "sourceId": "mem",
+                              "schema": "main",
+                              "table": "bars_small"
+                            },
+                            "projection": [
+                              0,
+                              1
                             ],
-                            "upperInclusive": true
+                            "rowGoal": "50"
                           }
-                        ],
-                        "projection": [
-                          0,
-                          1
-                        ]
+                        },
+                        "condition": {
+                          "type": {
+                            "kind": "TYPE_KIND_BOOL"
+                          },
+                          "call": {
+                            "function": "FUNCTION_ID_EQ",
+                            "args": [
+                              {
+                                "type": {
+                                  "kind": "TYPE_KIND_STRING"
+                                },
+                                "fieldRef": {}
+                              },
+                              {
+                                "type": {
+                                  "kind": "TYPE_KIND_STRING"
+                                },
+                                "literal": {
+                                  "stringValue": "BTCUSDT"
+                                }
+                              }
+                            ]
+                          }
+                        }
                       }
                     },
                     "exprs": [
@@ -320,7 +317,8 @@
                     ]
                   }
                 },
-                "fields": [
+                "count": "10",
+                "order": [
                   {
                     "expr": {
                       "type": {
@@ -332,18 +330,8 @@
                       }
                     },
                     "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                  },
-                  {
-                    "expr": {
-                      "type": {
-                        "kind": "TYPE_KIND_STRING"
-                      },
-                      "fieldRef": {}
-                    },
-                    "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
                   }
-                ],
-                "count": "10"
+                ]
               }
             },
             {
@@ -379,20 +367,11 @@
                         }
                       },
                       "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                    },
-                    {
-                      "expr": {
-                        "type": {
-                          "kind": "TYPE_KIND_STRING"
-                        },
-                        "fieldRef": {}
-                      },
-                      "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
                     }
                   ]
                 }
               ],
-              "topN": {
+              "fetch": {
                 "input": {
                   "rowType": {
                     "fields": [
@@ -411,7 +390,7 @@
                       }
                     ]
                   },
-                  "estRowCount": 1000,
+                  "estRowCount": 10,
                   "collations": [
                     {
                       "fields": [
@@ -449,49 +428,8 @@
                           }
                         ]
                       },
-                      "estRowCount": 1000,
+                      "estRowCount": 10,
                       "collations": [
-                        {
-                          "fields": [
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_STRING"
-                                },
-                                "fieldRef": {}
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            },
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_TIMESTAMP",
-                                  "precision": 9
-                                },
-                                "fieldRef": {
-                                  "index": 1
-                                }
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            }
-                          ]
-                        },
-                        {
-                          "fields": [
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_TIMESTAMP",
-                                  "precision": 9
-                                },
-                                "fieldRef": {
-                                  "index": 1
-                                }
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            }
-                          ]
-                        },
                         {
                           "fields": [
                             {
@@ -518,43 +456,90 @@
                           ]
                         }
                       ],
-                      "indexLookup": {
-                        "table": {
-                          "sourceId": "mem",
-                          "schema": "main",
-                          "table": "bars_small"
-                        },
-                        "index": "ix_bars_small_symbol_ts",
-                        "ranges": [
-                          {
-                            "lower": [
+                      "filter": {
+                        "input": {
+                          "rowType": {
+                            "fields": [
                               {
+                                "name": "symbol",
                                 "type": {
                                   "kind": "TYPE_KIND_STRING"
-                                },
-                                "literal": {
-                                  "stringValue": "ETHUSDT"
                                 }
-                              }
-                            ],
-                            "lowerInclusive": true,
-                            "upper": [
+                              },
                               {
+                                "name": "ts",
                                 "type": {
-                                  "kind": "TYPE_KIND_STRING"
-                                },
-                                "literal": {
-                                  "stringValue": "ETHUSDT"
+                                  "kind": "TYPE_KIND_TIMESTAMP",
+                                  "precision": 9
                                 }
                               }
+                            ]
+                          },
+                          "estRowCount": 50,
+                          "collations": [
+                            {
+                              "fields": [
+                                {
+                                  "expr": {
+                                    "type": {
+                                      "kind": "TYPE_KIND_TIMESTAMP",
+                                      "precision": 9
+                                    },
+                                    "fieldRef": {
+                                      "index": 1
+                                    }
+                                  },
+                                  "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                                },
+                                {
+                                  "expr": {
+                                    "type": {
+                                      "kind": "TYPE_KIND_STRING"
+                                    },
+                                    "fieldRef": {}
+                                  },
+                                  "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                                }
+                              ]
+                            }
+                          ],
+                          "read": {
+                            "table": {
+                              "sourceId": "mem",
+                              "schema": "main",
+                              "table": "bars_small"
+                            },
+                            "projection": [
+                              0,
+                              1
                             ],
-                            "upperInclusive": true
+                            "rowGoal": "50"
                           }
-                        ],
-                        "projection": [
-                          0,
-                          1
-                        ]
+                        },
+                        "condition": {
+                          "type": {
+                            "kind": "TYPE_KIND_BOOL"
+                          },
+                          "call": {
+                            "function": "FUNCTION_ID_EQ",
+                            "args": [
+                              {
+                                "type": {
+                                  "kind": "TYPE_KIND_STRING"
+                                },
+                                "fieldRef": {}
+                              },
+                              {
+                                "type": {
+                                  "kind": "TYPE_KIND_STRING"
+                                },
+                                "literal": {
+                                  "stringValue": "ETHUSDT"
+                                }
+                              }
+                            ]
+                          }
+                        }
                       }
                     },
                     "exprs": [
@@ -578,7 +563,8 @@
                     ]
                   }
                 },
-                "fields": [
+                "count": "10",
+                "order": [
                   {
                     "expr": {
                       "type": {
@@ -590,18 +576,8 @@
                       }
                     },
                     "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                  },
-                  {
-                    "expr": {
-                      "type": {
-                        "kind": "TYPE_KIND_STRING"
-                      },
-                      "fieldRef": {}
-                    },
-                    "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
                   }
-                ],
-                "count": "10"
+                ]
               }
             }
           ],
