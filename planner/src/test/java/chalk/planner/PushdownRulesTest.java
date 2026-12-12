@@ -347,15 +347,27 @@ class PushdownRulesTest {
   /** A sort whose null placement the source will not honour stays local. */
   @Test
   public void a_sort_is_not_pushed_when_the_null_placement_is_not_honoured() {
-    // SQLite: no NULLS FIRST/LAST clause, and NULLs first ascending. `ORDER BY x` under D15 wants
-    // NULLS LAST, which SQLite would not give.
+    // SQLite before 3.30, as a host on one declares it: no NULLS FIRST/LAST clause, and NULLs first
+    // ascending. `ORDER BY x` under D15 wants NULLS LAST, which it would not give.
+    DialectProfile older =
+        TestCatalogs.sqliteProfile().toBuilder().setSupportsNullOrderingClause(false).build();
+    String plan =
+        plan(full(), older, "SELECT l_orderkey, l_comment FROM db.lineitem ORDER BY l_comment");
+
+    assertThat(plan).contains("ChalkSort");
+  }
+
+  /** SQLite takes the clause since 3.30, so its preset says so and the sort is pushed (D384). */
+  @Test
+  public void sqlite_takes_the_sort() {
     String plan =
         plan(
             full(),
             TestCatalogs.sqliteProfile(),
             "SELECT l_orderkey, l_comment FROM db.lineitem ORDER BY l_comment");
 
-    assertThat(plan).contains("ChalkSort");
+    assertThat(plan).doesNotContain("ChalkSort");
+    assertThat(plan).contains("SourceSort");
   }
 
   @Test

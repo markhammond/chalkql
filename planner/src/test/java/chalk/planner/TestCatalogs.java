@@ -425,7 +425,7 @@ public final class TestCatalogs {
         .setMaxTimestampPrecision(3)
         .setHasBoolean(false)
         .setDefaultNullCollation(chalk.ir.v1.NullCollation.NULL_COLLATION_LOW)
-        .setSupportsNullOrderingClause(false)
+        .setSupportsNullOrderingClause(true)
         .setStringCollation(chalk.ir.v1.StringCollation.STRING_COLLATION_BINARY)
         .build();
   }

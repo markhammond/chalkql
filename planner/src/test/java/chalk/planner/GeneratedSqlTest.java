@@ -263,6 +263,21 @@ class GeneratedSqlTest {
         .doesNotContain("CAST(COALESCE");
   }
 
+  /**
+   * A sort pushed to SQLite says where its NULLs go (D384): SQLite holds them low, first ascending
+   * and last descending, and ChalkQL high, so the two disagree either way and the clause is written.
+   */
+  @Test
+  void a_sort_sent_to_sqlite_says_where_its_nulls_go() {
+    assertThat(
+            inDialect(TestCatalogs.sqliteProfile(), "SELECT c_name FROM db.customer ORDER BY c_name"))
+        .contains("ORDER BY \"c_name\" NULLS LAST");
+    assertThat(
+            inDialect(
+                TestCatalogs.sqliteProfile(), "SELECT c_name FROM db.customer ORDER BY c_name DESC"))
+        .contains("ORDER BY \"c_name\" DESC NULLS FIRST");
+  }
+
   @Test
   void an_integer_divide_is_duckdbs_own_operator_and_every_other_dialect_keeps_the_slash() {
     String integers = "SELECT volume / 3 AS q FROM db.bars WHERE volume / 3 = 2";

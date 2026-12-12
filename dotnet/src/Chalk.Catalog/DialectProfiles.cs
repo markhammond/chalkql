@@ -54,10 +54,12 @@ public static class DialectProfiles
 
     /// <summary>
     /// SQLite. Dynamic typing, so the declared column type is what Chalk trusts and the reader
-    /// checks each value against it. <c>LIMIT … OFFSET …</c> rather than <c>FETCH</c>; no
-    /// <c>NULLS FIRST/LAST</c> before 3.30, and Chalk does not assume a version, so the clause is
-    /// declared unsupported and the default placement (NULLs first ascending, i.e. LOW) is what a
-    /// pushed sort has to match. DECIMAL is REAL underneath, so the precision is the double's.
+    /// checks each value against it. <c>LIMIT … OFFSET …</c> rather than <c>FETCH</c>. NULLs sort
+    /// first ascending (LOW), where Chalk sorts them last, and <c>NULLS FIRST/LAST</c> says where they
+    /// go, which SQLite has taken since 3.30 (2019) and the engine Microsoft.Data.Sqlite bundles takes;
+    /// without it no sort could be pushed (D384). A host on an older SQLite declares
+    /// <c>DialectProfiles.Sqlite.With(supportsNullOrderingClause: false)</c>, and its sorts run in Chalk.
+    /// DECIMAL is REAL underneath, so the precision is the double's.
     /// </summary>
     public static DialectProfileDescriptor Sqlite { get; } = new()
     {
@@ -71,7 +73,7 @@ public static class DialectProfiles
         MaxTimestampPrecision = 3,
         HasBoolean = false,
         DefaultNullCollation = NullCollation.Low,
-        SupportsNullOrderingClause = false,
+        SupportsNullOrderingClause = true,
         StringCollation = StringCollation.Binary,
         ParameterPlaceholder = ParameterPlaceholder.NamedDollar,
         DynamicallyTyped = true,
