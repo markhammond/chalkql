@@ -18,7 +18,7 @@ namespace Chalk.Integration.Tests;
 /// leaf becomes a local subtree — the memberships are joins to context tables, which belong to no
 /// source — and a POCO table has no boundary for that to matter at. Over a real source it matters
 /// twice: the parent's visible keys have to reach the child's source somehow, and the joins above
-/// the leaf have a remote input that cost must not put on a nested loop's inner side.
+/// the leaf have a remote input that cost has to price as the one fetch it is.
 /// </para>
 /// <para>
 /// The assertion is the same one the in-process families make, one boundary further out: the rows a
@@ -105,18 +105,6 @@ public sealed class TenancyRemoteBindingTests(SharedSidecar sidecar)
             "40_known_limit_differencing_on_the_guard",
         };
 
-    /// <summary>
-    /// The adversarial statement whose shape this planner refuses over a remote source whatever the
-    /// policy says: a <c>CROSS JOIN</c> has no equality for a lookup join, and a remote query on a
-    /// nested loop's inner side is not supported (M4). It is the statement's own shape rather than
-    /// anything about binding time or the rewrite, and the statement does its work in process.
-    /// </summary>
-    private static readonly HashSet<string> NotARemoteShape =
-        new(StringComparer.Ordinal)
-        {
-            "37_two_aliases_with_different_predicates",
-        };
-
     /// <summary>Every pushdown level the database runs of the adversarial family take (D251).</summary>
     private static readonly PushdownLevel[] Levels =
     [
@@ -153,7 +141,6 @@ public sealed class TenancyRemoteBindingTests(SharedSidecar sidecar)
         {
             if (TenancyCorpusTests.NotPlanned.ContainsKey(query.Name)
                 || AdversarialNotAboutBindingTime.Contains(query.Name)
-                || NotARemoteShape.Contains(query.Name)
                 || Absent.Any(t => query.Sql.Contains(t, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;

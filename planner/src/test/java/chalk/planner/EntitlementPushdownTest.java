@@ -810,7 +810,8 @@ class EntitlementPushdownTest {
    *
    * <p>Before F55 the rule declined a parent side that was not one source's, which under a shape is
    * every parent side, and what was left was a local join over the whole child — and, where the
-   * statement joined the child to another table of that source, a plan the IR refuses (I-IR-20).
+   * statement joined the child to another table of that source, a plan the IR then refused (I-IR-20,
+   * retired by D384).
    */
   @Test
   void a_shape_ships_the_parents_visible_keys_to_a_child_in_the_same_source() throws Exception {

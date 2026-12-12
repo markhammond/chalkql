@@ -5,11 +5,16 @@ namespace Chalk.Ir;
 
 /// <summary>
 /// Checks the structural invariants I-IR-1 … I-IR-23 (<c>docs/design/02-ir.md</c> §8, and the ADRs
-/// that added the later ones: I-IR-16 in ADR 0021, I-IR-17 … I-IR-20 in ADR 0022, I-IR-21 … I-IR-23
-/// in ADR 0077) on every plan the client receives. A failure is a contract bug in whoever produced the plan
-/// (<see cref="InvalidPlanException"/>), or a version skew (<see cref="IrVersionMismatchException"/>) —
-/// never a user error.
+/// that added the later ones: I-IR-16 in ADR 0021, I-IR-17 … I-IR-19 in ADR 0022, I-IR-21 … I-IR-23
+/// in ADR 0077) on every plan the client receives. A failure is a contract bug in whoever produced the
+/// plan (<see cref="InvalidPlanException"/>), or a version skew (<see cref="IrVersionMismatchException"/>)
+/// — never a user error.
 /// </summary>
+/// <remarks>
+/// I-IR-20, no <c>RemoteQuery</c> on a nested loop's inner side, is retired (D384): a
+/// <c>NestedLoopJoin</c> reads its right input once and holds it, as a <c>HashJoin</c> holds its build
+/// side, so a database query there is fetched once like any other.
+/// </remarks>
 public static class PlanValidator
 {
     /// <summary>Validates the plan, throwing on the first violation.</summary>
@@ -92,12 +97,10 @@ public static class PlanValidator
                 }
 
                 var sharedType = Rel(shared.Rel, sharedPath);
-                NoRemoteQueryUnderANestedLoop(shared.Rel, sharedPath);
                 _shared[shared.Id] = sharedType;
             }
 
             var rootType = Rel(plan.Root, "root");
-            NoRemoteQueryUnderANestedLoop(plan.Root, "root");
 
             if (!plan.OutputType.Equals(rootType))
             {
@@ -124,60 +127,6 @@ public static class PlanValidator
                         + $"{PlanDigest.Format(recomputed)}; the planner and client disagree about the canonical encoding");
                 }
             }
-        }
-
-        /// <summary>
-        /// <c>I-IR-20</c>: no <c>RemoteQuery</c> on the inner side of a <c>NestedLoopJoin</c>.
-        /// </summary>
-        /// <remarks>
-        /// The M4 assertion, made an invariant in M5 (20-m5-federation.md §3). A nested loop's inner
-        /// side is the one a streaming implementation re-reads per outer row, so a remote query
-        /// there is a plan whose cost is a lie however this executor happens to buffer it. The
-        /// planner rewrites that shape to a LookupJoin where an equality gives it something to
-        /// bind, and refuses where it cannot; this is the check that the rewrite happened.
-        /// </remarks>
-        private void NoRemoteQueryUnderANestedLoop(Chalk.Ir.Rel rel, string path)
-        {
-            var kindPath = $"{path}/{rel.KindCase}";
-            if (rel.KindCase == Chalk.Ir.Rel.KindOneofCase.NestedLoopJoin
-                && FetchesRemotely(rel.NestedLoopJoin.Right))
-            {
-                throw Invalid(
-                    "I-IR-20",
-                    $"{kindPath}.right",
-                    "a RemoteQuery sits on a nested-loop join's inner side, which would fetch a "
-                    + "source once per outer row. The planner rewrites this to a LookupJoin when the "
-                    + "join has an equality between the two sides, and refuses it otherwise");
-            }
-
-            foreach (var input in PlanWalker.Inputs(rel))
-            {
-                NoRemoteQueryUnderANestedLoop(input, kindPath);
-            }
-        }
-
-        /// <summary>Whether reading this subtree means asking a source for rows.</summary>
-        private static bool FetchesRemotely(Chalk.Ir.Rel? rel)
-        {
-            if (rel is null)
-            {
-                return false;
-            }
-
-            if (rel.KindCase == Chalk.Ir.Rel.KindOneofCase.RemoteQuery)
-            {
-                return true;
-            }
-
-            foreach (var input in PlanWalker.Inputs(rel))
-            {
-                if (FetchesRemotely(input))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private void CheckVersionAndUnknownFields()

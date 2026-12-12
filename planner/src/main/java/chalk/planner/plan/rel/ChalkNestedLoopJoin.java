@@ -23,7 +23,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * The join that always applies: buffer the right input, and for each left row evaluate the whole
- * condition against every buffered right row. Maps to the IR's {@code NestedLoopJoin} (D43).
+ * condition against every buffered right row. Maps to the IR's {@code NestedLoopJoin} (D43). The right
+ * input is read once, whatever it is, a database query included (D384).
  *
  * <p>Costed at left × right, so it wins only when nothing else can run — a non-equi condition, or a
  * cross join.
@@ -92,50 +93,24 @@ public final class ChalkNestedLoopJoin extends Join implements ChalkRel {
   }
 
   /**
-   * {@code left × right + output} (cost model v3), plus what a <b>remote</b> inner side costs to
-   * instantiate per outer row (F51).
+   * {@code left × right + output} (cost model v3), and nothing more for a <b>remote</b> inner side.
    *
-   * <p>The inner side is the one a streaming implementation re-reads per outer row, and a remote
-   * query there is a round trip per outer row. Charging nothing for it made this join win against a
-   * hash join that would have been valid — and {@code CrossSourceSupport} then refused the plan as
-   * UNSUPPORTED, which is the backstop working for a defect upstream of it. The cheapest shape to
-   * reach it is a {@code through} child whose own projection must stay in process beside a parent in
-   * the same remote source (§3.13, V161).
+   * <p>The inner side is read once and held for the whole join, as a hash join holds its build side
+   * (D384): that is what the executor's nested loop does and what the IR says it does. Its one fetch
+   * is charged where every fetch is, at its own boundary, so the subtree's cost already holds it.
    *
-   * <p>One round trip per outer row, and <b>not</b> {@link ChalkLookupJoin}'s {@code calls - 1}
-   * (V144). That correction exists so a plan the planner should be free to choose is not priced out
-   * of existence by a call its own subtree already charged; this shape is the opposite — a plan
-   * {@code CrossSourceSupport} refuses outright at any size, so what the cost has to do is keep the
-   * optimiser away from it. Subtracting the subtree's own call does not: where the outer side's
-   * estimate is a single row — which is what a tenancy predicate over a small parent folds to — the
-   * correction is zero and the nested loop still wins by the two units a hash join spends on its
-   * build side, leaving the refusal exactly where it was. The one extra call is the pessimistic
-   * reading D104 already takes of this shape, and it can only ever turn a refused plan into a
-   * planned one: an inner side that is local is charged nothing, and no plan that survived the check
-   * had a remote one.
-   *
-   * <p>"Remote" is {@link SourceCosts#fetchesRemotely}, the whole subtree and not the boundary chain
-   * above it (F55): what is re-read per outer row is everything in there, including a fetch under a
-   * join. The boundary reading walked past exactly the shape a context with an open half makes of a
-   * {@code through} parent, so that plan was costed as free and refused by the client's I-IR-20
-   * instead of never being chosen.
+   * <p>Until D384 the inner side was read as a streaming nested loop would read it, once per outer
+   * row, and this join charged a round trip per outer row for a remote one (F51), the pessimistic
+   * reading of a shape {@code CrossSourceSupport} then refused at any size. With that refusal gone,
+   * the surcharge would price a plan by work it does not do: it is the cost of the loop that was
+   * never built. What keeps this join from winning where a hash join is valid is the comparisons,
+   * left rows by right rows, which only a side of a row or two makes cheaper than hashing.
    */
   @Override
   public @Nullable RelOptCost computeSelfCost(RelOptPlanner planner, RelMetadataQuery mq) {
     double work =
         CostModel.nestedLoopJoin(mq.getRowCount(left), mq.getRowCount(right), mq.getRowCount(this));
-    work += remoteInstantiations(mq);
     work = ChalkJoins.breakTies(work, this);
     return planner.getCostFactory().makeCost(work, work, 0);
-  }
-
-  /** One round trip per outer row, or nothing at all for an inner side that is local. */
-  private double remoteInstantiations(RelMetadataQuery mq) {
-    if (!SourceCosts.fetchesRemotely(right)) {
-      return 0;
-    }
-    Double outer = mq.getRowCount(left);
-    return Math.max(1, outer == null ? 1 : outer)
-        * CostModel.of(SourceCosts.profileOf(right)).remoteCallCost();
   }
 }
