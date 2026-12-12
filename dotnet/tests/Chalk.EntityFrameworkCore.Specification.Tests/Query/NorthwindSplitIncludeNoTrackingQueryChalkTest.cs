@@ -7,13 +7,19 @@ using Xunit.Abstractions;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-public class NorthwindSplitIncludeNoTrackingQueryChalkTest : NorthwindSplitIncludeNoTrackingQueryTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>
+/// <summary>
+/// EF Core's NorthwindSplitIncludeNoTrackingQuery suite over ChalkQL, the base every run of it derives from. An override asserts a statement
+/// ChalkQL or EF Core refuses, or skips a test naming its cause.
+/// </summary>
+public abstract class NorthwindSplitIncludeNoTrackingQueryChalkTestBase<TFixture> : NorthwindSplitIncludeNoTrackingQueryTestBase<TFixture>
+    where TFixture : NorthwindQueryChalkFixture<NoopModelCustomizer>, new()
 {
-    public NorthwindSplitIncludeNoTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    protected NorthwindSplitIncludeNoTrackingQueryChalkTestBase(TFixture fixture, ITestOutputHelper output, bool keepsGoldens)
         : base(fixture)
     {
         Fixture.TestSqlLoggerFactory.Clear();
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
+        SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 
     [ConditionalTheory(Skip = "F312 (c): Calcite's field trimmer fails on a derived table trimmed to no columns, refused with Calcite's message")]
@@ -21,3 +27,8 @@ public class NorthwindSplitIncludeNoTrackingQueryChalkTest : NorthwindSplitInclu
     public override Task Include_collection_GroupBy_Select(bool async)
         => base.Include_collection_GroupBy_Select(async);
 }
+
+/// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
+[SqlGoldens]
+public class NorthwindSplitIncludeNoTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindSplitIncludeNoTrackingQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);

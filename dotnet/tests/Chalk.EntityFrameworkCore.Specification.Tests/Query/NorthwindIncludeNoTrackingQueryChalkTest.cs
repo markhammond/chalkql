@@ -7,15 +7,26 @@ using Xunit.Abstractions;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-public class NorthwindIncludeNoTrackingQueryChalkTest : NorthwindIncludeNoTrackingQueryTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>
+/// <summary>
+/// EF Core's NorthwindIncludeNoTrackingQuery suite over ChalkQL, the base every run of it derives from. An override asserts a statement
+/// ChalkQL or EF Core refuses, or skips a test naming its cause.
+/// </summary>
+public abstract class NorthwindIncludeNoTrackingQueryChalkTestBase<TFixture> : NorthwindIncludeNoTrackingQueryTestBase<TFixture>
+    where TFixture : NorthwindQueryChalkFixture<NoopModelCustomizer>, new()
 {
-    public NorthwindIncludeNoTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    protected NorthwindIncludeNoTrackingQueryChalkTestBase(TFixture fixture, ITestOutputHelper output, bool keepsGoldens)
         : base(fixture)
     {
         Fixture.TestSqlLoggerFactory.Clear();
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
+        SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 
     public override Task Include_collection_with_last_no_orderby(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Include_collection_with_last_no_orderby(async), "Queries performing 'Last' operation must have a deterministic sort order");
 }
+
+/// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
+[SqlGoldens]
+public class NorthwindIncludeNoTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindIncludeNoTrackingQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);

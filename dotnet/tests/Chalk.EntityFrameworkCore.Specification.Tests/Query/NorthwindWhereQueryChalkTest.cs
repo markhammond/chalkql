@@ -6,13 +6,19 @@ using Xunit.Abstractions;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-public class NorthwindWhereQueryChalkTest : NorthwindWhereQueryRelationalTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>
+/// <summary>
+/// EF Core's NorthwindWhereQuery suite over ChalkQL, the base every run of it derives from. An override asserts a statement
+/// ChalkQL or EF Core refuses, or skips a test naming its cause.
+/// </summary>
+public abstract class NorthwindWhereQueryChalkTestBase<TFixture> : NorthwindWhereQueryRelationalTestBase<TFixture>
+    where TFixture : NorthwindQueryChalkFixture<NoopModelCustomizer>, new()
 {
-    public NorthwindWhereQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    protected NorthwindWhereQueryChalkTestBase(TFixture fixture, ITestOutputHelper output, bool keepsGoldens)
         : base(fixture)
     {
         Fixture.TestSqlLoggerFactory.Clear();
         Fixture.TestSqlLoggerFactory.SetTestOutputHelper(output);
+        SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 
     public override Task Where_compare_tuple_create_constructed_multi_value_equal(bool async)
@@ -42,3 +48,8 @@ public class NorthwindWhereQueryChalkTest : NorthwindWhereQueryRelationalTestBas
     public override Task Where_compare_constructed_multi_value_not_equal(bool async)
         => AssertTranslationFailed(() => base.Where_compare_constructed_multi_value_not_equal(async));
 }
+
+/// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
+[SqlGoldens]
+public class NorthwindWhereQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindWhereQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
