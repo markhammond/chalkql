@@ -77,13 +77,15 @@ class DatabaseSqlTest {
 
   /**
    * The qualifiers a statement uses that nothing in it binds: every {@code "x"."y"} whose {@code
-   * "x"} is neither an alias ({@code AS "x"}) nor a table it reads ({@code FROM "x"}).
+   * "x"} is neither an alias ({@code AS "x"}) nor a table it reads without one ({@code FROM "x"}).
    */
   private static java.util.Set<String> unbound(String sql) {
     java.util.Set<String> bound = new java.util.HashSet<>();
-    java.util.regex.Matcher alias = Pattern.compile("(?:AS|FROM|JOIN) \"([^\"]+)\"").matcher(sql);
+    // A table read under an alias is bound by the alias alone: `FROM "x" AS "t"` binds "t".
+    java.util.regex.Matcher alias =
+        Pattern.compile("AS \"([^\"]+)\"|(?:FROM|JOIN) \"([^\"]+)\"(?! AS \")").matcher(sql);
     while (alias.find()) {
-      bound.add(alias.group(1));
+      bound.add(alias.group(1) != null ? alias.group(1) : alias.group(2));
     }
     java.util.Set<String> used = new java.util.TreeSet<>();
     java.util.regex.Matcher qualified = Pattern.compile("\"([^\"]+)\"\\.\"").matcher(sql);
@@ -130,6 +132,58 @@ class DatabaseSqlTest {
     String sql = pushed.queries().get(0);
     assertThat(sql).as("a nested join").containsPattern("JOIN \\(\\(");
     assertThat(outerItems(sql)).allSatisfy(item -> assertThat(item).contains(" AS \""));
+  }
+
+  /**
+   * A semi-join over a sub-query with a limit filters after the limit, not before it (F321): its
+   * {@code WHERE EXISTS} went into the select that carried the {@code LIMIT}/{@code OFFSET}, so the
+   * filter ran first, over DuckDB with an order and over SQLite without one.
+   */
+  @Test
+  void a_semi_join_over_a_limited_sub_query_filters_after_the_limit() {
+    String ordered =
+        "SELECT \"o1\".\"OrderID\" FROM (SELECT \"o\".\"OrderID\", \"o\".\"CustomerID\" FROM"
+            + " \"Orders\" AS \"o\" ORDER BY \"o\".\"OrderID\" OFFSET 4 ROWS FETCH NEXT 3 ROWS ONLY)"
+            + " AS \"o1\" WHERE EXISTS (SELECT 1 FROM \"Customers\" AS \"c\" WHERE"
+            + " \"c\".\"CustomerID\" = \"o1\".\"CustomerID\")";
+    assertFiltersAfter(NorthwindDatabase.pushed(TestCatalogs.duckDbProfile(), ordered), "OFFSET 4");
+
+    String unordered =
+        "SELECT \"o1\".\"OrderID\" FROM (SELECT \"o\".\"OrderID\", \"o\".\"CustomerID\" FROM"
+            + " \"Orders\" AS \"o\" FETCH FIRST 3 ROWS ONLY) AS \"o1\" WHERE EXISTS (SELECT 1 FROM"
+            + " \"Customers\" AS \"c\" WHERE \"c\".\"CustomerID\" = \"o1\".\"CustomerID\")";
+    assertFiltersAfter(NorthwindDatabase.pushed(unordered), "LIMIT 3");
+  }
+
+  /**
+   * Two semi-joins stacked over a bare table, every column of it read, name every column by
+   * something the statement binds (F322): the inner one qualified by the table's own name, and the
+   * outer one then aliased it.
+   */
+  @Test
+  void stacked_semi_joins_over_a_table_read_every_column_under_a_bound_name() {
+    // SQLite with the NULLS clause, so both sorts are sent and both semi-joins with them.
+    NorthwindDatabase.Pushed pushed =
+        NorthwindDatabase.pushed(
+            TestCatalogs.sqliteProfile().toBuilder().setSupportsNullOrderingClause(true).build(),
+            "SELECT \"o\".\"OrderID\", \"o\".\"ProductID\", \"o\".\"UnitPrice\", \"o\".\"Quantity\","
+                + " \"o\".\"Discount\" FROM \"Order Details\" AS \"o\" WHERE \"o\".\"ProductID\" IN"
+                + " (SELECT \"p\".\"ProductID\" FROM \"Products\" AS \"p\" ORDER BY"
+                + " \"p\".\"ProductID\" FETCH FIRST 20 ROWS ONLY) AND \"o\".\"OrderID\" IN (SELECT"
+                + " \"o0\".\"OrderID\" FROM \"Orders\" AS \"o0\" ORDER BY \"o0\".\"OrderID\" FETCH"
+                + " FIRST 10 ROWS ONLY)");
+    assertThat(pushed.queries()).as(pushed.planText()).hasSize(1);
+    String written = pushed.queries().get(0);
+    assertThat(written).doesNotContainPattern(TWO_ALIASES);
+    assertThat(unbound(written)).as(written).isEmpty();
+  }
+
+  /** The semi-join's {@code EXISTS} comes after the clause that limits its outer rows. */
+  private static void assertFiltersAfter(NorthwindDatabase.Pushed pushed, String limit) {
+    assertThat(pushed.queries()).as(pushed.planText()).hasSize(1);
+    String written = pushed.queries().get(0);
+    assertThat(written).contains(limit).contains("EXISTS");
+    assertThat(written.indexOf("EXISTS")).as(written).isGreaterThan(written.indexOf(limit));
   }
 
   private static void assertNoGroupByLiteral(NorthwindDatabase.Pushed pushed) {

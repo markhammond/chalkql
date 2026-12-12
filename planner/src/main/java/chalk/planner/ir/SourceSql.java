@@ -377,6 +377,13 @@ public final class SourceSql {
       SqlNode condition =
           convertConditionToSqlNode(
               join.getCondition(), left.qualifiedContext(), right.qualifiedContext());
+      // F321: a select that limits, groups or windows its rows is read as a sub-query, under the
+      // name the condition already reads it by. A WHERE added to it would run before the limit or
+      // the grouping, which asks another question.
+      String leftName = qualifierOf(left);
+      if (shapesItsRows(select) && leftName != null) {
+        select = wrap(select, leftName);
+      }
 
       SqlNode from = select.getFrom();
       String outer = outerQualifier(left, from);
@@ -396,6 +403,10 @@ public final class SourceSql {
       }
 
       SqlNode rightFrom = right.asFrom();
+      String rightName = qualifierOf(right);
+      if (rightFrom instanceof SqlSelect inner && shapesItsRows(inner) && rightName != null) {
+        rightFrom = as(inner, rightName); // F321, the inner side's
+      }
       SqlSelect exists;
       if (rightFrom.getKind() == SqlKind.SELECT) {
         exists = (SqlSelect) rightFrom;
@@ -432,8 +443,117 @@ public final class SourceSql {
       select.setWhere(test);
       if (outer != null && named == null && from != null && from.getKind() != SqlKind.JOIN) {
         select.setFrom(as(from, outer));
+        if (from instanceof SqlIdentifier table) {
+          // F322: what this select already says of the table by its own name, from a semi-join
+          // under this one, it now says by the alias, or the name no longer binds.
+          Requalify renamed = new Requalify(table.names.get(table.names.size() - 1), outer);
+          select.setWhere(select.getWhere().accept(renamed));
+          select.setSelectList((SqlNodeList) select.getSelectList().accept(renamed));
+        }
       }
       return result(select, ImmutableList.of(SqlImplementor.Clause.FROM), join, null);
+    }
+
+    /**
+     * Whether a select decides which rows it keeps after its {@code WHERE} does: a limit, an offset,
+     * a grouping, a {@code HAVING}, a {@code DISTINCT} or a window function (F321). A condition added
+     * to such a select's {@code WHERE} would run first.
+     */
+    private static boolean shapesItsRows(SqlSelect select) {
+      return select.getFetch() != null
+          || select.getOffset() != null
+          || (select.getGroup() != null && !select.getGroup().isEmpty())
+          || select.getHaving() != null
+          || select.isDistinct()
+          || select.getQualify() != null
+          || (select.getSelectList() != null && windowed(select.getSelectList()));
+    }
+
+    /** Whether an expression holds a window function outside any nested select. */
+    private static boolean windowed(SqlNode node) {
+      if (node instanceof SqlCall call) {
+        if (call.getKind() == SqlKind.OVER) {
+          return true;
+        }
+        if (call.getKind() == SqlKind.SELECT) {
+          return false;
+        }
+        for (SqlNode operand : call.getOperandList()) {
+          if (operand != null && windowed(operand)) {
+            return true;
+          }
+        }
+      }
+      if (node instanceof SqlNodeList list) {
+        for (SqlNode item : list) {
+          if (item != null && windowed(item)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    /** {@code SELECT * FROM (select) AS name}: the select's rows, read under that name. */
+    private SqlSelect wrap(SqlSelect select, String name) {
+      return new SqlSelect(
+          POS,
+          null,
+          SqlNodeList.SINGLETON_STAR,
+          as(select, name),
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null);
+    }
+
+    /** The name a result's columns are qualified by, or null when they are not qualified. */
+    private static String qualifierOf(SqlImplementor.Result result) {
+      if (result.qualifiedContext().field(0) instanceof SqlIdentifier identifier
+          && identifier.names.size() == 2) {
+        return identifier.names.get(0);
+      }
+      return null;
+    }
+
+    /**
+     * Every {@code "from"."column"} as {@code "to"."column"}, in nested selects too, except where a
+     * nested select binds {@code from} itself and its references mean its own.
+     */
+    private static final class Requalify extends SqlShuttle {
+      private final String from;
+      private final String to;
+
+      Requalify(String from, String to) {
+        this.from = from;
+        this.to = to;
+      }
+
+      @Override
+      public SqlNode visit(SqlIdentifier identifier) {
+        if (identifier.names.size() != 2 || !from.equals(identifier.names.get(0))) {
+          return identifier;
+        }
+        return new SqlIdentifier(
+            ImmutableList.of(to, identifier.names.get(1)), identifier.getParserPosition());
+      }
+
+      @Override
+      public SqlNode visit(SqlCall call) {
+        if (call instanceof SqlSelect nested) {
+          Set<String> bound = new HashSet<>();
+          collectBound(nested.getFrom(), bound);
+          if (bound.contains(from)) {
+            return call;
+          }
+        }
+        return super.visit(call);
+      }
     }
 
     /** The alias a {@code FROM} item already carries, or null when it carries none. */

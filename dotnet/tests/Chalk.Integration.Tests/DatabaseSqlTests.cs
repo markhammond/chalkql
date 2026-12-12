@@ -17,7 +17,8 @@ namespace Chalk.Integration.Tests;
 /// refused. A grouping key that is a constant (F316), a semi-join over a sub-query that already has an alias
 /// (F317), a semi-join over a join with a column on both sides (F318), and a join nested inside another whose
 /// sides share column names (F319). The constant grouping key runs over DuckDB too, which reads an integer in
-/// <c>GROUP BY</c> as a column position just as SQLite does.
+/// <c>GROUP BY</c> as a column position just as SQLite does, and so do a semi-join over a limited sub-query
+/// (F321) and two semi-joins stacked over a table (F322), which DuckDB meets with its sorts pushed.
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class DatabaseSqlTests(SharedSidecar sidecar) : IDisposable
@@ -120,6 +121,51 @@ public sealed class DatabaseSqlTests(SharedSidecar sidecar) : IDisposable
                 WHERE 'ALFKI' IN (SELECT "o"."CustomerID" FROM "Orders" AS "o" WHERE "o"."CustomerID" = "c"."CustomerID")
                 ORDER BY "c"."CustomerID", "o0"."OrderID"
                 """));
+    }
+
+    /// <summary>
+    /// A semi-join over a sub-query with an <c>OFFSET</c> and a <c>FETCH</c> filters what the limit kept (F321):
+    /// its <c>WHERE EXISTS</c> went into the select that carried the limit, so it filtered first, and of the
+    /// orders 2 to 4 the ones from Paris, 3 and 4, came back as the second Paris order alone.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task A_semi_join_over_a_limited_sub_query_filters_what_the_limit_kept(string database)
+    {
+        await using var engine = await EngineAsync(database);
+
+        Assert.Equal(
+            ["3", "4"],
+            await RowsAsync(engine, """
+                SELECT "o1"."OrderID"
+                FROM (SELECT "o"."OrderID", "o"."CustomerID" FROM "Orders" AS "o"
+                      ORDER BY "o"."OrderID" OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY) AS "o1"
+                WHERE EXISTS (SELECT 1 FROM "Customers" AS "c"
+                              WHERE "c"."CustomerID" = "o1"."CustomerID" AND "c"."City" = 'Paris')
+                ORDER BY "o1"."OrderID"
+                """));
+    }
+
+    /// <summary>
+    /// Two semi-joins stacked over a table, every column of it read, name each column by something the
+    /// statement binds (F322): the inner one qualified by the table's own name, which the outer one then
+    /// aliased.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Databases))]
+    public async Task Stacked_semi_joins_over_a_table_name_each_column_by_what_binds_it(string database)
+    {
+        await using var engine = await EngineAsync(database);
+
+        Assert.Equal(
+            ["1|10|5", "1|11|6", "2|10|7"],
+            Sorted(await RowsAsync(engine, """
+                SELECT "o"."OrderID", "o"."ProductID", "o"."UnitPrice" FROM "Order Details" AS "o"
+                WHERE "o"."ProductID" IN (SELECT "p"."ProductID" FROM "Products" AS "p"
+                                          ORDER BY "p"."ProductID" FETCH FIRST 2 ROWS ONLY)
+                  AND "o"."OrderID" IN (SELECT "o0"."OrderID" FROM "Orders" AS "o0"
+                                        ORDER BY "o0"."OrderID" FETCH FIRST 2 ROWS ONLY)
+                """)));
     }
 
     /// <summary>
