@@ -109,6 +109,19 @@ public final class ChalkSqlDialects {
       super(context);
     }
 
+    /**
+     * No literal in {@code GROUP BY} (F316): SQLite reads an integer there as a column position, so
+     * a constant grouping key written {@code GROUP BY 2} groups by the second column, or fails when
+     * that is an aggregate. Calcite then groups on the constant through a one-row sub-query joined
+     * in, {@code FROM t, (SELECT 2 AS "k") AS "t0" GROUP BY "t0"."k"}, which groups every row into
+     * one group and no row into none, as the constant does. Calcite's PostgreSQL dialect already
+     * says the same.
+     */
+    @Override
+    public boolean supportsGroupByLiteral() {
+      return false;
+    }
+
     @Override
     public void unparseDateTimeLiteral(
         SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
@@ -188,6 +201,16 @@ public final class ChalkSqlDialects {
   public static final class DuckDb extends DuckDBSqlDialect {
     public DuckDb(Context context) {
       super(context);
+    }
+
+    /**
+     * No literal in {@code GROUP BY} (F316): DuckDB reads an integer there as a column position, as
+     * SQLite does ("Binder Error: GROUP BY clause cannot contain aggregates!" for a constant key
+     * beside a {@code SUM}). See {@link Sqlite#supportsGroupByLiteral()}.
+     */
+    @Override
+    public boolean supportsGroupByLiteral() {
+      return false;
     }
 
     /**

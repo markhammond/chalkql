@@ -354,10 +354,16 @@ public final class SourceSql {
      *   <li>The left's {@code FROM} is a <b>single item</b>. The qualifier is bound onto it at the
      *       end of this method ({@code FROM "members" AS "t"}), so the substituted expression's
      *       bare column references are qualified with it and the sub-query can no longer capture
-     *       them.
+     *       them. An item that already has an alias ({@code (SELECT …) AS "t"}) keeps it, and the
+     *       expressions are qualified with that one instead: a second alias, {@code AS "t" AS
+     *       "t1"}, is SQL no database parses (F317).
      *   <li>The left's {@code FROM} is a <b>join</b>. No qualifier is bound — Calcite does not
      *       alias a join — but a join's select list is written against its inputs' own aliases and
-     *       is therefore already qualified, so the substitution alone is sound.
+     *       is therefore already qualified, so the substitution alone is sound. A join whose
+     *       select list is still a star has it spelled out, each column qualified by its side,
+     *       because a {@code Project} above the semi-join would otherwise write the join's field
+     *       names bare, {@code "CustomerID0"} among them, which the database cannot resolve
+     *       (F318).
      * </ul>
      *
      * <p>Everything else is Calcite's method as it stands, reproduced rather than delegated to
@@ -371,9 +377,17 @@ public final class SourceSql {
       SqlNode condition =
           convertConditionToSqlNode(
               join.getCondition(), left.qualifiedContext(), right.qualifiedContext());
+      // F321: a select that limits, groups or windows its rows is read as a sub-query, under the
+      // name the condition already reads it by. A WHERE added to it would run before the limit or
+      // the grouping, which asks another question.
+      String leftName = qualifierOf(left);
+      if (shapesItsRows(select) && leftName != null) {
+        select = wrap(select, leftName);
+      }
 
       SqlNode from = select.getFrom();
       String outer = outerQualifier(left, from);
+      String named = aliasOf(from);
       if (outer != null) {
         boolean binds = from != null && from.getKind() != SqlKind.JOIN;
         condition =
@@ -382,10 +396,17 @@ public final class SourceSql {
                     outer,
                     join.getLeft().getRowType(),
                     select.getSelectList(),
-                    binds ? outer : null));
+                    binds ? (named != null ? named : outer) : null));
+      }
+      if (from != null && from.getKind() == SqlKind.JOIN && isStar(select.getSelectList())) {
+        select.setSelectList(columnsOfJoin(left, join.getLeft().getRowType()));
       }
 
       SqlNode rightFrom = right.asFrom();
+      String rightName = qualifierOf(right);
+      if (rightFrom instanceof SqlSelect inner && shapesItsRows(inner) && rightName != null) {
+        rightFrom = as(inner, rightName); // F321, the inner side's
+      }
       SqlSelect exists;
       if (rightFrom.getKind() == SqlKind.SELECT) {
         exists = (SqlSelect) rightFrom;
@@ -420,10 +441,156 @@ public final class SourceSql {
         test = SqlStdOperatorTable.AND.createCall(POS, select.getWhere(), test);
       }
       select.setWhere(test);
-      if (outer != null && from != null && from.getKind() != SqlKind.JOIN) {
+      if (outer != null && named == null && from != null && from.getKind() != SqlKind.JOIN) {
         select.setFrom(as(from, outer));
+        if (from instanceof SqlIdentifier table) {
+          // F322: what this select already says of the table by its own name, from a semi-join
+          // under this one, it now says by the alias, or the name no longer binds.
+          Requalify renamed = new Requalify(table.names.get(table.names.size() - 1), outer);
+          select.setWhere(select.getWhere().accept(renamed));
+          select.setSelectList((SqlNodeList) select.getSelectList().accept(renamed));
+        }
       }
       return result(select, ImmutableList.of(SqlImplementor.Clause.FROM), join, null);
+    }
+
+    /**
+     * Whether a select decides which rows it keeps after its {@code WHERE} does: a limit, an offset,
+     * a grouping, a {@code HAVING}, a {@code DISTINCT} or a window function (F321). A condition added
+     * to such a select's {@code WHERE} would run first.
+     */
+    private static boolean shapesItsRows(SqlSelect select) {
+      return select.getFetch() != null
+          || select.getOffset() != null
+          || (select.getGroup() != null && !select.getGroup().isEmpty())
+          || select.getHaving() != null
+          || select.isDistinct()
+          || select.getQualify() != null
+          || (select.getSelectList() != null && windowed(select.getSelectList()));
+    }
+
+    /** Whether an expression holds a window function outside any nested select. */
+    private static boolean windowed(SqlNode node) {
+      if (node instanceof SqlCall call) {
+        if (call.getKind() == SqlKind.OVER) {
+          return true;
+        }
+        if (call.getKind() == SqlKind.SELECT) {
+          return false;
+        }
+        for (SqlNode operand : call.getOperandList()) {
+          if (operand != null && windowed(operand)) {
+            return true;
+          }
+        }
+      }
+      if (node instanceof SqlNodeList list) {
+        for (SqlNode item : list) {
+          if (item != null && windowed(item)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    /** {@code SELECT * FROM (select) AS name}: the select's rows, read under that name. */
+    private SqlSelect wrap(SqlSelect select, String name) {
+      return new SqlSelect(
+          POS,
+          null,
+          SqlNodeList.SINGLETON_STAR,
+          as(select, name),
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null);
+    }
+
+    /** The name a result's columns are qualified by, or null when they are not qualified. */
+    private static String qualifierOf(SqlImplementor.Result result) {
+      if (result.qualifiedContext().field(0) instanceof SqlIdentifier identifier
+          && identifier.names.size() == 2) {
+        return identifier.names.get(0);
+      }
+      return null;
+    }
+
+    /**
+     * Every {@code "from"."column"} as {@code "to"."column"}, in nested selects too, except where a
+     * nested select binds {@code from} itself and its references mean its own.
+     */
+    private static final class Requalify extends SqlShuttle {
+      private final String from;
+      private final String to;
+
+      Requalify(String from, String to) {
+        this.from = from;
+        this.to = to;
+      }
+
+      @Override
+      public SqlNode visit(SqlIdentifier identifier) {
+        if (identifier.names.size() != 2 || !from.equals(identifier.names.get(0))) {
+          return identifier;
+        }
+        return new SqlIdentifier(
+            ImmutableList.of(to, identifier.names.get(1)), identifier.getParserPosition());
+      }
+
+      @Override
+      public SqlNode visit(SqlCall call) {
+        if (call instanceof SqlSelect nested) {
+          Set<String> bound = new HashSet<>();
+          collectBound(nested.getFrom(), bound);
+          if (bound.contains(from)) {
+            return call;
+          }
+        }
+        return super.visit(call);
+      }
+    }
+
+    /** The alias a {@code FROM} item already carries, or null when it carries none. */
+    private static String aliasOf(SqlNode from) {
+      if (from != null
+          && from.getKind() == SqlKind.AS
+          && ((SqlCall) from).operand(1) instanceof SqlIdentifier alias) {
+        return alias.getSimple();
+      }
+      return null;
+    }
+
+    private static boolean isStar(SqlNodeList list) {
+      return list == null
+          || (list.size() == 1 && list.get(0) instanceof SqlIdentifier only && only.isStar());
+    }
+
+    /**
+     * A join's columns, each qualified by the side it comes from and named after the left row's
+     * field: {@code "t"."CustomerID", "t0"."CustomerID" AS "CustomerID0"}. What a {@code Project}
+     * above the semi-join reads its columns from (F318).
+     */
+    private static SqlNodeList columnsOfJoin(SqlImplementor.Result left, RelDataType row) {
+      SqlImplementor.Context sides = left.qualifiedContext();
+      List<SqlNode> items = new ArrayList<>(row.getFieldCount());
+      for (RelDataTypeField field : row.getFieldList()) {
+        SqlNode column = sides.field(field.getIndex());
+        boolean named =
+            column instanceof SqlIdentifier identifier
+                && identifier.names.get(identifier.names.size() - 1).equals(field.getName());
+        items.add(
+            named
+                ? column
+                : SqlStdOperatorTable.AS.createCall(
+                    POS, column, new SqlIdentifier(field.getName(), POS)));
+      }
+      return new SqlNodeList(items, POS);
     }
 
     /** The {@code 1} a generated {@code EXISTS} selects. */
@@ -492,9 +659,13 @@ public final class SourceSql {
         if (identifier.names.size() != 2 || !qualifier.equals(identifier.names.get(0))) {
           return identifier;
         }
-        // A star stands for the whole row and has no per-field expression to put in its place.
+        // A star stands for the whole row and has no per-field expression to put in its place: the
+        // column is the bound item's own, read under the name that binds it (F317).
         if (selectList.get(0) instanceof SqlIdentifier first && first.isStar()) {
-          return identifier;
+          return binds == null
+              ? identifier
+              : new SqlIdentifier(
+                  ImmutableList.of(binds, identifier.names.get(1)), identifier.getParserPosition());
         }
 
         RelDataTypeField field = leftType.getField(identifier.names.get(1), false, false);
