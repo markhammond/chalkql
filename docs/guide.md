@@ -1465,7 +1465,8 @@ parameters; `DbBatch`, several commands in one; and `ChangeDatabase`.
 
 **Logging, traces and metrics.** The provider logs through the engine's `LoggerFactory`, under
 `Chalk.Data`: a statement prepared, and prepared again when it went stale, at `Debug`; a refusal,
-by its code and SQLSTATE, at `Information`; a timeout at `Warning`. A line names a statement by its
+by its code and SQLSTATE, at `Information`; a timeout at `Warning`; and, when the data source asks
+(see [Total ordering](#total-ordering)), a statement that is not totally ordered, at `Warning`. A line names a statement by its
 plan's digest and an error by its code, never by a message, which can name tables, columns and
 principals. Each execution's span (see [Traces and metrics](#traces-and-metrics)) carries
 `chalkql.statement_cache.hit`, and the meter counts the cache's hits, misses and evictions
@@ -1598,6 +1599,29 @@ dbContext.Database.SetChalkContext(principal);
 A pooled context forgets its principal when it goes back to its pool, so a request that sets none on an
 entitled data source is refused, `ContextRequired`, and never served as the last request's principal. A
 mask can make a column nullable where the entity's property is not; map such a property as nullable.
+
+**Logging.** EF Core logs through its logger factory and ChalkQL through the engine's. Give both the same
+`ILoggerFactory` and everything arrives in one place. In a host with dependency injection, EF Core already
+logs to the application's factory, so give the engine that one too:
+
+```csharp
+var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+{
+    Sources = sources,
+    LoggerFactory = loggerFactory,   // the application's, which EF Core logs to as well
+});
+```
+
+What a context's `LogTo` sees is narrower, since it is that context's own:
+
+- **EF Core's events**, ChalkQL's errors among them. A refused or failed query is logged as EF Core's
+  `RelationalEventId.CommandError` and `CoreEventId.QueryIterationFailed`, the latter with ChalkQL's
+  message and code, such as `[NotTotallyOrdered]`.
+- **The provider's own events,** `ChalkEventId`, such as `NotTotallyOrderedWarning` (see
+  [Total ordering](#total-ordering)). `ConfigureWarnings` can ignore them, log them or make them throw.
+- **Not the engine's.** Catalog refreshes, planning in the background, standing views and the statement
+  cache belong to no one context, so they go only to the engine's logger factory, under
+  `Chalk.Client.ChalkEngine`, `Chalk.Client.Planning` and `Chalk.Data`.
 
 ### HotChocolate: GraphQL filtering, sorting and Relay paging
 
