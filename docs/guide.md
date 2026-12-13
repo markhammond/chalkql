@@ -2069,6 +2069,71 @@ statements. Chalk only plans queries, so under `Babel` it refuses these by name,
 `Unsupported` planning error with the code `UnsupportedStatement`, instead of parsing them
 and then failing somewhere surprising.
 
+## Total ordering
+
+ChalkQL gives a statement one meaning wherever its work runs, but SQL leaves some orders
+unspecified, and an answer that depends on one depends on the order the running plan reads
+its rows. That order can change when the plan does: when statistics drift, when a plan is
+swapped, or when a database takes over work ChalkQL did. A statement is _totally ordered_
+when no plan could give another answer: every row it returns is fixed (its rows are total),
+and so is the order they come in (its order is total). Floating-point sums are tolerated:
+their last digits can differ with the order they add in, and that does not leave an order
+open.
+
+EF Core warns of the commonest case from a LINQ query's shape alone, as
+`RowLimitingOperationWithoutOrderByWarning`: a `Skip` or `Take` with no `OrderBy`. The
+planner decides from the statement instead, because it knows what each source guarantees:
+which columns are a key, and which order a table declares. So it says nothing where those
+already decide the rows, names an `ORDER BY` whose keys tie, and covers SQL written by hand.
+Ask with `PrepareOptions.TotalOrdering`:
+
+```csharp
+var prepared = await engine.PrepareAsync(
+    "SELECT o.Id FROM orders o WHERE o.Amount > 15 FETCH FIRST 2 ROWS ONLY",
+    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+
+var ordering = prepared.TotalOrdering!;   // null unless asked
+// ordering.Rows, ordering.Order, ordering.IsTotal
+foreach (var reason in ordering.Reasons)
+    Console.WriteLine($"{reason.Kind} at {reason.Operator} over {string.Join(", ", reason.Columns)}");
+```
+
+| Policy | What it does |
+|---|---|
+| `Off` (the default) | Nothing: no assessment, and the plan is untouched. |
+| `Report` | Stabilises an open first row where it can, then says what is still open. |
+| `Require` | As `Report`, and refuses a statement whose order is still open, as `NotTotallyOrdered` (SQLSTATE `0A000`). |
+
+Each reason has a kind, the operator as SQL names it, and the columns involved:
+
+| Kind | Operator | What leaves it open |
+|---|---|---|
+| `UnorderedRowLimit` | `LIMIT`, `OFFSET` | A row limit with no `ORDER BY`, over more rows than it keeps. |
+| `TiedRowLimit` | `LIMIT`, `OFFSET` | A row limit whose `ORDER BY` leaves ties. |
+| `TiedWindow` | `ROW_NUMBER`, `FIRST_VALUE`, `SUM`, … | A window that picks rows, or a `ROWS` frame short of the whole partition, with no order or a tied one. |
+| `UnorderedAggregate` | `STRING_AGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no `WITHIN GROUP` that decides it. |
+| `UnorderedResult` | `SELECT` | A result of more than one row with no `ORDER BY`: its rows can be total, its order is not. |
+| `TiedResult` | `ORDER BY` | A result whose `ORDER BY` leaves ties. |
+
+A result of at most one row is total, and so is a limit over no more rows than it keeps.
+`RANK`, `DENSE_RANK` and a window aggregate over a `RANGE` frame give tied rows the same
+answer, so a tie does not leave them open.
+
+**Stabilising.** Where a table declares an order (`OrderedBy`) that covers a unique key,
+`Report` and `Require` write it into an open first row: a row limit with no `ORDER BY`, or a
+`ROW_NUMBER`, `FIRST_VALUE` or similar window with no order. The statement then answers as
+if it had said `ORDER BY` that key, and only what is left is reported. This is what an EF
+Core `FirstOrDefault()` with no `OrderBy` needs over an in-process table. Over a database,
+which declares keys but no order, nothing is stabilised and the first row is reported.
+Stabilising changes the plan, not the statement: the statement's logical digest is the same
+under every policy.
+
+The assessment is about the statement and the catalog, so a plan swap does not change it.
+Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;
+`ChalkCommand.TotalOrdering` reports once the command is prepared or run, and the provider
+logs each statement that is not totally ordered once, at `Warning`, by digest, kind and
+operator, never by column. EF Core inherits all of this from the data source it is given.
+
 ## Planning on a budget
 
 By default, the optimiser searches until it has nothing left to try. A host that would

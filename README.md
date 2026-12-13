@@ -73,6 +73,27 @@ Operations are pushed down where supported; the remainder executes locally. A si
 - ADO.NET and DuckDB sources
 - Custom sources through `ISourceRuntime`
 
+### The element of surprise.
+
+A federated plan moves work between your databases and ChalkQL as cost and capability decide. ChalkQL holds each statement to one meaning, wherever its work runs:
+
+- NULLs sort last ascending and first descending, everywhere. A sort is sent to a database only when the database can be told where NULLs go, or already puts them there.
+- Integer division, `MOD` and integer sums mean the same in every dialect: ChalkQL writes each database's own operator, and casts a widened sum back to its declared type.
+- A `LIKE` or a string comparison is sent to a database only under a collation that compares as ChalkQL does.
+
+What a statement leaves open is another matter. A `LIMIT` with no `ORDER BY`, an `ORDER BY` with ties, a first row per group with no order, a `STRING_AGG` with no `WITHIN GROUP`: each is answered in whatever order the running plan reads its rows. That order can change when the plan does, for instance when statistics drift or a database takes over the work. SQL promises nothing here, and neither does ChalkQL.
+
+Ask, and the planner tells you which statements those are. It knows what each source guarantees, which the host does not:
+
+```csharp
+var prepared = await engine.PrepareAsync(sql, new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+
+foreach (var reason in prepared.TotalOrdering!.Reasons)
+    Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
+```
+
+`Report` says whether the statement is totally ordered: whether its rows, and their order, are fixed. It names each clause that leaves them open. Where a table declares an order that covers a key, an open first row is stabilised by it first, so only what is left is reported. `Require` refuses what is left, as `NotTotallyOrdered`. Through ADO.NET and EF Core the policy is the data source's: `ChalkCommand.TotalOrdering` reports, and the provider logs each open statement once. Floating-point sums are tolerated rather than counted: their last digits can differ with the order they add in.
+
 ### A veritable club sandwich.
 
 ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()` exposes an engine as an ADO.NET `DbDataSource`, allowing Dapper, `DataTable`, data adapters and reporting tools to query it just like a database:
