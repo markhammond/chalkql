@@ -24,6 +24,22 @@ query part way sends what the cancellation leaves it time to, so it has none.
 
 To record the goldens after a deliberate change, run the suites with `CHALK_RECORD_SQL=1` and review the diff.
 
+## The second run, over SQLite
+
+Every suite runs twice: in process, as above, and over the same rows in a SQLite database behind ChalkQL's
+ADO.NET source (`NorthwindSqlite`), which measures what ChalkQL sends a database as well as the provider. The
+database is created from the in-process source's own descriptions, with the same columns and types, SQL Server's
+primary keys and EF Core's indexes, and registered by discovery, as a host registers a real database. A suite's
+overrides live in one base class both runs share; only the in-process run keeps the SQL goldens, since the SQL
+EF Core writes does not depend on where the rows are.
+
+Five tests take a first row with no `ORDER BY` (`Sum_over_scalar_returning_subquery`, `Sum_over_Any_subquery`,
+`First_on_collection_in_projection`, `FirstOrDefault_with_predicate_nested` and
+`Client_projection_with_string_initialization_with_scalar_subquery`). Any row answers that, and SQLite promises
+no scan order, so over SQLite each is EF Core's own test with the first row named, `OrderBy(o => o.OrderID)`
+before its `First` or `FirstOrDefault`, the order EF Core's expected results come in. In process the unordered
+form stays, and the clustered tables answer it in key order.
+
 ## Results
 
 | Suite | Passed | Skipped |
@@ -57,6 +73,8 @@ To record the goldens after a deliberate change, run the suites with `CHALK_RECO
 Nothing fails. Nine of the skips are EF Core's own; the other nine name their cause below. A test whose
 statement ChalkQL or EF Core refuses is overridden to assert the refusal, so it fails the day the statement
 plans and can become an ordinary test again.
+
+The SQLite run passes and skips the same tests, suite by suite.
 
 ## Refused, and asserted as refused
 
