@@ -2,7 +2,6 @@ package chalk.planner.plan;
 
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
-import chalk.planner.plan.rel.ChalkNestedLoopJoin;
 import chalk.planner.plan.rel.SourceToLocalConverter;
 import java.util.Locale;
 import org.apache.calcite.plan.volcano.RelSubset;
@@ -11,31 +10,27 @@ import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
 
 /**
- * The two things a federated plan may not be, refused on the physical tree (D104, D105).
+ * What a federated plan may not be, refused on the physical tree (D104).
  *
- * <p>Both checks have to run <em>after</em> optimisation, because both are about which alternative
- * cost chose. A rule cannot know: at the time it fires, its inputs are {@code RelSubset}s and
- * whether the right side will end up as a remote query or a local scan has not been decided.
+ * <p>The check has to run <em>after</em> optimisation, because it is about which alternative cost
+ * chose. A rule cannot know: at the time it fires, its inputs are {@code RelSubset}s and whether a
+ * side will end up as a remote query or a local scan has not been decided.
  *
- * <ol>
- *   <li><b>No {@code RemoteQuery} on the inner side of a {@code NestedLoopJoin}.</b> The M4
- *       assertion, carried into M5 (§3). A nested loop's inner side is the one a streaming
- *       implementation would re-read per outer row, and a remote query there is a plan whose cost is
- *       a lie however this executor happens to buffer it today. The planner rewrites that shape to a
- *       {@link chalk.planner.plan.rel.ChalkLookupJoin} where it can — an equality gives
- *       {@code CrossSourceJoinRule} something to bind — and refuses where it cannot. The inner side
- *       is read as {@code I-IR-20} reads it, the whole subtree and not the boundary chain above it
- *       (F55): a fetch under a join on that side is re-read per outer row like any other, and
- *       reading it the shallow way left the client to refuse what this was written to refuse.
- *   <li><b>The local-join guardrail.</b> {@code CrossSourceJoinPolicy.local_join_max_rows} caps what
- *       a plan may fetch across a boundary into a local join. Zero is unlimited, which is the
- *       default; a host that sets it is saying "I would rather be told than wait".
- * </ol>
+ * <p><b>The local-join guardrail.</b> {@code CrossSourceJoinPolicy.local_join_max_rows} caps what a
+ * plan may fetch across a boundary into a local join, a nested loop's inner side included. Zero is
+ * unlimited, which is the default; a host that sets it is saying "I would rather be told than wait".
+ *
+ * <p>A second rule refused any remote query on a nested loop's inner side (D105), on the reasoning
+ * that a streaming nested loop re-reads that side per outer row. No such loop exists: the executor's
+ * nested loop reads its inner side once and holds it, as a hash join holds its build side, and that
+ * is now the IR's contract (D384). The rule went with it, and so did what it refused: a cross join,
+ * a comparison join or a decorrelated null-safe join over a database query (F320), a cross-source
+ * join with a selective local side (F33), and one whose local table was empty at prepare (F279).
  */
 public final class CrossSourceSupport {
   private CrossSourceSupport() {}
 
-  /** Refuses a physical plan that breaks either rule, naming the join and the estimate. */
+  /** Refuses a physical plan that breaks the guardrail, naming the join and the estimate. */
   public static void check(RelNode physical, JoinPolicy policy) {
     RelMetadataQuery mq = physical.getCluster().getMetadataQuery();
     walk(physical, policy, mq);
@@ -43,17 +38,6 @@ public final class CrossSourceSupport {
 
   private static void walk(RelNode rel, JoinPolicy policy, RelMetadataQuery mq) {
     RelNode node = resolve(rel);
-    if (node instanceof ChalkNestedLoopJoin nested
-        && chalk.planner.plan.rel.SourceCosts.fetchesRemotely(nested.getRight())) {
-      throw new UnsupportedFeatureException(
-          ErrorCode.CROSS_SOURCE_JOIN_REFUSED,
-          "a remote query on the inner side of a nested-loop join",
-          "The plan puts source '"
-              + sourceOf(nested.getRight())
-              + "' under a nested-loop join's inner side, which would fetch it once per outer row. "
-              + "Give the join an equality between the two sides so it can be planned as a lookup "
-              + "join, or narrow the sides so a hash join over two fetches is affordable.");
-    }
     if (node instanceof Join join
         && !(node instanceof chalk.planner.plan.rel.ChalkLookupJoin)
         && !(node instanceof chalk.planner.plan.rel.ChalkAdaptiveJoin)) {

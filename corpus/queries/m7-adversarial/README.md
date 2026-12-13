@@ -149,6 +149,7 @@ which returned the whole outer table to the global grant where the statement's o
 admits three rows — is fixed as **F72** (ADR 0059), so it runs over a database at every pushdown
 level too. `14` and `40`
 are not run over a database (F59 at a second locus, and F57's `SUM` over a `BIGINT`); `26` names
-`notes`, which the database fixture does not hold; and `37` is a `CROSS JOIN`, which has no equality
-for a lookup join and so puts a remote query on a nested loop's inner side — the statement's own
-shape rather than the policy's, and it does its work in process.
+`notes`, which the database fixture does not hold. `37`, a `CROSS JOIN`, ran in process only until
+D384: it has no equality for a lookup join and so puts a remote query on a nested loop's inner side,
+which the planner refused. A nested loop reads that side once and holds it, so `37` now runs over a
+database at every pushdown level as well.

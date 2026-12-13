@@ -456,8 +456,8 @@ percentile fraction, a LISTAGG separator, a window's size or slide.
 
 SQLSTATE `54000` (program limit exceeded).
 
-A join across two sources would fetch more rows into the engine than the join policy allows, or
-would put one source under the inner side of a nested-loop join.
+A join across two sources, or one kept in the engine, would fetch more rows into the engine than
+the join policy's `local_join_max_rows` allows.
 
 **What to do:** Narrow the join, or raise the join policy's limit.
 

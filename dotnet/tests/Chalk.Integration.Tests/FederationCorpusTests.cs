@@ -346,32 +346,6 @@ public sealed class FederationCorpusTests(SharedSidecar sidecar)
     }
 
     /// <summary>
-    /// <b>Exit criterion:</b> no <c>RemoteQuery</c> sits under a <c>NestedLoopJoin</c> on the inner
-    /// side in any corpus plan (§8). Asserted here rather than left to the validator, so the claim
-    /// is visible as a test even though a plan that broke it could not be compiled at all.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(QueriesAtEveryLevel))]
-    public async Task No_remote_query_sits_under_a_nested_loop(string name, PushdownLevel level)
-    {
-        Assert.SkipWhen(!Available, SkipReason);
-
-        var query = CorpusQueries.LoadM9().Single(q => q.Name == name);
-        await using var engine = await CreateEngineAsync(ExecutionEngine.Vectorised);
-        var prepared = await engine.PrepareAsync(query.Sql, query.PrepareOptions(level));
-
-        foreach (var rel in PlanWalker.Rels(prepared.Plan.Root))
-        {
-            if (rel.KindCase == Rel.KindOneofCase.NestedLoopJoin)
-            {
-                Assert.False(
-                    Fetches(rel.NestedLoopJoin.Right),
-                    $"{name} at {level}: a RemoteQuery is on a nested loop's inner side");
-            }
-        }
-    }
-
-    /// <summary>
     /// <b>Exit criterion:</b> arena discipline holds across every strategy — a fan-out, a lookup's
     /// per-call hash table and an adaptive join's materialisation all give their memory back.
     /// </summary>
@@ -398,21 +372,6 @@ public sealed class FederationCorpusTests(SharedSidecar sidecar)
         }
 
         Assert.Equal(0, arena.OutstandingBytes);
-    }
-
-    private static bool Fetches(Rel? rel)
-    {
-        if (rel is null)
-        {
-            return false;
-        }
-
-        if (rel.KindCase == Rel.KindOneofCase.RemoteQuery)
-        {
-            return true;
-        }
-
-        return PlanWalker.Inputs(rel).Any(Fetches);
     }
 
     private static bool Available => RemoteFixture.SkipReason is null;

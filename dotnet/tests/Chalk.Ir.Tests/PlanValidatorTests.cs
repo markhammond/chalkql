@@ -982,6 +982,25 @@ public sealed class PlanValidatorTests
         Assert.Contains("distinct and ascending", failure.Message, StringComparison.Ordinal);
     }
 
+    // ---- a nested loop reads its inner side once (D384) ----
+
+    /// <summary>
+    /// A database query on a nested loop's inner side is a plan: the join reads that side once and holds it,
+    /// as a hash join holds its build side, so it is fetched once like any other. I-IR-20 refused it until
+    /// D384, on the reading that a streaming nested loop would fetch it per outer row.
+    /// </summary>
+    [Fact]
+    public void A_remote_query_on_a_nested_loops_inner_side_validates()
+    {
+        var ids = Row(F("id", I64()));
+
+        PlanValidator.Validate(
+            IrBuilder.Plan(
+                NestedLoopJoin(
+                    RemoteQuery("far", "SELECT \"symbol\", \"ts\", \"close\", \"volume\", \"vwap\" FROM \"bars\"", Bars),
+                    RemoteQuery("far", "SELECT \"id\" FROM \"ids\"", ids))));
+    }
+
     // ---- error message quality ----
 
     [Fact]

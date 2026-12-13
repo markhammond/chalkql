@@ -825,16 +825,18 @@ public sealed class EntitlementsAdoTests(SharedSidecar sidecar, SharedPostgres p
     /// <summary>
     /// Where the child's own projection must stay in process — a mask does that, by §3.8 — the join
     /// stays with it, and when the two tables are in <em>one</em> remote source it is a local join
-    /// over two fetches. It is a <b>hash</b> join, which is what F51's cost correction made it.
+    /// over two fetches, a hash join or a nested loop as cost decides.
     /// </summary>
     /// <remarks>
     /// Until F51 a nested-loop join whose inner side is a remote query was charged as though the
     /// fetch were free, so it won against the hash join that would have been valid, and
-    /// <c>CrossSourceSupport</c> refused the whole plan as UNSUPPORTED — the backstop working for a
-    /// defect upstream of it. This is the same statement, planned and run. ADR 0025 part 2h.
+    /// <c>CrossSourceSupport</c> refused the whole plan as UNSUPPORTED (ADR 0025 part 2h). F51 then
+    /// charged it a round trip per outer row, which made it a hash join. Since D384 a nested loop
+    /// reads its inner side once and is charged for nothing more, so on the parent's one-row estimate
+    /// the nested loop wins, and runs. The statement is planned and answered either way.
     /// </remarks>
     [Fact]
-    public async Task A_masked_child_beside_its_parent_in_one_source_joins_by_hash()
+    public async Task A_masked_child_beside_its_parent_in_one_source_joins_here()
     {
         var fixture = await ThroughFixtureAsync(
             postgres_: false, ThroughPlacement.OneSource, name: "hash");
@@ -844,13 +846,16 @@ public sealed class EntitlementsAdoTests(SharedSidecar sidecar, SharedPostgres p
         await using var engine = await RemoteEngineAsync(fixture);
         var prepared = await engine.WithEntitlements().PrepareAsync(Sql, TenancyFixture.U1);
 
-        Assert.Contains(Rel.KindOneofCase.HashJoin, KindsOf(prepared.Plan));
-        Assert.DoesNotContain(Rel.KindOneofCase.NestedLoopJoin, KindsOf(prepared.Plan));
+        Assert.Contains(KindsOf(prepared.Plan), JoinsHere);
 
         Assert.Equal(
             await PocoRowsAsync(Sql, TenancyFixture.U1),
             await RemoteRowsAsync(fixture, Sql, TenancyFixture.U1));
     }
+
+    /// <summary>A join made here, over fetches: a hash join, or a nested loop that reads its inner side once.</summary>
+    private static bool JoinsHere(Rel.KindOneofCase kind) =>
+        kind is Rel.KindOneofCase.HashJoin or Rel.KindOneofCase.NestedLoopJoin;
 
     // ------------------------------------ a context with an open half (F55, §2.1, §3.13)
 
@@ -945,8 +950,9 @@ public sealed class EntitlementsAdoTests(SharedSidecar sidecar, SharedPostgres p
 
     /// <summary>
     /// And where the source takes no <c>IN</c> list there is no key set to ship: the child is
-    /// fetched whole and the joins above it are hash joins, which is the plan F51's charge reaching
-    /// this shape chooses. <c>PUSHDOWN_REQUIRED</c> is what turns that into a refusal.
+    /// fetched whole and joined here, by a hash join or, on a one-row estimate, a nested loop that
+    /// reads it once (D384); F51's charge made it a hash join while a nested loop over a fetch was
+    /// refused. <c>PUSHDOWN_REQUIRED</c> is what turns that into a refusal.
     /// </summary>
     [Fact]
     public async Task An_open_half_over_a_source_that_takes_no_in_list_still_plans()
@@ -966,7 +972,7 @@ public sealed class EntitlementsAdoTests(SharedSidecar sidecar, SharedPostgres p
 
         Assert.DoesNotContain(
             RemoteTextsOf(prepared.Plan), t => t.Contains("IN (?)", StringComparison.Ordinal));
-        Assert.Contains(Rel.KindOneofCase.HashJoin, KindsOf(prepared.Plan));
+        Assert.Contains(KindsOf(prepared.Plan), JoinsHere);
         Assert.False(
             Assert.Single(prepared.Entitlements.Tables, t => t.Table == "messages")
                 .RowPredicatePushed);
