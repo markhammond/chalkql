@@ -35,3 +35,8 @@ public abstract class NorthwindSetOperationsQueryChalkTestBase<TFixture> : North
 [SqlGoldens]
 public class NorthwindSetOperationsQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
     : NorthwindSetOperationsQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindSetOperationsQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindSetOperationsQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: false);

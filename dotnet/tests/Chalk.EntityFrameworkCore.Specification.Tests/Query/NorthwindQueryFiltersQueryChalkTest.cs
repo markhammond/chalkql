@@ -26,3 +26,8 @@ public abstract class NorthwindQueryFiltersQueryChalkTestBase<TFixture> : Northw
 [SqlGoldens]
 public class NorthwindQueryFiltersQueryChalkTest(NorthwindQueryChalkFixture<NorthwindQueryFiltersCustomizer> fixture, ITestOutputHelper output)
     : NorthwindQueryFiltersQueryChalkTestBase<NorthwindQueryChalkFixture<NorthwindQueryFiltersCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindQueryFiltersQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NorthwindQueryFiltersCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindQueryFiltersQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NorthwindQueryFiltersCustomizer>>(fixture, output, keepsGoldens: false);

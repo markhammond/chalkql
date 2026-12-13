@@ -51,3 +51,29 @@ public abstract class NorthwindAggregateOperatorsQueryChalkTestBase<TFixture> : 
 [SqlGoldens]
 public class NorthwindAggregateOperatorsQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
     : NorthwindAggregateOperatorsQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindAggregateOperatorsQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindAggregateOperatorsQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: false)
+{
+#nullable disable // EF Core's own tests, copied with their order named, are written without annotations.
+    // A first row taken with no ORDER BY is any row SQL likes, and SQLite promises no scan order, so here
+    // the first row is named: by OrderID, the order EF Core's expected results come in. The in-process run
+    // keeps EF Core's unordered form, which its clustered tables answer in key order.
+
+    public override Task Sum_over_scalar_returning_subquery(bool async)
+        => AssertSum(
+            async,
+            ss => ss.Set<Customer>(),
+            ss => ss.Set<Customer>(),
+            actualSelector: c => c.Orders.OrderBy(o => o.OrderID).FirstOrDefault().OrderID,
+            expectedSelector: c => c.Orders.Any() ? c.Orders.OrderBy(o => o.OrderID).FirstOrDefault().OrderID : 0);
+
+    public override Task Sum_over_Any_subquery(bool async)
+        => AssertSum(
+            async,
+            ss => ss.Set<Customer>(),
+            selector: c => c.Orders.Any() ? c.Orders.OrderBy(o => o.OrderID).FirstOrDefault().OrderID : 0);
+#nullable restore
+}

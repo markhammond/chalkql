@@ -6,13 +6,20 @@ using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace Chalk.EntityFrameworkCore.Specification.Tests.Query;
 
-/// <summary>The Northwind query suites' fixture over ChalkQL.</summary>
+/// <summary>The Northwind query suites' fixture over ChalkQL, the rows in process.</summary>
 public class NorthwindQueryChalkFixture<TModelCustomizer> : NorthwindQueryRelationalFixture<TModelCustomizer>
     where TModelCustomizer : ITestModelCustomizer, new()
 {
-    protected override ITestStoreFactory TestStoreFactory => ChalkNorthwindTestStoreFactory.Instance;
+    protected override ITestStoreFactory TestStoreFactory => ChalkNorthwindTestStoreFactory.InProcess;
 
     protected override Type ContextType => typeof(NorthwindChalkContext);
+}
+
+/// <summary>The same fixture, the rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+public class NorthwindQuerySqliteChalkFixture<TModelCustomizer> : NorthwindQueryChalkFixture<TModelCustomizer>
+    where TModelCustomizer : ITestModelCustomizer, new()
+{
+    protected override ITestStoreFactory TestStoreFactory => ChalkNorthwindTestStoreFactory.Sqlite;
 }
 
 /// <summary>

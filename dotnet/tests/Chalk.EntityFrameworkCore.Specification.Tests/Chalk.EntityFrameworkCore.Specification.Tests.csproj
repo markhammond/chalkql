@@ -15,6 +15,10 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" />
     <PackageReference Include="xunit.core" />
     <PackageReference Include="xunit.assert" />
+    <!-- The second run: the same rows in SQLite behind ChalkQL's ADO.NET source. The 3.0.5 bundle brings the whole
+         SQLitePCLRaw family to one version with a patched SQLite, as the other SQLite projects do. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,6 +26,7 @@
     <ProjectReference Include="../../src/Chalk.Data/Chalk.Data.csproj" />
     <ProjectReference Include="../../src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
     <ProjectReference Include="../../src/Chalk.Sources.Poco/Chalk.Sources.Poco.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Ado/Chalk.Sources.Ado.csproj" />
   </ItemGroup>
 
 </Project>
