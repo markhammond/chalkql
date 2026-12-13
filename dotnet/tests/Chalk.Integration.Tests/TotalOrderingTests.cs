@@ -183,6 +183,54 @@ public sealed class TotalOrderingTests(SharedSidecar sidecar) : IDisposable
         };
     }
 
+    /// <summary>
+    /// Under <see cref="TotalOrderingPolicy.Report"/>, EF Core's own logging carries ChalkQL's finding as
+    /// <see cref="ChalkEventId.NotTotallyOrderedWarning"/>, here for a first row taken with a filter, which EF
+    /// Core's own warnings do not name. Over SQLite it reaches <c>LogTo</c> once however often the query runs,
+    /// and, configured to throw, it throws every time; in process the declared order stabilises the first
+    /// row, which is A, and nothing is logged.
+    /// </summary>
+    [Fact]
+    public async Task Ef_core_logs_a_query_that_is_not_totally_ordered()
+    {
+        var report = new ChalkDataSourceOptions { Prepare = new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report } };
+
+        await using (var engine = await EngineAsync("sqlite"))
+        await using (var source = engine.AsDataSource(report))
+        {
+            var logged = new List<string>();
+            var options = Options(source, o => o.LogTo(logged.Add, [ChalkEventId.NotTotallyOrderedWarning]));
+            for (var run = 0; run < 2; run++)
+            {
+                await using var db = new ShopContext(options);
+                Assert.NotNull(await db.Customers.FirstOrDefaultAsync(c => c.Name != "Beta", Ct));
+            }
+
+            var line = Assert.Single(logged);
+            Assert.Contains("ChalkEventId.NotTotallyOrderedWarning", line, StringComparison.Ordinal);
+            Assert.Contains("The query is not totally ordered: UnorderedRowLimit at LIMIT.", line, StringComparison.Ordinal);
+
+            var throwing = Options(source, o => o.ConfigureWarnings(w => w.Throw(ChalkEventId.NotTotallyOrderedWarning)));
+            for (var run = 0; run < 2; run++)
+            {
+                await using var db = new ShopContext(throwing);
+                var thrown = await Assert.ThrowsAnyAsync<InvalidOperationException>(
+                    () => db.Customers.FirstOrDefaultAsync(c => c.Name != "Beta", Ct));
+                Assert.Contains("ChalkEventId.NotTotallyOrderedWarning", thrown.Message, StringComparison.Ordinal);
+            }
+        }
+
+        await using (var engine = await EngineAsync("in-process"))
+        await using (var source = engine.AsDataSource(report))
+        {
+            var logged = new List<string>();
+            await using var db = new ShopContext(Options(source, o => o.LogTo(logged.Add, [ChalkEventId.NotTotallyOrderedWarning])));
+
+            Assert.Equal("A", (await db.Customers.FirstOrDefaultAsync(c => c.Name != "Beta", Ct))?.Id);
+            Assert.Empty(logged);
+        }
+    }
+
     public void Dispose()
     {
         foreach (var connection in _open)
@@ -233,6 +281,15 @@ public sealed class TotalOrderingTests(SharedSidecar sidecar) : IDisposable
 
     private static ShopContext Context(ChalkDataSource source) =>
         new(new DbContextOptionsBuilder<ShopContext>().UseChalk(source).Options);
+
+    private static DbContextOptions<ShopContext> Options(
+        ChalkDataSource source, Action<DbContextOptionsBuilder<ShopContext>> configure)
+    {
+        var builder = new DbContextOptionsBuilder<ShopContext>();
+        builder.UseChalk(source);
+        configure(builder);
+        return builder.Options;
+    }
 
     // ------------------------------------------------------------------------------------- the hosts
 

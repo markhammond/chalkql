@@ -2132,7 +2132,18 @@ The assessment is about the statement and the catalog, so a plan swap does not c
 Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;
 `ChalkCommand.TotalOrdering` reports once the command is prepared or run, and the provider
 logs each statement that is not totally ordered once, at `Warning`, by digest, kind and
-operator, never by column. EF Core inherits all of this from the data source it is given.
+operator, never by column. EF Core inherits all of this from the data source it is given,
+and raises it in its own logging too, as `ChalkEventId.NotTotallyOrderedWarning`: it reaches
+`LogTo` once per statement, and `ConfigureWarnings` can ignore it or make it throw, as with
+EF Core's own warnings:
+
+```csharp
+options.UseChalk(dataSource)
+       .ConfigureWarnings(w => w.Throw(ChalkEventId.NotTotallyOrderedWarning));
+```
+
+Configured to throw, it throws on every run, after the statement has run; `Require` refuses
+such a statement before it runs.
 
 ## Planning on a budget
 

@@ -92,7 +92,7 @@ foreach (var reason in prepared.TotalOrdering!.Reasons)
     Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
 ```
 
-`Report` says whether the statement is totally ordered: whether its rows, and their order, are fixed. It names each clause that leaves them open. Where a table declares an order that covers a key, an open first row is stabilised by it first, so only what is left is reported. `Require` refuses what is left, as `NotTotallyOrdered`. Through ADO.NET and EF Core the policy is the data source's: `ChalkCommand.TotalOrdering` reports, and the provider logs each open statement once. Floating-point sums are tolerated rather than counted: their last digits can differ with the order they add in.
+`Report` says whether the statement is totally ordered: whether its rows, and their order, are fixed. It names each clause that leaves them open. Where a table declares an order that covers a key, an open first row is stabilised by it first, so only what is left is reported. `Require` refuses what is left, as `NotTotallyOrdered`. Through ADO.NET and EF Core the policy is the data source's: `ChalkCommand.TotalOrdering` reports, the provider logs each open statement once, and EF Core's `LogTo` and `ConfigureWarnings` see it as `ChalkEventId.NotTotallyOrderedWarning`. Floating-point sums are tolerated rather than counted: their last digits can differ with the order they add in.
 
 ### A veritable club sandwich.
 

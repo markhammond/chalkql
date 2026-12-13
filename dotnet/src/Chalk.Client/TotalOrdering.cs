@@ -20,6 +20,9 @@ namespace Chalk.Client;
 /// and <c>FirstWithoutOrderByAndFilterWarning</c>. The planner decides from the statement and what each
 /// source declares instead: it says nothing where a key or a declared order already decides the rows,
 /// names an <c>ORDER BY</c> whose keys tie, and covers SQL written by hand as well as SQL EF Core writes.
+/// Through ChalkQL's EF Core provider, what <see cref="Report"/> finds is raised in EF Core's own logging
+/// too, as <c>ChalkEventId.NotTotallyOrderedWarning</c>, so it reaches <c>LogTo</c>, and
+/// <c>ConfigureWarnings</c> can ignore it or make it throw.
 /// </para>
 /// <para>
 /// A twin of the wire's <c>chalk.v1.TotalOrderingPolicy</c>, value for value, as

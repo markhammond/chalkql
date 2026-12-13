@@ -407,8 +407,9 @@ public sealed record PrepareOptions
     /// EF Core's <c>RowLimitingOperationWithoutOrderByWarning</c> flags the commonest case, a <c>Skip</c> or
     /// <c>Take</c> with no <c>OrderBy</c>, from a LINQ query's shape alone. This asks the planner, which
     /// knows each source's keys and declared orders, so it is silent where they already decide the rows,
-    /// and it names ties too (see <see cref="TotalOrderingPolicy"/>). Part of the plan-cache key:
-    /// stabilising changes the plan.
+    /// and it names ties too (see <see cref="TotalOrderingPolicy"/>); through ChalkQL's EF Core provider it
+    /// is raised as <c>ChalkEventId.NotTotallyOrderedWarning</c>. Part of the plan-cache key: stabilising
+    /// changes the plan.
     /// </remarks>
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
