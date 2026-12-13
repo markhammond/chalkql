@@ -86,3 +86,55 @@ public abstract class NorthwindMiscellaneousQueryChalkTestBase<TFixture> : North
 [SqlGoldens]
 public class NorthwindMiscellaneousQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
     : NorthwindMiscellaneousQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindMiscellaneousQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindMiscellaneousQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: false)
+{
+#nullable disable // EF Core's own tests, copied with their order named, are written without annotations.
+    // A first row taken with no ORDER BY is any row SQL likes, and SQLite promises no scan order, so here
+    // the first row is named: by OrderID, the order EF Core's expected results come in. The in-process run
+    // keeps EF Core's unordered form, which its clustered tables answer in key order.
+
+    public override Task First_on_collection_in_projection(bool async)
+        => AssertQuery(
+            async,
+            ss => ss.Set<Customer>().Where(c => c.CustomerID.StartsWith("F")).OrderBy(c => c.CustomerID)
+                .Select(c => new
+                {
+                    c.CustomerID,
+                    OrderDate = c.Orders.Any() ? c.Orders.OrderBy(o => o.OrderID).First().OrderDate : default
+                }),
+            assertOrder: true,
+            elementAsserter: (e, a) =>
+            {
+                Assert.Equal(e.CustomerID, a.CustomerID);
+                Assert.Equal(e.OrderDate, a.OrderDate);
+            });
+
+    public override Task FirstOrDefault_with_predicate_nested(bool async)
+        => AssertQuery(
+            async,
+            ss => ss.Set<Customer>().Where(c => c.CustomerID.StartsWith("F")).OrderBy(c => c.CustomerID)
+                .Select(x => new TestDto
+                {
+                    CustomerID = x.CustomerID,
+                    OrderDate = x.Orders.OrderBy(o => o.OrderID).FirstOrDefault(t => t.OrderID == t.OrderID).OrderDate
+                }),
+            ss => ss.Set<Customer>().Where(c => c.CustomerID.StartsWith("F")).OrderBy(c => c.CustomerID)
+                .Select(x => new TestDto
+                {
+                    CustomerID = x.CustomerID,
+                    OrderDate = x.Orders.OrderBy(o => o.OrderID)
+                        .FirstOrDefault(t => t.OrderID == t.OrderID)
+                        .MaybeScalar(e => e.OrderDate)
+                }),
+            assertOrder: true,
+            elementAsserter: (e, a) =>
+            {
+                Assert.Equal(e.CustomerID, a.CustomerID);
+                Assert.Equal(e.OrderDate, a.OrderDate);
+            });
+#nullable restore
+}

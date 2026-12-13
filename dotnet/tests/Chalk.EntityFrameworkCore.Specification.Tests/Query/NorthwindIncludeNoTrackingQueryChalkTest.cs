@@ -30,3 +30,8 @@ public abstract class NorthwindIncludeNoTrackingQueryChalkTestBase<TFixture> : N
 [SqlGoldens]
 public class NorthwindIncludeNoTrackingQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
     : NorthwindIncludeNoTrackingQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindIncludeNoTrackingQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindIncludeNoTrackingQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: false);

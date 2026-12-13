@@ -59,3 +59,60 @@ public abstract class NorthwindSelectQueryChalkTestBase<TFixture> : NorthwindSel
 [SqlGoldens]
 public class NorthwindSelectQueryChalkTest(NorthwindQueryChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
     : NorthwindSelectQueryChalkTestBase<NorthwindQueryChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: true);
+
+/// <summary>The suite over the same rows in SQLite behind ChalkQL's ADO.NET source.</summary>
+[SqlGoldens]
+public class NorthwindSelectQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixture<NoopModelCustomizer> fixture, ITestOutputHelper output)
+    : NorthwindSelectQueryChalkTestBase<NorthwindQuerySqliteChalkFixture<NoopModelCustomizer>>(fixture, output, keepsGoldens: false)
+{
+#nullable disable // EF Core's own tests, copied with their order named, are written without annotations.
+    // A first row taken with no ORDER BY is any row SQL likes, and SQLite promises no scan order, so here
+    // the first row is named: by OrderID, the order EF Core's expected results come in. The in-process run
+    // keeps EF Core's unordered form, which its clustered tables answer in key order.
+
+    public override Task Client_projection_with_string_initialization_with_scalar_subquery(bool async)
+        => AssertQuery(
+            async,
+            ss => ss.Set<Customer>()
+                .Where(c => c.CustomerID.StartsWith("F"))
+                .Select(c => new
+                {
+                    c.CustomerID,
+                    Order = c.Orders.OrderBy(o => o.OrderID).FirstOrDefault(o => o.OrderID < 11000).OrderDate,
+                    InterpolatedString = $"test{c.City}",
+                    NonInterpolatedString = "test" + c.City,
+                    Collection = new List<string>
+                    {
+                        $"{c.CustomerID}@test1.com",
+                        $"{c.CustomerID}@test2.com",
+                        $"{c.CustomerID}@test3.com",
+                        $"{c.CustomerID}@test4.com"
+                    }
+                }),
+            ss => ss.Set<Customer>()
+                .Where(c => c.CustomerID.StartsWith("F"))
+                .Select(c => new
+                {
+                    c.CustomerID,
+                    Order = c.Orders.OrderBy(o => o.OrderID).FirstOrDefault(o => o.OrderID < 11000).MaybeScalar(e => e.OrderDate),
+                    InterpolatedString = $"test{c.City}",
+                    NonInterpolatedString = "test" + c.City,
+                    Collection = new List<string>
+                    {
+                        $"{c.CustomerID}@test1.com",
+                        $"{c.CustomerID}@test2.com",
+                        $"{c.CustomerID}@test3.com",
+                        $"{c.CustomerID}@test4.com"
+                    }
+                }),
+            elementSorter: e => e.CustomerID,
+            elementAsserter: (e, a) =>
+            {
+                AssertEqual(e.CustomerID, a.CustomerID);
+                AssertEqual(e.Order, a.Order);
+                AssertEqual(e.InterpolatedString, a.InterpolatedString);
+                AssertEqual(e.NonInterpolatedString, a.NonInterpolatedString);
+                AssertCollection(e.Collection, a.Collection, ordered: true);
+            });
+#nullable restore
+}
