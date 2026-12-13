@@ -415,6 +415,10 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
             // start. A narrowing sets its own here too: the retained tree reads no hint, so it is
             // hint-free by construction and composes with any (ADR 0074).
             pipeline.parameterHints(request.getParameterHintsList(), front);
+            // Whether to say if the statement is totally ordered, for this request and no other
+            // (D385): a narrowing re-enters a pipeline another request left set.
+            pipeline.totalOrdering(
+                chalk.planner.plan.TotalOrdering.Policy.of(options.getTotalOrdering()));
             // The statement's own redaction, computed once and used twice (D262): the text the
             // response carries, and — when the request also asked for plan text — the seed the
             // plan's own literals are keyed by, so a host reads one pseudonym for one value
@@ -483,6 +487,9 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
                             (System.nanoTime() - start) / 1_000L,
                             result.optimizeMicros(),
                             planning.getSessionName()));
+            if (result.totalOrdering() != null) {
+              response.setTotalOrdering(result.totalOrdering().toProto());
+            }
             // The costs a standing view's plan check compares (design 70 §3): this plan's, and the
             // kept one's the request names, both on this request's numbers. A plan that does not
             // save the request's margin on the kept one is held back, and the caller keeps the plan

@@ -35,6 +35,12 @@ public enum PlanErrorKind {
   /** A search the request's own options ended before the optimiser had a complete plan. */
   PLANNING_ABORTED("PlanningAborted"),
   /**
+   * A statement that is not totally ordered, refused because the request required total ordering
+   * (design 86, D385). Distinct from UNSUPPORTED because the planner could plan it perfectly well:
+   * the host asked for answers that cannot change with the plan, and this one can.
+   */
+  TOTAL_ORDERING("TotalOrdering"),
+  /**
    * A catalog version this planner does not hold: evicted, or lost to a restart. A client recovers
    * by registering the version the message names and retrying once.
    */

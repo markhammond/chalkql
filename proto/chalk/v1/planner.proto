@@ -503,10 +503,48 @@ message PlannerOptions {
   // catalog's. A request option like `pushdown`, so it is not part of
   // GetInfoResponse.planner_config_hash — but it does belong in a client's plan-cache key.
   CrossSourceJoinPolicy join_policy = 7;
+  // Whether to say if this statement is totally ordered, and whether to refuse it when it is not
+  // (design 86, D385). REPORT and REQUIRE first stabilise what a declared order can, which changes the
+  // plan, so a request option like `pushdown`: not part of GetInfoResponse.planner_config_hash, but
+  // part of a client's plan-cache key.
+  TotalOrderingPolicy total_ordering = 12;
   // Moved to `chalk.v1.EntitlementsOptions` in entitlements.proto, carried in
   // `PlanRequest.extensions`: the core options message names no entitlement type.
   reserved 8;
   reserved "entitlements";
+}
+
+// How much a request wants to know about whether its statement is totally ordered (design 86, D385):
+// whether its answer can depend on an order SQL leaves unspecified. A statement's rows are total when
+// the statement and the catalog's declarations fix every row it returns, and its order when they also
+// fix the order; floating-point summation is tolerated.
+enum TotalOrderingPolicy {
+  // Nothing is computed and nothing changes: the default.
+  TOTAL_ORDERING_POLICY_UNSPECIFIED = 0;
+  TOTAL_ORDERING_POLICY_OFF = 1;
+  // Stabilise what a declared order can, then report what is left in PlanResponse.total_ordering.
+  TOTAL_ORDERING_POLICY_REPORT = 2;
+  // Stabilise, then refuse what is left: NotTotallyOrdered, naming each reason.
+  TOTAL_ORDERING_POLICY_REQUIRE = 3;
+}
+
+// Whether a statement is totally ordered, and what leaves its order open (design 86 §2).
+message TotalOrdering {
+  bool rows_total = 1;
+  bool order_total = 2;
+  repeated TotalOrderingReason reasons = 3;
+}
+
+// One thing that leaves a statement's order open.
+message TotalOrderingReason {
+  // UnorderedRowLimit, TiedRowLimit, TiedWindow, UnorderedAggregate, UnorderedResult or TiedResult. A
+  // name, like a violation's code, so a kind is added without a change to the protocol.
+  string kind = 1;
+  // The operator, as SQL names it: LIMIT, ROW_NUMBER, STRING_AGG, ORDER BY.
+  string operator = 2;
+  // The columns involved, by the names the plan gives them: an order's keys, a window's partition and
+  // order. Empty where there are none, as for a LIMIT with no ORDER BY.
+  repeated string columns = 3;
 }
 
 // One switch of the capability model, for `PlannerOptions.disabled_capabilities`. Each names a
@@ -571,6 +609,9 @@ message PlanResponse {
   // less than the known plan by the request's `cheaper_by`, so the known plan stands: `plan` and
   // `plan_text` are left out, as for `plan_unchanged`, and the two costs say why. False otherwise.
   bool plan_held = 13;
+  // Set when PlannerOptions.total_ordering is REPORT or REQUIRE; under REQUIRE, a statement that is
+  // not totally ordered is an error instead.
+  TotalOrdering total_ordering = 14;
   // Moved into `PlanResponse.extensions` as `chalk.v1.EntitlementsReport` and
   // `chalk.v1.EntitlementsExplain`.
   reserved 4, 5;

@@ -72,6 +72,7 @@ public static class ChalkSqlStates
         [ChalkErrorCodes.IncomparableType] = "42804",
         [ChalkErrorCodes.NonConstantArgument] = "0A000",
         [ChalkErrorCodes.CrossSourceJoinRefused] = "54000",
+        [ChalkErrorCodes.NotTotallyOrdered] = "0A000",
         [ChalkErrorCodes.PlanningAborted] = "57014",
         [ChalkErrorCodes.PlanTooDeep] = "54001",
         // Entitlement refusals.

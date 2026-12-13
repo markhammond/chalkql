@@ -175,6 +175,13 @@ public static class ChalkErrorCodes
     /// <summary>A join across sources that would fetch more rows than the join policy allows.</summary>
     public const string CrossSourceJoinRefused = nameof(CrossSourceJoinRefused);
 
+    /// <summary>
+    /// A statement that is not totally ordered, refused because the prepare required total ordering
+    /// (<c>PrepareOptions.TotalOrdering</c> is <c>Require</c>; design 86, D385). The message names each
+    /// clause that leaves its order open.
+    /// </summary>
+    public const string NotTotallyOrdered = nameof(NotTotallyOrdered);
+
     /// <summary>The planner's governor ended its search with no complete plan.</summary>
     public const string PlanningAborted = nameof(PlanningAborted);
 

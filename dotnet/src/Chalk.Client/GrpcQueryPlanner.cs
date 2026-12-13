@@ -355,6 +355,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 VerbosePlanText = request.Options.VerbosePlanText,
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
+                TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
             },
         };
         if (request.CheaperBy is { } cheaperBy)
@@ -496,6 +497,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
             Stats = response.Stats ?? new PlanningStats(),
             PlanningState = PlanningStates.FromProto(response.PlanningState),
             Extensions = response.Extensions.Count == 0 ? [] : [.. response.Extensions],
+            TotalOrdering = response.TotalOrdering is null ? null : TotalOrderingAssessment.FromProto(response.TotalOrdering),
         };
     }
 

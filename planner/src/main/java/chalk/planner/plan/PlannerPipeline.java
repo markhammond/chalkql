@@ -85,6 +85,7 @@ public final class PlannerPipeline implements AutoCloseable {
    * hints in it — and set again, per request, for a pipeline a narrowing re-enters.
    */
   private final ParameterHints parameterHints;
+  private TotalOrdering.Policy totalOrdering = TotalOrdering.Policy.OFF;
 
   /** This run's governor, or null for a run no option can end early (D235). */
   private chalk.planner.diag.@Nullable PlanningGovernor governor;
@@ -193,7 +194,8 @@ public final class PlannerPipeline implements AutoCloseable {
       long validateMicros,
       long convertMicros,
       long optimizeMicros,
-      PlanningState planningState) {}
+      PlanningState planningState,
+      TotalOrdering.@Nullable Assessment totalOrdering) {}
 
   /**
    * How this run's optimiser ended, and what the governor saw while it ran (D237).
@@ -543,6 +545,16 @@ public final class PlannerPipeline implements AutoCloseable {
    * — the validated statement and the converted tree — reads no hint at all, which is why it is safe
    * to re-enter under any hints, and is the firewall doing double duty (ADR 0074).
    */
+  /**
+   * Whether this request wants to know if its statement is totally ordered, and to have it refused
+   * if it is not (design 86, D385). Per request: a narrowing re-enters a pipeline another request
+   * set, so every caller that plans through the service sets it, and one that does not plans with it
+   * off.
+   */
+  public void totalOrdering(TotalOrdering.Policy policy) {
+    this.totalOrdering = policy == null ? TotalOrdering.Policy.OFF : policy;
+  }
+
   public void parameterHints(
       List<chalk.planner.rpc.v1.ParameterHint> hints, Front front) {
     RelOptCluster cluster = front.root().rel.getCluster();
@@ -953,7 +965,6 @@ public final class PlannerPipeline implements AutoCloseable {
     // 14-windows-ii.md §1 and §8).
     WindowSupport.check(logical);
     CorrelateSupport.check(logical);
-    String logicalText = includePlanText ? explain(logical, redactor) : "";
 
     // Chalk's own metadata handlers, in front of Calcite's defaults. ADR 0001 left this chain out
     // of M1 because an empty one is behaviourally identical to no chain; from M2 it carries the
@@ -966,6 +977,24 @@ public final class PlannerPipeline implements AutoCloseable {
     // so the generated dispatch compiles once per process rather than once per request.
     logical.getCluster().setMetadataProvider(ChalkRelMetadata.SOURCE);
     logical.getCluster().invalidateMetadataQuery();
+
+    // Whether the statement is totally ordered, when the request asked (design 86, D385): what a
+    // declared order can fix is stabilised first, so every plan the search could choose answers it
+    // alike, and what is left is reported, or refused under REQUIRE. On the logical tree, after
+    // decorrelation and before the search, so it is about the statement and the catalog and a plan
+    // swap cannot change it.
+    TotalOrdering.@Nullable Assessment ordering = null;
+    if (totalOrdering != TotalOrdering.Policy.OFF) {
+      logical = TotalOrdering.stabilise(logical, logical.getCluster().getMetadataQuery());
+      logical.getCluster().invalidateMetadataQuery();
+      ordering =
+          TotalOrdering.assess(
+              logical, requiredCollation(root, logical), logical.getCluster().getMetadataQuery());
+      if (totalOrdering == TotalOrdering.Policy.REQUIRE && !ordering.total()) {
+        throw new TotalOrdering.NotTotallyOrderedException(ordering);
+      }
+    }
+    String logicalText = includePlanText ? explain(logical, redactor) : "";
 
     RelOptPlanner optPlanner = logical.getCluster().getPlanner();
     if (optPlanner instanceof VolcanoPlanner volcano) {
@@ -1135,7 +1164,8 @@ public final class PlannerPipeline implements AutoCloseable {
         narrowedFrom == null ? front.validateMicros() : 0L,
         (narrowedFrom == null ? front.convertMicros() : 0L) + passMicros,
         micros(t3, t4),
-        state);
+        state,
+        ordering);
   }
 
   /** What the governor saw, or {@link PlanningState#UNGOVERNED} for a run that had none. */

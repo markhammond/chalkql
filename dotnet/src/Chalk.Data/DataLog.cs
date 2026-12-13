@@ -28,6 +28,15 @@ internal static partial class DataLog
     [LoggerMessage(EventId = 4, Level = LogLevel.Information,
         Message = "a command was refused: {Code}, SQLSTATE {SqlState}")]
     public static partial void Refused(ILogger logger, string? code, string? sqlState);
+
+    /// <summary>
+    /// A statement prepared under <c>TotalOrderingPolicy.Report</c> that is not totally ordered (design 86,
+    /// D385): each reason by its kind and operator, which are SQL's words, never by its columns, which are
+    /// the host's.
+    /// </summary>
+    [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+        Message = "statement {Digest:x16} is not totally ordered: {Reasons}")]
+    public static partial void NotTotallyOrdered(ILogger logger, ulong digest, string reasons);
 }
 
 /// <summary>The provider's metrics, on ChalkQL's meter (D380): the statement cache's use, and timeouts.</summary>

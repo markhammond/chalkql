@@ -53,6 +53,12 @@ public static class PlanErrorKinds
     public const string PlanningAborted = nameof(PlanningAborted);
 
     /// <summary>
+    /// A statement that is not totally ordered, refused because the prepare required total ordering
+    /// (design 86, D385). The planner could plan it; the host asked for answers that cannot change with the plan.
+    /// </summary>
+    public const string TotalOrdering = nameof(TotalOrdering);
+
+    /// <summary>
     /// A catalog version the planner does not hold, evicted or lost to a restart. The engine
     /// registers it again and retries once, so a host sees this only when that fails.
     /// </summary>

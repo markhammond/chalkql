@@ -124,6 +124,16 @@ public sealed class ChalkCommand : DbCommand
     /// <summary>The connection this command opened for itself, closed when the command is disposed.</summary>
     internal bool OwnsConnection { get; init; }
 
+    /// <summary>
+    /// Whether the statement this command last prepared or ran is totally ordered, and what leaves its order
+    /// open (design 86, D385), when the data source prepares with
+    /// <see cref="PrepareOptions.TotalOrdering"/> at <see cref="TotalOrderingPolicy.Report"/> or
+    /// <see cref="TotalOrderingPolicy.Require"/>; null before that, and when it is off.
+    /// </summary>
+    public TotalOrderingAssessment? TotalOrdering => Volatile.Read(ref _totalOrdering);
+
+    private TotalOrderingAssessment? _totalOrdering;
+
     public new ChalkParameter CreateParameter() => new();
 
     protected override DbParameter CreateDbParameter() => CreateParameter();
@@ -305,6 +315,16 @@ public sealed class ChalkCommand : DbCommand
                 break;
         }
 
+        // Once per statement, when it was prepared rather than found (D385).
+        if (outcome != StatementOutcome.Held && statement.TotalOrdering is { IsTotal: false } open)
+        {
+            DataLog.NotTotallyOrdered(
+                run.Source.Log,
+                statement.PlanDigest,
+                string.Join("; ", open.Reasons.Select(r => $"{r.Kind} at {r.Operator}")));
+        }
+
+        Volatile.Write(ref _totalOrdering, statement.TotalOrdering);
         return (statement, key, outcome);
     }
 

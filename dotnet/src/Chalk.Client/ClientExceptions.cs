@@ -84,6 +84,7 @@ public sealed class PlanningException : ChalkException
         PlanErrorKinds.Internal => "Planner internal error",
         PlanErrorKinds.Policy => "Refused by the entitlements",
         PlanErrorKinds.PlanningAborted => "Planning ended before there was a plan",
+        PlanErrorKinds.TotalOrdering => "Refused as not totally ordered",
         // D271 (b): the client recovers from this by registering the version and retrying, so a host
         // only ever sees it when the recovery itself failed.
         PlanErrorKinds.UnknownCatalogVersion => "The planner does not hold this catalog version",

@@ -122,6 +122,11 @@ public enum ErrorCode {
   NON_CONSTANT_ARGUMENT("NonConstantArgument"),
   /** A join across sources that would fetch more rows than the join policy allows. */
   CROSS_SOURCE_JOIN_REFUSED("CrossSourceJoinRefused"),
+  /**
+   * A statement that is not totally ordered, refused because the request required total ordering
+   * (design 86, D385).
+   */
+  NOT_TOTALLY_ORDERED("NotTotallyOrdered"),
   /** The planner's governor ended its search with no complete plan. */
   PLANNING_ABORTED("PlanningAborted"),
   /** A plan nested deeper than the configured limit. */
