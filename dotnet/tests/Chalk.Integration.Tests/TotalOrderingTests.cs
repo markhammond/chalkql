@@ -10,6 +10,7 @@ using Chalk.Sources.Poco;
 using Chalk.TestKit;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Chalk.Integration.Tests;
 
@@ -88,6 +89,9 @@ public sealed class TotalOrderingTests(SharedSidecar sidecar) : IDisposable
         Assert.Equal(ChalkErrorCodes.NotTotallyOrdered, refused.Code);
         Assert.Equal("0A000", refused.SqlState);
         Assert.Contains("UnorderedRowLimit at LIMIT", refused.Message, StringComparison.Ordinal);
+
+        // The planner's refusal says it all; the call that carried it is not chained beneath.
+        Assert.Null(refused.InnerException);
     }
 
     /// <summary>And plans a statement whose order decides every row, on either host.</summary>
@@ -229,6 +233,26 @@ public sealed class TotalOrderingTests(SharedSidecar sidecar) : IDisposable
             Assert.Equal("A", (await db.Customers.FirstOrDefaultAsync(c => c.Name != "Beta", Ct))?.Id);
             Assert.Empty(logged);
         }
+    }
+
+    /// <summary>
+    /// A refusal reaches EF Core's <c>LogTo</c> through EF Core's own <c>QueryIterationFailed</c>, which logs the
+    /// exception whole: the planner's reason appears once, and nothing of the gRPC call that carried it.
+    /// </summary>
+    [Fact]
+    public async Task An_ef_core_refusal_is_logged_once_without_the_call_that_carried_it()
+    {
+        await using var engine = await EngineAsync("sqlite");
+        await using var source = engine.AsDataSource(
+            new ChalkDataSourceOptions { Prepare = new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Require } });
+        var logged = new List<string>();
+        await using var db = new ShopContext(Options(source, o => o.LogTo(logged.Add, [CoreEventId.QueryIterationFailed])));
+
+        await Assert.ThrowsAnyAsync<ChalkException>(() => db.Customers.FirstOrDefaultAsync(c => c.Name != "Beta", Ct));
+
+        var line = Assert.Single(logged);
+        Assert.Equal(2, line.Split("UnorderedRowLimit at LIMIT").Length);
+        Assert.DoesNotContain("RpcException", line, StringComparison.Ordinal);
     }
 
     public void Dispose()
