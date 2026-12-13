@@ -73,7 +73,7 @@ Operations are pushed down where supported; the remainder executes locally. A si
 - ADO.NET and DuckDB sources
 - Custom sources through `ISourceRuntime`
 
-### The element of surprise.
+### The element of _least_ surprise.
 
 A federated plan moves work between your databases and ChalkQL as cost and capability decide. ChalkQL holds each statement to one meaning, wherever its work runs:
 
