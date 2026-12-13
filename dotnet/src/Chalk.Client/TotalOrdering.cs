@@ -8,11 +8,13 @@ namespace Chalk.Client;
 /// <para>
 /// SQL leaves some orders unspecified: a <c>LIMIT</c> with no <c>ORDER BY</c>, an <c>ORDER BY</c> with ties,
 /// a first row per group with no order, an aggregate such as <c>STRING_AGG</c> with no
-/// <c>WITHIN GROUP</c>. Each is answered in whatever order the running plan reads its rows, so its answer
-/// can change when the plan does. A statement is totally ordered when it leaves no such order open: its
-/// rows are total when the statement and the catalog's declarations fix every row it returns, and its
-/// order is total when they also fix the order the rows come in. Floating-point summation is tolerated: a
-/// <c>SUM</c> over <c>DOUBLE</c> may differ in its last digits with the order its values were added in.
+/// <c>WITHIN GROUP</c>. Each is answered in whatever order its rows happen to arrive, so its answer can
+/// differ from one run to the next: under the same plan, as a database's scans, parallel work and
+/// hashing vary, and more so when the plan changes. A statement is totally ordered when it leaves no such
+/// order open: its rows are total when the statement and the catalog's declarations fix every row it
+/// returns, and its order is total when they also fix the order the rows come in. Floating-point
+/// summation is tolerated: a <c>SUM</c> over <c>DOUBLE</c> may differ in its last digits with the order
+/// its values were added in.
 /// </para>
 /// <para>
 /// EF Core warns of the commonest case from a LINQ query's shape alone, as

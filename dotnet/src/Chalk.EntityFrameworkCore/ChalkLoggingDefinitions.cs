@@ -55,9 +55,9 @@ internal static class ChalkLoggerExtensions
             level => LoggerMessage.Define<string>(
                 level,
                 ChalkEventId.NotTotallyOrderedWarning,
-                "The query is not totally ordered: {Reasons}. Its rows, or the order they come in, can change "
-                + "when its plan does. Give it an 'OrderBy' that decides every row, or declare the key or the "
-                + "order its table has."));
+                "The query is not totally ordered: {Reasons}. Its rows, or the order they come in, can differ "
+                + "from one run to the next. Give it an 'OrderBy' that decides every row, or declare the key or "
+                + "the order its table has."));
         return (EventDefinition<string>)(
             Interlocked.CompareExchange(ref definitions.LogNotTotallyOrdered, definition, null) ?? definition);
     }

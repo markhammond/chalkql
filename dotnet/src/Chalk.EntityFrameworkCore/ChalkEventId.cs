@@ -19,8 +19,8 @@ public static class ChalkEventId
     /// <summary>
     /// A query whose statement ChalkQL's planner found not totally ordered, when the data source prepares
     /// with <c>TotalOrderingPolicy.Report</c> (design 86, D385): its rows, or the order they come in, can
-    /// change when its plan does. The message names each reason by its kind and operator, as
-    /// <c>UnorderedRowLimit at LIMIT</c>.
+    /// differ from one run to the next, even under the same plan. The message names each reason by its
+    /// kind and operator, as <c>UnorderedRowLimit at LIMIT</c>.
     /// </summary>
     /// <remarks>
     /// <para>

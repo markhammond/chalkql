@@ -465,13 +465,13 @@ the join policy's `local_join_max_rows` allows.
 
 SQLSTATE `0A000` (feature not supported).
 
-The request asked for an answer that cannot change with the plan (`PrepareOptions.TotalOrdering` is
-`Require`), and this statement is not totally ordered: its answer depends on an order SQL leaves
-unspecified. That is a `LIMIT` or a first row with no `ORDER BY`, or one whose `ORDER BY` ties; a
-window function such as `ROW_NUMBER` over tied rows; an aggregate such as `STRING_AGG` with no order;
-or a result of more than one row with no `ORDER BY`, or one that ties. Where the table declares an
-order that covers a unique key, ChalkQL has already stabilised an open first row by it. The message
-names each reason that is left, and the columns it is about.
+The request asked for an answer that cannot differ from one run to the next
+(`PrepareOptions.TotalOrdering` is `Require`), and this statement is not totally ordered: its answer
+depends on an order SQL leaves unspecified. That is a `LIMIT` or a first row with no `ORDER BY`, or
+one whose `ORDER BY` ties; a window function such as `ROW_NUMBER` over tied rows; an aggregate such
+as `STRING_AGG` with no order; or a result of more than one row with no `ORDER BY`, or one that ties.
+Where the table declares an order that covers a unique key, ChalkQL has already stabilised an open
+first row by it. The message names each reason that is left, and the columns it is about.
 
 **What to do:** Give each an `ORDER BY` that decides every row, such as one that ends in the table's
 key; or declare the key, or the order, the table has. Or prepare with `Report` to plan the statement

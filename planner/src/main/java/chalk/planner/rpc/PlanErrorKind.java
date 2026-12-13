@@ -37,7 +37,7 @@ public enum PlanErrorKind {
   /**
    * A statement that is not totally ordered, refused because the request required total ordering
    * (design 86, D385). Distinct from UNSUPPORTED because the planner could plan it perfectly well:
-   * the host asked for answers that cannot change with the plan, and this one can.
+   * the host asked for answers that cannot differ from one run to the next, and this one can.
    */
   TOTAL_ORDERING("TotalOrdering"),
   /**

@@ -31,7 +31,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Whether a statement is totally ordered, and what leaves its order open (design 86, D385): whether
- * its answer can depend on an order SQL leaves unspecified, and so change when the plan does.
+ * its answer can depend on an order SQL leaves unspecified, and so differ from one run to the next:
+ * under the same plan, as a database's scans, parallel work and hashing vary, and more so when the
+ * plan changes.
  *
  * <p>A statement's <b>rows</b> are total when the statement and the catalog's declarations fix every
  * row it returns, and its <b>order</b> is total when they also fix the order the rows come in.
@@ -45,8 +47,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * <p>First the plan is {@linkplain #stabilise stabilised}: an open row limit, or an open first row
  * written as a {@code ROW_NUMBER()} window as Calcite decorrelates one, whose input is one table
  * through filters and projections, is given that table's declared order where the order covers a
- * unique key, as if the statement had said {@code ORDER BY} those keys. Every plan then chooses the
- * same rows. Then it is {@linkplain #assess assessed}, and what is left is reported.
+ * unique key, as if the statement had said {@code ORDER BY} those keys. Every run, under every plan,
+ * then chooses the same rows. Then it is {@linkplain #assess assessed}, and what is left is reported.
  */
 public final class TotalOrdering {
   private TotalOrdering() {}

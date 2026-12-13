@@ -2096,11 +2096,14 @@ and then failing somewhere surprising.
 ## Total ordering
 
 ChalkQL gives a statement one meaning wherever its work runs, but SQL leaves some orders
-unspecified, and an answer that depends on one depends on the order the running plan reads
-its rows. That order can change when the plan does: when statistics drift, when a plan is
-swapped, or when a database takes over work ChalkQL did. A statement is _totally ordered_
-when no plan could give another answer: every row it returns is fixed (its rows are total),
-and so is the order they come in (its order is total). Floating-point sums are tolerated:
+unspecified, and an answer that depends on one depends on the order its rows happen to
+arrive. That order can differ from one run to the next, even under the same plan: a
+database's scans follow how its pages happen to lie, parallel work interleaves differently,
+and hashing need not repeat. It can differ more when the plan changes: when statistics
+drift, when a plan is swapped, or when a database takes over work ChalkQL did. A statement
+is _totally ordered_ when, over the same rows, no run under any plan could give another
+answer: every row it returns is fixed (its rows are total), and so is the order they come
+in (its order is total). Floating-point sums are tolerated:
 their last digits can differ with the order they add in, and that does not leave an order
 open.
 

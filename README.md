@@ -81,7 +81,7 @@ A federated plan moves work between your databases and ChalkQL as cost and capab
 - Integer division, `MOD` and integer sums mean the same in every dialect: ChalkQL writes each database's own operator, and casts a widened sum back to its declared type.
 - A `LIKE` or a string comparison is sent to a database only under a collation that compares as ChalkQL does.
 
-What a statement leaves open is another matter. A `LIMIT` with no `ORDER BY`, an `ORDER BY` with ties, a first row per group with no order, a `STRING_AGG` with no `WITHIN GROUP`: each is answered in whatever order the running plan reads its rows. That order can change when the plan does, for instance when statistics drift or a database takes over the work. SQL promises nothing here, and neither does ChalkQL.
+What a statement leaves open is another matter. A `LIMIT` with no `ORDER BY`, an `ORDER BY` with ties, a first row per group with no order, a `STRING_AGG` with no `WITHIN GROUP`: each is answered in whatever order its rows happen to arrive. That order can differ from one run to the next, even under the same plan, as a database's scans and parallel work vary, and more so when the plan changes, for instance when statistics drift or a database takes over the work. SQL promises nothing here, and neither does ChalkQL.
 
 Ask, and the planner tells you which statements those are. It knows what each source guarantees, which the host does not:
 

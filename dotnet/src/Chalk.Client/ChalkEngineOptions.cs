@@ -396,8 +396,8 @@ public sealed record PrepareOptions
 
     /// <summary>
     /// Whether to say if this statement is totally ordered, and whether to refuse it when it is not
-    /// (design 86, D385): whether its answer can depend on an order SQL leaves unspecified, and so change
-    /// when the plan does. <see cref="TotalOrderingPolicy.Off"/>, the default, computes nothing and
+    /// (design 86, D385): whether its answer can depend on an order SQL leaves unspecified, and so differ
+    /// from one run to the next. <see cref="TotalOrderingPolicy.Off"/>, the default, computes nothing and
     /// changes nothing. <see cref="TotalOrderingPolicy.Report"/> stabilises an open first row by a table's
     /// declared order where one covers a unique key, then says in
     /// <see cref="PreparedQuery.TotalOrdering"/> what is still open; <see cref="TotalOrderingPolicy.Require"/>

@@ -54,7 +54,8 @@ public static class PlanErrorKinds
 
     /// <summary>
     /// A statement that is not totally ordered, refused because the prepare required total ordering
-    /// (design 86, D385). The planner could plan it; the host asked for answers that cannot change with the plan.
+    /// (design 86, D385). The planner could plan it; the host asked for answers that cannot differ from
+    /// one run to the next.
     /// </summary>
     public const string TotalOrdering = nameof(TotalOrdering);
 
