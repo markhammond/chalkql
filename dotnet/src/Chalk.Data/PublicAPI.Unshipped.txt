@@ -219,3 +219,4 @@ Chalk.Data.ChalkDataReader.GetFromJson<T>(int ordinal, System.Text.Json.JsonSeri
 Chalk.Data.ChalkDataReader.GetFromJson<T>(int ordinal, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>! typeInfo) -> T?
 Chalk.Data.ChalkDataReader.ReadBatch() -> Apache.Arrow.RecordBatch?
 Chalk.Data.ChalkDataReader.ReadBatchAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Apache.Arrow.RecordBatch?>
+Chalk.Data.ChalkCommand.TotalOrdering.get -> Chalk.Client.TotalOrderingAssessment?

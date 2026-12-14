@@ -1730,3 +1730,108 @@ Chalk.Client.ContextRequiredException.SqlState.get -> string!
 Chalk.Client.PlanningCancelledException.SqlState.get -> string!
 Chalk.Client.ChalkTelemetry
 const Chalk.Client.ChalkTelemetry.Name = "ChalkQL" -> string!
+Chalk.Client.PlanResult.TotalOrdering.get -> Chalk.Client.TotalOrderingAssessment?
+Chalk.Client.PlanResult.TotalOrdering.init -> void
+Chalk.Client.PlannerOptions.TotalOrdering.get -> Chalk.Client.TotalOrderingPolicy
+Chalk.Client.PlannerOptions.TotalOrdering.init -> void
+Chalk.Client.PrepareOptions.TotalOrdering.get -> Chalk.Client.TotalOrderingPolicy
+Chalk.Client.PrepareOptions.TotalOrdering.init -> void
+Chalk.Client.PreparedQuery.TotalOrdering.get -> Chalk.Client.TotalOrderingAssessment?
+Chalk.Client.Rpc.PlannerOptions.TotalOrdering.get -> Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.PlannerOptions.TotalOrdering.set -> void
+Chalk.Client.Rpc.TotalOrdering
+Chalk.Client.Rpc.TotalOrdering.CalculateSize() -> int
+Chalk.Client.Rpc.TotalOrdering.OrderTotal.get -> bool
+Chalk.Client.Rpc.TotalOrdering.OrderTotal.set -> void
+Chalk.Client.Rpc.TotalOrdering.RowsTotal.get -> bool
+Chalk.Client.Rpc.TotalOrdering.RowsTotal.set -> void
+Chalk.Client.Rpc.TotalOrdering.TotalOrdering() -> void
+Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.TotalOrderingPolicy.Off = 1 -> Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.TotalOrderingPolicy.Report = 2 -> Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.TotalOrderingPolicy.Require = 3 -> Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.TotalOrderingPolicy.Unspecified = 0 -> Chalk.Client.Rpc.TotalOrderingPolicy
+Chalk.Client.Rpc.TotalOrderingReason
+Chalk.Client.Rpc.TotalOrderingReason.CalculateSize() -> int
+Chalk.Client.Rpc.TotalOrderingReason.TotalOrderingReason() -> void
+Chalk.Client.TotalOrderingAssessment
+Chalk.Client.TotalOrderingAssessment.<Clone>$() -> Chalk.Client.TotalOrderingAssessment!
+Chalk.Client.TotalOrderingAssessment.Equals(Chalk.Client.TotalOrderingAssessment? other) -> bool
+Chalk.Client.TotalOrderingAssessment.IsTotal.get -> bool
+Chalk.Client.TotalOrderingAssessment.Order.get -> bool
+Chalk.Client.TotalOrderingAssessment.Order.init -> void
+Chalk.Client.TotalOrderingAssessment.Reasons.get -> System.Collections.Generic.IReadOnlyList<Chalk.Client.TotalOrderingReason!>!
+Chalk.Client.TotalOrderingAssessment.Reasons.init -> void
+Chalk.Client.TotalOrderingAssessment.Rows.get -> bool
+Chalk.Client.TotalOrderingAssessment.Rows.init -> void
+Chalk.Client.TotalOrderingAssessment.TotalOrderingAssessment() -> void
+Chalk.Client.TotalOrderingPolicy
+Chalk.Client.TotalOrderingPolicy.Off = 1 -> Chalk.Client.TotalOrderingPolicy
+Chalk.Client.TotalOrderingPolicy.Report = 2 -> Chalk.Client.TotalOrderingPolicy
+Chalk.Client.TotalOrderingPolicy.Require = 3 -> Chalk.Client.TotalOrderingPolicy
+Chalk.Client.TotalOrderingReason
+Chalk.Client.TotalOrderingReason.<Clone>$() -> Chalk.Client.TotalOrderingReason!
+Chalk.Client.TotalOrderingReason.Columns.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Client.TotalOrderingReason.Columns.init -> void
+Chalk.Client.TotalOrderingReason.Equals(Chalk.Client.TotalOrderingReason? other) -> bool
+Chalk.Client.TotalOrderingReason.Kind.get -> string!
+Chalk.Client.TotalOrderingReason.Kind.init -> void
+Chalk.Client.TotalOrderingReason.Operator.get -> string!
+Chalk.Client.TotalOrderingReason.Operator.init -> void
+Chalk.Client.TotalOrderingReason.TotalOrderingReason() -> void
+Chalk.Client.TotalOrderingReasons
+const Chalk.Client.PlanErrorKinds.TotalOrdering = "TotalOrdering" -> string!
+const Chalk.Client.Rpc.PlanResponse.TotalOrderingFieldNumber = 14 -> int
+const Chalk.Client.Rpc.PlannerOptions.TotalOrderingFieldNumber = 12 -> int
+const Chalk.Client.Rpc.TotalOrdering.OrderTotalFieldNumber = 2 -> int
+const Chalk.Client.Rpc.TotalOrdering.ReasonsFieldNumber = 3 -> int
+const Chalk.Client.Rpc.TotalOrdering.RowsTotalFieldNumber = 1 -> int
+const Chalk.Client.Rpc.TotalOrderingReason.ColumnsFieldNumber = 3 -> int
+const Chalk.Client.Rpc.TotalOrderingReason.KindFieldNumber = 1 -> int
+const Chalk.Client.Rpc.TotalOrderingReason.OperatorFieldNumber = 2 -> int
+const Chalk.Client.TotalOrderingReasons.TiedResult = "TiedResult" -> string!
+const Chalk.Client.TotalOrderingReasons.TiedRowLimit = "TiedRowLimit" -> string!
+const Chalk.Client.TotalOrderingReasons.TiedWindow = "TiedWindow" -> string!
+const Chalk.Client.TotalOrderingReasons.UnorderedAggregate = "UnorderedAggregate" -> string!
+const Chalk.Client.TotalOrderingReasons.UnorderedResult = "UnorderedResult" -> string!
+const Chalk.Client.TotalOrderingReasons.UnorderedRowLimit = "UnorderedRowLimit" -> string!
+override Chalk.Client.Rpc.TotalOrdering.GetHashCode() -> int
+override Chalk.Client.Rpc.TotalOrderingReason.GetHashCode() -> int
+override Chalk.Client.TotalOrderingAssessment.Equals(object? obj) -> bool
+override Chalk.Client.TotalOrderingAssessment.GetHashCode() -> int
+override Chalk.Client.TotalOrderingAssessment.ToString() -> string!
+override Chalk.Client.TotalOrderingReason.Equals(object? obj) -> bool
+override Chalk.Client.TotalOrderingReason.GetHashCode() -> int
+override Chalk.Client.TotalOrderingReason.ToString() -> string!
+static Chalk.Client.TotalOrderingAssessment.operator !=(Chalk.Client.TotalOrderingAssessment? left, Chalk.Client.TotalOrderingAssessment? right) -> bool
+static Chalk.Client.TotalOrderingAssessment.operator ==(Chalk.Client.TotalOrderingAssessment? left, Chalk.Client.TotalOrderingAssessment? right) -> bool
+static Chalk.Client.TotalOrderingReason.operator !=(Chalk.Client.TotalOrderingReason? left, Chalk.Client.TotalOrderingReason? right) -> bool
+static Chalk.Client.TotalOrderingReason.operator ==(Chalk.Client.TotalOrderingReason? left, Chalk.Client.TotalOrderingReason? right) -> bool
+~Chalk.Client.Rpc.PlanResponse.TotalOrdering.get -> Chalk.Client.Rpc.TotalOrdering
+~Chalk.Client.Rpc.PlanResponse.TotalOrdering.set -> void
+~Chalk.Client.Rpc.TotalOrdering.Clone() -> Chalk.Client.Rpc.TotalOrdering
+~Chalk.Client.Rpc.TotalOrdering.Equals(Chalk.Client.Rpc.TotalOrdering other) -> bool
+~Chalk.Client.Rpc.TotalOrdering.MergeFrom(Chalk.Client.Rpc.TotalOrdering other) -> void
+~Chalk.Client.Rpc.TotalOrdering.MergeFrom(Google.Protobuf.CodedInputStream input) -> void
+~Chalk.Client.Rpc.TotalOrdering.Reasons.get -> Google.Protobuf.Collections.RepeatedField<Chalk.Client.Rpc.TotalOrderingReason>
+~Chalk.Client.Rpc.TotalOrdering.TotalOrdering(Chalk.Client.Rpc.TotalOrdering other) -> void
+~Chalk.Client.Rpc.TotalOrdering.WriteTo(Google.Protobuf.CodedOutputStream output) -> void
+~Chalk.Client.Rpc.TotalOrderingReason.Clone() -> Chalk.Client.Rpc.TotalOrderingReason
+~Chalk.Client.Rpc.TotalOrderingReason.Columns.get -> Google.Protobuf.Collections.RepeatedField<string>
+~Chalk.Client.Rpc.TotalOrderingReason.Equals(Chalk.Client.Rpc.TotalOrderingReason other) -> bool
+~Chalk.Client.Rpc.TotalOrderingReason.Kind.get -> string
+~Chalk.Client.Rpc.TotalOrderingReason.Kind.set -> void
+~Chalk.Client.Rpc.TotalOrderingReason.MergeFrom(Chalk.Client.Rpc.TotalOrderingReason other) -> void
+~Chalk.Client.Rpc.TotalOrderingReason.MergeFrom(Google.Protobuf.CodedInputStream input) -> void
+~Chalk.Client.Rpc.TotalOrderingReason.Operator.get -> string
+~Chalk.Client.Rpc.TotalOrderingReason.Operator.set -> void
+~Chalk.Client.Rpc.TotalOrderingReason.TotalOrderingReason(Chalk.Client.Rpc.TotalOrderingReason other) -> void
+~Chalk.Client.Rpc.TotalOrderingReason.WriteTo(Google.Protobuf.CodedOutputStream output) -> void
+~override Chalk.Client.Rpc.TotalOrdering.Equals(object other) -> bool
+~override Chalk.Client.Rpc.TotalOrdering.ToString() -> string
+~override Chalk.Client.Rpc.TotalOrderingReason.Equals(object other) -> bool
+~override Chalk.Client.Rpc.TotalOrderingReason.ToString() -> string
+~static Chalk.Client.Rpc.TotalOrdering.Descriptor.get -> Google.Protobuf.Reflection.MessageDescriptor
+~static Chalk.Client.Rpc.TotalOrdering.Parser.get -> Google.Protobuf.MessageParser<Chalk.Client.Rpc.TotalOrdering>
+~static Chalk.Client.Rpc.TotalOrderingReason.Descriptor.get -> Google.Protobuf.Reflection.MessageDescriptor
+~static Chalk.Client.Rpc.TotalOrderingReason.Parser.get -> Google.Protobuf.MessageParser<Chalk.Client.Rpc.TotalOrderingReason>

@@ -32,3 +32,5 @@ static Microsoft.EntityFrameworkCore.ChalkDatabaseFacadeExtensions.SetChalkConte
 static Microsoft.EntityFrameworkCore.ChalkDatabaseFacadeExtensions.SetChalkPreparedFor(this Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade! database, Chalk.Client.RequestContext? preparedFor) -> void
 override Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.TranslateParameterizedCollectionsToParameters() -> Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!
 override Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.UseParameterizedCollectionMode(Microsoft.EntityFrameworkCore.ParameterTranslationMode parameterizedCollectionMode) -> Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!
+Chalk.EntityFrameworkCore.ChalkEventId
+static readonly Chalk.EntityFrameworkCore.ChalkEventId.NotTotallyOrderedWarning -> Microsoft.Extensions.Logging.EventId

@@ -341,6 +341,13 @@ public sealed class PlannerOptions
     public Chalk.Catalog.CrossSourceJoinPolicy? JoinPolicy { get; init; }
 
     /// <summary>
+    /// Whether to say if the statement is totally ordered, and to refuse it when it is not (design 86,
+    /// D385). A
+    /// request option, like <see cref="Pushdown"/>, and part of a plan-cache key.
+    /// </summary>
+    public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
+
+    /// <summary>
     /// The extensions this request carries, each a protobuf message the planner has a handler for
     /// (step 26c, D212). Empty — the default — is no bytes at all, and an extension the planner does
     /// not know is refused by the sidecar rather than ignored.
@@ -400,6 +407,12 @@ public sealed class PlanResult
     /// computes none, such as <see cref="RecordedPlanner"/>.
     /// </summary>
     public ulong LogicalDigest { get; init; }
+
+    /// <summary>
+    /// Whether the statement is totally ordered, for a request that asked (design 86, D385); null
+    /// otherwise.
+    /// </summary>
+    public TotalOrderingAssessment? TotalOrdering { get; init; }
 
     /// <summary>Diagnostics only; nothing parses it.</summary>
     public string? PlanText { get; init; }

@@ -2547,6 +2547,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 Libraries = options.Libraries,
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,
+                TotalOrdering = options.TotalOrdering,
                 Extensions = options.Extensions,
             },
         };

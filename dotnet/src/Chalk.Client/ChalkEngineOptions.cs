@@ -395,6 +395,25 @@ public sealed record PrepareOptions
     public CrossSourceJoinPolicy? JoinPolicy { get; init; }
 
     /// <summary>
+    /// Whether to say if this statement is totally ordered, and whether to refuse it when it is not
+    /// (design 86, D385): whether its answer can depend on an order SQL leaves unspecified, and so differ
+    /// from one run to the next. <see cref="TotalOrderingPolicy.Off"/>, the default, computes nothing and
+    /// changes nothing. <see cref="TotalOrderingPolicy.Report"/> stabilises an open first row by a table's
+    /// declared order where one covers a unique key, then says in
+    /// <see cref="PreparedQuery.TotalOrdering"/> what is still open; <see cref="TotalOrderingPolicy.Require"/>
+    /// refuses what is still open, as <see cref="Chalk.Ir.ChalkErrorCodes.NotTotallyOrdered"/>.
+    /// </summary>
+    /// <remarks>
+    /// EF Core's <c>RowLimitingOperationWithoutOrderByWarning</c> flags the commonest case, a <c>Skip</c> or
+    /// <c>Take</c> with no <c>OrderBy</c>, from a LINQ query's shape alone. This asks the planner, which
+    /// knows each source's keys and declared orders, so it is silent where they already decide the rows,
+    /// and it names ties too (see <see cref="TotalOrderingPolicy"/>); through ChalkQL's EF Core provider it
+    /// is raised as <c>ChalkEventId.NotTotallyOrderedWarning</c>. Part of the plan-cache key: stabilising
+    /// changes the plan.
+    /// </remarks>
+    public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
+
+    /// <summary>
     /// The extensions this prepare attaches to the request, each a protobuf message the planner has
     /// a handler for (step 26c, D213). Empty — the default — is no bytes at all: a core client
     /// cannot construct an extension message, which is what makes zero cost structural. The

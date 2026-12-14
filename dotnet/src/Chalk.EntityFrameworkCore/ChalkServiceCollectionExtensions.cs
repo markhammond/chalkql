@@ -44,6 +44,8 @@ public static class ChalkServiceCollectionExtensions
             .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory, ChalkSqlTranslatingExpressionVisitorFactory>()
             .TryAdd<IMethodCallTranslatorProvider, ChalkMethodCallTranslatorProvider>()
             .TryAdd<IMemberTranslatorProvider, ChalkMemberTranslatorProvider>()
+            .TryAdd<IInterceptor, ChalkTotalOrderingInterceptor>()
+            .TryAddProviderSpecificServices(services => services.TryAddSingleton<ChalkReportedStatements, ChalkReportedStatements>())
             .TryAddCoreServices();
         return serviceCollection;
     }

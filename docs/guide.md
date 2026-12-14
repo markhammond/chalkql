@@ -1465,7 +1465,8 @@ parameters; `DbBatch`, several commands in one; and `ChangeDatabase`.
 
 **Logging, traces and metrics.** The provider logs through the engine's `LoggerFactory`, under
 `Chalk.Data`: a statement prepared, and prepared again when it went stale, at `Debug`; a refusal,
-by its code and SQLSTATE, at `Information`; a timeout at `Warning`. A line names a statement by its
+by its code and SQLSTATE, at `Information`; a timeout at `Warning`; and, when the data source asks
+(see [Total ordering](#total-ordering)), a statement that is not totally ordered, at `Warning`. A line names a statement by its
 plan's digest and an error by its code, never by a message, which can name tables, columns and
 principals. Each execution's span (see [Traces and metrics](#traces-and-metrics)) carries
 `chalkql.statement_cache.hit`, and the meter counts the cache's hits, misses and evictions
@@ -1598,6 +1599,29 @@ dbContext.Database.SetChalkContext(principal);
 A pooled context forgets its principal when it goes back to its pool, so a request that sets none on an
 entitled data source is refused, `ContextRequired`, and never served as the last request's principal. A
 mask can make a column nullable where the entity's property is not; map such a property as nullable.
+
+**Logging.** EF Core logs through its logger factory and ChalkQL through the engine's. Give both the same
+`ILoggerFactory` and everything arrives in one place. In a host with dependency injection, EF Core already
+logs to the application's factory, so give the engine that one too:
+
+```csharp
+var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+{
+    Sources = sources,
+    LoggerFactory = loggerFactory,   // the application's, which EF Core logs to as well
+});
+```
+
+What a context's `LogTo` sees is narrower, since it is that context's own:
+
+- **EF Core's events**, ChalkQL's errors among them. A refused or failed query is logged as EF Core's
+  `RelationalEventId.CommandError` and `CoreEventId.QueryIterationFailed`, the latter with ChalkQL's
+  message and code, such as `[NotTotallyOrdered]`.
+- **The provider's own events,** `ChalkEventId`, such as `NotTotallyOrderedWarning` (see
+  [Total ordering](#total-ordering)). `ConfigureWarnings` can ignore them, log them or make them throw.
+- **Not the engine's.** Catalog refreshes, planning in the background, standing views and the statement
+  cache belong to no one context, so they go only to the engine's logger factory, under
+  `Chalk.Client.ChalkEngine`, `Chalk.Client.Planning` and `Chalk.Data`.
 
 ### HotChocolate: GraphQL filtering, sorting and Relay paging
 
@@ -2068,6 +2092,85 @@ Babel's grammar also has `CREATE TABLE`, `BEGIN`, `COMMIT`, `SHOW` and similar
 statements. Chalk only plans queries, so under `Babel` it refuses these by name, as an
 `Unsupported` planning error with the code `UnsupportedStatement`, instead of parsing them
 and then failing somewhere surprising.
+
+## Total ordering
+
+ChalkQL gives a statement one meaning wherever its work runs, but SQL leaves some orders
+unspecified, and an answer that depends on one depends on the order its rows happen to
+arrive. That order can differ from one run to the next, even under the same plan: a
+database's scans follow how its pages happen to lie, parallel work interleaves differently,
+and hashing need not repeat. It can differ more when the plan changes: when statistics
+drift, when a plan is swapped, or when a database takes over work ChalkQL did. A statement
+is _totally ordered_ when, over the same rows, no run under any plan could give another
+answer: every row it returns is fixed (its rows are total), and so is the order they come
+in (its order is total). Floating-point sums are tolerated:
+their last digits can differ with the order they add in, and that does not leave an order
+open.
+
+EF Core warns of the commonest case from a LINQ query's shape alone, as
+`RowLimitingOperationWithoutOrderByWarning`: a `Skip` or `Take` with no `OrderBy`. The
+planner decides from the statement instead, because it knows what each source guarantees:
+which columns are a key, and which order a table declares. So it says nothing where those
+already decide the rows, names an `ORDER BY` whose keys tie, and covers SQL written by hand.
+Ask with `PrepareOptions.TotalOrdering`:
+
+```csharp
+var prepared = await engine.PrepareAsync(
+    "SELECT o.Id FROM orders o WHERE o.Amount > 15 FETCH FIRST 2 ROWS ONLY",
+    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+
+var ordering = prepared.TotalOrdering!;   // null unless asked
+// ordering.Rows, ordering.Order, ordering.IsTotal
+foreach (var reason in ordering.Reasons)
+    Console.WriteLine($"{reason.Kind} at {reason.Operator} over {string.Join(", ", reason.Columns)}");
+```
+
+| Policy | What it does |
+|---|---|
+| `Off` (the default) | Nothing: no assessment, and the plan is untouched. |
+| `Report` | Stabilises an open first row where it can, then says what is still open. |
+| `Require` | As `Report`, and refuses a statement whose order is still open, as `NotTotallyOrdered` (SQLSTATE `0A000`). |
+
+Each reason has a kind, the operator as SQL names it, and the columns involved:
+
+| Kind | Operator | What leaves it open |
+|---|---|---|
+| `UnorderedRowLimit` | `LIMIT`, `OFFSET` | A row limit with no `ORDER BY`, over more rows than it keeps. |
+| `TiedRowLimit` | `LIMIT`, `OFFSET` | A row limit whose `ORDER BY` leaves ties. |
+| `TiedWindow` | `ROW_NUMBER`, `FIRST_VALUE`, `SUM`, … | A window that picks rows, or a `ROWS` frame short of the whole partition, with no order or a tied one. |
+| `UnorderedAggregate` | `STRING_AGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no `WITHIN GROUP` that decides it. |
+| `UnorderedResult` | `SELECT` | A result of more than one row with no `ORDER BY`: its rows can be total, its order is not. |
+| `TiedResult` | `ORDER BY` | A result whose `ORDER BY` leaves ties. |
+
+A result of at most one row is total, and so is a limit over no more rows than it keeps.
+`RANK`, `DENSE_RANK` and a window aggregate over a `RANGE` frame give tied rows the same
+answer, so a tie does not leave them open.
+
+**Stabilising.** Where a table declares an order (`OrderedBy`) that covers a unique key,
+`Report` and `Require` write it into an open first row: a row limit with no `ORDER BY`, or a
+`ROW_NUMBER`, `FIRST_VALUE` or similar window with no order. The statement then answers as
+if it had said `ORDER BY` that key, and only what is left is reported. This is what an EF
+Core `FirstOrDefault()` with no `OrderBy` needs over an in-process table. Over a database,
+which declares keys but no order, nothing is stabilised and the first row is reported.
+Stabilising changes the plan, not the statement: the statement's logical digest is the same
+under every policy.
+
+The assessment is about the statement and the catalog, so a plan swap does not change it.
+Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;
+`ChalkCommand.TotalOrdering` reports once the command is prepared or run, and the provider
+logs each statement that is not totally ordered once, at `Warning`, by digest, kind and
+operator, never by column. EF Core inherits all of this from the data source it is given,
+and raises it in its own logging too, as `ChalkEventId.NotTotallyOrderedWarning`: it reaches
+`LogTo` once per statement, and `ConfigureWarnings` can ignore it or make it throw, as with
+EF Core's own warnings:
+
+```csharp
+options.UseChalk(dataSource)
+       .ConfigureWarnings(w => w.Throw(ChalkEventId.NotTotallyOrderedWarning));
+```
+
+Configured to throw, it throws on every run, after the statement has run; `Require` refuses
+such a statement before it runs.
 
 ## Planning on a budget
 

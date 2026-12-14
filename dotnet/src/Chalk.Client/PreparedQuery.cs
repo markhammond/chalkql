@@ -286,6 +286,14 @@ public sealed class PreparedQuery
     public string? PlanText => Volatile.Read(ref _state).PlanText;
 
     /// <summary>
+    /// Whether this statement is totally ordered, and what leaves its order open, when it was prepared
+    /// with <see cref="PrepareOptions.TotalOrdering"/> at <see cref="TotalOrderingPolicy.Report"/> or
+    /// <see cref="TotalOrderingPolicy.Require"/> (design 86, D385); null when it is off. About the
+    /// statement and the catalog rather than the plan, so a plan swap does not change it.
+    /// </summary>
+    public TotalOrderingAssessment? TotalOrdering => Volatile.Read(ref _state).TotalOrdering;
+
+    /// <summary>
     /// This statement with every literal replaced by a keyed pseudonym, so the text can be logged
     /// (D262, <c>docs/design/37-redacted-sql.md</c>). Null unless
     /// <see cref="PrepareOptions.IncludeRedactedSql"/> — or the engine's
@@ -1521,9 +1529,11 @@ public sealed class PreparedQuery
             CompiledPlan compiled,
             ConcurrentDictionary<string, ShapePlan> shapes,
             IReadOnlyList<TableKey>? tablesRead,
-            Basis basis)
+            Basis basis,
+            TotalOrderingAssessment? totalOrdering)
         {
             Plan = plan;
+            TotalOrdering = totalOrdering;
             PlanText = planText;
             Stats = stats;
             PlanningState = planningState;
@@ -1534,6 +1544,8 @@ public sealed class PreparedQuery
         }
 
         public Plan Plan { get; }
+
+        public TotalOrderingAssessment? TotalOrdering { get; }
 
         public string? PlanText { get; }
 
@@ -1609,7 +1621,8 @@ public sealed class PreparedQuery
                 compiled,
                 shapes,
                 tablesRead,
-                new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion));
+                new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion),
+                result.TotalOrdering);
         }
 
         /// <summary>The same plan with the prepare shape's compiled plan replaced, as a decoration does.</summary>
@@ -1619,7 +1632,8 @@ public sealed class PreparedQuery
             {
                 [key] = new ShapePlan(compiled, rendered),
             };
-            return new PlanState(Plan, PlanText, Stats, PlanningState, compiled, shapes, TablesRead, Volatile.Read(ref _basis));
+            return new PlanState(
+                Plan, PlanText, Stats, PlanningState, compiled, shapes, TablesRead, Volatile.Read(ref _basis), TotalOrdering);
         }
     }
 }

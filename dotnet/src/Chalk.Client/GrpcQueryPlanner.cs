@@ -355,6 +355,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 VerbosePlanText = request.Options.VerbosePlanText,
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
+                TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
             },
         };
         if (request.CheaperBy is { } cheaperBy)
@@ -496,6 +497,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
             Stats = response.Stats ?? new PlanningStats(),
             PlanningState = PlanningStates.FromProto(response.PlanningState),
             Extensions = response.Extensions.Count == 0 ? [] : [.. response.Extensions],
+            TotalOrdering = response.TotalOrdering is null ? null : TotalOrderingAssessment.FromProto(response.TotalOrdering),
         };
     }
 
@@ -683,11 +685,17 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
             ? new SqlPosition(planError.Line, planError.Column, planError.EndLine, planError.EndColumn)
             : null;
         var violations = ErrorCodes.Violations(planError);
+
+        // The planner said what is wrong with the statement, in full, so the call that carried it adds
+        // nothing: chained, it would only repeat the message, with the transport's status, wherever an
+        // exception is logged whole, as EF Core's QueryIterationFailed does. A cancelled call keeps it,
+        // since that is how a cancelled prepare is told apart; the transport's own failures above keep it.
+        var carried = error.StatusCode == StatusCode.Cancelled ? error : null;
         if (violations.Count > 0 && violations[0].Kind == PlanErrorKinds.Policy)
         {
             // What was refused and the table model travel as the wire said them (D329); the engine
             // makes the public refusals of them, in the layouts it declares its schemas in.
-            return new EntitlementException(violations, planError.Message, position, refusals: [], error)
+            return new EntitlementException(violations, planError.Message, position, refusals: [], carried)
             {
                 WireError = planError,
             };
@@ -701,7 +709,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
             planError.Message,
             position,
             planError.PlanningState is { } state ? PlanningStates.FromProto(state) : null,
-            error);
+            carried);
     }
 
     /// <summary>Reads the <c>chalk-plan-error-bin</c> trailer, if the server sent one.</summary>

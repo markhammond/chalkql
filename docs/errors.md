@@ -461,6 +461,31 @@ the join policy's `local_join_max_rows` allows.
 
 **What to do:** Narrow the join, or raise the join policy's limit.
 
+### NotTotallyOrdered
+
+SQLSTATE `0A000` (feature not supported).
+
+The request requires an answer that is fully determined by the statement and what its tables declare
+(`PrepareOptions.TotalOrdering` is `Require`), but the statement leaves some ordering unspecified.
+This can arise from:
+
+- A `LIMIT`, `OFFSET` or first-row selection without `ORDER BY`, or with tied sort keys.
+- A window function such as `ROW_NUMBER` without an ordering, or whose ordering has ties.
+- An aggregate such as `STRING_AGG` without an ordering, or whose ordering has ties.
+- A multi-row result without `ORDER BY`, or with tied sort keys.
+
+> [!NOTE]
+> Floating-point sums are allowed to differ, and functions whose value changes between runs, such as
+> `CURRENT_TIMESTAMP` or a host function declared `Stable()` or `Volatile()`, aren't assessed.
+
+Where a table declares an order that covers a unique key, ChalkQL uses it to stabilise otherwise
+open first-row selection. The error message identifies each remaining reason and the columns
+involved.
+
+**What to do:** Add an `ORDER BY` that uniquely orders the relevant rows, typically by including the
+table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. To inspect
+the ambiguities without rejecting the statement, prepare it with `TotalOrdering` set to `Report`.
+
 ### PlanningAborted
 
 SQLSTATE `57014` (query canceled).

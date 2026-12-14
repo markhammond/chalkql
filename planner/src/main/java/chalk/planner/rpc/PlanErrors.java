@@ -127,6 +127,17 @@ public final class PlanErrors {
           0,
           PlannerServiceImpl.planningState(aborted.state(), 0L, 0L));
     }
+    // A statement that is not totally ordered, under a request that required total ordering (D385).
+    // FAILED_PRECONDITION: the statement is fine and the planner could plan it; the request's own
+    // condition is what it does not meet, and the message names each clause that leaves it open.
+    if (error instanceof chalk.planner.plan.TotalOrdering.NotTotallyOrderedException notTotallyOrdered) {
+      return build(
+          Status.FAILED_PRECONDITION,
+          PlanErrorKind.TOTAL_ORDERING,
+          ErrorCode.NOT_TOTALLY_ORDERED,
+          notTotallyOrdered.getMessage(),
+          null);
+    }
     if (error instanceof UnsupportedFeatureException unsupported) {
       return build(
           Status.UNIMPLEMENTED,
