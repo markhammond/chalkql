@@ -386,10 +386,20 @@ public final class TotalOrdering {
    * ({@code resultOrder}, in {@code logical}'s fields; empty when it asks for none).
    */
   public static Assessment assess(RelNode logical, RelCollation resultOrder, RelMetadataQuery mq) {
+    return assess(logical, resultOrder, false, mq);
+  }
+
+  /**
+   * As {@link #assess(RelNode, RelCollation, RelMetadataQuery)}, for a result that may be read by key.
+   * A keyed result, as a standing view keeps it, is one row per key with no order of its own: the key
+   * decides the order, so only what leaves rows open is a reason (design 86 §8 k).
+   */
+  public static Assessment assess(
+      RelNode logical, RelCollation resultOrder, boolean keyedResult, RelMetadataQuery mq) {
     List<Reason> reasons = new ArrayList<>();
     walk(logical, mq, reasons);
 
-    if (!unique(logical, List.of(), mq)) {
+    if (!keyedResult && !unique(logical, List.of(), mq)) {
       if (resultOrder.getFieldCollations().isEmpty()) {
         reasons.add(new Reason(UNORDERED_RESULT, "SELECT", List.of()));
       } else if (!unique(logical, resultOrder.getKeys(), mq)) {

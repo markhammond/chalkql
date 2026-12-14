@@ -356,6 +356,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
                 TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
+                KeyedResult = request.Options.KeyedResult,
             },
         };
         if (request.CheaperBy is { } cheaperBy)

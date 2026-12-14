@@ -414,6 +414,13 @@ public sealed record PrepareOptions
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
     /// <summary>
+    /// Whether the result is read by key, as a standing view reads it: one row per key, with no order of
+    /// its own, so the key decides the order and <see cref="TotalOrdering"/> judges only what leaves rows
+    /// open (design 86 §8 k). Set by a view, never by a host.
+    /// </summary>
+    internal bool KeyedResult { get; init; }
+
+    /// <summary>
     /// The extensions this prepare attaches to the request, each a protobuf message the planner has
     /// a handler for (step 26c, D213). Empty — the default — is no bytes at all: a core client
     /// cannot construct an extension message, which is what makes zero cost structural. The

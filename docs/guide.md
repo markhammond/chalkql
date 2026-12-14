@@ -2155,6 +2155,13 @@ which declares keys but no order, nothing is stabilised and the first row is rep
 Stabilising changes the plan, not the statement: the statement's logical digest is the same
 under every policy.
 
+**Standing views.** A view keeps one row per key and has no order of its own, which is why it
+refuses an `ORDER BY` without a `LIMIT`. Its key orders it, so under `Report` and `Require` a view
+is judged on its rows alone. A grouped view with no `ORDER BY` is total; a `ROW_NUMBER` or a
+`LISTAGG` with no order still leaves its rows open, so a recomputed view and its twin could
+disagree, and `Require` refuses it. Set the policy in `ViewOptions.Prepare`, and read the
+assessment from the view's `Statement.TotalOrdering`.
+
 The assessment is about the statement and the catalog, so a plan swap does not change it.
 Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;
 `ChalkCommand.TotalOrdering` reports once the command is prepared or run, and the provider

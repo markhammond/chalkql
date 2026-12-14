@@ -347,6 +347,9 @@ public sealed class PlannerOptions
     /// </summary>
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
+    /// <summary>Whether the result is read by key, as a standing view reads it (design 86 §8 k).</summary>
+    internal bool KeyedResult { get; init; }
+
     /// <summary>
     /// The extensions this request carries, each a protobuf message the planner has a handler for
     /// (step 26c, D212). Empty — the default — is no bytes at all, and an extension the planner does

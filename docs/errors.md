@@ -479,8 +479,9 @@ This can arise from:
 > `CURRENT_TIMESTAMP` or a host function declared `Stable()` or `Volatile()`, aren't assessed.
 
 Where a table declares an order that covers a unique key, ChalkQL uses it to stabilise otherwise
-open first-row selection. The error message identifies each remaining reason and the columns
-involved.
+open first-row selection. A standing view keeps one row per key, so its key orders it: a view is
+refused only for what leaves its rows open. The error message identifies each remaining reason and
+the columns involved.
 
 **What to do:** Add an `ORDER BY` that uniquely orders the relevant rows, typically by including the
 table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. To inspect

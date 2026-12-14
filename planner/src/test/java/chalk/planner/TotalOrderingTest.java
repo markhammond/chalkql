@@ -274,6 +274,39 @@ class TotalOrderingTest {
         .isTrue();
   }
 
+  // ---------------------------------------------------------------------- a keyed result (§8 k)
+
+  /**
+   * A result read by key, as a standing view reads it, has no order of its own: its key decides it.
+   * A grouped result with no ORDER BY is open in its order as a statement, and total as a view.
+   */
+  @Test
+  void a_keyed_result_is_ordered_by_its_key() {
+    String sql = "SELECT o_custkey, COUNT(*) AS n FROM main.orders GROUP BY o_custkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).containsExactly("UnorderedResult");
+    PlannerPipeline.Result keyed =
+        plan(TestCatalogs.declared(), sql, TotalOrdering.Policy.REQUIRE, true);
+    assertThat(keyed.totalOrdering().total()).isTrue();
+    assertThat(keyed.totalOrdering().reasons()).isEmpty();
+  }
+
+  /** A keyed result still reports, and under Require refuses, what leaves its rows open. */
+  @Test
+  void a_keyed_result_is_judged_on_its_rows() {
+    String sql =
+        "SELECT \"OrderID\", ROW_NUMBER() OVER (PARTITION BY \"CustomerID\") AS rn FROM \"Orders\"";
+
+    PlannerPipeline.Result reported = plan(northwind(), sql, TotalOrdering.Policy.REPORT, true);
+    assertThat(kinds(reported)).containsExactly("TiedWindow");
+    assertThat(reported.totalOrdering().orderTotal()).isTrue();
+    assertThat(reported.totalOrdering().rowsTotal()).isFalse();
+    assertThatThrownBy(() -> plan(northwind(), sql, TotalOrdering.Policy.REQUIRE, true))
+        .isInstanceOf(TotalOrdering.NotTotallyOrderedException.class)
+        .hasMessageContaining("TiedWindow at ROW_NUMBER")
+        .hasMessageNotContaining("UnorderedResult");
+  }
+
   private static CatalogContext northwind() {
     return NorthwindDatabase.catalog(TestCatalogs.sqliteProfile());
   }
@@ -288,9 +321,15 @@ class TotalOrderingTest {
 
   private static PlannerPipeline.Result plan(
       CatalogContext catalog, String sql, TotalOrdering.Policy policy) {
+    return plan(catalog, sql, policy, false);
+  }
+
+  private static PlannerPipeline.Result plan(
+      CatalogContext catalog, String sql, TotalOrdering.Policy policy, boolean keyedResult) {
     try (PlannerPipeline pipeline =
         PlannerPipeline.create(new CatalogRegistry().register(catalog), PushdownPolicy.full())) {
       pipeline.totalOrdering(policy);
+      pipeline.keyedResult(keyedResult);
       return pipeline.plan(sql, true);
     } catch (RuntimeException failure) {
       throw failure;

@@ -41,8 +41,11 @@ internal static class ViewPrepare
             pairs.Add(Local);
         }
 
+        // A view keeps one row per key and has no order of its own, so its key decides the order, and
+        // a host's TotalOrdering judges the view on its rows alone (design 86 §8 k).
         return host with
         {
+            KeyedResult = true,
             JoinPolicy = new CrossSourceJoinPolicy
             {
                 DefaultStrategy = policy?.DefaultStrategy ?? JoinStrategy.Unspecified,
