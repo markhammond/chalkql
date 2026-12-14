@@ -465,17 +465,22 @@ the join policy's `local_join_max_rows` allows.
 
 SQLSTATE `0A000` (feature not supported).
 
-The request asked for an answer that cannot differ from one run to the next
-(`PrepareOptions.TotalOrdering` is `Require`), and this statement is not totally ordered: its answer
-depends on an order SQL leaves unspecified. That is a `LIMIT` or a first row with no `ORDER BY`, or
-one whose `ORDER BY` ties; a window function such as `ROW_NUMBER` over tied rows; an aggregate such
-as `STRING_AGG` with no order; or a result of more than one row with no `ORDER BY`, or one that ties.
-Where the table declares an order that covers a unique key, ChalkQL has already stabilised an open
-first row by it. The message names each reason that is left, and the columns it is about.
+The request requires an answer that is fully determined by the statement and what its tables declare
+(`PrepareOptions.TotalOrdering` is `Require`), but the statement leaves some ordering unspecified.
+This can arise from:
 
-**What to do:** Give each an `ORDER BY` that decides every row, such as one that ends in the table's
-key; or declare the key, or the order, the table has. Or prepare with `Report` to plan the statement
-and read the reasons instead.
+- A `LIMIT`, `OFFSET` or first-row selection without `ORDER BY`, or with tied sort keys.
+- A window function such as `ROW_NUMBER` without an ordering, or whose ordering has ties.
+- An aggregate such as `STRING_AGG` without an ordering, or whose ordering has ties.
+- A multi-row result without `ORDER BY`, or with tied sort keys.
+
+Where a table declares an order that covers a unique key, ChalkQL uses it to stabilise otherwise
+open first-row selection. The error message identifies each remaining reason and the columns
+involved.
+
+**What to do:** Add an `ORDER BY` that uniquely orders the relevant rows, typically by including the
+table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. To inspect
+the ambiguities without rejecting the statement, prepare it with `TotalOrdering` set to `Report`.
 
 ### PlanningAborted
 
