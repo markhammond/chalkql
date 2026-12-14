@@ -474,6 +474,10 @@ This can arise from:
 - An aggregate such as `STRING_AGG` without an ordering, or whose ordering has ties.
 - A multi-row result without `ORDER BY`, or with tied sort keys.
 
+> [!NOTE]
+> Floating-point sums are allowed to differ, and functions whose value changes between runs, such as
+> `CURRENT_TIMESTAMP` or a host function declared `Stable()` or `Volatile()`, aren't assessed.
+
 Where a table declares an order that covers a unique key, ChalkQL uses it to stabilise otherwise
 open first-row selection. The error message identifies each remaining reason and the columns
 involved.
