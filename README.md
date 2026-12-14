@@ -75,24 +75,29 @@ Operations are pushed down where supported; the remainder executes locally. A si
 
 ### The element of _least_ surprise.
 
-A federated plan moves work between your databases and ChalkQL as cost and capability decide. ChalkQL holds each statement to one meaning, wherever its work runs:
+A federated plan executes each operation where it makes most sense: in a source where possible, or in ChalkQL otherwise. ChalkQL keeps one meaning either way:
 
-- NULLs sort last ascending and first descending, everywhere. A sort is sent to a database only when the database can be told where NULLs go, or already puts them there.
-- Integer division, `MOD` and integer sums mean the same in every dialect: ChalkQL writes each database's own operator, and casts a widened sum back to its declared type.
-- A `LIKE` or a string comparison is sent to a database only under a collation that compares as ChalkQL does.
+- **NULL ordering.** NULLs sort last ascending and first descending. A sort is pushed down only when the source can be told where NULLs go, or already puts them there.
+- **Integer arithmetic.** Integer division, `MOD` and integer sums are consistent across dialects. ChalkQL writes each source's native operator, and casts a widened sum back to its declared type.
+- **String comparisons.** `LIKE` and other string comparisons are pushed down only when the source's collation matches ChalkQL's semantics.
 
-Leaving row order unspecified can produce different answers across executions. This applies to a `LIMIT` without `ORDER BY`, tied sort keys, a first row per group without an ordering, or a `STRING_AGG` without `WITHIN GROUP`. SQL offers no such guarantee, and neither does ChalkQL.
+Don't assume an order SQL leaves unspecified. A `LIMIT` without `ORDER BY`, tied sort keys, a first row per group without an ordering, or a `STRING_AGG` without `WITHIN GROUP` can produce different answers across executions. SQL makes no guarantee here, and neither does ChalkQL.
 
-Ask, and the planner tells you which statements those are. It knows what each source guarantees, which the host does not:
+Lint your SQL. The planner knows what each source guarantees; ask it to report statements that are not totally ordered:
 
 ```csharp
-var prepared = await engine.PrepareAsync(sql, new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+var prepared = await engine.PrepareAsync(sql,
+    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
 
 foreach (var reason in prepared.TotalOrdering!.Reasons)
     Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
 ```
 
-`Report` says whether the statement is totally ordered: whether its rows, and their order, are fixed. It names each clause that leaves them open. Where a table declares an order that covers a key, an open first row is stabilised by it first, so only what is left is reported. `Require` refuses what is left, as `NotTotallyOrdered`. Through ADO.NET and EF Core the policy is the data source's: `ChalkCommand.TotalOrdering` reports, the provider logs each open statement once, and EF Core's `LogTo` and `ConfigureWarnings` see it as `ChalkEventId.NotTotallyOrderedWarning`. Floating-point sums are tolerated rather than counted: their last digits can differ with the order they add in.
+`Report` identifies each clause that leaves row selection or ordering open. Where a table declares an order covering a unique key, ChalkQL uses it to stabilise otherwise open first-row selection before reporting what remains. Set `TotalOrdering` to `Require` to reject any remaining ambiguity with `NotTotallyOrdered`.
+
+Through ADO.NET and EF Core, the data source sets the policy. Inspect `ChalkCommand.TotalOrdering`, or watch for `ChalkEventId.NotTotallyOrderedWarning` in EF Core's `LogTo`, and ignore it or make it throw with `ConfigureWarnings`. The provider logs each open statement once.
+
+Variations in floating-point sums arising from non-associativity are tolerated rather than reported as ordering ambiguities.
 
 ### A veritable club sandwich.
 
