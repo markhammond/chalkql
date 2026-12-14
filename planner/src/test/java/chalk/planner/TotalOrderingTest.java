@@ -307,6 +307,37 @@ class TotalOrderingTest {
         .hasMessageNotContaining("UnorderedResult");
   }
 
+  // ---------------------------------------------------------------------- a key across a join (§8 l)
+
+  /**
+   * A key on one side of a join decides its join keys, and the join's equality carries them across:
+   * each order's rows, one per part it holds, are unique by part beside the order's key. So a window
+   * ordered by that key has no ties, though the parts per order come from a DISTINCT with no key.
+   */
+  @Test
+  void a_key_is_carried_across_a_joins_equality() {
+    String sql =
+        "SELECT o.o_orderkey, ROW_NUMBER() OVER (PARTITION BY c.l_partkey ORDER BY o.o_orderkey) AS rn"
+            + " FROM main.orders o JOIN (SELECT DISTINCT l_orderkey, l_partkey FROM main.lineitem) c"
+            + " ON c.l_orderkey = o.o_orderkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).containsExactly("UnorderedResult");
+  }
+
+  /**
+   * Not across a right join: a part with no order stands with a null key, and two such rows of one
+   * part tie.
+   */
+  @Test
+  void a_key_is_not_carried_to_rows_a_join_leaves_unmatched() {
+    String sql =
+        "SELECT o.o_orderkey, ROW_NUMBER() OVER (PARTITION BY c.l_partkey ORDER BY o.o_orderkey) AS rn"
+            + " FROM main.orders o RIGHT JOIN (SELECT DISTINCT l_orderkey, l_partkey FROM main.lineitem) c"
+            + " ON c.l_orderkey = o.o_orderkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).contains("TiedWindow");
+  }
+
   private static CatalogContext northwind() {
     return NorthwindDatabase.catalog(TestCatalogs.sqliteProfile());
   }

@@ -637,6 +637,24 @@ public final class TotalOrdering {
     if (leftUnique && rightUnique) {
       return true;
     }
+    // A key on one side decides that side's whole row, its join keys among it, and the join's
+    // equality carries them to the other side's join keys: so the other side's columns need only be
+    // unique beside its join keys (design 86 §8 l). Not where the other side's rows can stand
+    // unmatched, since those would share the keyed side's nulls.
+    if (leftUnique
+        && (type == org.apache.calcite.rel.core.JoinRelType.INNER
+            || type == org.apache.calcite.rel.core.JoinRelType.LEFT)
+        && !info.rightKeys.isEmpty()
+        && unique(join.getRight(), union(rightKeys, info.rightKeys), mq)) {
+      return true;
+    }
+    if (rightUnique
+        && (type == org.apache.calcite.rel.core.JoinRelType.INNER
+            || type == org.apache.calcite.rel.core.JoinRelType.RIGHT)
+        && !info.leftKeys.isEmpty()
+        && unique(join.getLeft(), union(leftKeys, info.leftKeys), mq)) {
+      return true;
+    }
     boolean eachLeftMeetsOneRight =
         !info.rightKeys.isEmpty() && unique(join.getRight(), info.rightKeys, mq);
     boolean eachRightMeetsOneLeft =
@@ -647,6 +665,10 @@ public final class TotalOrdering {
         || type == org.apache.calcite.rel.core.JoinRelType.RIGHT;
     return (leftUnique && eachLeftMeetsOneRight && leftKept)
         || (rightUnique && eachRightMeetsOneLeft && rightKept);
+  }
+
+  private static List<Integer> union(List<Integer> columns, List<Integer> more) {
+    return ImmutableBitSet.of(columns).union(ImmutableBitSet.of(more)).asList();
   }
 
   /**
