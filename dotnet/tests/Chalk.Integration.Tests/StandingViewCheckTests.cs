@@ -362,6 +362,66 @@ public sealed class StandingViewCheckTests(SharedSidecar sidecar) : IDisposable
         Assert.False(ordering.Rows);
     }
 
+    /// <summary>
+    /// A view over a statement the host prepared is judged as the view reads it when the statement was
+    /// prepared with the view's key as its <see cref="PrepareOptions.ResultKey"/>: admitted under
+    /// <see cref="TotalOrderingPolicy.Require"/>, and total.
+    /// </summary>
+    [Fact]
+    public async Task A_view_over_a_prepared_statement_is_judged_by_its_result_key()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync();
+        var prepared = await engine.PrepareAsync(
+            "SELECT book, COUNT(*) AS n FROM trades GROUP BY book",
+            Require with { ResultKey = ["book"] },
+            TestContext.Current.CancellationToken);
+
+        await using var view = await engine.MaterializeAsync(prepared, Options(), TestContext.Current.CancellationToken);
+
+        Assert.True(view.Statement.TotalOrdering!.IsTotal);
+    }
+
+    /// <summary>
+    /// A statement judged for total ordering without the view's key, or with another key, is refused
+    /// when the view is made: its verdict would count an order the view does not have, or a key it
+    /// does not keep. One with no policy is made as before.
+    /// </summary>
+    [Fact]
+    public async Task A_view_refuses_a_statement_judged_without_its_key()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync();
+        const string Grouped = "SELECT book, COUNT(*) AS n FROM trades GROUP BY book";
+        var ct = TestContext.Current.CancellationToken;
+
+        var unkeyed = await engine.PrepareAsync(Grouped, new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report }, ct);
+        var noKey = await Assert.ThrowsAsync<ArgumentException>(async () => await engine.MaterializeAsync(unkeyed, Options(), ct));
+        Assert.Contains("PrepareOptions.ResultKey set to the view's key (book)", noKey.Message, StringComparison.Ordinal);
+
+        var otherKey = await engine.PrepareAsync(Grouped, Require with { ResultKey = ["n"] }, ct);
+        var mismatch = await Assert.ThrowsAsync<ArgumentException>(async () => await engine.MaterializeAsync(otherKey, Options(), ct));
+        Assert.Contains("prepared with ResultKey (n), and the view's key is (book)", mismatch.Message, StringComparison.Ordinal);
+
+        await using var plain = await engine.MaterializeAsync(await engine.PrepareAsync(Grouped, ct: ct), Options(), ct);
+        Assert.Null(plain.Statement.TotalOrdering);
+    }
+
+    /// <summary>A <see cref="PrepareOptions.ResultKey"/> must name columns of the result.</summary>
+    [Fact]
+    public async Task A_result_key_names_columns_of_the_result()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync();
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(async () => await engine.PrepareAsync(
+            "SELECT book, COUNT(*) AS n FROM trades GROUP BY book",
+            new PrepareOptions { ResultKey = ["desk"] },
+            TestContext.Current.CancellationToken));
+
+        Assert.Contains("ResultKey names 'desk', which is not a column of the result", refused.Message, StringComparison.Ordinal);
+    }
+
     // ---- the scaffolding ----
 
     private static ViewOptions<Key, Row> Options(

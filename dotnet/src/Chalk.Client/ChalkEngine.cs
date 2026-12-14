@@ -964,6 +964,22 @@ public sealed partial class ChalkEngine : IAsyncDisposable
 
         var compiled = await CompileAsync(result.Plan, options, context, ct).ConfigureAwait(false);
 
+        // A result read by key names its key among the result's columns, as a view's key must.
+        if (options.ResultKey is { } resultKey)
+        {
+            var columns = compiled.OutputSchema.FieldsList.Select(f => f.Name).ToList();
+            foreach (var name in resultKey)
+            {
+                if (!columns.Any(column => string.Equals(column, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new ArgumentException(
+                        $"PrepareOptions.ResultKey names '{name}', which is not a column of the result. Its columns are: "
+                        + string.Join(", ", columns) + ".",
+                        nameof(options));
+                }
+            }
+        }
+
         var prepared = new PreparedQuery(
             this, sql, rewriter, options, result, compiled, shape, rendered, context, hints);
         _log.LogTrace(
@@ -2548,7 +2564,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,
                 TotalOrdering = options.TotalOrdering,
-                KeyedResult = options.KeyedResult,
+                ResultKey = options.ResultKey,
                 Extensions = options.Extensions,
             },
         };

@@ -347,8 +347,11 @@ public sealed class PlannerOptions
     /// </summary>
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
-    /// <summary>Whether the result is read by key, as a standing view reads it (design 86 §8 k).</summary>
-    internal bool KeyedResult { get; init; }
+    /// <summary>
+    /// The columns by which the host reads the result, one row per key (design 86 §8 k); null for a
+    /// result read in order.
+    /// </summary>
+    public IReadOnlyList<string>? ResultKey { get; init; }
 
     /// <summary>
     /// The extensions this request carries, each a protobuf message the planner has a handler for

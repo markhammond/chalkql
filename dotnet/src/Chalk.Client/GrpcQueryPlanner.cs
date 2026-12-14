@@ -356,7 +356,6 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
                 TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
-                KeyedResult = request.Options.KeyedResult,
             },
         };
         if (request.CheaperBy is { } cheaperBy)
@@ -365,6 +364,10 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
         }
 
         message.Options.Libraries.AddRange(request.Options.Libraries.Select(l => l.Name));
+        if (request.Options.ResultKey is { } resultKey)
+        {
+            message.Options.ResultKey.AddRange(resultKey);
+        }
         message.Options.DisabledCapabilities.AddRange(
             request.Options.DisabledCapabilities.Select(c => (Rpc.DisabledCapability)c));
         if (request.Options.JoinPolicy is { } joinPolicy)

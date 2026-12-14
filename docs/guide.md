@@ -2160,7 +2160,9 @@ refuses an `ORDER BY` without a `LIMIT`. Its key orders it, so under `Report` an
 is judged on its rows alone. A grouped view with no `ORDER BY` is total; a `ROW_NUMBER` or a
 `LISTAGG` with no order still leaves its rows open, so a recomputed view and its twin could
 disagree, and `Require` refuses it. Set the policy in `ViewOptions.Prepare`, and read the
-assessment from the view's `Statement.TotalOrdering`.
+assessment from the view's `Statement.TotalOrdering`. For a view made from a statement you
+prepared, prepare it with `PrepareOptions.ResultKey` set to the view's key, so it is judged as
+the view reads it; a view refuses a statement judged for total ordering without its key.
 
 **Where only part of a table is unique.** A key covers the whole table. Uniqueness that holds for
 only some rows, such as one acknowledgement per activity in a table that also records each time it

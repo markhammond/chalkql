@@ -21,11 +21,23 @@ internal static class ViewPrepare
         Preferred = JoinStrategy.Local,
     };
 
+    /// <summary>Whether two keys name the same columns, in any order, as a view matches names.</summary>
+    public static bool SameKey(IReadOnlyList<string> one, IReadOnlyList<string> other) =>
+        one.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(other);
+
     public static PrepareOptions For<TKey, TRow>(ViewOptions<TKey, TRow> options)
         where TKey : unmanaged
         where TRow : unmanaged
     {
         var host = options.Prepare ?? new PrepareOptions();
+        if (host.ResultKey is { Count: > 0 } resultKey && !SameKey(resultKey, options.Key))
+        {
+            throw new ArgumentException(
+                $"the view's key is ({string.Join(", ", options.Key)}), and its Prepare.ResultKey names another, "
+                + $"({string.Join(", ", resultKey)}). Leave ResultKey unset: the view sets it to its key.",
+                nameof(options));
+        }
+
         var policy = host.JoinPolicy;
         if (policy is { LocalJoinMaxRows: > 0 } && policy.LocalJoinMaxRows != options.LocalJoinMaxRows)
         {
@@ -45,7 +57,7 @@ internal static class ViewPrepare
         // a host's TotalOrdering judges the view on its rows alone (design 86 §8 k).
         return host with
         {
-            KeyedResult = true,
+            ResultKey = options.Key,
             JoinPolicy = new CrossSourceJoinPolicy
             {
                 DefaultStrategy = policy?.DefaultStrategy ?? JoinStrategy.Unspecified,
