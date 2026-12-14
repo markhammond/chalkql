@@ -2138,7 +2138,7 @@ Each reason has a kind, the operator as SQL names it, and the columns involved:
 | `UnorderedRowLimit` | `LIMIT`, `OFFSET` | A row limit with no `ORDER BY`, over more rows than it keeps. |
 | `TiedRowLimit` | `LIMIT`, `OFFSET` | A row limit whose `ORDER BY` leaves ties. |
 | `TiedWindow` | `ROW_NUMBER`, `FIRST_VALUE`, `SUM`, … | A window that picks rows, or a `ROWS` frame short of the whole partition, with no order or a tied one. |
-| `UnorderedAggregate` | `STRING_AGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no `WITHIN GROUP` that decides it. |
+| `UnorderedAggregate` | `LISTAGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no ordering that decides it: `WITHIN GROUP (ORDER BY …)`, or for PostgreSQL's `STRING_AGG`, an `ORDER BY` inside the call. |
 | `UnorderedResult` | `SELECT` | A result of more than one row with no `ORDER BY`: its rows can be total, its order is not. |
 | `TiedResult` | `ORDER BY` | A result whose `ORDER BY` leaves ties. |
 
@@ -2161,6 +2161,11 @@ is judged on its rows alone. A grouped view with no `ORDER BY` is total; a `ROW_
 `LISTAGG` with no order still leaves its rows open, so a recomputed view and its twin could
 disagree, and `Require` refuses it. Set the policy in `ViewOptions.Prepare`, and read the
 assessment from the view's `Statement.TotalOrdering`.
+
+**Where only part of a table is unique.** A key covers the whole table. Uniqueness that holds for
+only some rows, such as one acknowledgement per activity in a table that also records each time it
+was seen, can't be declared, so the planner can't use it. Add a tiebreaker after the `ORDER BY`'s
+keys instead, such as that table's own key. Where the ties never occur, it changes no answer.
 
 The assessment is about the statement and the catalog, so a plan swap does not change it.
 Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;

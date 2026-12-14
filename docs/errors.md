@@ -484,8 +484,12 @@ refused only for what leaves its rows open. The error message identifies each re
 the columns involved.
 
 **What to do:** Add an `ORDER BY` that uniquely orders the relevant rows, typically by including the
-table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. To inspect
-the ambiguities without rejecting the statement, prepare it with `TotalOrdering` set to `Report`.
+table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. A key covers
+the whole table, so uniqueness that holds for only some of its rows, such as one acknowledgement per
+activity in a table that also records many views of it, can't be declared: there, add a tiebreaker
+after the `ORDER BY`'s keys, such as the joined table's own key. Where the ties never occur, it
+changes no answer. To inspect the ambiguities without rejecting the statement, prepare it with
+`TotalOrdering` set to `Report`.
 
 ### PlanningAborted
 
