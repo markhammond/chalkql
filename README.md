@@ -81,7 +81,7 @@ A federated plan executes each operation where it makes most sense: in a source 
 - **Integer arithmetic.** Integer division, `MOD` and integer sums are consistent across dialects. ChalkQL writes each source's native operator, and casts a widened sum back to its declared type.
 - **String comparisons.** `LIKE` and other string comparisons are pushed down only when the source's collation matches ChalkQL's semantics.
 
-Don't assume an order SQL leaves unspecified. A `LIMIT` without `ORDER BY`, tied sort keys, a first row per group without an ordering, or a `STRING_AGG` without `WITHIN GROUP` can produce different answers across executions. SQL and the source databases offer no guarantee here, and neither does ChalkQL.
+Don't assume an order SQL leaves unspecified. A `LIMIT` without `ORDER BY`, tied sort keys, a first row per group without an ordering, or a `STRING_AGG` without `WITHIN GROUP` can produce different answers across executions. SQL and source databases offer no guarantee here, and neither does ChalkQL.
 
 Lint your SQL. The planner knows what each source guarantees; ask it to report statements that are not totally ordered:
 
