@@ -338,6 +338,59 @@ class TotalOrderingTest {
     assertThat(kinds(plan(TestCatalogs.declared(), sql))).contains("TiedWindow");
   }
 
+  /**
+   * Through an entitlement barrier too: a policy fences the entitled join, and the fence passes its
+   * input's rows through as they are, so the key it carries still decides the window's ties.
+   */
+  @Test
+  void a_key_is_carried_through_an_entitlement_barrier() throws Exception {
+    String sql =
+        "WITH cohort AS (SELECT DISTINCT org_id, member_id FROM main.orders),"
+            + " pending AS (SELECT m.id, c.member_id FROM main.members m"
+            + " JOIN cohort c ON c.org_id = m.org_id)"
+            + " SELECT id, ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY id) AS rn FROM pending";
+
+    PlannerPipeline.Result result = entitled(sql);
+
+    assertThat(result.logicalPlanText()).contains("EntitlementBarrier");
+    assertThat(kinds(result)).containsExactly("UnorderedResult");
+  }
+
+  /**
+   * A computed key is set aside: the plain columns beside it decide every row, so the CASE that
+   * orders first cannot make two rows tie. Reading both sides of the join, the CASE stays above it,
+   * over the fence, as a dispatcher's ranking of its notices can.
+   */
+  @Test
+  void a_computed_order_key_is_set_aside() throws Exception {
+    String sql =
+        "WITH cohort AS (SELECT DISTINCT org_id, member_id FROM main.orders),"
+            + " pending AS (SELECT m.id, m.postcode, c.member_id FROM main.members m"
+            + " JOIN cohort c ON c.org_id = m.org_id)"
+            + " SELECT id, ROW_NUMBER() OVER (PARTITION BY member_id"
+            + " ORDER BY CASE WHEN postcode = '2000' AND member_id > 1 THEN 0 ELSE 1 END, id) AS rn"
+            + " FROM pending";
+
+    PlannerPipeline.Result result = entitled(sql);
+
+    assertThat(kinds(result)).containsExactly("UnorderedResult");
+  }
+
+  private static PlannerPipeline.Result entitled(String sql) throws Exception {
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(
+            new CatalogRegistry().register(TenancyCatalogs.catalog()),
+            PushdownPolicy.full(),
+            chalk.planner.plan.SqlConfigs.DEFAULT_CONFORMANCE,
+            List.of(),
+            chalk.planner.plan.JoinPolicy.DEFAULT,
+            chalk.planner.entitlement.BoundContext.of(TenancyCatalogs.manager(1, 2)),
+            chalk.planner.entitlement.PolicyOptions.DEFAULTS)) {
+      pipeline.totalOrdering(TotalOrdering.Policy.REPORT);
+      return pipeline.plan(sql, true);
+    }
+  }
+
   private static CatalogContext northwind() {
     return NorthwindDatabase.catalog(TestCatalogs.sqliteProfile());
   }

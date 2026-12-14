@@ -580,20 +580,27 @@ public final class TotalOrdering {
    * a parent's key.
    */
   private static boolean derived(RelNode rel, ImmutableBitSet keys, RelMetadataQuery mq) {
+    // An entitlement barrier passes its input's rows and columns through as they are, and says so by
+    // delegating its metadata; what the input decides, the barrier keeps.
+    if (rel instanceof org.apache.calcite.rel.metadata.DelegatingMetadataRel delegating) {
+      return unique(delegating.getMetadataDelegateRel(), keys.asList(), mq);
+    }
+    // A computed key is set aside: if the plain columns among the keys decide every row, more keys
+    // cannot make two rows tie. With none left, the input must have at most one row.
     if (rel instanceof Project project) {
       ImmutableBitSet.Builder below = ImmutableBitSet.builder();
       for (int key : keys) {
-        if (!(project.getProjects().get(key) instanceof RexInputRef ref)) {
-          return false;
+        if (project.getProjects().get(key) instanceof RexInputRef ref) {
+          below.set(ref.getIndex());
         }
-        below.set(ref.getIndex());
       }
       return unique(project.getInput(), below.build().asList(), mq);
     }
+    // So is a window's own output: the columns it passes through must decide every row.
     if (rel instanceof Window window) {
       int passed = window.getInput().getRowType().getFieldCount();
-      return keys.asList().stream().allMatch(key -> key < passed)
-          && unique(window.getInput(), keys.asList(), mq);
+      return unique(
+          window.getInput(), keys.asList().stream().filter(key -> key < passed).toList(), mq);
     }
     if (rel instanceof Filter filter) {
       ImmutableBitSet partition = firstRowPartition(filter);
