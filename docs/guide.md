@@ -2169,6 +2169,11 @@ only some rows, such as one acknowledgement per activity in a table that also re
 was seen, can't be declared, so the planner can't use it. Add a tiebreaker after the `ORDER BY`'s
 keys instead, such as that table's own key. Where the ties never occur, it changes no answer.
 
+**Lists.** A list parameter, as in `WHERE id IN @ids`, is prepared as a list of one value,
+which can read as at most one row. Asked about total ordering, ChalkQL also judges the
+statement as planned for a list of several values, so the verdict holds for every list a run
+binds, and nothing is refused part-way through a read.
+
 The assessment is about the statement and the catalog, so a plan swap does not change it.
 Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;
 `ChalkCommand.TotalOrdering` reports once the command is prepared or run, and the provider

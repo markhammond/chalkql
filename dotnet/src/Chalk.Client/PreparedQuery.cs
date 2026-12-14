@@ -49,8 +49,11 @@ public sealed class PreparedQuery
         IReadOnlyList<int> prepareShape,
         RenderedStatement rendered,
         RequestContext? context,
-        IReadOnlyList<ParameterValueHint> hints)
+        IReadOnlyList<ParameterValueHint> hints,
+        TotalOrderingAssessment? totalOrdering)
     {
+        _totalOrdering = totalOrdering;
+
         // The ordinals and nothing else (D284). A hint informs an estimate; it is not part of this
         // query and no execution is held to it, so there is nothing else worth keeping — and keeping
         // the values would put them somewhere a caller could read them back out.
@@ -289,9 +292,12 @@ public sealed class PreparedQuery
     /// Whether this statement is totally ordered, and what leaves its order open, when it was prepared
     /// with <see cref="PrepareOptions.TotalOrdering"/> at <see cref="TotalOrderingPolicy.Report"/> or
     /// <see cref="TotalOrderingPolicy.Require"/> (design 86, D385); null when it is off. About the
-    /// statement and the catalog rather than the plan, so a plan swap does not change it.
+    /// statement and the catalog rather than the plan, so a plan swap does not change it. A list
+    /// parameter is judged as several values, whatever length a run binds (design 86 §8 n).
     /// </summary>
-    public TotalOrderingAssessment? TotalOrdering => Volatile.Read(ref _state).TotalOrdering;
+    public TotalOrderingAssessment? TotalOrdering => _totalOrdering;
+
+    private readonly TotalOrderingAssessment? _totalOrdering;
 
     /// <summary>
     /// This statement with every literal replaced by a keyed pseudonym, so the text can be logged
@@ -494,7 +500,8 @@ public sealed class PreparedQuery
             _prepareShape,
             _prepared,
             union,
-            _hints);
+            _hints,
+            _totalOrdering);
     }
 
     /// <summary>The SQL the planner actually saw for the prepared shape (D27, V13).</summary>
@@ -1529,11 +1536,9 @@ public sealed class PreparedQuery
             CompiledPlan compiled,
             ConcurrentDictionary<string, ShapePlan> shapes,
             IReadOnlyList<TableKey>? tablesRead,
-            Basis basis,
-            TotalOrderingAssessment? totalOrdering)
+            Basis basis)
         {
             Plan = plan;
-            TotalOrdering = totalOrdering;
             PlanText = planText;
             Stats = stats;
             PlanningState = planningState;
@@ -1544,8 +1549,6 @@ public sealed class PreparedQuery
         }
 
         public Plan Plan { get; }
-
-        public TotalOrderingAssessment? TotalOrdering { get; }
 
         public string? PlanText { get; }
 
@@ -1621,8 +1624,7 @@ public sealed class PreparedQuery
                 compiled,
                 shapes,
                 tablesRead,
-                new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion),
-                result.TotalOrdering);
+                new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion));
         }
 
         /// <summary>The same plan with the prepare shape's compiled plan replaced, as a decoration does.</summary>
@@ -1632,8 +1634,7 @@ public sealed class PreparedQuery
             {
                 [key] = new ShapePlan(compiled, rendered),
             };
-            return new PlanState(
-                Plan, PlanText, Stats, PlanningState, compiled, shapes, TablesRead, Volatile.Read(ref _basis), TotalOrdering);
+            return new PlanState(Plan, PlanText, Stats, PlanningState, compiled, shapes, TablesRead, Volatile.Read(ref _basis));
         }
     }
 }

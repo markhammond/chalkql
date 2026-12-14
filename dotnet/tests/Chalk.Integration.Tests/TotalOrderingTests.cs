@@ -255,6 +255,44 @@ public sealed class TotalOrderingTests(SharedSidecar sidecar) : IDisposable
         Assert.DoesNotContain("RpcException", line, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A list parameter is judged as several values. Prepared, a list is planned with one element,
+    /// which reads as at most one row; judged so, the statement was admitted and then refused on its
+    /// first run with a longer list. Now it is refused at prepare, and reported as open in its order;
+    /// ordered by its key, it is admitted and answers any list.
+    /// </summary>
+    [Fact]
+    public async Task A_list_parameter_is_judged_as_several_values()
+    {
+        await using var engine = await EngineAsync("sqlite");
+        const string ByIds = "SELECT o.Id FROM orders o WHERE o.Id IN @ids";
+
+        var report = await engine.PrepareAsync(ByIds, new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report }, Ct);
+        Assert.True(report.TotalOrdering!.Rows);
+        Assert.False(report.TotalOrdering.Order);
+        Assert.Contains(report.TotalOrdering.Reasons, r => r.Kind == TotalOrderingReasons.UnorderedResult);
+
+        var refused = await Assert.ThrowsAnyAsync<ChalkException>(() => engine
+            .PrepareAsync(ByIds, new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Require }, Ct).AsTask());
+        Assert.Equal(ChalkErrorCodes.NotTotallyOrdered, refused.Code);
+
+        var ordered = await engine.PrepareAsync(
+            ByIds + " ORDER BY o.Id", new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Require }, Ct);
+        Assert.True(ordered.TotalOrdering!.IsTotal);
+        await using var run = await engine.ExecuteAsync(
+            ordered, (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?> { ["ids"] = new long[] { 4, 2, 5 } }, ct: Ct);
+        var ids = new List<long>();
+        await foreach (var batch in run.Batches)
+        {
+            using (batch)
+            {
+                ids.AddRange(Chalk.Arrow.RecordBatchExtensions.ToRows(batch).Select(row => Convert.ToInt64(row[0])));
+            }
+        }
+
+        Assert.Equal([2L, 4L, 5L], ids);
+    }
+
     public void Dispose()
     {
         foreach (var connection in _open)
