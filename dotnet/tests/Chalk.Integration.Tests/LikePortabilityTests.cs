@@ -193,7 +193,8 @@ public sealed class LikePortabilityTests(SharedSidecar sidecar, SharedPostgres p
 
     /// <summary>
     /// D315: under the preset a LIKE is pushed to PostgreSQL — with <c>ESCAPE ''</c> when it names no
-    /// escape — while a string equality, which the collation does decide, stays here.
+    /// escape. So, since design 88, is a string equality, which a deterministic collation never
+    /// decides; an order between strings, which it does decide, stays here.
     /// </summary>
     [Fact]
     public async Task Postgresql_is_sent_the_like_and_told_it_has_no_escape_character()
@@ -209,7 +210,10 @@ public sealed class LikePortabilityTests(SharedSidecar sidecar, SharedPostgres p
             Assert.Contains("ESCAPE ''", sql, StringComparison.Ordinal);
 
             var equality = await engine.PrepareAsync("SELECT id FROM items WHERE sku = 'KB_1'");
-            Assert.True(PlanWalker.Has(equality.Plan, Rel.KindOneofCase.Filter));
+            Assert.False(PlanWalker.Has(equality.Plan, Rel.KindOneofCase.Filter));
+
+            var order = await engine.PrepareAsync("SELECT id FROM items WHERE sku > 'KB_1'");
+            Assert.True(PlanWalker.Has(order.Plan, Rel.KindOneofCase.Filter));
         }
     }
 

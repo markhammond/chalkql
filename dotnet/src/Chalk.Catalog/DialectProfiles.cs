@@ -111,9 +111,19 @@ public static class DialectProfiles
     /// and compares, and <c>LIKE</c> matches code point by code point, case-sensitively, without
     /// consulting a deterministic one — and refuses outright under a nondeterministic one rather than
     /// answering differently. So <see cref="DialectProfileDescriptor.LikeMatchesCodePoints"/> is set,
-    /// and a <c>LIKE</c> is pushed while equality, ranges and sorts on strings stay local. The
-    /// generated SQL writes <c>ESCAPE ''</c> on a <c>LIKE</c> that names no escape, because
-    /// PostgreSQL's default escape is a backslash and Chalk's is none.
+    /// and a <c>LIKE</c> is pushed while ranges and sorts on strings stay local. The generated SQL
+    /// writes <c>ESCAPE ''</c> on a <c>LIKE</c> that names no escape, because PostgreSQL's default
+    /// escape is a backslash and Chalk's is none.
+    /// </para>
+    /// <para>
+    /// Its equality is Chalk's too (design 88): under a deterministic collation PostgreSQL treats two
+    /// strings as equal only when their bytes are, so
+    /// <see cref="DialectProfileDescriptor.EqualityMatchesCodePoints"/> is set, and <c>=</c>,
+    /// <c>IN</c>, joins on string keys, grouping and <c>DISTINCT</c> are pushed. Measured on
+    /// PostgreSQL 16 under en_US.UTF-8: <c>'a' = 'A'</c>, precomposed <c>é</c> against decomposed, and
+    /// <c>'a' = 'a '</c> are all false, and a <c>GROUP BY</c> keeps all three apart. A database whose
+    /// default collation is nondeterministic clears it with
+    /// <see cref="WithEqualityMatchesCodePoints"/>; discovery marks a column that compares otherwise.
     /// </para>
     /// </summary>
     public static DialectProfileDescriptor PostgreSql { get; } = new()
@@ -131,6 +141,7 @@ public static class DialectProfiles
         SupportsNullOrderingClause = true,
         StringCollation = StringCollation.Locale,
         LikeMatchesCodePoints = true,
+        EqualityMatchesCodePoints = true,
         ParameterPlaceholder = ParameterPlaceholder.NamedAt,
     };
 
@@ -181,7 +192,8 @@ public static class DialectProfiles
             approximateTopN,
             implicitCoercionMatches,
             parameterPlaceholder,
-            likeMatchesCodePoints: null);
+            likeMatchesCodePoints: null,
+            equalityMatchesCodePoints: null);
     }
 
     /// <summary>
@@ -210,7 +222,39 @@ public static class DialectProfiles
             approximateTopN: null,
             implicitCoercionMatches: null,
             parameterPlaceholder: null,
-            likeMatchesCodePoints);
+            likeMatchesCodePoints,
+            equalityMatchesCodePoints: null);
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="profile"/> that says whether two strings its source compares as
+    /// equal are equal byte for byte, whatever its collation (design 88). A method of its own, since
+    /// an overload of <c>With</c> taking one <see cref="bool"/> is <c>likeMatchesCodePoints</c>'s; a
+    /// host whose PostgreSQL database has a nondeterministic default collation writes
+    /// <c>DialectProfiles.PostgreSql.WithEqualityMatchesCodePoints(false)</c>.
+    /// </summary>
+    public static DialectProfileDescriptor WithEqualityMatchesCodePoints(
+        this DialectProfileDescriptor profile, bool equalityMatchesCodePoints)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return Copy(
+            profile,
+            stringCollation: null,
+            supportsNullOrderingClause: null,
+            defaultNullCollation: null,
+            conformance: null,
+            libraries: null,
+            maxNumericPrecision: null,
+            maxTimestampPrecision: null,
+            hasBoolean: null,
+            timeZone: null,
+            approximateDecimal: null,
+            approximateDistinctCount: null,
+            approximateTopN: null,
+            implicitCoercionMatches: null,
+            parameterPlaceholder: null,
+            likeMatchesCodePoints: null,
+            equalityMatchesCodePoints);
     }
 
     private static DialectProfileDescriptor Copy(
@@ -229,7 +273,8 @@ public static class DialectProfiles
         bool? approximateTopN,
         bool? implicitCoercionMatches,
         ParameterPlaceholder? parameterPlaceholder,
-        bool? likeMatchesCodePoints) => new()
+        bool? likeMatchesCodePoints,
+        bool? equalityMatchesCodePoints) => new()
     {
         Dialect = profile.Dialect,
         Quoting = profile.Quoting,
@@ -246,6 +291,7 @@ public static class DialectProfiles
         SupportsNullOrderingClause = supportsNullOrderingClause ?? profile.SupportsNullOrderingClause,
         StringCollation = stringCollation ?? profile.StringCollation,
         LikeMatchesCodePoints = likeMatchesCodePoints ?? profile.LikeMatchesCodePoints,
+        EqualityMatchesCodePoints = equalityMatchesCodePoints ?? profile.EqualityMatchesCodePoints,
         ApproximateDecimal = approximateDecimal ?? profile.ApproximateDecimal,
         ApproximateDistinctCount = approximateDistinctCount ?? profile.ApproximateDistinctCount,
         ApproximateTopN = approximateTopN ?? profile.ApproximateTopN,

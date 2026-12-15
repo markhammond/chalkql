@@ -318,6 +318,14 @@ public final class ChalkSelectivity {
       return prefix == null ? guess(conjunct) : prefix;
     }
 
+    // `STARTS_WITH(col, p)`: the same share, its prefix being the text itself (design 88 §5), so
+    // an index lookup is costed on the terms a LIKE prefix is.
+    if (conjunct instanceof RexCall starts
+        && starts.getOperator() == org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH) {
+      Estimate prefix = startsWith(starts, table, fields, rows, hints);
+      return prefix == null ? guess(conjunct) : prefix;
+    }
+
     if (!(conjunct instanceof RexCall call) || call.getOperands().size() != 2) {
       return guess(conjunct);
     }
@@ -527,6 +535,45 @@ public final class ChalkSelectivity {
     }
 
     Double share = prefixShare(statistics, prefix.text(), rows);
+    return share == null ? null : new Estimate(clamp(share), false, hinted);
+  }
+
+  /**
+   * {@code STARTS_WITH(col, p)} on a STRING column, where {@code p} is a literal or a parameter
+   * with a hint: the share {@link #prefix} gives a LIKE prefix of the same text (design 88 §5).
+   */
+  private static @Nullable Estimate startsWith(
+      RexCall call,
+      ChalkTable table,
+      List<Integer> fields,
+      @Nullable Double rows,
+      ParameterHints hints) {
+    if (call.getOperands().size() != 2) {
+      return null;
+    }
+    int tableColumn = columnOf(call.getOperands().get(0), fields);
+    if (tableColumn < 0
+        || table.column(tableColumn).getType().getKind() != chalk.ir.v1.TypeKind.TYPE_KIND_STRING) {
+      return null;
+    }
+    ColumnStatistics statistics = table.statistics(tableColumn);
+    if (statistics.getLevel() == StatisticsLevel.STATISTICS_LEVEL_UNKNOWN) {
+      return null;
+    }
+    RexNode operand = call.getOperands().get(1);
+    String text = LikePatterns.characterLiteral(operand);
+    boolean hinted = false;
+    if (text == null) {
+      ParameterHints.Hint hint = hintFor(operand, hints);
+      if (hint == null
+          || hint.isNull()
+          || !(LiteralValues.of(hint.literal()) instanceof String value)) {
+        return null;
+      }
+      text = value;
+      hinted = true;
+    }
+    Double share = prefixShare(statistics, text, rows);
     return share == null ? null : new Estimate(clamp(share), false, hinted);
   }
 

@@ -92,6 +92,7 @@ internal sealed class CatalogChange
     internal static readonly IReadOnlyList<string> ColumnMembers =
     [
         nameof(ColumnDescriptor.Name), nameof(ColumnDescriptor.Type), nameof(ColumnDescriptor.Statistics),
+        nameof(ColumnDescriptor.StringsDifferInSource), nameof(ColumnDescriptor.PaddedLength),
     ];
 
     /// <inheritdoc cref="CatalogMembers"/>
@@ -197,8 +198,9 @@ internal readonly record struct TableChange(int Schema, int Table, TableDescript
 
     /// <summary>
     /// Nothing but its numbers moved (F243): its columns are the list they were, or as many columns,
-    /// each with the name and the type it had, so only their statistics can differ. Otherwise a column
-    /// was renamed, retyped, added or taken away, and the catalog is to be validated whole.
+    /// each with the name, the type and the marker it had, so only their statistics can differ. Otherwise
+    /// a column was renamed, retyped, re-marked, added or taken away, and the catalog is to be
+    /// validated whole.
     /// </summary>
     public bool NumbersOnly => CountOnly || SameColumns(Before.Columns, After.Columns);
 
@@ -211,7 +213,12 @@ internal readonly record struct TableChange(int Schema, int Table, TableDescript
 
         for (var c = 0; c < now.Count; c++)
         {
-            if (!string.Equals(was[c].Name, now[c].Name, StringComparison.Ordinal) || was[c].Type != now[c].Type)
+            // Whether the source treats a column's strings otherwise decides what may be sent to it
+            // (design 88), so a change of it is no change of numbers.
+            if (!string.Equals(was[c].Name, now[c].Name, StringComparison.Ordinal)
+                || was[c].Type != now[c].Type
+                || was[c].StringsDifferInSource != now[c].StringsDifferInSource
+                || was[c].PaddedLength != now[c].PaddedLength)
             {
                 return false;
             }

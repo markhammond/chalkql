@@ -180,7 +180,7 @@ public final class PushdownGate {
     if (ChalkKeySet.columns(call) > 1 && !capabilities.getSupportsRowValueInList()) {
       return false;
     }
-    return allPushable(call) && !comparesStrings(call);
+    return allPushable(call) && !comparesStrings(call, true);
   }
 
   /**
@@ -326,7 +326,7 @@ public final class PushdownGate {
     if (ceiling <= 0 || members > ceiling) {
       return false;
     }
-    return allPushable(node) && !comparesStrings(call);
+    return allPushable(node) && !comparesStrings(call, true);
   }
 
   /**
@@ -338,9 +338,7 @@ public final class PushdownGate {
    */
   private boolean search(RexCall call) {
     RexNode operand = call.getOperands().get(0);
-    if (!pushable(operand)
-        || (isCharacter(operand.getType()) && !binaryCollation())
-        || truncates(operand.getType())) {
+    if (!pushable(operand) || truncates(operand.getType())) {
       return false;
     }
     if (!(call.getOperands().get(1) instanceof RexLiteral literal)) {
@@ -348,6 +346,12 @@ public final class PushdownGate {
     }
     Sarg<?> sarg = literal.getValueAs(Sarg.class);
     if (sarg == null || sarg.isNone() || sarg.isAll()) {
+      return false;
+    }
+    // Points are equalities and a range is an order: design 88 sends the first under a collation
+    // whose equality is Chalk's, and D89 the second only under a binary one.
+    if (isCharacter(operand.getType())
+        && !(sarg.isPoints() ? equalityIsChalks() : binaryCollation())) {
       return false;
     }
     // A Sarg that also matches NULL unparses with an `IS NULL` disjunct.
@@ -450,16 +454,24 @@ public final class PushdownGate {
   }
 
   /**
-   * A comparison is pushed when both sides are pushable, neither side compares strings under a
-   * collation that is not Chalk's, and the source's precision cannot truncate either side.
+   * A comparison is pushed when both sides are pushable, neither side compares strings in a way the
+   * source answers otherwise, and the source's precision cannot truncate either side. Equality of
+   * strings needs the source's equality to be Chalk's (design 88); an order needs its order to be,
+   * which only a binary collation gives (D89).
    */
   private boolean comparison(RexCall call) {
-    return allPushable(call) && !comparesStrings(call) && !truncates(call);
+    boolean equality = call.getKind() == SqlKind.EQUALS || call.getKind() == SqlKind.NOT_EQUALS;
+    return allPushable(call) && !comparesStrings(call, equality) && !truncates(call);
   }
 
-  /** Whether any operand of this call is a string — the collation question (D89). */
-  private boolean comparesStrings(RexCall call) {
-    if (binaryCollation()) {
+  /**
+   * Whether any operand of this call is a string the source compares otherwise than Chalk — the
+   * collation question (D89). An {@code equality} asks only whether strings are equal, which a
+   * collation whose equality is byte-wise answers as Chalk does (design 88); anything else orders
+   * them.
+   */
+  private boolean comparesStrings(RexCall call, boolean equality) {
+    if (equality ? equalityIsChalks() : binaryCollation()) {
       return false;
     }
     for (RexNode operand : call.getOperands()) {
@@ -472,6 +484,19 @@ public final class PushdownGate {
 
   private boolean binaryCollation() {
     return profile.getStringCollation() == StringCollation.STRING_COLLATION_BINARY;
+  }
+
+  /**
+   * Whether the source's string equality is Chalk's: under a binary collation, or where the profile
+   * says two strings it compares as equal are equal byte for byte whatever its order, as PostgreSQL
+   * does under any deterministic collation (design 88). A case-insensitive collation says otherwise
+   * by definition, and the validators refuse the claim beside one; this is the same refusal, made
+   * where it matters.
+   */
+  private boolean equalityIsChalks() {
+    return binaryCollation()
+        || (profile.getEqualityMatchesCodePoints()
+            && profile.getStringCollation() != StringCollation.STRING_COLLATION_CASE_INSENSITIVE);
   }
 
   private static boolean isCharacter(RelDataType type) {
@@ -860,7 +885,7 @@ public final class PushdownGate {
         return false;
       }
       RelDataType type = inputTypes.get(argument);
-      if (call.isDistinct() && isCharacter(type) && !binaryCollation()) {
+      if (call.isDistinct() && isCharacter(type) && !equalityIsChalks()) {
         return false;
       }
       if (truncates(type)) {
@@ -913,8 +938,9 @@ public final class PushdownGate {
   }
 
   /**
-   * Grouping keys: plain columns only (§2), and never a string the source groups under another
-   * collation, because two values Chalk sees as different could land in one group (D89).
+   * Grouping keys: plain columns only (§2), and never a string the source groups otherwise, because
+   * two values Chalk sees as different could land in one group (D89). Grouping is equality, so a
+   * collation whose equality is byte-wise groups as Chalk does whatever its order (design 88).
    */
   public boolean canGroupBy(List<Integer> keys, List<RelDataType> inputTypes) {
     for (int key : keys) {
@@ -922,7 +948,7 @@ public final class PushdownGate {
         return false;
       }
       RelDataType type = inputTypes.get(key);
-      if (isCharacter(type) && !binaryCollation()) {
+      if (isCharacter(type) && !equalityIsChalks()) {
         return false;
       }
       if (truncates(type)) {

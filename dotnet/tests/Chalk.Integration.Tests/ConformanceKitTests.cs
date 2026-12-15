@@ -197,10 +197,6 @@ public sealed class ConformanceKitTests : IDisposable
     };
 
     /// <summary>
-    /// A source over a private in-memory database, with the kit's table created but not filled —
-    /// the kit's own seed callback does that, which is the path an adapter author takes.
-    /// </summary>
-    /// <summary>
     /// F323: a function a preset leaves out because the database answers it differently is caught
     /// when a host claims it anyway. SQLite answers NULL for <c>POWER(-7, 0.5)</c>, where Chalk
     /// gives NaN.
@@ -290,6 +286,34 @@ public sealed class ConformanceKitTests : IDisposable
         };
     }
 
+    /// <summary>
+    /// Design 88: the PostgreSQL preset says its string equality is Chalk's, which holds under any
+    /// deterministic collation. A table under a nondeterministic one compares 'alpha' and 'ALPHA' as
+    /// equal and groups them together, and the kit says so, naming the way out.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_catches_a_database_whose_equality_is_its_collations()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+        SkipWithoutPostgres("postgresql");
+
+        var (source, _) = Build("postgresql", honest: true);
+        var report = await SourceConformance.RunAsync(
+            source,
+            SeedingOptions("postgresql", checks: ConformanceChecks.Dialect, nondeterministic: "chalk_kit_ci"),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(report.Passed, report.ToString());
+        var equality = report.Findings.Single(f => f.Subject == "string equality");
+        Assert.Equal(ConformanceOutcome.Fail, equality.Outcome);
+        Assert.Contains("text_value = 'alpha' matched 3 rows where Chalk matches 1", equality.Observed, StringComparison.Ordinal);
+        Assert.Contains("WithEqualityMatchesCodePoints(false)", equality.Advice, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A source over a private in-memory database, with the kit's table created but not filled —
+    /// the kit's own seed callback does that, which is the path an adapter author takes.
+    /// </summary>
     private (AdoSource Source, DbConnection? KeepAlive) Build(
         string dialect,
         bool honest,
@@ -354,7 +378,10 @@ public sealed class ConformanceKitTests : IDisposable
     /// whose text column compares case-insensitively.
     /// </summary>
     private ConformanceOptions SeedingOptions(
-        string dialect, bool noCase = false, ConformanceChecks checks = ConformanceChecks.All) => new()
+        string dialect,
+        bool noCase = false,
+        ConformanceChecks checks = ConformanceChecks.All,
+        string? nondeterministic = null) => new()
     {
         Checks = checks,
         Server = ServerOf(dialect),
@@ -370,6 +397,18 @@ public sealed class ConformanceKitTests : IDisposable
                 ? seed.CreateTable.Replace(
                     "\"text_value\" VARCHAR", "\"text_value\" VARCHAR COLLATE NOCASE", StringComparison.Ordinal)
                 : seed.CreateTable;
+            if (nondeterministic is not null)
+            {
+                // PostgreSQL's ICU collation that ignores case, declared nondeterministic, as a
+                // host's database might declare its text.
+                await ExecuteAsync(
+                    source,
+                    $"CREATE COLLATION IF NOT EXISTS {nondeterministic} "
+                    + "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+                    ct).ConfigureAwait(false);
+                create = seed.CreateTable.Replace(
+                    "\"text_value\" VARCHAR", $"\"text_value\" VARCHAR COLLATE {nondeterministic}", StringComparison.Ordinal);
+            }
 
             await ExecuteAsync(source, create, ct).ConfigureAwait(false);
             foreach (var insert in seed.Inserts)

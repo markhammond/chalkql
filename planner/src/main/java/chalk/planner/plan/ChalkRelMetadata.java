@@ -108,6 +108,20 @@ public final class ChalkRelMetadata {
       return mq.getColumnOrigins(rel.getInput(), column);
     }
 
+    /**
+     * A set of equivalent rels in the cost-based search answers for the rel it was made from (design
+     * 88). Calcite answers a {@code RelSubset}'s origins with an empty set, so a rule converting a
+     * rel whose input is still a subset — every pushdown rule, mid-search — could not see which
+     * columns that input reads. The original is a rel whose own inputs are subsets in turn, and each
+     * resolves the same way, down to the scan.
+     */
+    public java.util.@Nullable Set<RelColumnOrigin> getColumnOrigins(
+        org.apache.calcite.plan.volcano.RelSubset rel, RelMetadataQuery mq, int column) {
+      org.apache.calcite.rel.RelNode member =
+          org.apache.calcite.util.Util.first(rel.getOriginal(), rel.getBest());
+      return member == null ? null : mq.getColumnOrigins(member, column);
+    }
+
     /** Offset, limit and top-N drop and reorder rows; the columns are the input's, by position. */
     public java.util.@Nullable Set<RelColumnOrigin> getColumnOrigins(
         chalk.planner.plan.rel.ChalkLimit rel, RelMetadataQuery mq, int column) {

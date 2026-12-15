@@ -503,8 +503,10 @@ becomes, and how to change a published set safely.
 
 Some indexes answer prefixes rather than ranges; a trie is one example. Such an index
 declares `IndexKind.Prefix`, and `WHERE name LIKE 'p%'` then becomes a lookup on it
-rather than a filter. An ordered string index serves the same query as the plain range
-`[p, next(p))`, with no change to the adapter at all. The planner estimates the rows
+rather than a filter. So does `WHERE STARTS_WITH(name, 'p')`, which EF Core writes for
+`StartsWith`: its `%`, `_` and `\` match themselves, and with a parameter the lookup
+re-checks the `STARTS_WITH`. An ordered string index serves the same queries as the plain
+range `[p, next(p))`, with no change to the adapter at all. The planner estimates the rows
 such a lookup reads from the column's statistics: the share of its texts that start with
 the prefix, read from the histogram where there is one, and never less than one value's
 share or the frequent values that start with it.
@@ -842,13 +844,43 @@ A source is described by two things:
 `PlannerInfo.Dialects` lists every dialect name a running sidecar accepts.
 
 The PostgreSQL preset declares `StringCollation.Locale`. A PostgreSQL database takes its
-default collation from its cluster's locale, so Chalk evaluates string equality, ranges,
-sorts, and the `MIN` and `MAX` of a string itself, unless the host says its database is
-`C`-collated. A locale orders `a` before `B`, where Chalk orders by code point. `LIKE` is still
-pushed to PostgreSQL. PostgreSQL uses the collation to order and compare, but its `LIKE`
-ignores a deterministic collation: it matches code point by code point, and it is
-case-sensitive. The preset says so with `LikeMatchesCodePoints`, and the conformance kit
-checks it.
+default collation from its cluster's locale, which orders `a` before `B`, where Chalk orders
+by code point. So Chalk evaluates string ranges, sorts, and the `MIN` and `MAX` of a string
+itself, unless the host says its database is `C`-collated.
+
+Equality is another matter. Under any deterministic collation, PostgreSQL treats two strings
+as equal only when their bytes are, as Chalk does. So `=`, `<>`, `IN`, joins on string keys,
+grouping and `DISTINCT` are pushed to PostgreSQL. That covers HotChocolate's `eq`, `neq`, `in`
+and `nin` filters, and filters through a navigation keyed by a string. Its `LIKE` ignores a
+deterministic collation too: it matches code point by code point, and it is case-sensitive.
+The preset says both, with `EqualityMatchesCodePoints` and `LikeMatchesCodePoints`, and the
+conformance kit checks both. A database whose default collation is nondeterministic clears
+the first with `DialectProfiles.PostgreSql.WithEqualityMatchesCodePoints(false)`.
+
+Some PostgreSQL columns compare their strings otherwise, whatever the database's
+collation. A `char(n)` is stored and read back padded, but PostgreSQL's string functions
+drop the padding, so `POSITION(' ' IN code)` on a `char(4)` holding `ab` is 0 there and 3
+in Chalk. A `citext` ignores case, and a column can have a nondeterministic collation of its
+own. Discovery marks each of these with `ColumnDescriptor.StringsDifferInSource`, and every
+string operation on such a column stays in Chalk; the column itself is still read from the
+database. Mark a table you declare by hand yourself.
+
+A `char(n)` is the exception within its own length. Every value is padded to n, so
+PostgreSQL's equality, which ignores trailing spaces, and Chalk's, over the padded values,
+agree. Discovery records n as `ColumnDescriptor.PaddedLength`, and these are still pushed: `=`,
+`<>`, `IN` and joins against another `char(n)` of the same n or a literal of exactly n
+characters, `LIKE`, grouping, and `COUNT(DISTINCT)`. A `char(4)` compared with a `char(6)`,
+with a `text`, or with `'ab'`, which PostgreSQL pads and Chalk does not, stays in Chalk, and
+so does ordering: PostgreSQL ignores the trailing spaces when it orders, so `'a'` sorts before
+`'a'` followed by a tab, the other way round from code points. SQLite and DuckDB need none of
+this: their `CHAR(n)` is unpadded text.
+
+For a substring search that a `pg_trgm` index can answer, write `LIKE '%needle%'`, or in
+LINQ `EF.Functions.Like(c.Name, "%" + needle + "%")`. EF Core's `Contains` reaches
+PostgreSQL as `POSITION(needle IN s) > 0`, which gives the same answer but that no index
+serves. Escape any `%`, `_` or escape character in the needle yourself, and name the escape
+with `ESCAPE`. SQLite is never sent a `LIKE`, because its `LIKE` ignores ASCII case, so
+`Contains` is the better choice there.
 
 **Functions each preset sends.** Every preset sends the functions that SQL engines spell
 and answer the same way, listed in `AdoCapabilities.ScalarFunctions`. The SQLite, DuckDB
@@ -996,6 +1028,8 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - asks each function your source declares beyond the shared list where databases were
   found to differ: `POSITION`, `REPLACE`, `STARTS_WITH` and `ENDS_WITH`, the one-sided
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
+- when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
+  case, in how an accent is encoded, or in a trailing space compare and group as different;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.

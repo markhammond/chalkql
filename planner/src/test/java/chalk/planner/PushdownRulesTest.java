@@ -223,8 +223,10 @@ class PushdownRulesTest {
     assertThat(
             plan(full(), postgres, "SELECT c_name FROM db.customer WHERE c_name LIKE ? ESCAPE '!'"))
         .doesNotContain("ChalkFilter");
+    // The flag is about LIKE alone: an order between strings still follows the collation (D89).
+    // Equality is design 88's, and StringEqualityPushdownTest's.
     assertThat(
-            plan(full(), postgres, "SELECT c_name FROM db.customer WHERE c_mktsegment = 'BUILDING'"))
+            plan(full(), postgres, "SELECT c_name FROM db.customer WHERE c_mktsegment > 'BUILDING'"))
         .contains("ChalkFilter");
   }
 

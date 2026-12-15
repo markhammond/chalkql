@@ -567,6 +567,18 @@ message Column {
   Type type = 2;
   // What the source knows about this column's values. Every field may say "unknown".
   ColumnStatistics statistics = 3;
+  // The source compares, searches or transforms this column's strings otherwise than Chalk, whatever
+  // its dialect profile says (design 88, F326): a PostgreSQL `char(n)`, whose functions drop the
+  // padding Chalk reads back; a `citext`, which ignores case; a column under a nondeterministic
+  // collation. Every string operation on it stays in Chalk; a bare reference to it is still sent.
+  // A STRING column's alone.
+  bool strings_differ_in_source = 4;
+  // A marked column that is a `char(n)` under a deterministic collation: n, the length every value
+  // is stored padded to. Within one such length the source's equality, which ignores trailing
+  // spaces, and Chalk's, over the padded values it reads back, agree; so do LIKE and grouping. So
+  // `=`, `<>`, IN and joins against a `char(n)` of the same n or a literal of exactly n characters,
+  // LIKE, grouping and DISTINCT are still sent (design 88 §3.3). Zero for every other column.
+  uint32 padded_length = 5;
 }
 
 // How much confidence a row count carries. UNKNOWN also covers a negative `Table.row_count`.

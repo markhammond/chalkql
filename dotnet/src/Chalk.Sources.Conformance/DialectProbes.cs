@@ -34,6 +34,7 @@ internal static class DialectProbes
         }
 
         findings.Add(await CollationAsync(context, ct).ConfigureAwait(false));
+        findings.Add(await EqualityAsync(context, ct).ConfigureAwait(false));
         findings.Add(await AccentAsync(context, ct).ConfigureAwait(false));
         findings.Add(await LikeCaseAsync(context, ct).ConfigureAwait(false));
         findings.Add(await NullOrderingAsync(context, ct).ConfigureAwait(false));
@@ -114,6 +115,150 @@ internal static class DialectProbes
                     : $"'alpha' matched {matched} rows, which is not code-point comparison",
                 Outcome = ConformanceOutcome.Pass,
             };
+    }
+
+    /// <summary>
+    /// Design 88: a profile whose collation is not binary may still say its string equality is
+    /// Chalk's, byte for byte, as PostgreSQL's is under any deterministic collation. Asked only when
+    /// it says so; under a binary collation the collation check above asks the same thing. Strings
+    /// that differ only in case, in how an accent is encoded, and in a trailing space must compare
+    /// as different, and the dataset's text column must group into as many groups as it has distinct
+    /// texts. A nondeterministic collation — ICU's case-insensitive ones, say — fails it.
+    /// </summary>
+    private static async Task<ConformanceFinding> EqualityAsync(
+        ConformanceContext context, CancellationToken ct)
+    {
+        const string subject = "string equality";
+        var profile = context.Profile;
+        if (profile.StringCollation == StringCollation.Binary || !profile.EqualityMatchesCodePoints)
+        {
+            return new ConformanceFinding
+            {
+                Subject = subject,
+                Declared = profile.StringCollation == StringCollation.Binary
+                    ? "StringCollation.Binary, whose equality is Chalk's by definition"
+                    : "EqualityMatchesCodePoints is not claimed",
+                Observed = profile.StringCollation == StringCollation.Binary
+                    ? "not asked here: the string collation check asks it"
+                    : "not asked",
+                Outcome = ConformanceOutcome.Skipped,
+            };
+        }
+
+        const string declared =
+            "EqualityMatchesCodePoints: strings equal only when their code points are, whatever the order";
+        const string advice =
+            "Clear the claim with WithEqualityMatchesCodePoints(false). This database compares "
+            + "strings for equality by its collation, as a nondeterministic one does, so a pushed =, "
+            + "IN, join or GROUP BY would match or merge strings Chalk keeps apart.";
+
+        var number = context.Column("int_value");
+        var literals = "SELECT "
+            + $"CASE WHEN 'alpha' = 'ALPHA' THEN 1 ELSE 0 END AS {context.Column("c")}, "
+            + $"CASE WHEN '\u00E9' = 'e\u0301' THEN 1 ELSE 0 END AS {context.Column("a")}, "
+            + $"CASE WHEN 'a' = 'a ' THEN 1 ELSE 0 END AS {context.Column("s")} "
+            + $"FROM {context.TableName()} WHERE {number} = -7";
+        IReadOnlyList<ColumnDescriptor> three =
+        [
+            new() { Name = "c", Type = ChalkType.Int64(true) },
+            new() { Name = "a", Type = ChalkType.Int64(true) },
+            new() { Name = "s", Type = ChalkType.Int64(true) },
+        ];
+        var (rows, failure) = await TryAsync(context, literals, three, ct).ConfigureAwait(false);
+        if (failure is not null || rows.Count == 0)
+        {
+            return failure is null
+                ? new ConformanceFinding
+                {
+                    Subject = subject,
+                    Declared = declared,
+                    Observed = "no row came back",
+                    Outcome = ConformanceOutcome.Skipped,
+                    Advice = $"The query was: {literals}",
+                }
+                : Refused(subject, literals, failure);
+        }
+
+        var equal = new List<string>();
+        string[] pairs = ["'alpha' = 'ALPHA'", "a precomposed é = a decomposed é", "'a' = 'a '"];
+        for (var i = 0; i < pairs.Length; i++)
+        {
+            if (ConformanceValues.Text(rows[0][i]) != "0")
+            {
+                equal.Add(pairs[i]);
+            }
+        }
+
+        // The literals above compare under the database's default collation; the kit's own column
+        // may have another, so it is asked too, as the collation check asks it.
+        var text = context.Column("text_value");
+        var matching = context.SelectIdsWhere($"{text} = 'alpha'");
+        var (matched, matchFailure) = await TryAsync(context, matching, ct).ConfigureAwait(false);
+        if (matchFailure is not null)
+        {
+            return Refused(subject, matching, matchFailure);
+        }
+
+        var textColumn = ConformanceDataset.Columns.ToList().FindIndex(c => c.Name == "text_value");
+        var chalkMatches = context.Rows.Count(r => r[textColumn] is "alpha");
+        if (matched.Count != chalkMatches)
+        {
+            equal.Add($"text_value = 'alpha' matched {matched.Count} rows where Chalk matches {chalkMatches}");
+        }
+
+        var grouped = $"SELECT COUNT(*) AS {context.Column("n")} FROM "
+            + $"(SELECT {text} FROM {context.TableName()} GROUP BY {text}) {context.Column("g")}";
+        var (groups, groupFailure) = await TryAsync(
+            context, grouped, [new() { Name = "n", Type = ChalkType.Int64(true) }], ct).ConfigureAwait(false);
+        if (groupFailure is not null || groups.Count == 0)
+        {
+            return groupFailure is null
+                ? new ConformanceFinding
+                {
+                    Subject = subject,
+                    Declared = declared,
+                    Observed = "no row came back",
+                    Outcome = ConformanceOutcome.Skipped,
+                    Advice = $"The query was: {grouped}",
+                }
+                : Refused(subject, grouped, groupFailure);
+        }
+
+        var values = context.Rows.Select(r => r[textColumn]).ToList();
+        var expected = values.OfType<string>().Distinct(StringComparer.Ordinal).Count()
+            + (values.Any(v => v is null) ? 1 : 0);
+        var observedGroups = ConformanceValues.Text(groups[0][0]);
+
+        if (equal.Count > 0 || observedGroups != expected.ToString(CultureInfo.InvariantCulture))
+        {
+            var observed = new List<string>();
+            if (equal.Count > 0)
+            {
+                observed.Add("true: " + string.Join(", ", equal));
+            }
+
+            if (observedGroups != expected.ToString(CultureInfo.InvariantCulture))
+            {
+                observed.Add($"the text column grouped into {observedGroups} groups where Chalk makes {expected}");
+            }
+
+            return new ConformanceFinding
+            {
+                Subject = subject,
+                Declared = declared,
+                Observed = string.Join("; ", observed),
+                Outcome = ConformanceOutcome.Fail,
+                Advice = advice,
+            };
+        }
+
+        return new ConformanceFinding
+        {
+            Subject = subject,
+            Declared = declared,
+            Observed = $"case, an accent's encoding and a trailing space all tell strings apart, and the text column groups into {expected}, as Chalk's",
+            Outcome = ConformanceOutcome.Pass,
+        };
     }
 
     /// <summary>A locale collation makes <c>'café'</c> sort next to <c>'cafe'</c>; binary does not.</summary>

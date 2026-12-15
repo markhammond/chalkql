@@ -693,3 +693,10 @@ static Chalk.Entitlements.RowLevelSecurityPreconditionsExtensions.RequireAll(thi
 Chalk.Catalog.SchemaDescriptor.Zone.get -> string!
 Chalk.Catalog.SchemaDescriptor.Zone.init -> void
 Chalk.Catalog.CatalogVerificationException.CatalogVerificationException(string! table, string! declaration, long rowIndex, string! detail, string! remedy) -> void
+Chalk.Catalog.ColumnDescriptor.StringsDifferInSource.get -> bool
+Chalk.Catalog.ColumnDescriptor.StringsDifferInSource.init -> void
+Chalk.Catalog.DialectProfileDescriptor.EqualityMatchesCodePoints.get -> bool
+Chalk.Catalog.DialectProfileDescriptor.EqualityMatchesCodePoints.init -> void
+static Chalk.Catalog.DialectProfiles.WithEqualityMatchesCodePoints(this Chalk.Catalog.DialectProfileDescriptor! profile, bool equalityMatchesCodePoints) -> Chalk.Catalog.DialectProfileDescriptor!
+Chalk.Catalog.ColumnDescriptor.PaddedLength.get -> int
+Chalk.Catalog.ColumnDescriptor.PaddedLength.init -> void
