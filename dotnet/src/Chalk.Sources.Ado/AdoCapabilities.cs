@@ -253,7 +253,7 @@ public static class AdoCapabilities
     /// The aggregates the in-box source claims. <c>COUNT</c>, <c>MIN</c> and <c>MAX</c> are exact
     /// everywhere; <c>SUM</c> and <c>SUM0</c> are exact for integers and follow the profile's
     /// precision for decimals, which the gate checks. <c>AVG</c> is not here: the planner reduces it
-    /// to <c>SUM0 / COUNT</c> before a rule ever sees it (A12), and a source's own <c>AVG</c> may
+    /// to <c>SUM / COUNT</c> before a rule ever sees it (A12), and a source's own <c>AVG</c> may
     /// round differently.
     /// </summary>
     public static IReadOnlyList<AggregateFunctionId> Aggregates { get; } =

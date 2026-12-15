@@ -41,8 +41,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *   <li><b>Logical, right after the pass.</b> Every {@code TableScan} of an entitled table anywhere
  *       in the tree — sub-query relations included — is one the pass wrapped, and every aggregate
  *       call over a population-only column is one that column's allow-list names. Here, before the
- *       Hep pass, because {@code AGGREGATE_REDUCE_FUNCTIONS} later rewrites {@code AVG} into
- *       {@code SUM0} and {@code COUNT} and a physical check against a host's list of {@code AVG}
+ *       Hep pass, because that pass later rewrites {@code AVG} into {@code SUM} and
+ *       {@code COUNT} and a physical check against a host's list of {@code AVG}
  *       alone would refuse a correct plan.
  *   <li><b>Physical, tainted values reach only aggregates.</b> Every reference whose column origin is
  *       a population-only column, and is that column rather than something derived from it, is an

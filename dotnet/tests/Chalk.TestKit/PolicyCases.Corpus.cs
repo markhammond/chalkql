@@ -823,7 +823,7 @@ public static partial class PolicyCases
                 + "SCALE of an AVG over DECIMAL(10,2) is Calcite's division rule and this "
                 + "corpus does not pin it — the kit should compare numerically. The "
                 + "allow-list is checked before the Hep pass, because "
-                + "AGGREGATE_REDUCE_FUNCTIONS later rewrites AVG into SUM0 and COUNT.",
+                + "the Hep pass later rewrites AVG into SUM and COUNT.",
         },
         new PolicyBatteryCase
         {
@@ -2642,9 +2642,9 @@ public static partial class PolicyCases
                 },
             },
             Notes = "SUM0 is not written here because no statement produces it directly; it "
-                + "appears when AGGREGATE_REDUCE_FUNCTIONS rewrites the AVG, which is why "
-                + "the allow-list names it (ADR 0025) and why the taint check's clause 1 "
-                + "runs before the Hep pass. The engine agreed on `c` from the F58 run onwards: "
+                + "is the zero-based sum the planner's own rewrites produce, which is why "
+                + "the allow-list names it (ADR 0025); the taint check's clause 1 runs before "
+                + "the Hep pass, which rewrites the AVG. The engine agreed on `c` from the F58 run onwards: "
                 + "F43's erasure of COUNT(x) needs x to be NOT NULL, and a column a rule of the "
                 + "entitlement can withhold is nullable in the row type a statement is written "
                 + "over, so the argument survives.",

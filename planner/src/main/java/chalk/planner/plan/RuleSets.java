@@ -24,11 +24,14 @@ import chalk.planner.plan.rules.ChalkValuesRule;
 import chalk.planner.plan.rules.ChalkWindowRule;
 import chalk.planner.plan.rules.ChalkWindowTableFunctionRule;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.plan.RelOptRule;
+import org.apache.calcite.rel.rules.AggregateReduceFunctionsRule;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
+import org.apache.calcite.sql.SqlKind;
 
 /**
  * The pinned rule lists (docs/design/03-planner.md §4.2, §4.3). Both are {@code List}s built in
@@ -36,6 +39,24 @@ import org.apache.calcite.rel.rules.PruneEmptyRules;
  * Volcano nondeterminism comes from and the golden-plan tests would flake.
  */
 public final class RuleSets {
+  /**
+   * {@code AVG}, the variances and the covariances, rewritten as {@code SUM} and {@code COUNT}
+   * (A12): the executor never sees them, and a database sent them answers as Chalk does rather
+   * than by its own rounding. {@code SUM} itself is left alone (F327). Calcite's default list
+   * reduces it too, into a sum that starts at zero unless there were no rows, and a database is
+   * then sent {@code CASE WHEN COUNT(x) = 0 THEN NULL ELSE COALESCE(SUM(x), 0) END} for
+   * {@code SUM(x)}: the same answer, written longhand. The executor and a maintained view run a
+   * {@code SUM} as it is.
+   */
+  static final RelOptRule REDUCE_AVERAGES =
+      AggregateReduceFunctionsRule.Config.DEFAULT
+          .withFunctionsToReduce(
+              ImmutableSet.<SqlKind>builder()
+                  .addAll(SqlKind.AVG_AGG_FUNCTIONS)
+                  .addAll(SqlKind.COVAR_AVG_AGG_FUNCTIONS)
+                  .build())
+          .toRule();
+
   private RuleSets() {}
 
   /**
@@ -97,10 +118,11 @@ public final class RuleSets {
         // the answer's, and there is no sort to reorder its ties.
         chalk.planner.plan.rules.DecidedSortKeysRule.INSTANCE,
 
-        // 3. Aggregate normalisation. AVG becomes SUM0/COUNT so the executor never sees it (A12);
+        // 3. Aggregate normalisation. AVG becomes SUM/COUNT so the executor never sees it (A12),
+        //    and SUM stays SUM (F327);
         //    AGGREGATE_REMOVE deletes a GROUP BY or DISTINCT over a declared unique key, which is the
         //    second statistics-plumbing check (corpus query 25).
-        CoreRules.AGGREGATE_REDUCE_FUNCTIONS,
+        REDUCE_AVERAGES,
         CoreRules.AGGREGATE_REMOVE,
         CoreRules.AGGREGATE_PROJECT_MERGE,
 

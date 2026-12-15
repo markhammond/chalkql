@@ -254,13 +254,49 @@ class GeneratedSqlTest {
   @Test
   void an_integer_sum_is_cast_back_to_its_own_type_where_the_dialect_widens_it() {
     String sql = "SELECT symbol, SUM(volume) AS v FROM db.bars GROUP BY symbol";
-    // The pre-pass reduces SUM to SUM0, which the writer spells COALESCE(SUM(x), 0); the cast wraps
-    // the whole measure.
     assertThat(remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText())
-        .contains("CAST(COALESCE(SUM(\"volume\"), 0) AS BIGINT) AS \"v\"");
+        .contains("CAST(SUM(\"volume\") AS BIGINT) AS \"v\"");
     assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText())
-        .contains("COALESCE(SUM(\"volume\"), 0) AS \"v\"")
-        .doesNotContain("CAST(COALESCE");
+        .contains("SUM(\"volume\") AS \"v\"")
+        .doesNotContain("CAST(SUM");
+  }
+
+  /**
+   * F327: a {@code SUM} is sent as it is written. The planner rewrites {@code AVG} as {@code SUM}
+   * and {@code COUNT} (A12) and leaves {@code SUM} alone, so a database is sent {@code SUM(x)}, not
+   * {@code CASE WHEN COUNT(x) = 0 THEN NULL ELSE COALESCE(SUM(x), 0) END}: a grouped sum, a sum
+   * over a whole filtered table and a pivot's sums read as a person would write them.
+   */
+  @Test
+  void a_sum_is_sent_as_written() {
+    for (DialectProfile profile :
+        List.of(
+            TestCatalogs.sqliteProfile(),
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.postgresProfile())) {
+      String grouped =
+          inDialect(profile, "SELECT volume, SUM(trade_count) AS n FROM db.bars GROUP BY volume");
+      String whole =
+          inDialect(profile, "SELECT SUM(trade_count) AS n FROM db.bars WHERE volume > 10");
+      String pivot =
+          inDialect(
+              profile,
+              "SELECT * FROM (SELECT volume, trade_count FROM db.bars)"
+                  + " PIVOT (SUM(trade_count) AS n, COUNT(*) AS c FOR volume IN (1 AS lot_a, 2 AS lot_b))");
+      String dialect = profile.getDialect();
+      for (String sql : List.of(grouped, whole, pivot)) {
+        assertThat(sql)
+            .as("%s: %s", dialect, sql)
+            .contains("SUM(\"trade_count\")")
+            .doesNotContain("COALESCE")
+            .doesNotContain("CASE WHEN");
+      }
+      assertThat(whole).as(dialect).doesNotContain("COUNT(");
+      assertThat(pivot)
+          .as(dialect)
+          .contains("SUM(\"trade_count\") FILTER (WHERE \"volume\" = 1)")
+          .contains("COUNT(*) FILTER (WHERE \"volume\" = 1)");
+    }
   }
 
   /**

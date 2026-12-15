@@ -63,7 +63,7 @@ final class GroupSizeGuard {
     int groupCount = aggregate.getGroupCount();
 
     // One count per guarded column, reused where the statement already asks for it. Reuse matters
-    // twice over: AGGREGATE_REDUCE_FUNCTIONS later rewrites AVG into SUM0 and COUNT and finds this
+    // twice over: the Hep pass later rewrites AVG into SUM and COUNT and finds this
     // one rather than adding a second.
     Map<Counted, Integer> countOf = new LinkedHashMap<>();
     for (PopulationTrace.Guard guard : guards) {

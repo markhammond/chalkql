@@ -4,8 +4,8 @@
 
 01_members_star                            execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 01_members_star                            folded       remote=19   above=14   pushed=0    sql-case=0    refused=1   failed=0
-02_orders_by_org_through_the_path          execute-time remote=80   above=80   pushed=0    sql-case=0    refused=0   failed=0
-02_orders_by_org_through_the_path          folded       remote=40   above=45   pushed=0    sql-case=0    refused=0   failed=0
+02_orders_by_org_through_the_path          execute-time remote=80   above=60   pushed=0    sql-case=0    refused=0   failed=0
+02_orders_by_org_through_the_path          folded       remote=40   above=25   pushed=0    sql-case=0    refused=0   failed=0
 03_orders_star                             execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 03_orders_star                             folded       remote=17   above=37   pushed=0    sql-case=0    refused=3   failed=0
 04_members_like_prefix                     execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
@@ -14,8 +14,8 @@
 05_members_national_id_is_null             folded       remote=19   above=0    pushed=0    sql-case=0    refused=1   failed=0
 06_members_national_id                     execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 06_members_national_id                     folded       remote=19   above=0    pushed=0    sql-case=0    refused=1   failed=0
-07_orders_avg_amount                       execute-time remote=60   above=60   pushed=0    sql-case=0    refused=0   failed=0
-07_orders_avg_amount                       folded       remote=20   above=23   pushed=0    sql-case=0    refused=0   failed=0
+07_orders_avg_amount                       execute-time remote=60   above=40   pushed=0    sql-case=0    refused=0   failed=0
+07_orders_avg_amount                       folded       remote=20   above=3    pushed=0    sql-case=0    refused=0   failed=0
 08_members_join_orders                     execute-time remote=80   above=60   pushed=0    sql-case=0    refused=0   failed=0
 08_members_join_orders                     folded       remote=39   above=28   pushed=0    sql-case=0    refused=0   failed=0
 09_lateral_count                           execute-time remote=100  above=40   pushed=0    sql-case=0    refused=0   failed=0
@@ -26,8 +26,8 @@
 11_members_order_by_masked                 folded       remote=20   above=7    pushed=0    sql-case=0    refused=0   failed=0
 12_orders_value_use_of_amount              execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 12_orders_value_use_of_amount              folded       remote=17   above=17   pushed=0    sql-case=0    refused=3   failed=0
-13_orders_avg_by_org                       execute-time remote=60   above=80   pushed=0    sql-case=0    refused=0   failed=0
-13_orders_avg_by_org                       folded       remote=20   above=25   pushed=0    sql-case=0    refused=0   failed=0
+13_orders_avg_by_org                       execute-time remote=60   above=60   pushed=0    sql-case=0    refused=0   failed=0
+13_orders_avg_by_org                       folded       remote=20   above=5    pushed=0    sql-case=0    refused=0   failed=0
 14_members_global_grant                    execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 14_members_global_grant                    folded       remote=19   above=7    pushed=0    sql-case=0    refused=1   failed=0
 19_fingerprint_join                        execute-time remote=40   above=40   pushed=0    sql-case=0    refused=0   failed=0
