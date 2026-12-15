@@ -13,7 +13,7 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). The SQL ChalkQL $(Version) sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit.
+      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). The SQL ChalkQL $(Version) sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit. The SQLite, DuckDB and PostgreSQL presets now send STARTS_WITH, ENDS_WITH, POSITION, REPLACE, LTRIM and RTRIM, and POWER and EXP where the database answers them as ChalkQL does, and the conformance kit checks each function a source declares.
 
       Requires exactly ChalkQL $(Version).
 
