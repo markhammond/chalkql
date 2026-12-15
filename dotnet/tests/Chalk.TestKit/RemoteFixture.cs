@@ -362,8 +362,18 @@ public sealed class RemoteFixture : IDisposable
         IReadOnlyDictionary<string, string[]>? partitionMap = null)
     {
         var map = partitionMap ?? BarPartitions;
-        var columns = Duck.DescribeSchema().FindTable(PartitionTable("BTCUSDT"))?.Columns
+        var discovered = Duck.DescribeSchema().FindTable(PartitionTable("BTCUSDT"))?.Columns
             ?? throw new InvalidOperationException("the duck fixture has no bars partition.");
+
+        // F330: discovery types DuckDB's timestamps at its microseconds, and the SQLite and
+        // in-process partitions beside them keep 100 ns, so the partitioned tables are declared at
+        // the finest a partition holds; the DuckDB partitions are widened to it.
+        IReadOnlyList<ColumnDescriptor> columns =
+        [
+            .. discovered.Select(c => c.Type.Kind is TypeKind.Time or TypeKind.Timestamp or TypeKind.TimestampTz
+                ? new ColumnDescriptor { Name = c.Name, Type = c.Type with { Precision = 9 }, Statistics = c.Statistics }
+                : c),
+        ];
 
         var partitions = new List<PartitionDescriptor>();
         foreach (var (schema, symbols) in map.OrderBy(p => p.Key, StringComparer.Ordinal))

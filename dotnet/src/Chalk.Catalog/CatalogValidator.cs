@@ -251,6 +251,22 @@ public static class CatalogValidator
                         + $"'{physical.Columns[c].Name}' is {physical.Columns[c].Type.Kind} and the "
                         + $"partitioned table's '{table.Columns[c].Name}' is {table.Columns[c].Type.Kind}");
                 }
+
+                // F330: a partition's time is widened to the table's, which is exact, and never
+                // truncated to it: discovery types DuckDB's and PostgreSQL's timestamps at their
+                // microseconds, and an in-process or SQLite partition beside them keeps 100 ns.
+                if (physical.Columns[c].Type.Kind is TypeKind.Time or TypeKind.Timestamp or TypeKind.TimestampTz
+                    && physical.Columns[c].Type.Precision > table.Columns[c].Type.Precision)
+                {
+                    throw new CatalogValidationException(
+                        ChalkErrorCodes.InvalidPartitioning,
+                        path,
+                        $"partition '{partition.Schema}.{partition.Table}' column "
+                        + $"'{physical.Columns[c].Name}' is {physical.Columns[c].Type}, finer than the "
+                        + $"partitioned table's '{table.Columns[c].Name}', {table.Columns[c].Type}; declare "
+                        + "the partitioned table's column at least as fine as every partition's, so that no "
+                        + "partition's time is truncated");
+                }
             }
         }
     }

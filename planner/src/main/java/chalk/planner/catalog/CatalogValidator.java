@@ -550,6 +550,34 @@ public final class CatalogValidator {
                     + table.getColumnsCount()
                     + "; every partition must have the logical table's row type");
           }
+          for (int c = 0; c < table.getColumnsCount(); c++) {
+            chalk.ir.v1.Type logical = table.getColumns(c).getType();
+            chalk.ir.v1.Type physical = candidate.getColumns(c).getType();
+            // F330: a partition's time is widened to the table's, never truncated to it.
+            boolean time =
+                physical.getKind() == chalk.ir.v1.TypeKind.TYPE_KIND_TIME
+                    || physical.getKind() == chalk.ir.v1.TypeKind.TYPE_KIND_TIMESTAMP
+                    || physical.getKind() == chalk.ir.v1.TypeKind.TYPE_KIND_TIMESTAMP_TZ;
+            if (time
+                && physical.getKind() == logical.getKind()
+                && physical.getPrecision() > logical.getPrecision()) {
+              throw new InvalidCatalogException(
+                  ErrorCode.INVALID_PARTITIONING,
+                  path,
+                  "partition '"
+                      + partition.getSourceId()
+                      + "."
+                      + partition.getTable()
+                      + "' column '"
+                      + candidate.getColumns(c).getName()
+                      + "' keeps "
+                      + physical.getPrecision()
+                      + " fractional digits, finer than the partitioned table's "
+                      + logical.getPrecision()
+                      + "; declare the partitioned table's column at least as fine as every"
+                      + " partition's, so that no partition's time is truncated");
+            }
+          }
           break;
         }
       }

@@ -494,7 +494,11 @@ public final class RelToIr {
       chalk.planner.plan.rel.ChalkPartitionedScan scan) {
     chalk.ir.v1.PartitionedScan.Builder ir = chalk.ir.v1.PartitionedScan.newBuilder();
     for (RelNode input : scan.getInputs()) {
-      ir.addPartitions(toRel(input));
+      // A partition coarser than the table, as a DuckDB or PostgreSQL one keeps microseconds beside
+      // an in-process one's 100 ns, is widened to the table's row type here, above whatever was
+      // sent to its source (F330), as a set operation's input is: a cast in the logical plan would
+      // have kept the projection and the limit above it out of the source.
+      ir.addPartitions(castTo(input, scan.getRowType()));
     }
     for (org.apache.calcite.rex.RexNode value : scan.partitionValues()) {
       chalk.ir.v1.PartitionMatch.Builder match = chalk.ir.v1.PartitionMatch.newBuilder();
@@ -1641,10 +1645,12 @@ public final class RelToIr {
   }
 
   /**
-   * A set operation's input in the set's own row type up to nullability (I-IR-4). Calcite takes the
-   * least restrictive of its inputs' types as the set's, and leaves an input of another precision,
-   * such as {@code TIMESTAMP(0)} beside {@code TIMESTAMP(9)}, as it is; such an input is cast here,
-   * each column keeping its own nullability. A composite or a list column is never cast.
+   * A set operation's input, or a partitioned table's partition, in the set's own row type up to
+   * nullability (I-IR-4). Calcite takes the least restrictive of a set's inputs' types as the set's,
+   * and leaves an input of another precision, such as {@code TIMESTAMP(0)} beside
+   * {@code TIMESTAMP(9)}, as it is; a partition has its own table's types, which may be coarser than
+   * the partitioned table's (F330). Such an input is cast here, each column keeping its own
+   * nullability. A composite or a list column is never cast.
    */
   private Rel castTo(RelNode input, RelDataType row) {
     Rel converted = toRel(input);
