@@ -344,6 +344,65 @@ class PushdownRulesTest {
         .doesNotContain("ChalkFilter");
   }
 
+  // ------------------------------------------------- aggregates that order strings (F325)
+
+  /**
+   * F325: {@code MIN} and {@code MAX} of a string answer by the source's order, which under a locale
+   * is not Chalk's. PostgreSQL under en_US.UTF-8 answered {@code MIN} of {@code a}, {@code B}, {@code
+   * A} as {@code a} where Chalk answers {@code A}. So the aggregate stays local there, as a string sort
+   * always has, and is still pushed where the collation is binary.
+   */
+  @Test
+  public void a_string_min_or_max_stays_local_under_a_locale_collation() {
+    String sql = "SELECT MIN(c_name), MAX(c_name) FROM db.customer";
+
+    assertThat(plan(withoutLikeShapes(), localeWithoutLike(), sql))
+        .doesNotContain("SourceAggregate")
+        .contains("MIN($");
+    assertThat(plan(full(), TestCatalogs.postgresProfile(), sql)).doesNotContain("SourceAggregate");
+    assertThat(plan(full(), duck(), sql)).contains("SourceAggregate");
+  }
+
+  /** The same under a grouping key the source may group by: the aggregate, not the key, decides. */
+  @Test
+  public void a_grouped_string_min_stays_local_and_a_numeric_one_is_pushed() {
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+
+    assertThat(
+            plan(full(), postgres, "SELECT c_nationkey, MIN(c_name) FROM db.customer GROUP BY c_nationkey"))
+        .doesNotContain("SourceAggregate");
+    assertThat(
+            plan(
+                full(),
+                postgres,
+                "SELECT c_nationkey, MIN(c_acctbal), MAX(c_custkey), COUNT(*) FROM db.customer"
+                    + " GROUP BY c_nationkey"))
+        .contains("SourceAggregate");
+  }
+
+  /** An aggregate ordered within its group by a string orders strings too. */
+  @Test
+  public void an_aggregate_ordered_within_its_group_by_a_string_stays_local_under_a_locale() {
+    SourceCapabilities withListagg =
+        TestCatalogs.fullSqlCapabilities()
+            .addPushableAggregates(chalk.ir.v1.AggregateFunctionId.AGGREGATE_FUNCTION_ID_LISTAGG)
+            .build();
+    String byName =
+        "SELECT c_nationkey, LISTAGG(c_phone, ',') WITHIN GROUP (ORDER BY c_name)"
+            + " FROM db.customer GROUP BY c_nationkey";
+    String byKey =
+        "SELECT c_nationkey, LISTAGG(c_phone, ',') WITHIN GROUP (ORDER BY c_custkey)"
+            + " FROM db.customer GROUP BY c_nationkey";
+
+    assertThat(plan(withListagg, TestCatalogs.postgresProfile(), byName))
+        .doesNotContain("SourceAggregate");
+    assertThat(plan(withListagg, TestCatalogs.postgresProfile(), byKey)).contains("SourceAggregate");
+  }
+
+  private static DialectProfile localeWithoutLike() {
+    return duck().toBuilder().setStringCollation(StringCollation.STRING_COLLATION_LOCALE).build();
+  }
+
   /** A sort whose null placement the source will not honour stays local. */
   @Test
   public void a_sort_is_not_pushed_when_the_null_placement_is_not_honoured() {

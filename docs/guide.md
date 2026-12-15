@@ -842,8 +842,9 @@ A source is described by two things:
 `PlannerInfo.Dialects` lists every dialect name a running sidecar accepts.
 
 The PostgreSQL preset declares `StringCollation.Locale`. A PostgreSQL database takes its
-default collation from its cluster's locale, so Chalk evaluates string equality, ranges
-and sorts itself, unless the host says its database is `C`-collated. `LIKE` is still
+default collation from its cluster's locale, so Chalk evaluates string equality, ranges,
+sorts, and the `MIN` and `MAX` of a string itself, unless the host says its database is
+`C`-collated. A locale orders `a` before `B`, where Chalk orders by code point. `LIKE` is still
 pushed to PostgreSQL. PostgreSQL uses the collation to order and compare, but its `LIKE`
 ignores a deterministic collation: it matches code point by code point, and it is
 case-sensitive. The preset says so with `LikeMatchesCodePoints`, and the conformance kit
