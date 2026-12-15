@@ -830,7 +830,8 @@ public final class PushdownGate {
 
   /**
    * An aggregate call: the function is declared, its arguments are not strings the source groups
-   * differently, and an approximation is only accepted where the profile permits it (D89).
+   * or orders differently (D89, F325), and an approximation is only accepted where the profile
+   * permits it.
    */
   public boolean canPushAggregate(AggregateCall call, List<RelDataType> inputTypes) {
     chalk.planner.catalog.UserFunction declaredAggregate =
@@ -849,6 +850,9 @@ public final class PushdownGate {
       return false;
     }
     if (call.isDistinct() && !supportsDistinct()) {
+      return false;
+    }
+    if (ordersStrings(call, id, inputTypes)) {
       return false;
     }
     for (int argument : call.getArgList()) {
@@ -871,6 +875,36 @@ public final class PushdownGate {
       }
     }
     return true;
+  }
+
+  /**
+   * Whether this aggregate's answer depends on how strings are ordered, under a collation that is not
+   * Chalk's (F325): {@code MIN} or {@code MAX} of a string, or any aggregate ordered {@code WITHIN
+   * GROUP} by a string. A source that orders by a locale answers {@code MIN('a', 'B')} as {@code 'a'},
+   * where Chalk, ordering by code point, answers {@code 'B'}; measured on PostgreSQL 16 under
+   * en_US.UTF-8, which the PostgreSQL preset's {@code LOCALE} describes. D89 already kept a string sort
+   * and a string range in Chalk for this reason; an aggregate that orders was the gap.
+   */
+  private boolean ordersStrings(
+      AggregateCall call, AggregateFunctionId id, List<RelDataType> inputTypes) {
+    if (binaryCollation()) {
+      return false;
+    }
+    if (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN
+        || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX) {
+      for (int argument : call.getArgList()) {
+        if (argument >= 0 && argument < inputTypes.size() && isCharacter(inputTypes.get(argument))) {
+          return true;
+        }
+      }
+    }
+    for (RelFieldCollation field : call.getCollation().getFieldCollations()) {
+      int index = field.getFieldIndex();
+      if (index >= 0 && index < inputTypes.size() && isCharacter(inputTypes.get(index))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean isSummingAggregate(AggregateFunctionId id) {
