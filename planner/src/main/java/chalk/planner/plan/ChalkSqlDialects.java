@@ -6,20 +6,24 @@ import org.apache.calcite.sql.SqlAbstractDateTimeLiteral;
 import org.apache.calcite.sql.SqlBasicTypeNameSpec;
 import org.apache.calcite.sql.SqlBinaryOperator;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDialect;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlSyntax;
 import org.apache.calcite.sql.SqlWriter;
 import org.apache.calcite.sql.dialect.DuckDBSqlDialect;
 import org.apache.calcite.sql.dialect.SqliteSqlDialect;
+import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.InferTypes;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
 import org.apache.calcite.sql.type.SqlTypeUtil;
+import org.apache.calcite.util.NlsString;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -91,6 +95,74 @@ public final class ChalkSqlDialects {
   }
 
   /**
+   * SQLite's {@code GLOB}: a pattern match that compares characters exactly, where its {@code LIKE}
+   * ignores the case of ASCII letters. Reached only through {@link Sqlite#unparseCall}, for
+   * {@code STARTS_WITH} and {@code ENDS_WITH}. The precedence is {@code LIKE}'s, which is also
+   * {@code GLOB}'s in SQLite; the call is bracketed anyway, for V54's reason.
+   */
+  static final SqlBinaryOperator GLOB =
+      new SqlBinaryOperator(
+          "GLOB",
+          SqlKind.OTHER,
+          32,
+          true,
+          ReturnTypes.BOOLEAN_NULLABLE,
+          InferTypes.FIRST_KNOWN,
+          OperandTypes.STRING_STRING);
+
+  /** {@code [}, {@code *} and {@code ?} as GLOB reads them literally: each inside a bracket. */
+  private static final String[][] GLOB_ESCAPES = {{"[", "[[]"}, {"*", "[*]"}, {"?", "[?]"}};
+
+  /** {@code !}, {@code %} and {@code _} as {@code LIKE … ESCAPE '!'} reads them literally. */
+  private static final String[][] LIKE_ESCAPES = {{"!", "!!"}, {"%", "!%"}, {"_", "!_"}};
+
+  /** Whether the call is {@code STARTS_WITH} or {@code ENDS_WITH}, which these dialects rewrite. */
+  private static boolean isAffixTest(SqlCall call) {
+    return call.getOperator() == SqlLibraryOperators.STARTS_WITH
+        || call.getOperator() == SqlLibraryOperators.ENDS_WITH;
+  }
+
+  /**
+   * The pattern that matches what {@code STARTS_WITH(s, text)} or {@code ENDS_WITH(s, text)} does
+   * (F323): the text with every character the pattern language treats specially escaped, and the
+   * wildcard after it or before it.
+   *
+   * <p>A literal is escaped here, so the database is handed a literal pattern, and a prefix one is
+   * what its planner can answer from an index. Anything else — a parameter, a column, an
+   * expression — is escaped in the SQL itself, with one {@code REPLACE} per special character. The
+   * escape character comes first in {@code escapes}, so the escapes the later replacements write
+   * are not escaped again.
+   */
+  private static SqlNode affixPattern(
+      SqlCall call, String wildcard, String[][] escapes) {
+    boolean prefix = call.getOperator() == SqlLibraryOperators.STARTS_WITH;
+    SqlNode text = call.operand(1);
+    if (text instanceof SqlCharStringLiteral literal) {
+      NlsString value = literal.getValueAs(NlsString.class);
+      String escaped = value.getValue();
+      for (String[] escape : escapes) {
+        escaped = escaped.replace(escape[0], escape[1]);
+      }
+      return SqlLiteral.createCharString(
+          prefix ? escaped + wildcard : wildcard + escaped,
+          value.getCharsetName(),
+          literal.getParserPosition());
+    }
+    SqlNode escaped = text;
+    for (String[] escape : escapes) {
+      escaped =
+          SqlStdOperatorTable.REPLACE.createCall(
+              SqlParserPos.ZERO,
+              escaped,
+              SqlLiteral.createCharString(escape[0], SqlParserPos.ZERO),
+              SqlLiteral.createCharString(escape[1], SqlParserPos.ZERO));
+    }
+    SqlNode any = SqlLiteral.createCharString(wildcard, SqlParserPos.ZERO);
+    return SqlStdOperatorTable.CONCAT.createCall(
+        SqlParserPos.ZERO, prefix ? escaped : any, prefix ? any : escaped);
+  }
+
+  /**
    * SQLite, with temporal literals spelled the way SQLite reads them.
    *
    * <p>Calcite's own {@code SqliteSqlDialect} already handles the fetch clause and the join types.
@@ -155,12 +227,69 @@ public final class ChalkSqlDialects {
      * {@code corpus/plans/m7-pushdown/15_sqlite_operator_substitution.sql}, which is what that
      * golden is for. Bracketing the substituted call is unconditional and cheap, and it makes the
      * emitted SQL independent of how the surrounding operators bind.
+     *
+     * <p>{@code STARTS_WITH(s, 'ab')} is spelled {@code (s GLOB 'ab*')}, and {@code ENDS_WITH} with
+     * the {@code *} first (F323). SQLite has neither function, and its {@code LIKE} ignores the case
+     * of ASCII letters unless the connection says otherwise, which is why no LIKE shape is claimed
+     * for it; {@code GLOB} compares characters exactly, as Chalk does, and SQLite answers a literal
+     * prefix one from an index. {@code [}, {@code *} and {@code ?} in the text are bracketed so
+     * that they match themselves; for an {@code ENDS_WITH} whose text is not a literal, they are
+     * bracketed in the SQL, with {@code REPLACE}.
+     *
+     * <p>A {@code STARTS_WITH} whose prefix is not a literal — a parameter, mostly — is spelled as a
+     * range instead, {@code (s >= ? AND s < ? || CAST(X'FF' AS VARCHAR))}, because SQLite answers a
+     * {@code GLOB} over a computed pattern by reading the whole table, and a range from an index
+     * (D386, the owner's sentinel). The upper bound is the prefix followed by the byte {@code FF},
+     * the largest there is, which UTF-8 never uses: every character's encoding begins with a byte
+     * from {@code 00} to {@code F4}, so every string that starts with the prefix sorts below the
+     * bound, U+10FFFF and whatever follows it included, and every other string at or above the
+     * prefix sorts above it. So the range is exact for UTF-8 text where SQLite compares it byte by
+     * byte, which is what its {@code BINARY} collation does and what the profile's binary string
+     * collation claims. Text that is not UTF-8 and has {@code FF} right after the prefix is the one
+     * thing outside it, where {@code GLOB} would match it. The prefix is written twice, and a
+     * parameter is bound twice.
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
       if (call.getKind() == SqlKind.MOD) {
         SqlWriter.Frame frame = writer.startList("(", ")");
         SqlSyntax.BINARY.unparse(writer, SqlStdOperatorTable.PERCENT_REMAINDER, call, 0, 0);
+        writer.endList(frame);
+        return;
+      }
+
+      if (call.getOperator() == SqlLibraryOperators.STARTS_WITH
+          && !(call.operand(1) instanceof SqlCharStringLiteral)) {
+        SqlNode text = call.operand(0);
+        SqlNode prefix = call.operand(1);
+        SqlNode pastEveryCharacter =
+            SqlStdOperatorTable.CONCAT.createCall(
+                SqlParserPos.ZERO,
+                prefix,
+                SqlStdOperatorTable.CAST.createCall(
+                    SqlParserPos.ZERO,
+                    SqlLiteral.createBinaryString(new byte[] {(byte) 0xFF}, SqlParserPos.ZERO),
+                    new SqlDataTypeSpec(
+                        new SqlBasicTypeNameSpec(
+                            org.apache.calcite.sql.type.SqlTypeName.VARCHAR, SqlParserPos.ZERO),
+                        SqlParserPos.ZERO)));
+        SqlCall range =
+            SqlStdOperatorTable.AND.createCall(
+                SqlParserPos.ZERO,
+                SqlStdOperatorTable.GREATER_THAN_OR_EQUAL.createCall(SqlParserPos.ZERO, text, prefix),
+                SqlStdOperatorTable.LESS_THAN.createCall(
+                    SqlParserPos.ZERO, text, pastEveryCharacter));
+        SqlWriter.Frame frame = writer.startList("(", ")");
+        range.unparse(writer, 0, 0);
+        writer.endList(frame);
+        return;
+      }
+
+      if (isAffixTest(call)) {
+        SqlCall glob =
+            GLOB.createCall(SqlParserPos.ZERO, call.operand(0), affixPattern(call, "*", GLOB_ESCAPES));
+        SqlWriter.Frame frame = writer.startList("(", ")");
+        SqlSyntax.BINARY.unparse(writer, GLOB, glob, 0, 0);
         writer.endList(frame);
         return;
       }
@@ -283,9 +412,31 @@ public final class ChalkSqlDialects {
      * of "no escape character". Every LIKE-kind operator is covered — {@code NOT LIKE} and the
      * case-insensitive pair share the default — and a call that names its escape is written as it
      * is.
+     *
+     * <p>{@code STARTS_WITH(s, 'ab')} is spelled {@code (s LIKE 'ab%' ESCAPE '!')}, and
+     * {@code ENDS_WITH} with the {@code %} first (F323). PostgreSQL has a {@code starts_with} but
+     * no {@code ends_with}, and the LIKE is the form an index can answer a prefix from: one built
+     * with the C collation or {@code text_pattern_ops}. Its LIKE matches code points under any
+     * deterministic collation (D315), which is the condition the PostgreSQL preset claims the two
+     * functions under. {@code !} is the escape rather than a backslash, so the SQL reads the same
+     * whatever {@code standard_conforming_strings} says; {@code !}, {@code %} and {@code _} in the
+     * text are escaped with it, a parameter's in the SQL, with {@code REPLACE}.
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (isAffixTest(call)) {
+        SqlCall like =
+            SqlStdOperatorTable.LIKE.createCall(
+                SqlParserPos.ZERO,
+                call.operand(0),
+                affixPattern(call, "%", LIKE_ESCAPES),
+                SqlLiteral.createCharString("!", SqlParserPos.ZERO));
+        SqlWriter.Frame frame = writer.startList("(", ")");
+        super.unparseCall(writer, like, 0, 0);
+        writer.endList(frame);
+        return;
+      }
+
       if (call.getOperator() instanceof org.apache.calcite.sql.fun.SqlLikeOperator
           && call.getKind() == SqlKind.LIKE
           && call.operandCount() == 2) {

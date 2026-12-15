@@ -849,6 +849,44 @@ ignores a deterministic collation: it matches code point by code point, and it i
 case-sensitive. The preset says so with `LikeMatchesCodePoints`, and the conformance kit
 checks it.
 
+**Functions each preset sends.** Every preset sends the functions that SQL engines spell
+and answer the same way, listed in `AdoCapabilities.ScalarFunctions`. The SQLite, DuckDB
+and PostgreSQL presets also send the functions below. Each was run in all three
+databases and compared with Chalk's own answers at its edges, and the conformance kit
+asks each one again of your database.
+
+| Function | SQLite | DuckDB | PostgreSQL |
+|---|---|---|---|
+| `LTRIM`, `RTRIM` | sent | sent | sent |
+| `POSITION`, `REPLACE` | sent; `POSITION` as `INSTR` | sent | sent |
+| `STARTS_WITH`, `ENDS_WITH` | sent as `GLOB`, or a range | sent | sent as `LIKE … ESCAPE '!'` |
+| `POWER`, and `SQRT` | kept: NULL where Chalk gives NaN | sent | kept: an error for `POWER(0, -1)` |
+| `EXP` | sent | sent | kept: an error on overflow |
+| `LN`, `LOG10`, `SIGN` | kept | kept | kept |
+
+"Kept" means Chalk evaluates the function on the rows the database returns. `LN` and
+`LOG10` of 0 are an error or NULL in all three, where Chalk answers minus infinity.
+
+The four string searches are sent only where the profile says the database compares code
+points as Chalk does, which is the condition for `LIKE` too. So EF Core's `Contains`,
+`StartsWith`, `EndsWith`, `IndexOf`, `Replace`, `TrimStart` and `TrimEnd`, and
+HotChocolate's `contains`, `startsWith` and `endsWith` filters, run in the database.
+
+`StartsWith("Al")` reaches SQLite as `GLOB 'Al*'`, which matches case exactly, where
+SQLite's `LIKE` does not. SQLite answers it from an index on the column. A prefix that is a
+parameter, as EF Core makes a captured variable, reaches SQLite as a range instead:
+`s >= ? AND s < ? || CAST(X'FF' AS VARCHAR)`. UTF-8 never uses the byte `FF`: every
+character's encoding begins with a byte from `00` to `F4`. So every string that starts
+with the prefix sorts below the bound, and the range is exact for UTF-8 text. SQLite
+answers it from the index too, where it would read the whole table for a `GLOB` over a
+computed pattern. Text that is not UTF-8, with the byte `FF` right after the prefix, is
+the one thing the range misses and `GLOB` would match.
+
+PostgreSQL answers `LIKE 'Al%'` from an index only if the index uses the `C` collation or
+`text_pattern_ops`. Without one, PostgreSQL still does the filtering, by reading the
+table. A parameter's `%`, `_`, `*`, `?` and `[` are escaped in the SQL, so they match
+themselves.
+
 **Nothing is pushed unless it is declared.** If you have only pointed Chalk at a source,
 nobody has checked what it can do. So the safe reading of a descriptor that says nothing
 is "just scan it". Two settings are worth knowing about:
@@ -954,6 +992,9 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - probes the dialect: string collation, accent ordering, `LIKE` case and escapes, where
   NULLs sort, whether `BETWEEN` includes its ends, empty string versus NULL, integer
   division and modulus of negative numbers, and decimal and timestamp precision;
+- asks each function your source declares beyond the shared list where databases were
+  found to differ: `POSITION`, `REPLACE`, `STARTS_WITH` and `ENDS_WITH`, the one-sided
+  trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.

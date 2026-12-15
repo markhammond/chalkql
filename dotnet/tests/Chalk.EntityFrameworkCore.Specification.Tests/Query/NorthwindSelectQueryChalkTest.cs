@@ -114,5 +114,31 @@ public class NorthwindSelectQuerySqliteChalkTest(NorthwindQuerySqliteChalkFixtur
                 AssertEqual(e.NonInterpolatedString, a.NonInterpolatedString);
                 AssertCollection(e.Collection, a.Collection, ordered: true);
             });
+
+    // The filter runs in SQLite now that StartsWith is sent, as GLOB 'F*', and SQLite answers it from the
+    // index on Orders.CustomerID: its first row is then FAMIA's order 10347, where a scan in key order
+    // gives FOLKO's 10264. Both are a first row of the statement EF Core writes.
+    public override Task Take_on_top_level_and_on_collection_projection_with_outer_apply(bool async)
+        => AssertFirstOrDefault(
+            async,
+            ss =>
+                ss.Set<Order>()
+                    .Where(o => o.CustomerID.StartsWith("F"))
+                    .OrderBy(o => o.OrderID)
+                    .Select(o => new Order
+                    {
+                        OrderID = o.OrderID,
+                        OrderDate = o.OrderDate,
+                        OrderDetails = o.OrderDetails.Select(e => new OrderDetail
+                            {
+                                OrderID = e.OrderID,
+                                Product = e.Product,
+                                UnitPrice = e.UnitPrice
+                            })
+                            .OrderByDescending(e => e.OrderID)
+                            .Skip(0)
+                            .Take(10)
+                            .ToList()
+                    }));
 #nullable restore
 }

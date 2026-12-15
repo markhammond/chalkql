@@ -134,8 +134,27 @@ public final class PushdownGate {
       case LIKE -> like((RexCall) node);
       case INPUT_REF -> true;
       case LITERAL -> true;
-      default -> ChalkKeySet.is(node) && keySet(node);
+      default -> ChalkKeySet.is(node) ? keySet(node) : booleanFunction(node);
     };
+  }
+
+  /**
+   * A function whose answer is itself the condition (F323): {@code WHERE STARTS_WITH(s, 'ab')}, or
+   * a host's native function that answers a boolean. There is no predicate shape for one, and it
+   * needs none: what a source declares for it is the function, and on that declaration alone the
+   * same call is sent inside a comparison or in a select list. So it is asked exactly what it is
+   * asked there, by {@link #pushable}.
+   *
+   * <p>Until F323 such a condition fell through to the end of {@link #predicate} and stayed in
+   * Chalk, and a native one was refused outright, since nothing in Chalk can call it. A rule
+   * condition's guard (F302) is not a function a source declares and is left as it was.
+   */
+  private boolean booleanFunction(RexNode node) {
+    return node instanceof RexCall call
+        && call.getOperator() instanceof org.apache.calcite.sql.SqlFunction
+        && call.getOperator() != ChalkOperatorTable.GUARDED
+        && call.getType().getSqlTypeName() == SqlTypeName.BOOLEAN
+        && pushable(call);
   }
 
   /**
