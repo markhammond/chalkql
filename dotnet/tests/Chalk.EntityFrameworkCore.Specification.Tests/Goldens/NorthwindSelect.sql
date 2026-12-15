@@ -1506,6 +1506,7 @@ FROM (
     SELECT "o"."OrderID", "o"."OrderDate"
     FROM "Orders" AS "o"
     WHERE STARTS_WITH("o"."CustomerID", 'F')
+    ORDER BY "o"."OrderID"
     FETCH FIRST 1 ROWS ONLY
 ) AS "o2"
 LEFT JOIN LATERAL (

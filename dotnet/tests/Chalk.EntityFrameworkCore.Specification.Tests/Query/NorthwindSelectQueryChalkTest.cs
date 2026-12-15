@@ -53,6 +53,36 @@ public abstract class NorthwindSelectQueryChalkTestBase<TFixture> : NorthwindSel
 
     public override Task Member_binding_after_ctor_arguments_fails_with_client_eval(bool async)
         => AssertTranslationFailed(() => base.Member_binding_after_ctor_arguments_fails_with_client_eval(async));
+
+#nullable disable // EF Core's own test, copied with its order named, is written without annotations.
+    // EF Core's test takes the first order whose customer starts with F, with no order, so any such
+    // order is a first row of the statement. StartsWith is answered from the index on
+    // Orders.CustomerID wherever there is one (design 88 §5, and SQLite's GLOB), and that index's first
+    // row is FAMIA's order 10347, where a scan in key order gives FOLKO's 10264. So the first row is
+    // named, by OrderID, the order EF Core's expected results come in.
+    public override Task Take_on_top_level_and_on_collection_projection_with_outer_apply(bool async)
+        => AssertFirstOrDefault(
+            async,
+            ss =>
+                ss.Set<Order>()
+                    .Where(o => o.CustomerID.StartsWith("F"))
+                    .OrderBy(o => o.OrderID)
+                    .Select(o => new Order
+                    {
+                        OrderID = o.OrderID,
+                        OrderDate = o.OrderDate,
+                        OrderDetails = o.OrderDetails.Select(e => new OrderDetail
+                            {
+                                OrderID = e.OrderID,
+                                Product = e.Product,
+                                UnitPrice = e.UnitPrice
+                            })
+                            .OrderByDescending(e => e.OrderID)
+                            .Skip(0)
+                            .Take(10)
+                            .ToList()
+                    }));
+#nullable restore
 }
 
 /// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>
