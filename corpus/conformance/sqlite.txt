@@ -1,6 +1,6 @@
 Chalk source conformance: kit
 server: SQLite through Microsoft.Data.Sqlite, in-process
-PASSED — 33 checks, 0 failed, 2 skipped
+PASSED — 34 checks, 0 failed, 3 skipped
 
 SKIP text strategy: VARCHAR: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
 PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
@@ -15,6 +15,7 @@ PASS SupportsCase: declared the source evaluates CASE as Chalk does, observed th
 PASS SupportsLimit: declared the source honours LIMIT, observed 3 rows for LIMIT 3
 PASS SupportsGroupBy: declared the source groups as Chalk does, observed 4 groups, as the scan has
 PASS string collation: declared Binary, observed 'alpha' matched only itself, which is code-point comparison
+SKIP string equality: declared StringCollation.Binary, whose equality is Chalk's by definition, observed not asked here: the string collation check asks it
 PASS string ordering (accents): declared Binary, observed code-point order
 PASS LIKE case sensitivity: declared no LIKE shape is pushable, observed LIKE 'alpha' matched 3 rows
 PASS default NULL placement: declared Low, observed NULLs first ascending
