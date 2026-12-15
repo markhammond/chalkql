@@ -90,6 +90,26 @@ public sealed class StringEqualityClaimTests
     }
 
     [Fact]
+    public void A_padded_length_without_the_marker_or_below_zero_is_refused()
+    {
+        foreach (var column in new[]
+        {
+            new ColumnDescriptor { Name = "code", Type = ChalkType.String(), PaddedLength = 2 },
+            new ColumnDescriptor { Name = "code", Type = ChalkType.String(), StringsDifferInSource = true, PaddedLength = -1 },
+        })
+        {
+            var error = Assert.Throws<CatalogValidationException>(
+                () => CatalogValidator.Validate(Catalog(DialectProfiles.PostgreSql, column)));
+            Assert.Equal(ChalkErrorCodes.ValueOutOfRange, error.Code);
+            Assert.Contains("PaddedLength", error.Message, StringComparison.Ordinal);
+        }
+
+        CatalogValidator.Validate(Catalog(
+            DialectProfiles.PostgreSql,
+            new ColumnDescriptor { Name = "code", Type = ChalkType.String(), StringsDifferInSource = true, PaddedLength = 2 }));
+    }
+
+    [Fact]
     public void The_claim_and_the_marker_cross_the_wire()
     {
         var catalog = Catalog(DialectProfiles.PostgreSql, Name(differs: true));
@@ -98,6 +118,11 @@ public sealed class StringEqualityClaimTests
 
         Assert.True(back.Schemas[0].DialectProfile.EqualityMatchesCodePoints);
         Assert.True(back.Schemas[0].Tables[0].Columns[0].StringsDifferInSource);
+        var padded = CatalogProtoMapping.FromProto(Catalog(
+            DialectProfiles.PostgreSql,
+            new ColumnDescriptor { Name = "code", Type = ChalkType.String(), StringsDifferInSource = true, PaddedLength = 2 })
+            .ToProto());
+        Assert.Equal(2, padded.Schemas[0].Tables[0].Columns[0].PaddedLength);
         Assert.False(CatalogProtoMapping.FromProto(Catalog(DialectProfiles.Sqlite, Name()).ToProto())
             .Schemas[0].Tables[0].Columns[0].StringsDifferInSource);
     }

@@ -865,6 +865,16 @@ own. Discovery marks each of these with `ColumnDescriptor.StringsDifferInSource`
 string operation on such a column stays in Chalk; the column itself is still read from the
 database. Mark a table you declare by hand yourself.
 
+A `char(n)` is the exception within its own length. Every value is padded to n, so
+PostgreSQL's equality, which ignores trailing spaces, and Chalk's, over the padded values,
+agree. Discovery records n as `ColumnDescriptor.PaddedLength`, and these are still pushed: `=`,
+`<>`, `IN` and joins against another `char(n)` of the same n or a literal of exactly n
+characters, `LIKE`, grouping, and `COUNT(DISTINCT)`. A `char(4)` compared with a `char(6)`,
+with a `text`, or with `'ab'`, which PostgreSQL pads and Chalk does not, stays in Chalk, and
+so does ordering: PostgreSQL ignores the trailing spaces when it orders, so `'a'` sorts before
+`'a'` followed by a tab, the other way round from code points. SQLite and DuckDB need none of
+this: their `CHAR(n)` is unpadded text.
+
 For a substring search that a `pg_trgm` index can answer, write `LIKE '%needle%'`, or in
 LINQ `EF.Functions.Like(c.Name, "%" + needle + "%")`. EF Core's `Contains` reaches
 PostgreSQL as `POSITION(needle IN s) > 0`, which gives the same answer but that no index

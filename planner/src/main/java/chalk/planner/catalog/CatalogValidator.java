@@ -741,6 +741,17 @@ public final class CatalogValidator {
                 + " and says strings_differ_in_source; that says how the source treats a STRING"
                 + " column's values, and only a STRING's");
       }
+      // Design 88 §3.3: a padded length refines the marker, so it means nothing without it.
+      if (column.getPaddedLength() > 0 && !column.getStringsDifferInSource()) {
+        throw new InvalidCatalogException(
+            ErrorCode.VALUE_OUT_OF_RANGE,
+            columnPath + " (" + column.getName() + ")",
+            "column '"
+                + column.getName()
+                + "' says padded_length "
+                + column.getPaddedLength()
+                + "; a padded length is a char(n)'s n, given with strings_differ_in_source");
+      }
       // D302: a composite column is a member of an in-process source's own records; a REMOTE source
       // would need its provider's reader for a STRUCT or a ROW. Mirrors Chalk.Catalog's check.
       if (column.getType().getKind() == TypeKind.TYPE_KIND_COMPOSITE

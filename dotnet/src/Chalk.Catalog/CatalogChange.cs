@@ -92,7 +92,7 @@ internal sealed class CatalogChange
     internal static readonly IReadOnlyList<string> ColumnMembers =
     [
         nameof(ColumnDescriptor.Name), nameof(ColumnDescriptor.Type), nameof(ColumnDescriptor.Statistics),
-        nameof(ColumnDescriptor.StringsDifferInSource),
+        nameof(ColumnDescriptor.StringsDifferInSource), nameof(ColumnDescriptor.PaddedLength),
     ];
 
     /// <inheritdoc cref="CatalogMembers"/>
@@ -217,7 +217,8 @@ internal readonly record struct TableChange(int Schema, int Table, TableDescript
             // (design 88), so a change of it is no change of numbers.
             if (!string.Equals(was[c].Name, now[c].Name, StringComparison.Ordinal)
                 || was[c].Type != now[c].Type
-                || was[c].StringsDifferInSource != now[c].StringsDifferInSource)
+                || was[c].StringsDifferInSource != now[c].StringsDifferInSource
+                || was[c].PaddedLength != now[c].PaddedLength)
             {
                 return false;
             }

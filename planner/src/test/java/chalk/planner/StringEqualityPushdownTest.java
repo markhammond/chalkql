@@ -214,6 +214,120 @@ class StringEqualityPushdownTest {
         .doesNotContain("ChalkFilter");
   }
 
+  // ------------------------------------------------------------- a char(n), within its length (§3.3)
+
+  /** {@code table.column} in schema db marked as a {@code char(padded)}. */
+  private static CatalogContext marked(CatalogContext catalog, String table, String column, int padded) {
+    CatalogContext.Builder builder = catalog.toBuilder();
+    for (int s = 0; s < builder.getSchemasCount(); s++) {
+      chalk.ir.v1.Schema.Builder schema = builder.getSchemasBuilder(s);
+      if (!schema.getName().equals("db")) {
+        continue;
+      }
+      for (int t = 0; t < schema.getTablesCount(); t++) {
+        chalk.ir.v1.Table.Builder found = schema.getTablesBuilder(t);
+        if (!found.getName().equals(table)) {
+          continue;
+        }
+        for (int c = 0; c < found.getColumnsCount(); c++) {
+          if (found.getColumns(c).getName().equals(column)) {
+            found.setColumns(
+                c,
+                found.getColumns(c).toBuilder().setStringsDifferInSource(true).setPaddedLength(padded));
+          }
+        }
+      }
+    }
+    return builder.build();
+  }
+
+  /** {@code customer.c_name} a {@code char(25)}, and {@code supplier.s_name} a {@code char(names)}. */
+  private static CatalogContext chars(int names) {
+    return marked(
+        marked(TestCatalogs.withRemote("db", full(), postgres()), "customer", "c_name", 25),
+        "supplier",
+        "s_name",
+        names);
+  }
+
+  /** 'Customer#000000001' padded to 25 characters, as a char(25) holds it. */
+  private static final String PADDED = "Customer#000000001       ";
+
+  @Test
+  void a_char_n_compared_within_its_own_length_is_sent() {
+    CatalogContext catalog = chars(25);
+
+    assertThat(plan(catalog, "SELECT c_custkey FROM db.customer WHERE c_name = '" + PADDED + "'"))
+        .doesNotContain("ChalkFilter");
+    assertThat(
+            plan(
+                catalog,
+                "SELECT c_custkey FROM db.customer WHERE c_name IN ('" + PADDED + "', '"
+                    + PADDED.replace('1', '2') + "')"))
+        .doesNotContain("ChalkFilter");
+    assertThat(
+            plan(
+                catalog,
+                "SELECT c.c_custkey FROM db.customer c JOIN db.supplier s ON c.c_name = s.s_name"))
+        .contains("SourceJoin");
+    assertThat(plan(catalog, "SELECT c_name, COUNT(*) FROM db.customer GROUP BY c_name"))
+        .contains("SourceAggregate");
+    assertThat(plan(catalog, "SELECT COUNT(DISTINCT c_name) FROM db.customer"))
+        .contains("SourceAggregate");
+    assertThat(plan(catalog, "SELECT c_custkey FROM db.customer WHERE c_name LIKE 'Customer%'"))
+        .doesNotContain("ChalkFilter");
+  }
+
+  @Test
+  void a_char_n_against_another_length_an_unpadded_string_or_an_order_stays() {
+    CatalogContext catalog = chars(25);
+
+    // A literal of another length: PostgreSQL pads it, Chalk does not.
+    assertThat(plan(catalog, "SELECT c_custkey FROM db.customer WHERE c_name = 'Customer#000000001'"))
+        .contains("ChalkFilter");
+    assertThat(
+            plan(
+                catalog,
+                "SELECT c_custkey FROM db.customer WHERE c_name IN ('" + PADDED + "', 'short')"))
+        .contains("ChalkFilter");
+    // An unmarked string: PostgreSQL compares as text, without the padding.
+    assertThat(plan(catalog, "SELECT c_custkey FROM db.customer WHERE c_name = c_phone"))
+        .contains("ChalkFilter");
+    // Its functions, and its order.
+    assertThat(plan(catalog, "SELECT c_custkey FROM db.customer WHERE UPPER(c_name) = '" + PADDED + "'"))
+        .contains("ChalkFilter");
+    assertThat(plan(catalog, "SELECT c_name FROM db.customer ORDER BY c_name")).doesNotContain("SourceSort");
+    assertThat(plan(catalog, "SELECT MAX(c_name) FROM db.customer")).doesNotContain("SourceAggregate");
+
+    // A char(26) beside a char(25): equal values differ by a trailing space here, not there.
+    assertThat(
+            plan(
+                chars(26),
+                "SELECT c.c_custkey FROM db.customer c JOIN db.supplier s ON c.c_name = s.s_name"))
+        .doesNotContain("SourceJoin");
+  }
+
+  @Test
+  void a_padded_length_without_the_marker_is_refused() {
+    CatalogContext.Builder catalog = TestCatalogs.withRemote("db", full(), postgres()).toBuilder();
+    for (int s = 0; s < catalog.getSchemasCount(); s++) {
+      chalk.ir.v1.Schema.Builder schema = catalog.getSchemasBuilder(s);
+      if (!schema.getName().equals("db")) {
+        continue;
+      }
+      for (int t = 0; t < schema.getTablesCount(); t++) {
+        chalk.ir.v1.Table.Builder table = schema.getTablesBuilder(t);
+        if (table.getName().equals("customer")) {
+          table.setColumns(1, table.getColumns(1).toBuilder().setPaddedLength(25));
+        }
+      }
+    }
+
+    assertThatThrownBy(() -> new CatalogRegistry().register(catalog.build()))
+        .isInstanceOf(InvalidCatalogException.class)
+        .hasMessageContaining("padded_length");
+  }
+
   @Test
   void a_marker_on_a_column_that_is_not_a_string_is_refused() {
     CatalogContext.Builder catalog = TestCatalogs.withRemote("db", full(), postgres()).toBuilder();

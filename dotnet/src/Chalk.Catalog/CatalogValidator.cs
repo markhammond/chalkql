@@ -1749,6 +1749,16 @@ public static class CatalogValidator
                     $"column '{column.Name}' is {column.Type.Kind} and says StringsDifferInSource; "
                     + "that says how the source treats a STRING column's values, and only a STRING's");
             }
+
+            // Design 88 §3.3: a padded length refines the marker, so it means nothing without it.
+            if (column.PaddedLength < 0 || (column.PaddedLength > 0 && !column.StringsDifferInSource))
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.ValueOutOfRange,
+                    $"{path}.columns[{c}] ({column.Name})",
+                    $"column '{column.Name}' says PaddedLength {column.PaddedLength}; a padded length is "
+                    + "a char(n)'s n, given with StringsDifferInSource, and never negative");
+            }
         }
     }
 

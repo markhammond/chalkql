@@ -357,6 +357,18 @@ public sealed class ColumnDescriptor
     /// any other type.
     /// </summary>
     public bool StringsDifferInSource { get; init; }
+
+    /// <summary>
+    /// For a marked column that is a <c>char(n)</c> under a deterministic collation, n: the length
+    /// every value is stored padded to (design 88 §3.3). The source's equality ignores trailing
+    /// spaces and Chalk's compares the padded values it reads back, and within one such length the
+    /// two agree; so do <c>LIKE</c> and grouping. So <c>=</c>, <c>&lt;&gt;</c>, <c>IN</c> and joins
+    /// against a <c>char(n)</c> of the same n or a literal of exactly n characters, <c>LIKE</c>,
+    /// grouping and <c>DISTINCT</c> are still sent; its functions, its order and anything against
+    /// another length stay in Chalk. Zero, the default, for every other column. PostgreSQL discovery
+    /// sets it with the marker; the validator refuses it without <see cref="StringsDifferInSource"/>.
+    /// </summary>
+    public int PaddedLength { get; init; }
 }
 
 /// <summary>

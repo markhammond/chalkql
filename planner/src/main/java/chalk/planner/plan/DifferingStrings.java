@@ -11,10 +11,14 @@ import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.metadata.RelColumnOrigin;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexInputRef;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeUtil;
+import org.apache.calcite.util.NlsString;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Columns whose source treats their strings otherwise than Chalk, whatever its dialect profile says
@@ -34,10 +38,27 @@ import org.apache.calcite.sql.type.SqlTypeUtil;
 public final class DifferingStrings {
   private DifferingStrings() {}
 
-  /** Whether {@code expression}, over {@code input}'s row, operates on a marked column. */
+  /**
+   * Whether {@code expression}, over {@code input}'s row, operates on a marked column. A comparison
+   * that design 88 §3.3 lets through for a {@code char(n)} is not counted: see {@link #padded}.
+   */
   public static boolean operatedOn(RelNode input, RexNode expression, RelMetadataQuery mq) {
     if (expression instanceof RexInputRef) {
       return false; // read, not operated on
+    }
+    if (expression instanceof RexCall call) {
+      SqlKind kind = call.getKind();
+      if (kind == SqlKind.AND || kind == SqlKind.OR || kind == SqlKind.NOT) {
+        for (RexNode operand : call.getOperands()) {
+          if (operatedOn(input, operand, mq)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (padded(input, call, mq)) {
+        return false;
+      }
     }
     for (int field : RelOptUtil.InputFinder.bits(expression)) {
       if (differs(input, field, mq)) {
@@ -65,16 +86,20 @@ public final class DifferingStrings {
    */
   public static boolean operatedOn(Aggregate aggregate, RelMetadataQuery mq) {
     RelNode input = aggregate.getInput();
+    // Grouping is equality, and a char(n) groups as Chalk does within its one length (§3.3).
     for (int key : aggregate.getGroupSet()) {
-      if (differs(input, key, mq)) {
+      if (differs(input, key, mq) && paddedLength(input, key, mq) <= 0) {
         return true;
       }
     }
     for (AggregateCall call : aggregate.getAggCallList()) {
-      boolean counts = call.getAggregation().getKind() == SqlKind.COUNT && !call.isDistinct();
-      if (!counts) {
+      boolean count = call.getAggregation().getKind() == SqlKind.COUNT;
+      if (!(count && !call.isDistinct())) {
         for (int argument : call.getArgList()) {
-          if (differs(input, argument, mq)) {
+          // COUNT(DISTINCT padded) is grouping again; anything else orders or transforms.
+          boolean distinctPadded =
+              count && call.isDistinct() && paddedLength(input, argument, mq) > 0;
+          if (differs(input, argument, mq) && !distinctPadded) {
             return true;
           }
         }
@@ -127,6 +152,126 @@ public final class DifferingStrings {
       }
     }
     return false;
+  }
+
+  /**
+   * A comparison a {@code char(n)} answers as Chalk does (design 88 §3.3). The source's equality
+   * ignores trailing spaces and Chalk's compares the padded values it reads back; when every side
+   * is padded to the same n they agree, and they disagree as soon as one side is not: a
+   * {@code char(6)}, a {@code text}, a literal of another length, a parameter. So:
+   *
+   * <ul>
+   *   <li>{@code =} and {@code <>} where every operand is a padded column of one length n or a
+   *       literal of exactly n characters, at least one being a column;
+   *   <li>a points-only {@code SEARCH} (an {@code IN} list) over such a column, every point exactly n
+   *       characters long;
+   *   <li>{@code LIKE} over such a column: PostgreSQL matches the padded value, as Chalk does.
+   * </ul>
+   *
+   * <p>An order between such values is none of these: PostgreSQL orders them without their
+   * trailing spaces, so {@code 'a'} sorts before {@code 'a\t'} there and after it by code point.
+   */
+  private static boolean padded(RelNode input, RexCall call, RelMetadataQuery mq) {
+    switch (call.getKind()) {
+      case EQUALS, NOT_EQUALS -> {
+        int length = -1;
+        for (RexNode operand : call.getOperands()) {
+          int n = operand instanceof RexInputRef ref ? paddedLength(input, ref.getIndex(), mq) : -1;
+          if (n > 0) {
+            if (length > 0 && length != n) {
+              return false;
+            }
+            length = n;
+          } else if (characterText(operand) == null) {
+            return false;
+          }
+        }
+        if (length <= 0) {
+          return false;
+        }
+        for (RexNode operand : call.getOperands()) {
+          String text = characterText(operand);
+          if (text != null && text.codePointCount(0, text.length()) != length) {
+            return false;
+          }
+        }
+        return true;
+      }
+      case SEARCH -> {
+        if (!(call.getOperands().get(0) instanceof RexInputRef ref)
+            || !(call.getOperands().get(1) instanceof RexLiteral literal)) {
+          return false;
+        }
+        int length = paddedLength(input, ref.getIndex(), mq);
+        org.apache.calcite.util.Sarg<?> sarg = literal.getValueAs(org.apache.calcite.util.Sarg.class);
+        if (length <= 0 || sarg == null || !sarg.isPoints()) {
+          return false;
+        }
+        for (com.google.common.collect.Range<?> range : sarg.rangeSet.asRanges()) {
+          Object point = range.lowerEndpoint();
+          String text = point instanceof NlsString nls ? nls.getValue() : null;
+          if (text == null || text.codePointCount(0, text.length()) != length) {
+            return false;
+          }
+        }
+        return true;
+      }
+      case LIKE -> {
+        if (!"LIKE".equals(call.getOperator().getName())
+            || !(call.getOperands().get(0) instanceof RexInputRef ref)
+            || paddedLength(input, ref.getIndex(), mq) <= 0) {
+          return false;
+        }
+        for (RexNode operand : call.getOperands().subList(1, call.getOperands().size())) {
+          for (int field : RelOptUtil.InputFinder.bits(operand)) {
+            if (differs(input, field, mq)) {
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+      default -> {
+        return false;
+      }
+    }
+  }
+
+  /** A character literal's text, or null. */
+  private static @Nullable String characterText(RexNode node) {
+    return node instanceof RexLiteral literal && SqlTypeUtil.inCharFamily(literal.getType())
+        ? literal.getValueAs(String.class)
+        : null;
+  }
+
+  /**
+   * The padded length every origin of field {@code index} shares (design 88 §3.3), or -1 where a
+   * field is not a marked {@code char(n)} through and through: unmarked, marked for another reason,
+   * of mixed lengths, or of no origin the metadata can name.
+   */
+  static int paddedLength(RelNode input, int index, RelMetadataQuery mq) {
+    if (index < 0 || index >= input.getRowType().getFieldCount()) {
+      return -1;
+    }
+    Set<RelColumnOrigin> origins = mq.getColumnOrigins(input, index);
+    if (origins == null || origins.isEmpty()) {
+      return -1;
+    }
+    int length = -1;
+    for (RelColumnOrigin origin : origins) {
+      ChalkTable table = origin.getOriginTable().unwrap(ChalkTable.class);
+      int ordinal = ordinalOf(origin);
+      if (table == null || ordinal < 0 || ordinal >= table.descriptor().getColumnsCount()) {
+        return -1;
+      }
+      chalk.ir.v1.Column column = table.column(ordinal);
+      int n = column.getStringsDifferInSource() ? column.getPaddedLength() : 0;
+      if (n <= 0 || (length > 0 && length != n)) {
+        return -1;
+      }
+      length = n;
+    }
+    return length;
   }
 
   /** An origin's ordinal in the table's own numbering, seeing through a pushed-down projection. */

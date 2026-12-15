@@ -135,6 +135,7 @@ public sealed class CatalogChangeTests
             [new() { Name = "symbol", Type = ChalkType.String(nullable: true) }, Columns[1]],
             // Design 88: a column whose source now treats its strings otherwise.
             [new() { Name = "symbol", Type = ChalkType.String(), StringsDifferInSource = true }, Columns[1]],
+            [new() { Name = "symbol", Type = ChalkType.String(), StringsDifferInSource = true, PaddedLength = 4 }, Columns[1]],
             [.. Columns, new() { Name = "venue", Type = ChalkType.String() }],
             [Columns[0]],
         ];

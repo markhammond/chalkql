@@ -15,7 +15,8 @@ namespace Chalk.Integration.Tests;
 /// so <c>=</c>, <c>&lt;&gt;</c>, <c>IN</c>, joins and <c>EXISTS</c> on string keys, grouping and
 /// <c>DISTINCT</c> are sent, while an order between strings stays in Chalk. And a <c>char(n)</c>
 /// column, which discovery marks because PostgreSQL's string functions drop the padding Chalk reads
-/// back (F326), keeps every string operation on it in Chalk. Every answer is compared with Chalk's
+/// back (F326), is sent only what it answers as Chalk does: equality, LIKE and grouping within its
+/// own length (§3.3). Every answer is compared with Chalk's
 /// over the same rows in process, and each statement says what the database was sent.
 /// </summary>
 /// <remarks>
@@ -26,16 +27,18 @@ namespace Chalk.Integration.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class StringEqualityTests(SharedSidecar sidecar, SharedPostgres postgres)
 {
-    private sealed record Person(int Id, string Code, string Pad, string Seg);
+    private sealed record Person(int Id, string Code, string Pad, string Pad2, string Wide, string Seg);
 
     private sealed record Order(int Id, string Code, double Amount);
 
-    // Pad is char(4) in PostgreSQL, which stores and reads it back padded: the rows here hold what
-    // PostgreSQL returns, so Chalk over them is what Chalk over PostgreSQL's rows answers.
+    // Pad and Pad2 are char(4) and Wide char(6) in PostgreSQL, which stores and reads them back
+    // padded: the rows here hold what PostgreSQL returns, so Chalk over them is what Chalk over
+    // PostgreSQL's rows answers. A tab sorts below the space that pads them.
     private static readonly Person[] People =
     [
-        new(1, "a", "ab  ", "x"), new(2, "A", "ab  ", "x"), new(3, "é", "a b ", "y"),
-        new(4, "é", "ab  ", "y"), new(5, "a ", " ab ", "z"), new(6, "b", "b   ", "z"),
+        new(1, "a", "ab  ", "ab  ", "ab    ", "x"), new(2, "A", "ab  ", "ab  ", "ab    ", "x"),
+        new(3, "é", "a b ", "a   ", "a b   ", "y"), new(4, "é", "ab  ", "a\t  ", "ab    ", "y"),
+        new(5, "a ", " ab ", " ab ", " ab   ", "z"), new(6, "b", "b   ", "b   ", "b     ", "z"),
     ];
 
     private static readonly Order[] Orders =
@@ -64,9 +67,20 @@ public sealed class StringEqualityTests(SharedSidecar sidecar, SharedPostgres po
 
     private static readonly Case[] Padded =
     [
+        // Within its own length a char(n) compares, matches and groups as Chalk does (§3.3).
+        new("SELECT id FROM people WHERE pad = 'ab  '", Sent: "\"pad\" = 'ab  '"),
+        new("SELECT id FROM people WHERE pad IN ('ab  ', 'b   ')", Sent: "IN ("),
+        new("SELECT id FROM people WHERE pad = pad2", Sent: "\"pad\" = \"pad2\""),
+        new("SELECT p.id, q.id FROM people p JOIN people q ON p.pad = q.pad2", Sent: "JOIN"),
+        new("SELECT pad, COUNT(*) FROM people GROUP BY pad", Sent: "GROUP BY"),
+        new("SELECT COUNT(DISTINCT pad) FROM people", Sent: "COUNT(DISTINCT"),
+        new("SELECT id FROM people WHERE pad LIKE 'ab%'", Sent: "LIKE"),
+        // Against another length, or as text, or ordered, or through a function, it is not.
         new("SELECT id FROM people WHERE pad = 'ab'", Kept: "\"pad\" ="),
+        new("SELECT id FROM people WHERE pad = wide", Kept: "\"pad\" = \"wide\""),
+        new("SELECT id FROM people WHERE pad = seg", Kept: "\"pad\" = \"seg\""),
         new("SELECT id, pad || '|' FROM people", Kept: "||"),
-        new("SELECT pad, COUNT(*) FROM people GROUP BY pad", Kept: "GROUP BY"),
+        new("SELECT pad2 FROM people ORDER BY pad2, id", Kept: "ORDER BY", Ordered: true),
         new("SELECT id FROM people WHERE pad = 'ab' AND seg = 'x'", Sent: "\"seg\" = 'x'", Kept: "\"pad\" ="),
         // Read and counted, it is still sent.
         new("SELECT id, pad FROM people WHERE id < 3", Sent: "\"pad\""),
@@ -82,7 +96,7 @@ public sealed class StringEqualityTests(SharedSidecar sidecar, SharedPostgres po
         CheckAsync(Equality, locale: false);
 
     [Fact]
-    public Task A_char_column_keeps_its_string_operations_in_chalk() =>
+    public Task A_char_column_is_sent_within_its_length_and_kept_otherwise() =>
         CheckAsync(Padded, locale: true);
 
     private async Task CheckAsync(IReadOnlyList<Case> cases, bool locale)
@@ -185,7 +199,8 @@ public sealed class StringEqualityTests(SharedSidecar sidecar, SharedPostgres po
         await db.OpenAsync();
         await using (var create = new NpgsqlCommand(
             "DROP TABLE IF EXISTS people; DROP TABLE IF EXISTS orders; "
-            + "CREATE TABLE people(id integer NOT NULL, code text NOT NULL, pad char(4) NOT NULL, seg text NOT NULL); "
+            + "CREATE TABLE people(id integer NOT NULL, code text NOT NULL, pad char(4) NOT NULL, "
+            + "pad2 char(4) NOT NULL, wide char(6) NOT NULL, seg text NOT NULL); "
             + "CREATE TABLE orders(id integer NOT NULL, code text NOT NULL, amount double precision NOT NULL)", db))
         {
             await create.ExecuteNonQueryAsync();
@@ -193,10 +208,13 @@ public sealed class StringEqualityTests(SharedSidecar sidecar, SharedPostgres po
 
         foreach (var person in People)
         {
-            await using var insert = new NpgsqlCommand("INSERT INTO people VALUES (@i, @c, @p, @s)", db);
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO people VALUES (@i, @c, @p, @q, @w, @s)", db);
             insert.Parameters.AddWithValue("i", person.Id);
             insert.Parameters.AddWithValue("c", person.Code);
             insert.Parameters.AddWithValue("p", person.Pad);
+            insert.Parameters.AddWithValue("q", person.Pad2);
+            insert.Parameters.AddWithValue("w", person.Wide);
             insert.Parameters.AddWithValue("s", person.Seg);
             await insert.ExecuteNonQueryAsync();
         }

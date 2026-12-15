@@ -698,3 +698,5 @@ Chalk.Catalog.ColumnDescriptor.StringsDifferInSource.init -> void
 Chalk.Catalog.DialectProfileDescriptor.EqualityMatchesCodePoints.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.EqualityMatchesCodePoints.init -> void
 static Chalk.Catalog.DialectProfiles.WithEqualityMatchesCodePoints(this Chalk.Catalog.DialectProfileDescriptor! profile, bool equalityMatchesCodePoints) -> Chalk.Catalog.DialectProfileDescriptor!
+Chalk.Catalog.ColumnDescriptor.PaddedLength.get -> int
+Chalk.Catalog.ColumnDescriptor.PaddedLength.init -> void
