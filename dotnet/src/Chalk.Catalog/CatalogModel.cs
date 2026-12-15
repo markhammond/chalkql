@@ -343,6 +343,20 @@ public sealed class ColumnDescriptor
     /// legitimate answer rather than an error.
     /// </summary>
     public ColumnStatistics Statistics { get; init; } = ColumnStatistics.Unknown;
+
+    /// <summary>
+    /// The source compares, searches or transforms this column's strings otherwise than Chalk,
+    /// whatever its dialect profile says (design 88, F326). A PostgreSQL <c>char(n)</c> is one: it
+    /// is stored and read back padded, and PostgreSQL's string functions drop the padding, so
+    /// <c>POSITION(' ' IN p)</c> is 0 there and 3 in Chalk for a <c>char(4)</c> holding <c>ab</c>.
+    /// So is a <c>citext</c>, whose <c>=</c> and <c>LIKE</c> ignore case, and a column under a
+    /// nondeterministic collation. Every string operation on the column then stays in Chalk:
+    /// comparisons, <c>LIKE</c>, string functions, grouping, <c>DISTINCT</c>, aggregates and sorts.
+    /// The column itself is still read from the source. PostgreSQL discovery sets it; a host that
+    /// declares such a table by hand sets it too. A STRING column's alone: the validator refuses it on
+    /// any other type.
+    /// </summary>
+    public bool StringsDifferInSource { get; init; }
 }
 
 /// <summary>
@@ -933,7 +947,10 @@ public sealed class DialectProfileDescriptor
 
     /// <summary>
     /// How the source compares strings. Only <see cref="StringCollation.Binary"/> lets a string
-    /// predicate, a string <c>ORDER BY</c> or a <c>DISTINCT</c> over strings be pushed (D89).
+    /// predicate, a string <c>ORDER BY</c> or a <c>DISTINCT</c> over strings be pushed (D89),
+    /// unless <see cref="LikeMatchesCodePoints"/> opens <c>LIKE</c>, or
+    /// <see cref="EqualityMatchesCodePoints"/> opens equality, <c>IN</c>, joins, grouping and
+    /// <c>DISTINCT</c> (design 88). An order between strings is never anything but this.
     /// </summary>
     public StringCollation StringCollation { get; init; } = StringCollation.Unspecified;
 
@@ -942,11 +959,24 @@ public sealed class DialectProfileDescriptor
     /// <see cref="StringCollation"/> says, so a <c>LIKE</c> may be pushed under
     /// <see cref="StringCollation.Locale"/> too (D315, amending D89 for <c>LIKE</c> alone). True of
     /// PostgreSQL under any deterministic collation, and set by <see cref="DialectProfiles.PostgreSql"/>.
-    /// Nothing else follows from it: string equality, ranges, sorts and grouping stay under
-    /// <see cref="StringCollation"/>. It contradicts <see cref="StringCollation.CaseInsensitive"/>,
-    /// and the catalog validator refuses the pair.
+    /// Nothing else follows from it: string equality is <see cref="EqualityMatchesCodePoints"/>'s
+    /// question, and ranges and sorts stay under <see cref="StringCollation"/>. It contradicts
+    /// <see cref="StringCollation.CaseInsensitive"/>, and the catalog validator refuses the pair.
     /// </summary>
     public bool LikeMatchesCodePoints { get; init; }
+
+    /// <summary>
+    /// Two strings the source compares as equal are equal byte for byte, as in Chalk, whatever
+    /// <see cref="StringCollation"/> says. So its <c>=</c>, <c>&lt;&gt;</c>, <c>IN</c>, joins on string
+    /// keys, grouping and <c>DISTINCT</c> agree with Chalk's even where its order does not, and may be
+    /// pushed under <see cref="StringCollation.Locale"/> (design 88). True of PostgreSQL under any
+    /// deterministic collation, which decides order and never equality, and set by
+    /// <see cref="DialectProfiles.PostgreSql"/>. Ranges, sorts and a string's <c>MIN</c> and
+    /// <c>MAX</c> stay under <see cref="StringCollation"/>. A column the source compares otherwise
+    /// says so itself, with <see cref="ColumnDescriptor.StringsDifferInSource"/>. It contradicts
+    /// <see cref="StringCollation.CaseInsensitive"/>, and the catalog validator refuses the pair.
+    /// </summary>
+    public bool EqualityMatchesCodePoints { get; init; }
 
     public bool ApproximateDecimal { get; init; }
 

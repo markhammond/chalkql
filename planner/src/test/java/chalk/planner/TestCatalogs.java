@@ -469,6 +469,7 @@ public final class TestCatalogs {
         .setSupportsNullOrderingClause(true)
         .setStringCollation(chalk.ir.v1.StringCollation.STRING_COLLATION_LOCALE)
         .setLikeMatchesCodePoints(true)
+        .setEqualityMatchesCodePoints(true)
         .build();
   }
 

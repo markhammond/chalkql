@@ -1402,6 +1402,17 @@ public static class CatalogValidator
                 + "A case-insensitive collation folds case in LIKE, so the two contradict.");
         }
 
+        // Design 88: the same contradiction for equality. A case-insensitive collation compares
+        // 'a' and 'A' as equal by definition.
+        if (profile.EqualityMatchesCodePoints && profile.StringCollation == StringCollation.CaseInsensitive)
+        {
+            throw new CatalogValidationException(
+                ChalkErrorCodes.InvalidCapabilities,
+                path,
+                "The dialect profile says EqualityMatchesCodePoints and StringCollation.CaseInsensitive. "
+                + "A case-insensitive collation compares 'a' and 'A' as equal, so the two contradict.");
+        }
+
         // D89's string rules are applied by the planner regardless of the descriptor, but a
         // descriptor that declares a string shape it can never use is a mistake worth naming rather
         // than silently ignoring. D315 lets a LIKE through under a locale collation when the profile
@@ -1727,6 +1738,17 @@ public static class CatalogValidator
             }
 
             ValidateStatistics(statistics, path, c, column.Name);
+
+            // Design 88: the marker says how the source treats a column's strings, so it means
+            // nothing on any other type, and a declaration that sets it there is a mistake.
+            if (column.StringsDifferInSource && column.Type.Kind != TypeKind.String)
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.UnsupportedType,
+                    $"{path}.columns[{c}] ({column.Name})",
+                    $"column '{column.Name}' is {column.Type.Kind} and says StringsDifferInSource; "
+                    + "that says how the source treats a STRING column's values, and only a STRING's");
+            }
         }
     }
 

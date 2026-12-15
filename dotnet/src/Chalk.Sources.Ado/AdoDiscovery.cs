@@ -46,13 +46,14 @@ internal static class AdoDiscovery
     public static IReadOnlyList<TableRegistration> Tables(
         DbConnection connection, string schema, DialectProfileDescriptor profile)
     {
-        var tables = FromSchemaCollections(connection, schema);
+        var differing = IsPostgres(profile) ? PostgresDifferingColumns(connection, schema) : NoneDiffer;
+        var tables = FromSchemaCollections(connection, schema, differing);
         if (tables.Count > 0)
         {
             return tables;
         }
 
-        tables = FromInformationSchema(connection, schema);
+        tables = FromInformationSchema(connection, schema, differing);
         if (tables.Count > 0)
         {
             return tables;
@@ -83,7 +84,8 @@ internal static class AdoDiscovery
 
     // ---------------------------------------------------------------- 1. GetSchema
 
-    private static List<TableRegistration> FromSchemaCollections(DbConnection connection, string schema)
+    private static List<TableRegistration> FromSchemaCollections(
+        DbConnection connection, string schema, IReadOnlySet<string> differing)
     {
         var tableRows = TryGetSchema(connection, "Tables", schema);
         var columnRows = TryGetSchema(connection, "Columns", schema);
@@ -109,7 +111,8 @@ internal static class AdoDiscovery
                 Text(row, "DATA_TYPE", "TYPE_NAME", "COLUMN_TYPE"),
                 Flag(row, "IS_NULLABLE", "ALLOWDBNULL") ?? true,
                 (int)Number(row, "NUMERIC_PRECISION", "PRECISION", "COLUMN_PRECISION"),
-                (int)Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE")));
+                (int)Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE"),
+                differing.Contains(ColumnKey(tableSchema, table, name))));
         }
 
         var tables = new List<TableRegistration>();
@@ -140,7 +143,8 @@ internal static class AdoDiscovery
 
     // ---------------------------------------------------------------- 2. information_schema
 
-    private static List<TableRegistration> FromInformationSchema(DbConnection connection, string schema)
+    private static List<TableRegistration> FromInformationSchema(
+        DbConnection connection, string schema, IReadOnlySet<string> differing)
     {
         var filter = schema.Length == 0 ? string.Empty : " AND table_schema = '" + schema.Replace("'", "''", StringComparison.Ordinal) + "'";
         var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.OrdinalIgnoreCase);
@@ -167,7 +171,8 @@ internal static class AdoDiscovery
                     Str(reader, 3),
                     !Str(reader, 4).Equals("NO", StringComparison.OrdinalIgnoreCase),
                     Int(reader, 5),
-                    Int(reader, 6)));
+                    Int(reader, 6),
+                    differing.Contains(ColumnKey(tableSchema, table, Str(reader, 2)))));
             }
         }
         catch (Exception failure) when (failure is DbException or InvalidOperationException or NotSupportedException)
@@ -313,7 +318,7 @@ internal static class AdoDiscovery
     // ---------------------------------------------------------------- shared
 
     private static ColumnDescriptor Column(
-        string table, string name, string declared, bool nullable, int precision, int scale)
+        string table, string name, string declared, bool nullable, int precision, int scale, bool differs = false)
     {
         var type = AdoTypeMapping.FromSqlType(declared, nullable, precision, scale)
             ?? throw new CatalogValidationException(
@@ -322,7 +327,75 @@ internal static class AdoDiscovery
                 $"column '{name}' is declared '{declared}', which Chalk has no type for. Register "
                 + "the table explicitly with AddTable and give the column a type, or cast it in a "
                 + "view.");
-        return new ColumnDescriptor { Name = name, Type = type };
+        return new ColumnDescriptor
+        {
+            Name = name,
+            Type = type,
+            StringsDifferInSource = differs && type.Kind == Chalk.Ir.TypeKind.String,
+        };
+    }
+
+    // ---------------------------------------------------------------- PostgreSQL's own columns
+
+    private static readonly IReadOnlySet<string> NoneDiffer = new HashSet<string>();
+
+    private static bool IsPostgres(DialectProfileDescriptor profile) =>
+        profile.Dialect.Equals("postgresql", StringComparison.OrdinalIgnoreCase)
+        || profile.Dialect.Equals("postgres", StringComparison.OrdinalIgnoreCase);
+
+    private static string ColumnKey(string schema, string table, string column) =>
+        Key(schema, table) + "\u0001" + column;
+
+    /// <summary>
+    /// The columns whose strings PostgreSQL treats otherwise than Chalk, whatever the profile says
+    /// (design 88, F326): <c>character(n)</c>, which is stored and read back padded while its string
+    /// functions drop the padding; <c>citext</c>, whose <c>=</c> and <c>LIKE</c> ignore case; and a
+    /// column under a nondeterministic collation, whose equality is the collation's. Each is marked
+    /// <see cref="ColumnDescriptor.StringsDifferInSource"/>, and every string operation on it stays in
+    /// Chalk. Asked of <c>information_schema</c> and <c>pg_collation</c> once per discovery. A
+    /// server before PostgreSQL 12 has no <c>collisdeterministic</c>, and no nondeterministic
+    /// collation either, so it is asked without; one that answers neither question is taken to have
+    /// no such column, which is what every database without them is.
+    /// </summary>
+    private static IReadOnlySet<string> PostgresDifferingColumns(DbConnection connection, string schema)
+    {
+        var filter = schema.Length == 0
+            ? string.Empty
+            : " AND c.table_schema = '" + schema.Replace("'", "''", StringComparison.Ordinal) + "'";
+        const string select =
+            "SELECT c.table_schema, c.table_name, c.column_name FROM information_schema.columns c";
+        string[] questions =
+        [
+            select
+                + " LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = c.collation_schema"
+                + " LEFT JOIN pg_catalog.pg_collation k ON k.collname = c.collation_name"
+                + " AND k.collnamespace = n.oid"
+                + " WHERE (c.data_type = 'character' OR c.udt_name = 'citext'"
+                + " OR k.collisdeterministic = false)" + filter,
+            select + " WHERE (c.data_type = 'character' OR c.udt_name = 'citext')" + filter,
+        ];
+        foreach (var sql in questions)
+        {
+            try
+            {
+                var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    found.Add(ColumnKey(Str(reader, 0), Str(reader, 1), Str(reader, 2)));
+                }
+
+                return found;
+            }
+            catch (DbException)
+            {
+                // The next, simpler question; see the remarks.
+            }
+        }
+
+        return NoneDiffer;
     }
 
     private static void Add(

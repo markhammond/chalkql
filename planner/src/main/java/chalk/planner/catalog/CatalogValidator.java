@@ -409,6 +409,17 @@ public final class CatalogValidator {
           "the dialect profile says like_matches_code_points and STRING_COLLATION_CASE_INSENSITIVE;"
               + " a case-insensitive collation folds case in LIKE, so the two contradict");
     }
+    // Design 88: the same contradiction for equality; a case-insensitive collation compares 'a'
+    // and 'A' as equal by definition. Mirrors Chalk.Catalog's check.
+    if (profile.getEqualityMatchesCodePoints()
+        && profile.getStringCollation() == StringCollation.STRING_COLLATION_CASE_INSENSITIVE) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_CAPABILITIES,
+          path,
+          "the dialect profile says equality_matches_code_points and"
+              + " STRING_COLLATION_CASE_INSENSITIVE; a case-insensitive collation compares 'a' and"
+              + " 'A' as equal, so the two contradict");
+    }
     if (profile.getStringCollation() == StringCollation.STRING_COLLATION_CASE_INSENSITIVE
         || (profile.getStringCollation() == StringCollation.STRING_COLLATION_LOCALE
             && !profile.getLikeMatchesCodePoints())) {
@@ -716,6 +727,20 @@ public final class CatalogValidator {
             columnPath, "column name '" + column.getName() + "' is used twice in this table");
       }
       validateType(column.getType(), columnPath + " (" + column.getName() + ")");
+      // Design 88: the marker says how the source treats a column's strings, and a STRING's alone.
+      // Mirrors Chalk.Catalog's check.
+      if (column.getStringsDifferInSource()
+          && column.getType().getKind() != TypeKind.TYPE_KIND_STRING) {
+        throw new InvalidCatalogException(
+            ErrorCode.UNSUPPORTED_TYPE,
+            columnPath + " (" + column.getName() + ")",
+            "column '"
+                + column.getName()
+                + "' is "
+                + column.getType().getKind()
+                + " and says strings_differ_in_source; that says how the source treats a STRING"
+                + " column's values, and only a STRING's");
+      }
       // D302: a composite column is a member of an in-process source's own records; a REMOTE source
       // would need its provider's reader for a STRUCT or a ROW. Mirrors Chalk.Catalog's check.
       if (column.getType().getKind() == TypeKind.TYPE_KIND_COMPOSITE

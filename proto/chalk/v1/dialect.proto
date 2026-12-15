@@ -61,8 +61,9 @@ message DialectProfile {
 
   // How the source compares strings. Only BINARY lets a string predicate, a string ORDER BY or a
   // DISTINCT / GROUP BY over strings be pushed — anything else can disagree with Chalk's own
-  // code-point ordering (A7) and produce a different answer, silently. `like_matches_code_points`
-  // is the one exception, and it is about LIKE alone.
+  // code-point ordering (A7) and produce a different answer, silently. Two claims open it up:
+  // `like_matches_code_points` for LIKE, and `equality_matches_code_points` for equality, IN,
+  // joins, grouping and DISTINCT (design 88). Ordering is never anything but this field's.
   StringCollation string_collation = 14;
 
   // Whether the source may answer approximately. Each gates exactly one shape.
@@ -87,6 +88,15 @@ message DialectProfile {
   // ranges, sorts and grouping stay under `string_collation`. Contradicts CASE_INSENSITIVE, and the
   // catalog validator refuses the pair.
   bool like_matches_code_points = 20;
+
+  // Two strings the source compares as equal are equal byte for byte, as in Chalk, whatever
+  // `string_collation` says, so its `=`, `<>`, `IN`, joins on string keys, grouping and DISTINCT
+  // agree with Chalk's even where its order does not (design 88, amending D315 for equality). True
+  // of PostgreSQL under any deterministic collation, which decides order and never equality.
+  // Ordering stays under `string_collation`. A column whose source compares it otherwise —
+  // `char(n)`, `citext`, a nondeterministic collation — says so itself (Column.strings_differ_in_source).
+  // Contradicts CASE_INSENSITIVE, and the catalog validator refuses the pair.
+  bool equality_matches_code_points = 23;
 }
 
 // How a driver spells a bound parameter. Distinct from Chalk.Client's own ParameterStyle,

@@ -220,6 +220,11 @@ public final class PushdownRules {
       if (!gate.supportsProject() || !gate.allPushable(project.getProjects())) {
         return null;
       }
+      // Design 88, F326: nothing done to a column whose source treats its strings otherwise.
+      if (chalk.planner.plan.DifferingStrings.operatedOn(
+          project.getInput(), project.getProjects(), project.getCluster().getMetadataQuery())) {
+        return null;
+      }
       // A mask never travels unless both sides opted in (D153, D200, §3.8). This is the projection
       // half; the same check on the pushed subtree is what keeps a mask out of `pushed_plan` too,
       // since the boundary renders one subtree into both.
@@ -282,10 +287,15 @@ public final class PushdownRules {
         return null;
       }
 
+      // Design 88, F326: a condition on a column whose source treats its strings otherwise stays.
+      org.apache.calcite.rel.metadata.RelMetadataQuery mq = filter.getCluster().getMetadataQuery();
+
       // The whole filter, when the gate takes all of it: byte-identical to what this rule produced
       // before the residual split, condition and row-count estimate included.
       if (gate.canPushFilter(filter.getCondition())
-          && (withheld == null || withheld.pushable(filter.getCondition(), gate))) {
+          && (withheld == null || withheld.pushable(filter.getCondition(), gate))
+          && !chalk.planner.plan.DifferingStrings.operatedOn(
+              filter.getInput(), filter.getCondition(), mq)) {
         if (!gate.withinRowCeiling(rowsOf(filter))) {
           return null;
         }
@@ -301,7 +311,8 @@ public final class PushdownRules {
         // evaluated here over the rows the pushed row predicate returned (§3.8).
         boolean local =
             !gate.canPushFilter(conjunct)
-                || (withheld != null && !withheld.pushable(conjunct, gate));
+                || (withheld != null && !withheld.pushable(conjunct, gate))
+                || chalk.planner.plan.DifferingStrings.operatedOn(filter.getInput(), conjunct, mq);
         (local ? residual : pushable).add(conjunct);
       }
       if (pushable.isEmpty() || residual.isEmpty()) {
@@ -362,6 +373,12 @@ public final class PushdownRules {
         if (!gate.canPushAggregate(call, inputTypes)) {
           return null;
         }
+      }
+      // Design 88, F326: no grouping, aggregating or ordering by a column whose source treats its
+      // strings otherwise; counting it is still sent.
+      if (chalk.planner.plan.DifferingStrings.operatedOn(
+          aggregate, aggregate.getCluster().getMetadataQuery())) {
+        return null;
       }
       if (!gate.withinRowCeiling(rowsOf(aggregate))) {
         return null;
@@ -425,6 +442,14 @@ public final class PushdownRules {
       boolean offsets = sort.offset != null;
 
       if (sorts && !gate.canPushSort(sort.getCollation(), typesOf(sort.getInput()))) {
+        return null;
+      }
+      // Design 88, F326: no sorting by a column whose source treats its strings otherwise.
+      if (sorts
+          && chalk.planner.plan.DifferingStrings.anyDiffers(
+              sort.getInput(),
+              sort.getCollation().getFieldCollations(),
+              sort.getCluster().getMetadataQuery())) {
         return null;
       }
       if (fetches && !gate.supportsLimit()) {
@@ -524,6 +549,11 @@ public final class PushdownRules {
         return null; // a correlate never survives decorrelation (D67); belt and braces
       }
       if (!gate.pushable(join.getCondition())) {
+        return null;
+      }
+      // Design 88, F326: no joining on a column whose source treats its strings otherwise.
+      if (chalk.planner.plan.DifferingStrings.operatedOn(
+          join, join.getCondition(), join.getCluster().getMetadataQuery())) {
         return null;
       }
       if (!belongsToThisSource(join.getLeft()) || !belongsToThisSource(join.getRight())) {

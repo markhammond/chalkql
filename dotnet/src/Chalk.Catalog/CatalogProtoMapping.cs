@@ -343,6 +343,7 @@ internal static class CatalogProtoMapping
             Name = c.Name,
             Type = c.Type.ToProto(),
             Statistics = ToProto(c.Statistics, c.Type, $"table '{table.Name}' column '{c.Name}'"),
+            StringsDifferInSource = c.StringsDifferInSource,
         }));
         foreach (var key in table.UniqueKeys)
         {
@@ -533,6 +534,7 @@ internal static class CatalogProtoMapping
                     Name = c.Name,
                     Type = type,
                     Statistics = FromProto(c.Statistics, type),
+                    StringsDifferInSource = c.StringsDifferInSource,
                 };
             })
             .ToArray(),
@@ -684,6 +686,7 @@ internal static class CatalogProtoMapping
             SupportsNullOrderingClause = profile.SupportsNullOrderingClause,
             StringCollation = profile.StringCollation,
             LikeMatchesCodePoints = profile.LikeMatchesCodePoints,
+            EqualityMatchesCodePoints = profile.EqualityMatchesCodePoints,
             ApproximateDecimal = profile.ApproximateDecimal,
             ApproximateDistinctCount = profile.ApproximateDistinctCount,
             ApproximateTopN = profile.ApproximateTopN,
@@ -711,6 +714,7 @@ internal static class CatalogProtoMapping
         SupportsNullOrderingClause = message.SupportsNullOrderingClause,
         StringCollation = message.StringCollation,
         LikeMatchesCodePoints = message.LikeMatchesCodePoints,
+        EqualityMatchesCodePoints = message.EqualityMatchesCodePoints,
         ApproximateDecimal = message.ApproximateDecimal,
         ApproximateDistinctCount = message.ApproximateDistinctCount,
         ApproximateTopN = message.ApproximateTopN,
