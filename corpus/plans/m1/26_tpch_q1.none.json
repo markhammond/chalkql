@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "7500966537078499672",
+  "planDigest": "9782482763932712581",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -1030,7 +1030,7 @@
                 ],
                 "measures": [
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {
@@ -1050,7 +1050,7 @@
                     }
                   },
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {
@@ -1070,7 +1070,7 @@
                     }
                   },
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {
@@ -1090,7 +1090,7 @@
                     }
                   },
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {
@@ -1116,7 +1116,7 @@
                     }
                   },
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {

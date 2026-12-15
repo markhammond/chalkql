@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "2602721454541468773",
+  "planDigest": "14312243289895186134",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -31,44 +31,77 @@
       ]
     },
     "estRowCount": 1,
-    "project": {
-      "input": {
-        "rowType": {
-          "fields": [
-            {
-              "name": "revenue",
-              "type": {
-                "kind": "TYPE_KIND_DECIMAL",
-                "precision": 38,
-                "scale": 4
+    "hashAggregate": {
+      "aggregate": {
+        "input": {
+          "rowType": {
+            "fields": [
+              {
+                "name": "$f0",
+                "type": {
+                  "kind": "TYPE_KIND_DECIMAL",
+                  "precision": 31,
+                  "scale": 4
+                }
               }
-            },
-            {
-              "name": "$f1",
-              "type": {
-                "kind": "TYPE_KIND_I64"
-              }
-            }
-          ]
-        },
-        "estRowCount": 1,
-        "hashAggregate": {
-          "aggregate": {
+            ]
+          },
+          "estRowCount": 856.807511737089,
+          "project": {
             "input": {
               "rowType": {
                 "fields": [
                   {
-                    "name": "$f0",
+                    "name": "l_quantity",
                     "type": {
                       "kind": "TYPE_KIND_DECIMAL",
-                      "precision": 31,
-                      "scale": 4
+                      "precision": 15,
+                      "scale": 2
+                    }
+                  },
+                  {
+                    "name": "l_extendedprice",
+                    "type": {
+                      "kind": "TYPE_KIND_DECIMAL",
+                      "precision": 15,
+                      "scale": 2
+                    }
+                  },
+                  {
+                    "name": "l_discount",
+                    "type": {
+                      "kind": "TYPE_KIND_DECIMAL",
+                      "precision": 15,
+                      "scale": 2
+                    }
+                  },
+                  {
+                    "name": "l_shipdate",
+                    "type": {
+                      "kind": "TYPE_KIND_DATE"
                     }
                   }
                 ]
               },
               "estRowCount": 856.807511737089,
-              "project": {
+              "collations": [
+                {
+                  "fields": [
+                    {
+                      "expr": {
+                        "type": {
+                          "kind": "TYPE_KIND_DATE"
+                        },
+                        "fieldRef": {
+                          "index": 3
+                        }
+                      },
+                      "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                    }
+                  ]
+                }
+              ],
+              "filter": {
                 "input": {
                   "rowType": {
                     "fields": [
@@ -104,7 +137,7 @@
                       }
                     ]
                   },
-                  "estRowCount": 856.807511737089,
+                  "estRowCount": 8568.075117370892,
                   "collations": [
                     {
                       "fields": [
@@ -122,363 +155,233 @@
                       ]
                     }
                   ],
-                  "filter": {
-                    "input": {
-                      "rowType": {
-                        "fields": [
+                  "indexLookup": {
+                    "table": {
+                      "sourceId": "mem",
+                      "schema": "main",
+                      "table": "lineitem"
+                    },
+                    "index": "ix_lineitem_l_shipdate",
+                    "ranges": [
+                      {
+                        "lower": [
                           {
-                            "name": "l_quantity",
-                            "type": {
-                              "kind": "TYPE_KIND_DECIMAL",
-                              "precision": 15,
-                              "scale": 2
-                            }
-                          },
-                          {
-                            "name": "l_extendedprice",
-                            "type": {
-                              "kind": "TYPE_KIND_DECIMAL",
-                              "precision": 15,
-                              "scale": 2
-                            }
-                          },
-                          {
-                            "name": "l_discount",
-                            "type": {
-                              "kind": "TYPE_KIND_DECIMAL",
-                              "precision": 15,
-                              "scale": 2
-                            }
-                          },
-                          {
-                            "name": "l_shipdate",
                             "type": {
                               "kind": "TYPE_KIND_DATE"
+                            },
+                            "literal": {
+                              "dateValue": 8766
                             }
-                          }
-                        ]
-                      },
-                      "estRowCount": 8568.075117370892,
-                      "collations": [
-                        {
-                          "fields": [
-                            {
-                              "expr": {
-                                "type": {
-                                  "kind": "TYPE_KIND_DATE"
-                                },
-                                "fieldRef": {
-                                  "index": 3
-                                }
-                              },
-                              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
-                            }
-                          ]
-                        }
-                      ],
-                      "indexLookup": {
-                        "table": {
-                          "sourceId": "mem",
-                          "schema": "main",
-                          "table": "lineitem"
-                        },
-                        "index": "ix_lineitem_l_shipdate",
-                        "ranges": [
-                          {
-                            "lower": [
-                              {
-                                "type": {
-                                  "kind": "TYPE_KIND_DATE"
-                                },
-                                "literal": {
-                                  "dateValue": 8766
-                                }
-                              }
-                            ],
-                            "lowerInclusive": true,
-                            "upper": [
-                              {
-                                "type": {
-                                  "kind": "TYPE_KIND_DATE"
-                                },
-                                "literal": {
-                                  "dateValue": 9131
-                                }
-                              }
-                            ]
                           }
                         ],
-                        "projection": [
-                          4,
-                          5,
-                          6,
-                          10
-                        ]
-                      }
-                    },
-                    "condition": {
-                      "type": {
-                        "kind": "TYPE_KIND_BOOL"
-                      },
-                      "call": {
-                        "function": "FUNCTION_ID_AND",
-                        "args": [
+                        "lowerInclusive": true,
+                        "upper": [
                           {
                             "type": {
-                              "kind": "TYPE_KIND_BOOL"
+                              "kind": "TYPE_KIND_DATE"
                             },
-                            "call": {
-                              "function": "FUNCTION_ID_GE",
-                              "args": [
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "fieldRef": {
-                                    "index": 2
-                                  }
-                                },
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "cast": {
-                                    "input": {
-                                      "type": {
-                                        "kind": "TYPE_KIND_DECIMAL",
-                                        "precision": 3,
-                                        "scale": 2
-                                      },
-                                      "literal": {
-                                        "decimalValue": {
-                                          "unscaled": "BQAAAAAAAAAAAAAAAAAAAA=="
-                                        }
-                                      }
-                                    },
-                                    "onFailure": "CAST_FAILURE_ERROR"
-                                  }
-                                }
-                              ]
-                            }
-                          },
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_BOOL"
-                            },
-                            "call": {
-                              "function": "FUNCTION_ID_LE",
-                              "args": [
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "fieldRef": {
-                                    "index": 2
-                                  }
-                                },
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "cast": {
-                                    "input": {
-                                      "type": {
-                                        "kind": "TYPE_KIND_DECIMAL",
-                                        "precision": 3,
-                                        "scale": 2
-                                      },
-                                      "literal": {
-                                        "decimalValue": {
-                                          "unscaled": "BwAAAAAAAAAAAAAAAAAAAA=="
-                                        }
-                                      }
-                                    },
-                                    "onFailure": "CAST_FAILURE_ERROR"
-                                  }
-                                }
-                              ]
-                            }
-                          },
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_BOOL"
-                            },
-                            "call": {
-                              "function": "FUNCTION_ID_LT",
-                              "args": [
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "fieldRef": {}
-                                },
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "literal": {
-                                    "decimalValue": {
-                                      "unscaled": "YAkAAAAAAAAAAAAAAAAAAA=="
-                                    }
-                                  }
-                                }
-                              ]
+                            "literal": {
+                              "dateValue": 9131
                             }
                           }
                         ]
                       }
-                    }
+                    ],
+                    "projection": [
+                      4,
+                      5,
+                      6,
+                      10
+                    ]
                   }
                 },
-                "exprs": [
-                  {
-                    "type": {
-                      "kind": "TYPE_KIND_DECIMAL",
-                      "precision": 31,
-                      "scale": 4
-                    },
-                    "call": {
-                      "function": "FUNCTION_ID_MULTIPLY",
-                      "args": [
-                        {
-                          "type": {
-                            "kind": "TYPE_KIND_DECIMAL",
-                            "precision": 15,
-                            "scale": 2
-                          },
-                          "fieldRef": {
-                            "index": 1
-                          }
-                        },
-                        {
-                          "type": {
-                            "kind": "TYPE_KIND_DECIMAL",
-                            "precision": 15,
-                            "scale": 2
-                          },
-                          "fieldRef": {
-                            "index": 2
-                          }
-                        }
-                      ]
-                    }
-                  }
-                ]
-              }
-            },
-            "groupings": [
-              {}
-            ],
-            "measures": [
-              {
-                "function": "AGGREGATE_FUNCTION_ID_SUM0",
-                "args": [
-                  {
-                    "type": {
-                      "kind": "TYPE_KIND_DECIMAL",
-                      "precision": 31,
-                      "scale": 4
-                    },
-                    "fieldRef": {}
-                  }
-                ],
-                "type": {
-                  "kind": "TYPE_KIND_DECIMAL",
-                  "precision": 38,
-                  "scale": 4
-                }
-              },
-              {
-                "function": "AGGREGATE_FUNCTION_ID_COUNT",
-                "type": {
-                  "kind": "TYPE_KIND_I64"
-                }
-              }
-            ]
-          }
-        }
-      },
-      "exprs": [
-        {
-          "type": {
-            "kind": "TYPE_KIND_DECIMAL",
-            "nullable": true,
-            "precision": 38,
-            "scale": 4
-          },
-          "ifThen": {
-            "clauses": [
-              {
                 "condition": {
                   "type": {
                     "kind": "TYPE_KIND_BOOL"
                   },
                   "call": {
-                    "function": "FUNCTION_ID_EQ",
+                    "function": "FUNCTION_ID_AND",
                     "args": [
                       {
                         "type": {
-                          "kind": "TYPE_KIND_I64"
+                          "kind": "TYPE_KIND_BOOL"
                         },
-                        "fieldRef": {
-                          "index": 1
+                        "call": {
+                          "function": "FUNCTION_ID_GE",
+                          "args": [
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "fieldRef": {
+                                "index": 2
+                              }
+                            },
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "cast": {
+                                "input": {
+                                  "type": {
+                                    "kind": "TYPE_KIND_DECIMAL",
+                                    "precision": 3,
+                                    "scale": 2
+                                  },
+                                  "literal": {
+                                    "decimalValue": {
+                                      "unscaled": "BQAAAAAAAAAAAAAAAAAAAA=="
+                                    }
+                                  }
+                                },
+                                "onFailure": "CAST_FAILURE_ERROR"
+                              }
+                            }
+                          ]
                         }
                       },
                       {
                         "type": {
-                          "kind": "TYPE_KIND_I64"
+                          "kind": "TYPE_KIND_BOOL"
                         },
-                        "cast": {
-                          "input": {
-                            "type": {
-                              "kind": "TYPE_KIND_I32"
+                        "call": {
+                          "function": "FUNCTION_ID_LE",
+                          "args": [
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "fieldRef": {
+                                "index": 2
+                              }
                             },
-                            "literal": {
-                              "i32Value": 0
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "cast": {
+                                "input": {
+                                  "type": {
+                                    "kind": "TYPE_KIND_DECIMAL",
+                                    "precision": 3,
+                                    "scale": 2
+                                  },
+                                  "literal": {
+                                    "decimalValue": {
+                                      "unscaled": "BwAAAAAAAAAAAAAAAAAAAA=="
+                                    }
+                                  }
+                                },
+                                "onFailure": "CAST_FAILURE_ERROR"
+                              }
                             }
-                          },
-                          "onFailure": "CAST_FAILURE_ERROR"
+                          ]
+                        }
+                      },
+                      {
+                        "type": {
+                          "kind": "TYPE_KIND_BOOL"
+                        },
+                        "call": {
+                          "function": "FUNCTION_ID_LT",
+                          "args": [
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "fieldRef": {}
+                            },
+                            {
+                              "type": {
+                                "kind": "TYPE_KIND_DECIMAL",
+                                "precision": 15,
+                                "scale": 2
+                              },
+                              "literal": {
+                                "decimalValue": {
+                                  "unscaled": "YAkAAAAAAAAAAAAAAAAAAA=="
+                                }
+                              }
+                            }
+                          ]
                         }
                       }
                     ]
                   }
-                },
-                "result": {
-                  "type": {
-                    "kind": "TYPE_KIND_DECIMAL",
-                    "nullable": true,
-                    "precision": 38,
-                    "scale": 4
-                  },
-                  "literal": {
-                    "isNull": true
-                  }
                 }
               }
+            },
+            "exprs": [
+              {
+                "type": {
+                  "kind": "TYPE_KIND_DECIMAL",
+                  "precision": 31,
+                  "scale": 4
+                },
+                "call": {
+                  "function": "FUNCTION_ID_MULTIPLY",
+                  "args": [
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_DECIMAL",
+                        "precision": 15,
+                        "scale": 2
+                      },
+                      "fieldRef": {
+                        "index": 1
+                      }
+                    },
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_DECIMAL",
+                        "precision": 15,
+                        "scale": 2
+                      },
+                      "fieldRef": {
+                        "index": 2
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "groupings": [
+          {}
+        ],
+        "measures": [
+          {
+            "function": "AGGREGATE_FUNCTION_ID_SUM",
+            "args": [
+              {
+                "type": {
+                  "kind": "TYPE_KIND_DECIMAL",
+                  "precision": 31,
+                  "scale": 4
+                },
+                "fieldRef": {}
+              }
             ],
-            "elseBranch": {
-              "type": {
-                "kind": "TYPE_KIND_DECIMAL",
-                "precision": 38,
-                "scale": 4
-              },
-              "fieldRef": {}
+            "type": {
+              "kind": "TYPE_KIND_DECIMAL",
+              "nullable": true,
+              "precision": 38,
+              "scale": 4
             }
           }
-        }
-      ]
+        ]
+      }
     }
   }
 }

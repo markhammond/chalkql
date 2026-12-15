@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "6820744336611655620",
+  "planDigest": "17236671571894073016",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -215,7 +215,7 @@
             ],
             "measures": [
               {
-                "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                "function": "AGGREGATE_FUNCTION_ID_SUM",
                 "args": [
                   {
                     "type": {

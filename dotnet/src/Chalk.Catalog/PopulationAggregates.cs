@@ -18,9 +18,9 @@ namespace Chalk.Entitlements;
 /// </para>
 /// <para>
 /// The names are the SQL ones, matched case-insensitively after trimming. <c>COUNT</c> covers
-/// <c>COUNT(DISTINCT …)</c>, which is the same operator with a flag, and <c>SUM0</c> is the form
-/// <c>AGGREGATE_REDUCE_FUNCTIONS</c> rewrites <c>AVG</c> into — permitting it is what keeps a
-/// correct plan from being refused after the rewrite.
+/// <c>COUNT(DISTINCT …)</c>, which is the same operator with a flag, and <c>SUM0</c> is the
+/// zero-based sum the planner's own rewrites produce — permitting it is what keeps a correct plan
+/// from being refused after a rewrite.
 /// </para>
 /// </remarks>
 public static class PopulationAggregates

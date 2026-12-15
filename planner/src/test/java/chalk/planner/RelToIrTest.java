@@ -171,7 +171,7 @@ class RelToIrTest {
   }
 
   @Test
-  void query_08_reduces_avg_to_sum0_over_count() {
+  void query_08_reduces_avg_to_sum_over_count() {
     Plan plan = planner.plan(sql("08_group_by_avg"));
 
     Rel aggregate = find(plan, Rel.KindCase.HASH_AGGREGATE);
@@ -182,7 +182,7 @@ class RelToIrTest {
 
     assertThat(measures)
         .containsExactly(
-            AggregateFunctionId.AGGREGATE_FUNCTION_ID_SUM0,
+            AggregateFunctionId.AGGREGATE_FUNCTION_ID_SUM,
             AggregateFunctionId.AGGREGATE_FUNCTION_ID_COUNT);
     assertThat(measures).doesNotContain(AggregateFunctionId.AGGREGATE_FUNCTION_ID_AVG);
   }

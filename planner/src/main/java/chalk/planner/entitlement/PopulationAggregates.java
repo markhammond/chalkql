@@ -16,9 +16,9 @@ import org.apache.calcite.sql.SqlAggFunction;
  * caller could get wrong.
  *
  * <p>The set is closed because the question is not "is this a function" but "does this report a
- * population or an individual". {@code SUM0} is in it because
- * {@code AGGREGATE_REDUCE_FUNCTIONS} rewrites {@code AVG} into {@code SUM0} and {@code COUNT}, and
- * refusing it would refuse a correct plan after the optimiser had rewritten it (§3.10); {@code EVERY}
+ * population or an individual". {@code SUM0} is in it because it is the zero-based sum Calcite's
+ * own rewrites produce, and refusing it would refuse a correct plan after the optimiser had
+ * rewritten it (§3.10); {@code EVERY}
  * and {@code SOME} are Calcite's own spellings of {@code BOOL_AND} and {@code BOOL_OR}.
  *
  * <p>A user-defined aggregate joins the set only when its host declared it {@code Population()},

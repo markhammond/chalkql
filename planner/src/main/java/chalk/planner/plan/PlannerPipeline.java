@@ -929,8 +929,8 @@ public final class PlannerPipeline implements AutoCloseable {
       rowPredicates = rewritten.rowPredicates();
       throughJoins = rewritten.throughJoins();
       refusalModel = new RefusalModel(root.fields, logical, flow);
-      // Clause 1 of the taint check, here and not later: AGGREGATE_REDUCE_FUNCTIONS rewrites AVG
-      // into SUM0 and COUNT in the Hep pass below, and a physical check against a host's list of
+      // Clause 1 of the taint check, here and not later: the Hep pass below rewrites AVG into SUM
+      // and COUNT (RuleSets.REDUCE_AVERAGES), and a physical check against a host's list of
       // AVG alone would refuse a correct plan (§3.10).
       chalk.planner.entitlement.TaintCheck.logical(logical);
     }

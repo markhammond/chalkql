@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "17713129868813477804",
+  "planDigest": "16711384249062970656",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -373,7 +373,8 @@
                 {
                   "name": "$f0",
                   "type": {
-                    "kind": "TYPE_KIND_FP64"
+                    "kind": "TYPE_KIND_FP64",
+                    "nullable": true
                   }
                 },
                 {
@@ -528,7 +529,7 @@
                 ],
                 "measures": [
                   {
-                    "function": "AGGREGATE_FUNCTION_ID_SUM0",
+                    "function": "AGGREGATE_FUNCTION_ID_SUM",
                     "args": [
                       {
                         "type": {
@@ -538,7 +539,8 @@
                       }
                     ],
                     "type": {
-                      "kind": "TYPE_KIND_FP64"
+                      "kind": "TYPE_KIND_FP64",
+                      "nullable": true
                     }
                   },
                   {
@@ -565,61 +567,7 @@
                       "kind": "TYPE_KIND_FP64",
                       "nullable": true
                     },
-                    "ifThen": {
-                      "clauses": [
-                        {
-                          "condition": {
-                            "type": {
-                              "kind": "TYPE_KIND_BOOL"
-                            },
-                            "call": {
-                              "function": "FUNCTION_ID_EQ",
-                              "args": [
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_I64"
-                                  },
-                                  "fieldRef": {
-                                    "index": 1
-                                  }
-                                },
-                                {
-                                  "type": {
-                                    "kind": "TYPE_KIND_I64"
-                                  },
-                                  "cast": {
-                                    "input": {
-                                      "type": {
-                                        "kind": "TYPE_KIND_I32"
-                                      },
-                                      "literal": {
-                                        "i32Value": 0
-                                      }
-                                    },
-                                    "onFailure": "CAST_FAILURE_ERROR"
-                                  }
-                                }
-                              ]
-                            }
-                          },
-                          "result": {
-                            "type": {
-                              "kind": "TYPE_KIND_FP64",
-                              "nullable": true
-                            },
-                            "literal": {
-                              "isNull": true
-                            }
-                          }
-                        }
-                      ],
-                      "elseBranch": {
-                        "type": {
-                          "kind": "TYPE_KIND_FP64"
-                        },
-                        "fieldRef": {}
-                      }
-                    }
+                    "fieldRef": {}
                   },
                   {
                     "type": {
