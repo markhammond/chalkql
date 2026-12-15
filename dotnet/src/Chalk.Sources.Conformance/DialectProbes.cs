@@ -50,6 +50,9 @@ internal static class DialectProbes
         // ikvmnet/calcite-dotnet measured on dialects Chalk does not serve but could meet.
         findings.Add(await StringCastTruncationAsync(context, ct).ConfigureAwait(false));
         findings.Add(await ParameterRoundTripAsync(context, ct).ConfigureAwait(false));
+
+        // F323: the functions a preset claims for one dialect alone, each where it was measured.
+        findings.AddRange(await FunctionProbes.RunAsync(context, ct).ConfigureAwait(false));
         return findings;
     }
 
