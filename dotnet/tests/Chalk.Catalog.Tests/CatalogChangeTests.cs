@@ -122,7 +122,8 @@ public sealed class CatalogChangeTests
 
     /// <summary>
     /// New columns that are not the ones the table had, but for their statistics, moved more than the
-    /// table's numbers: a column renamed, retyped, added or taken away. The catalog is validated whole.
+    /// table's numbers: a column renamed, retyped, re-marked, added or taken away. The catalog is
+    /// validated whole.
     /// </summary>
     [Fact]
     public void A_column_renamed_retyped_added_or_taken_away_moved_more_than_numbers()
@@ -132,6 +133,8 @@ public sealed class CatalogChangeTests
         [
             [new() { Name = "ticker", Type = ChalkType.String() }, Columns[1]],
             [new() { Name = "symbol", Type = ChalkType.String(nullable: true) }, Columns[1]],
+            // Design 88: a column whose source now treats its strings otherwise.
+            [new() { Name = "symbol", Type = ChalkType.String(), StringsDifferInSource = true }, Columns[1]],
             [.. Columns, new() { Name = "venue", Type = ChalkType.String() }],
             [Columns[0]],
         ];
