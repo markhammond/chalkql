@@ -23,7 +23,7 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL 0.9.0 opens ChalkQL to .NET's data stack, and says when an answer could differ between runs.
+      ChalkQL $(Version) opens ChalkQL to .NET's data stack, and says when an answer could differ between runs.
 
       - **ADO.NET:** engine.AsDataSource() gives a DbDataSource, so Dapper, DataAdapter and reporting tools can query an engine. Commands prepare once into a statement cache, take named parameters and lists, and honour CommandTimeout and Cancel. Every ChalkException answers a SQLSTATE; ReadBatchAsync hands over Arrow batches whole.
       - **Total ordering:** PrepareOptions.TotalOrdering (Off, Report, Require) says whether a statement's rows and their order are fixed, and names each clause that leaves them open; Require refuses what is left, as NotTotallyOrdered. A standing view is judged on its rows, its key ordering it; PrepareOptions.ResultKey names that key for a statement prepared for a view.
@@ -32,7 +32,7 @@
       - **Compatibility:** ChalkException is now a DbException. Declared parameter types are one per parameter. ValueAt reads a day-time interval as a TimeSpan. ChalkQL.Sources and ChalkQL.EntityFrameworkCore require exactly this version.
 
       Full release notes:
-      https://github.com/markhammond/chalkql/releases/tag/v0.9.0
+      https://github.com/markhammond/chalkql/releases/tag/v$(Version)
     </PackageReleaseNotes>
 
     <IncludeSymbols>true</IncludeSymbols>

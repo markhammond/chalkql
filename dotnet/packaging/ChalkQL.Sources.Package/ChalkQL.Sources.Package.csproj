@@ -13,12 +13,12 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources 0.9.0 accompanies ChalkQL 0.9.0. The SQL ChalkQL 0.9.0 sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit.
+      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). The SQL ChalkQL $(Version) sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit.
 
-      Requires exactly ChalkQL 0.9.0.
+      Requires exactly ChalkQL $(Version).
 
       Full release notes:
-      https://github.com/markhammond/chalkql/releases/tag/v0.9.0
+      https://github.com/markhammond/chalkql/releases/tag/v$(Version)
     </PackageReleaseNotes>
 
     <IncludeSymbols>true</IncludeSymbols>
