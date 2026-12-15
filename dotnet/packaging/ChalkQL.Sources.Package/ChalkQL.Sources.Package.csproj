@@ -13,12 +13,12 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources 0.8.0 accompanies ChalkQL 0.8.0, with no changes of its own. The SQL ChalkQL 0.8.0 sends these sources keeps a cast of a text column in a comparison, which SQLite had compared as text.
+      ChalkQL.Sources 0.9.0 accompanies ChalkQL 0.9.0. The SQL ChalkQL 0.9.0 sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit.
 
-      Requires exactly ChalkQL 0.8.0.
+      Requires exactly ChalkQL 0.9.0.
 
       Full release notes:
-      https://github.com/markhammond/chalkql/releases/tag/v0.8.0
+      https://github.com/markhammond/chalkql/releases/tag/v0.9.0
     </PackageReleaseNotes>
 
     <IncludeSymbols>true</IncludeSymbols>
