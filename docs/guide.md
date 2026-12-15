@@ -2138,7 +2138,7 @@ Each reason has a kind, the operator as SQL names it, and the columns involved:
 | `UnorderedRowLimit` | `LIMIT`, `OFFSET` | A row limit with no `ORDER BY`, over more rows than it keeps. |
 | `TiedRowLimit` | `LIMIT`, `OFFSET` | A row limit whose `ORDER BY` leaves ties. |
 | `TiedWindow` | `ROW_NUMBER`, `FIRST_VALUE`, `SUM`, … | A window that picks rows, or a `ROWS` frame short of the whole partition, with no order or a tied one. |
-| `UnorderedAggregate` | `STRING_AGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no `WITHIN GROUP` that decides it. |
+| `UnorderedAggregate` | `LISTAGG`, `ARRAY_AGG`, … | An aggregate that depends on order, with no ordering that decides it: `WITHIN GROUP (ORDER BY …)`, or for PostgreSQL's `STRING_AGG`, an `ORDER BY` inside the call. |
 | `UnorderedResult` | `SELECT` | A result of more than one row with no `ORDER BY`: its rows can be total, its order is not. |
 | `TiedResult` | `ORDER BY` | A result whose `ORDER BY` leaves ties. |
 
@@ -2154,6 +2154,25 @@ Core `FirstOrDefault()` with no `OrderBy` needs over an in-process table. Over a
 which declares keys but no order, nothing is stabilised and the first row is reported.
 Stabilising changes the plan, not the statement: the statement's logical digest is the same
 under every policy.
+
+**Standing views.** A view keeps one row per key and has no order of its own, which is why it
+refuses an `ORDER BY` without a `LIMIT`. Its key orders it, so under `Report` and `Require` a view
+is judged on its rows alone. A grouped view with no `ORDER BY` is total; a `ROW_NUMBER` or a
+`LISTAGG` with no order still leaves its rows open, so a recomputed view and its twin could
+disagree, and `Require` refuses it. Set the policy in `ViewOptions.Prepare`, and read the
+assessment from the view's `Statement.TotalOrdering`. For a view made from a statement you
+prepared, prepare it with `PrepareOptions.ResultKey` set to the view's key, so it is judged as
+the view reads it; a view refuses a statement judged for total ordering without its key.
+
+**Where only part of a table is unique.** A key covers the whole table. Uniqueness that holds for
+only some rows, such as one acknowledgement per activity in a table that also records each time it
+was seen, can't be declared, so the planner can't use it. Add a tiebreaker after the `ORDER BY`'s
+keys instead, such as that table's own key. Where the ties never occur, it changes no answer.
+
+**Lists.** A list parameter, as in `WHERE id IN @ids`, is prepared as a list of one value,
+which can read as at most one row. Asked about total ordering, ChalkQL also judges the
+statement as planned for a list of several values, so the verdict holds for every list a run
+binds, and nothing is refused part-way through a read.
 
 The assessment is about the statement and the catalog, so a plan swap does not change it.
 Through ADO.NET the policy is the data source's, `ChalkDataSourceOptions.Prepare.TotalOrdering`;

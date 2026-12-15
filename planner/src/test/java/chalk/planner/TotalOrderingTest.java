@@ -274,6 +274,123 @@ class TotalOrderingTest {
         .isTrue();
   }
 
+  // ---------------------------------------------------------------------- a keyed result (§8 k)
+
+  /**
+   * A result read by key, as a standing view reads it, has no order of its own: its key decides it.
+   * A grouped result with no ORDER BY is open in its order as a statement, and total as a view.
+   */
+  @Test
+  void a_keyed_result_is_ordered_by_its_key() {
+    String sql = "SELECT o_custkey, COUNT(*) AS n FROM main.orders GROUP BY o_custkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).containsExactly("UnorderedResult");
+    PlannerPipeline.Result keyed =
+        plan(TestCatalogs.declared(), sql, TotalOrdering.Policy.REQUIRE, true);
+    assertThat(keyed.totalOrdering().total()).isTrue();
+    assertThat(keyed.totalOrdering().reasons()).isEmpty();
+  }
+
+  /** A keyed result still reports, and under Require refuses, what leaves its rows open. */
+  @Test
+  void a_keyed_result_is_judged_on_its_rows() {
+    String sql =
+        "SELECT \"OrderID\", ROW_NUMBER() OVER (PARTITION BY \"CustomerID\") AS rn FROM \"Orders\"";
+
+    PlannerPipeline.Result reported = plan(northwind(), sql, TotalOrdering.Policy.REPORT, true);
+    assertThat(kinds(reported)).containsExactly("TiedWindow");
+    assertThat(reported.totalOrdering().orderTotal()).isTrue();
+    assertThat(reported.totalOrdering().rowsTotal()).isFalse();
+    assertThatThrownBy(() -> plan(northwind(), sql, TotalOrdering.Policy.REQUIRE, true))
+        .isInstanceOf(TotalOrdering.NotTotallyOrderedException.class)
+        .hasMessageContaining("TiedWindow at ROW_NUMBER")
+        .hasMessageNotContaining("UnorderedResult");
+  }
+
+  // ---------------------------------------------------------------------- a key across a join (§8 l)
+
+  /**
+   * A key on one side of a join decides its join keys, and the join's equality carries them across:
+   * each order's rows, one per part it holds, are unique by part beside the order's key. So a window
+   * ordered by that key has no ties, though the parts per order come from a DISTINCT with no key.
+   */
+  @Test
+  void a_key_is_carried_across_a_joins_equality() {
+    String sql =
+        "SELECT o.o_orderkey, ROW_NUMBER() OVER (PARTITION BY c.l_partkey ORDER BY o.o_orderkey) AS rn"
+            + " FROM main.orders o JOIN (SELECT DISTINCT l_orderkey, l_partkey FROM main.lineitem) c"
+            + " ON c.l_orderkey = o.o_orderkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).containsExactly("UnorderedResult");
+  }
+
+  /**
+   * Not across a right join: a part with no order stands with a null key, and two such rows of one
+   * part tie.
+   */
+  @Test
+  void a_key_is_not_carried_to_rows_a_join_leaves_unmatched() {
+    String sql =
+        "SELECT o.o_orderkey, ROW_NUMBER() OVER (PARTITION BY c.l_partkey ORDER BY o.o_orderkey) AS rn"
+            + " FROM main.orders o RIGHT JOIN (SELECT DISTINCT l_orderkey, l_partkey FROM main.lineitem) c"
+            + " ON c.l_orderkey = o.o_orderkey";
+
+    assertThat(kinds(plan(TestCatalogs.declared(), sql))).contains("TiedWindow");
+  }
+
+  /**
+   * Through an entitlement barrier too: a policy fences the entitled join, and the fence passes its
+   * input's rows through as they are, so the key it carries still decides the window's ties.
+   */
+  @Test
+  void a_key_is_carried_through_an_entitlement_barrier() throws Exception {
+    String sql =
+        "WITH cohort AS (SELECT DISTINCT org_id, member_id FROM main.orders),"
+            + " pending AS (SELECT m.id, c.member_id FROM main.members m"
+            + " JOIN cohort c ON c.org_id = m.org_id)"
+            + " SELECT id, ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY id) AS rn FROM pending";
+
+    PlannerPipeline.Result result = entitled(sql);
+
+    assertThat(result.logicalPlanText()).contains("EntitlementBarrier");
+    assertThat(kinds(result)).containsExactly("UnorderedResult");
+  }
+
+  /**
+   * A computed key is set aside: the plain columns beside it decide every row, so the CASE that
+   * orders first cannot make two rows tie. Reading both sides of the join, the CASE stays above it,
+   * over the fence, as a dispatcher's ranking of its notices can.
+   */
+  @Test
+  void a_computed_order_key_is_set_aside() throws Exception {
+    String sql =
+        "WITH cohort AS (SELECT DISTINCT org_id, member_id FROM main.orders),"
+            + " pending AS (SELECT m.id, m.postcode, c.member_id FROM main.members m"
+            + " JOIN cohort c ON c.org_id = m.org_id)"
+            + " SELECT id, ROW_NUMBER() OVER (PARTITION BY member_id"
+            + " ORDER BY CASE WHEN postcode = '2000' AND member_id > 1 THEN 0 ELSE 1 END, id) AS rn"
+            + " FROM pending";
+
+    PlannerPipeline.Result result = entitled(sql);
+
+    assertThat(kinds(result)).containsExactly("UnorderedResult");
+  }
+
+  private static PlannerPipeline.Result entitled(String sql) throws Exception {
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(
+            new CatalogRegistry().register(TenancyCatalogs.catalog()),
+            PushdownPolicy.full(),
+            chalk.planner.plan.SqlConfigs.DEFAULT_CONFORMANCE,
+            List.of(),
+            chalk.planner.plan.JoinPolicy.DEFAULT,
+            chalk.planner.entitlement.BoundContext.of(TenancyCatalogs.manager(1, 2)),
+            chalk.planner.entitlement.PolicyOptions.DEFAULTS)) {
+      pipeline.totalOrdering(TotalOrdering.Policy.REPORT);
+      return pipeline.plan(sql, true);
+    }
+  }
+
   private static CatalogContext northwind() {
     return NorthwindDatabase.catalog(TestCatalogs.sqliteProfile());
   }
@@ -288,9 +405,15 @@ class TotalOrderingTest {
 
   private static PlannerPipeline.Result plan(
       CatalogContext catalog, String sql, TotalOrdering.Policy policy) {
+    return plan(catalog, sql, policy, false);
+  }
+
+  private static PlannerPipeline.Result plan(
+      CatalogContext catalog, String sql, TotalOrdering.Policy policy, boolean keyedResult) {
     try (PlannerPipeline pipeline =
         PlannerPipeline.create(new CatalogRegistry().register(catalog), PushdownPolicy.full())) {
       pipeline.totalOrdering(policy);
+      pipeline.keyedResult(keyedResult);
       return pipeline.plan(sql, true);
     } catch (RuntimeException failure) {
       throw failure;

@@ -86,6 +86,7 @@ public final class PlannerPipeline implements AutoCloseable {
    */
   private final ParameterHints parameterHints;
   private TotalOrdering.Policy totalOrdering = TotalOrdering.Policy.OFF;
+  private boolean keyedResult;
 
   /** This run's governor, or null for a run no option can end early (D235). */
   private chalk.planner.diag.@Nullable PlanningGovernor governor;
@@ -555,6 +556,14 @@ public final class PlannerPipeline implements AutoCloseable {
     this.totalOrdering = policy == null ? TotalOrdering.Policy.OFF : policy;
   }
 
+  /**
+   * Whether the result is read by key, as a standing view reads it, so that its key decides its order
+   * and only what leaves rows open counts (design 86 §8 k). Per request, as {@link #totalOrdering} is.
+   */
+  public void keyedResult(boolean keyed) {
+    this.keyedResult = keyed;
+  }
+
   public void parameterHints(
       List<chalk.planner.rpc.v1.ParameterHint> hints, Front front) {
     RelOptCluster cluster = front.root().rel.getCluster();
@@ -989,7 +998,10 @@ public final class PlannerPipeline implements AutoCloseable {
       logical.getCluster().invalidateMetadataQuery();
       ordering =
           TotalOrdering.assess(
-              logical, requiredCollation(root, logical), logical.getCluster().getMetadataQuery());
+              logical,
+              requiredCollation(root, logical),
+              keyedResult,
+              logical.getCluster().getMetadataQuery());
       if (totalOrdering == TotalOrdering.Policy.REQUIRE && !ordering.total()) {
         throw new TotalOrdering.NotTotallyOrderedException(ordering);
       }

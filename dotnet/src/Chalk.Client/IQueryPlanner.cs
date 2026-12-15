@@ -348,6 +348,12 @@ public sealed class PlannerOptions
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
     /// <summary>
+    /// The columns by which the host reads the result, one row per key (design 86 §8 k); null for a
+    /// result read in order.
+    /// </summary>
+    public IReadOnlyList<string>? ResultKey { get; init; }
+
+    /// <summary>
     /// The extensions this request carries, each a protobuf message the planner has a handler for
     /// (step 26c, D212). Empty — the default — is no bytes at all, and an extension the planner does
     /// not know is refused by the sidecar rather than ignored.

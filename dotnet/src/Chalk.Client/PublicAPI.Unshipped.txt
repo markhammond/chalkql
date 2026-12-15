@@ -1835,3 +1835,9 @@ static Chalk.Client.TotalOrderingReason.operator ==(Chalk.Client.TotalOrderingRe
 ~static Chalk.Client.Rpc.TotalOrdering.Parser.get -> Google.Protobuf.MessageParser<Chalk.Client.Rpc.TotalOrdering>
 ~static Chalk.Client.Rpc.TotalOrderingReason.Descriptor.get -> Google.Protobuf.Reflection.MessageDescriptor
 ~static Chalk.Client.Rpc.TotalOrderingReason.Parser.get -> Google.Protobuf.MessageParser<Chalk.Client.Rpc.TotalOrderingReason>
+Chalk.Client.PlannerOptions.ResultKey.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Chalk.Client.PlannerOptions.ResultKey.init -> void
+Chalk.Client.PrepareOptions.ResultKey.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Chalk.Client.PrepareOptions.ResultKey.init -> void
+const Chalk.Client.Rpc.PlannerOptions.ResultKeyFieldNumber = 13 -> int
+~Chalk.Client.Rpc.PlannerOptions.ResultKey.get -> Google.Protobuf.Collections.RepeatedField<string>

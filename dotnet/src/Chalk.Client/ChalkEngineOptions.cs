@@ -414,6 +414,20 @@ public sealed record PrepareOptions
     public TotalOrderingPolicy TotalOrdering { get; init; } = TotalOrderingPolicy.Off;
 
     /// <summary>
+    /// The columns by which the host reads the result, one row per key, as a standing view reads it
+    /// (design 86 §8 k). A result read by key has no order of its own: its key decides it, so
+    /// <see cref="TotalOrdering"/> judges only what leaves rows open. Null, the default, for a result
+    /// read in order.
+    /// </summary>
+    /// <remarks>
+    /// A view made from text sets it to its key. A view made from a statement the host prepared refuses
+    /// one prepared with <see cref="TotalOrdering"/> and without the view's key here, since the
+    /// statement's verdict would then count an order the view does not have. Each name must be a column
+    /// of the result.
+    /// </remarks>
+    public IReadOnlyList<string>? ResultKey { get; init; }
+
+    /// <summary>
     /// The extensions this prepare attaches to the request, each a protobuf message the planner has
     /// a handler for (step 26c, D213). Empty — the default — is no bytes at all: a core client
     /// cannot construct an extension message, which is what makes zero cost structural. The

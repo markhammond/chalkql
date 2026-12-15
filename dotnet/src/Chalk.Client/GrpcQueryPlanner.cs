@@ -364,6 +364,10 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
         }
 
         message.Options.Libraries.AddRange(request.Options.Libraries.Select(l => l.Name));
+        if (request.Options.ResultKey is { } resultKey)
+        {
+            message.Options.ResultKey.AddRange(resultKey);
+        }
         message.Options.DisabledCapabilities.AddRange(
             request.Options.DisabledCapabilities.Select(c => (Rpc.DisabledCapability)c));
         if (request.Options.JoinPolicy is { } joinPolicy)

@@ -508,6 +508,10 @@ message PlannerOptions {
   // plan, so a request option like `pushdown`: not part of GetInfoResponse.planner_config_hash, but
   // part of a client's plan-cache key.
   TotalOrderingPolicy total_ordering = 12;
+  // The columns by which the host reads the result, one row per key, as a standing view reads it.
+  // A result read by key has no order of its own: the key decides it, so only what leaves rows open
+  // is reported or refused under total_ordering (design 86 §8 k). Empty for a result read in order.
+  repeated string result_key = 13;
   // Moved to `chalk.v1.EntitlementsOptions` in entitlements.proto, carried in
   // `PlanRequest.extensions`: the core options message names no entitlement type.
   reserved 8;

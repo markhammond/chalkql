@@ -479,12 +479,18 @@ This can arise from:
 > `CURRENT_TIMESTAMP` or a host function declared `Stable()` or `Volatile()`, aren't assessed.
 
 Where a table declares an order that covers a unique key, ChalkQL uses it to stabilise otherwise
-open first-row selection. The error message identifies each remaining reason and the columns
-involved.
+open first-row selection. A standing view keeps one row per key, so its key orders it: a view is
+refused only for what leaves its rows open, and so is a statement prepared with
+`PrepareOptions.ResultKey`, as a statement for a view should be. The error message identifies each
+remaining reason and the columns involved.
 
 **What to do:** Add an `ORDER BY` that uniquely orders the relevant rows, typically by including the
-table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. To inspect
-the ambiguities without rejecting the statement, prepare it with `TotalOrdering` set to `Report`.
+table's key. Alternatively, declare the table's key or ordering so ChalkQL can use it. A key covers
+the whole table, so uniqueness that holds for only some of its rows, such as one acknowledgement per
+activity in a table that also records many views of it, can't be declared: there, add a tiebreaker
+after the `ORDER BY`'s keys, such as the joined table's own key. Where the ties never occur, it
+changes no answer. To inspect the ambiguities without rejecting the statement, prepare it with
+`TotalOrdering` set to `Report`.
 
 ### PlanningAborted
 

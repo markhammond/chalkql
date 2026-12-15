@@ -419,6 +419,7 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
             // (D385): a narrowing re-enters a pipeline another request left set.
             pipeline.totalOrdering(
                 chalk.planner.plan.TotalOrdering.Policy.of(options.getTotalOrdering()));
+            pipeline.keyedResult(options.getResultKeyCount() > 0);
             // The statement's own redaction, computed once and used twice (D262): the text the
             // response carries, and — when the request also asked for plan text — the seed the
             // plan's own literals are keyed by, so a host reads one pseudonym for one value

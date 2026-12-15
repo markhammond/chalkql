@@ -386,10 +386,20 @@ public final class TotalOrdering {
    * ({@code resultOrder}, in {@code logical}'s fields; empty when it asks for none).
    */
   public static Assessment assess(RelNode logical, RelCollation resultOrder, RelMetadataQuery mq) {
+    return assess(logical, resultOrder, false, mq);
+  }
+
+  /**
+   * As {@link #assess(RelNode, RelCollation, RelMetadataQuery)}, for a result that may be read by key.
+   * A keyed result, as a standing view keeps it, is one row per key with no order of its own: the key
+   * decides the order, so only what leaves rows open is a reason (design 86 §8 k).
+   */
+  public static Assessment assess(
+      RelNode logical, RelCollation resultOrder, boolean keyedResult, RelMetadataQuery mq) {
     List<Reason> reasons = new ArrayList<>();
     walk(logical, mq, reasons);
 
-    if (!unique(logical, List.of(), mq)) {
+    if (!keyedResult && !unique(logical, List.of(), mq)) {
       if (resultOrder.getFieldCollations().isEmpty()) {
         reasons.add(new Reason(UNORDERED_RESULT, "SELECT", List.of()));
       } else if (!unique(logical, resultOrder.getKeys(), mq)) {
@@ -570,20 +580,27 @@ public final class TotalOrdering {
    * a parent's key.
    */
   private static boolean derived(RelNode rel, ImmutableBitSet keys, RelMetadataQuery mq) {
+    // An entitlement barrier passes its input's rows and columns through as they are, and says so by
+    // delegating its metadata; what the input decides, the barrier keeps.
+    if (rel instanceof org.apache.calcite.rel.metadata.DelegatingMetadataRel delegating) {
+      return unique(delegating.getMetadataDelegateRel(), keys.asList(), mq);
+    }
+    // A computed key is set aside: if the plain columns among the keys decide every row, more keys
+    // cannot make two rows tie. With none left, the input must have at most one row.
     if (rel instanceof Project project) {
       ImmutableBitSet.Builder below = ImmutableBitSet.builder();
       for (int key : keys) {
-        if (!(project.getProjects().get(key) instanceof RexInputRef ref)) {
-          return false;
+        if (project.getProjects().get(key) instanceof RexInputRef ref) {
+          below.set(ref.getIndex());
         }
-        below.set(ref.getIndex());
       }
       return unique(project.getInput(), below.build().asList(), mq);
     }
+    // So is a window's own output: the columns it passes through must decide every row.
     if (rel instanceof Window window) {
       int passed = window.getInput().getRowType().getFieldCount();
-      return keys.asList().stream().allMatch(key -> key < passed)
-          && unique(window.getInput(), keys.asList(), mq);
+      return unique(
+          window.getInput(), keys.asList().stream().filter(key -> key < passed).toList(), mq);
     }
     if (rel instanceof Filter filter) {
       ImmutableBitSet partition = firstRowPartition(filter);
@@ -627,6 +644,24 @@ public final class TotalOrdering {
     if (leftUnique && rightUnique) {
       return true;
     }
+    // A key on one side decides that side's whole row, its join keys among it, and the join's
+    // equality carries them to the other side's join keys: so the other side's columns need only be
+    // unique beside its join keys (design 86 §8 l). Not where the other side's rows can stand
+    // unmatched, since those would share the keyed side's nulls.
+    if (leftUnique
+        && (type == org.apache.calcite.rel.core.JoinRelType.INNER
+            || type == org.apache.calcite.rel.core.JoinRelType.LEFT)
+        && !info.rightKeys.isEmpty()
+        && unique(join.getRight(), union(rightKeys, info.rightKeys), mq)) {
+      return true;
+    }
+    if (rightUnique
+        && (type == org.apache.calcite.rel.core.JoinRelType.INNER
+            || type == org.apache.calcite.rel.core.JoinRelType.RIGHT)
+        && !info.leftKeys.isEmpty()
+        && unique(join.getLeft(), union(leftKeys, info.leftKeys), mq)) {
+      return true;
+    }
     boolean eachLeftMeetsOneRight =
         !info.rightKeys.isEmpty() && unique(join.getRight(), info.rightKeys, mq);
     boolean eachRightMeetsOneLeft =
@@ -637,6 +672,10 @@ public final class TotalOrdering {
         || type == org.apache.calcite.rel.core.JoinRelType.RIGHT;
     return (leftUnique && eachLeftMeetsOneRight && leftKept)
         || (rightUnique && eachRightMeetsOneLeft && rightKept);
+  }
+
+  private static List<Integer> union(List<Integer> columns, List<Integer> more) {
+    return ImmutableBitSet.of(columns).union(ImmutableBitSet.of(more)).asList();
   }
 
   /**

@@ -467,6 +467,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
         CancellationToken ct)
     {
         var key = KeyOf(prepared, options.Key);
+        CheckResultKey(prepared, options.Key);
         ViewChecks.Check(engine, prepared, key, options);
         binding.Declare(prepared, options.Rebindable, engine.ClockName);
         if ((options.RefreshQueryPlan is not null || options.PlanImprovementMargin is not null)
@@ -1863,6 +1864,35 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
         };
 
     /// <summary>The key columns' positions in the result, refusing a name it does not have.</summary>
+    /// <summary>
+    /// A view reads its result by key, so a statement judged for total ordering must have been judged
+    /// as one: prepared with the view's key as its <see cref="PrepareOptions.ResultKey"/> (design 86
+    /// §8 k). A view made from text is, by <see cref="ViewPrepare.For"/>; one made from a statement the
+    /// host prepared is checked here.
+    /// </summary>
+    private static void CheckResultKey(PreparedQuery prepared, IReadOnlyList<string> key)
+    {
+        var options = prepared.Options;
+        if (options.ResultKey is { Count: > 0 } resultKey)
+        {
+            if (!ViewPrepare.SameKey(resultKey, key))
+            {
+                throw new ArgumentException(
+                    $"the statement was prepared with ResultKey ({string.Join(", ", resultKey)}), and the view's key "
+                    + $"is ({string.Join(", ", key)}). Prepare it with the view's key as its ResultKey.",
+                    nameof(prepared));
+            }
+        }
+        else if (options.TotalOrdering != TotalOrderingPolicy.Off)
+        {
+            throw new ArgumentException(
+                $"the statement was prepared with TotalOrdering {options.TotalOrdering} and no ResultKey, so its "
+                + "verdict counts an order a view does not have. Prepare it with PrepareOptions.ResultKey set to "
+                + $"the view's key ({string.Join(", ", key)}).",
+                nameof(prepared));
+        }
+    }
+
     private static int[] KeyOf(PreparedQuery prepared, IReadOnlyList<string> key)
     {
         var positions = new int[key.Count];

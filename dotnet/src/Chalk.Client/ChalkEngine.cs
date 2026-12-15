@@ -962,10 +962,39 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             throw named;
         }
 
+        // A list is planned with one element, which can read as at most one row. Asked about total
+        // ordering, the statement is judged as planned for a list of several values as well, so the
+        // verdict holds for every list a run binds and nothing is refused mid-read (design 86 §8 n).
+        var totalOrdering = result.TotalOrdering;
+        if (options.TotalOrdering != TotalOrderingPolicy.Off && rewriter.Parameters.Any(p => p.AcceptsList))
+        {
+            var several = rewriter.Render([.. shape.Select((length, i) => rewriter.Parameters[i].AcceptsList ? 2 : length)]);
+            var judged = await PlanAsync(
+                    several.Sql, ParameterBinder.ForPlaceholders(options, rewriter.Parameters, several.Slots), context, ct)
+                .ConfigureAwait(false);
+            totalOrdering = judged.TotalOrdering;
+        }
+
         var compiled = await CompileAsync(result.Plan, options, context, ct).ConfigureAwait(false);
 
+        // A result read by key names its key among the result's columns, as a view's key must.
+        if (options.ResultKey is { } resultKey)
+        {
+            var columns = compiled.OutputSchema.FieldsList.Select(f => f.Name).ToList();
+            foreach (var name in resultKey)
+            {
+                if (!columns.Any(column => string.Equals(column, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new ArgumentException(
+                        $"PrepareOptions.ResultKey names '{name}', which is not a column of the result. Its columns are: "
+                        + string.Join(", ", columns) + ".",
+                        nameof(options));
+                }
+            }
+        }
+
         var prepared = new PreparedQuery(
-            this, sql, rewriter, options, result, compiled, shape, rendered, context, hints);
+            this, sql, rewriter, options, result, compiled, shape, rendered, context, hints, totalOrdering);
         _log.LogTrace(
             "prepared {Digest:x16} ({Pushdown}) in {Micros}us: {Sql}",
             result.PlanDigest,
@@ -2548,6 +2577,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,
                 TotalOrdering = options.TotalOrdering,
+                ResultKey = options.ResultKey,
                 Extensions = options.Extensions,
             },
         };
