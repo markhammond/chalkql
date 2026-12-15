@@ -115,9 +115,46 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     public override object this[string name] => GetValue(GetOrdinal(name));
 
-    public override bool Read() => Blocking.Run(() => new ValueTask<bool>(ReadAsync(CancellationToken.None)));
+    /// <remarks>
+    /// Waits only for a row the reader does not yet hold (F329). A row already in its batch is
+    /// answered here: waiting on the asynchronous call for it starts that call on the thread pool
+    /// under a synchronization context, as a UI host or a test runner has one, and a row at a time
+    /// that was a thread-pool round trip per row — 177,870 of them for one statement's 44 batches.
+    /// </remarks>
+    public override bool Read() =>
+        RowAlreadyHeld() ?? Blocking.Run(() => new ValueTask<bool>(ReadFromNextBatchAsync(CancellationToken.None)));
 
-    public override async Task<bool> ReadAsync(CancellationToken cancellationToken)
+    public override Task<bool> ReadAsync(CancellationToken cancellationToken)
+    {
+        bool? held;
+        try
+        {
+            held = RowAlreadyHeld();
+        }
+        catch (Exception failure)
+        {
+            // As an asynchronous method reports it: in the task, not thrown by the call.
+            return Task.FromException<bool>(failure);
+        }
+
+        return held switch
+        {
+            true => RowRead,
+            false => NoMoreRows,
+            null => ReadFromNextBatchAsync(cancellationToken),
+        };
+    }
+
+    private static readonly Task<bool> RowRead = Task.FromResult(true);
+
+    private static readonly Task<bool> NoMoreRows = Task.FromResult(false);
+
+    /// <summary>
+    /// The next row where the reader can answer without waiting: true for a row it already holds,
+    /// false for an end it already knows of, and null when the next row is in a batch the execution
+    /// has still to produce.
+    /// </summary>
+    private bool? RowAlreadyHeld()
     {
         ThrowIfClosed();
         Begin(Reading.Rows);
@@ -147,6 +184,12 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
             return true;
         }
 
+        return null;
+    }
+
+    /// <summary>The first row of the next batch, waiting for the execution to produce it.</summary>
+    private async Task<bool> ReadFromNextBatchAsync(CancellationToken cancellationToken)
+    {
         if (!await NextBatchAsync(cancellationToken).ConfigureAwait(false))
         {
             return false;
