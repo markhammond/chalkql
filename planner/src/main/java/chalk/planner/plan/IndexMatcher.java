@@ -242,6 +242,28 @@ public final class IndexMatcher {
           continue;
         }
 
+        int affix = shape == Shape.EQUALITY ? -1 : startsWith(conjunct, keyFields, keyLength, rowType);
+        if (affix >= 0 && patternBound.get(affix) == null) {
+          // `STARTS_WITH(col, p)` is the prefix range a `LIKE` prefix is (design 88 §5). A literal
+          // prefix is written as a bare LIKE prefix under an escape, which is exactly the rows it
+          // matches and leaves nothing to re-check. A parameter is read as a pattern with no escape:
+          // its literal start runs to the first `%` or `_`, so the range holds every row the value
+          // starts, and perhaps more, and the lookup re-checks the STARTS_WITH itself, as D314 has a
+          // parameter LIKE re-check its LIKE.
+          RexNode prefixText = startsWithPrefix((RexCall) conjunct);
+          String literal = LikePatterns.characterLiteral(prefixText);
+          patternBound.set(
+              affix,
+              literal != null
+                  ? new Bound(
+                      rexBuilder.makeLiteral(escapedPrefix(literal) + "%"),
+                      true,
+                      conjunct,
+                      STARTS_WITH_ESCAPE)
+                  : new Bound(prefixText, true, conjunct));
+          continue;
+        }
+
         List<RexNode> values = inListValues(conjunct, keyFields.get(0), rowType);
         if (values != null && inList == null) {
           // Every value of an IN list is an equality, so a hash index can serve one too.
@@ -411,6 +433,65 @@ public final class IndexMatcher {
     lower.addAll(prefix);
     lower.add(pattern.value());
     return new Range(lower.build(), true, ImmutableList.of(), false, true, pattern.escape());
+  }
+
+  /** The escape a literal {@code STARTS_WITH} prefix is written under, as a LIKE prefix. */
+  private static final String STARTS_WITH_ESCAPE = "\\";
+
+  /** {@code text} with LIKE's wildcards and the escape itself escaped, so it matches only itself. */
+  private static String escapedPrefix(String text) {
+    StringBuilder escaped = new StringBuilder(text.length() + 4);
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (c == '%' || c == '_' || c == '\\') {
+        escaped.append('\\');
+      }
+      escaped.append(c);
+    }
+    return escaped.toString();
+  }
+
+  /**
+   * {@code STARTS_WITH(col, p)} on a key column whose type is STRING, where {@code p} is a literal
+   * or a parameter of a character type (design 88 §5). Returns the key position, or -1.
+   */
+  private static int startsWith(
+      RexNode conjunct, List<Integer> keyFields, int keyLength, RelDataType rowType) {
+    if (!(conjunct instanceof RexCall call)
+        || call.getOperator() != org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH
+        || call.getOperands().size() != 2
+        || !(call.getOperands().get(0) instanceof RexInputRef ref)) {
+      return -1;
+    }
+    RelDataType columnType = rowType.getFieldList().get(ref.getIndex()).getType();
+    if (columnType.getSqlTypeName().getFamily() != SqlTypeFamily.CHARACTER) {
+      return -1;
+    }
+    RexNode prefix = startsWithPrefix(call);
+    boolean literal = LikePatterns.characterLiteral(prefix) != null;
+    boolean parameter =
+        prefix instanceof RexDynamicParam p
+            && p.getType().getSqlTypeName().getFamily() == SqlTypeFamily.CHARACTER;
+    if (!literal && !parameter) {
+      return -1;
+    }
+    return keyOf(ref.getIndex(), keyFields, keyLength);
+  }
+
+  /**
+   * A {@code STARTS_WITH}'s prefix, seeing through a cast of a string parameter to a string — what
+   * {@code CAST(? AS VARCHAR)} gives an untyped parameter, and changes nothing about its text.
+   */
+  private static RexNode startsWithPrefix(RexCall call) {
+    RexNode prefix = call.getOperands().get(1);
+    if (prefix.getKind() == SqlKind.CAST
+        && prefix instanceof RexCall cast
+        && cast.getOperands().get(0) instanceof RexDynamicParam parameter
+        && parameter.getType().getSqlTypeName().getFamily() == SqlTypeFamily.CHARACTER
+        && cast.getType().getSqlTypeName().getFamily() == SqlTypeFamily.CHARACTER) {
+      return parameter;
+    }
+    return prefix;
   }
 
   /**
