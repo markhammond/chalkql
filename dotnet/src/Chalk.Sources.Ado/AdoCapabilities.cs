@@ -48,9 +48,7 @@ public static class AdoCapabilities
         // binary, but its `LIKE` folds ASCII case unless the connection has set
         // `PRAGMA case_sensitive_like = ON`. So the preset does not claim the LIKE shapes there; a
         // host that has set the pragma adds them back and runs the kit to confirm.
-        var likeIsChalks = profile.StringCollation == StringCollation.Binary
-            || (profile.LikeMatchesCodePoints && profile.StringCollation != StringCollation.CaseInsensitive);
-        if (likeIsChalks && !profile.Dialect.Equals("sqlite", StringComparison.OrdinalIgnoreCase))
+        if (SearchesAsChalkDoes(profile) && !profile.Dialect.Equals("sqlite", StringComparison.OrdinalIgnoreCase))
         {
             shapes.Add(PredicateShape.Like);
             shapes.Add(PredicateShape.LikePrefix);
@@ -60,7 +58,7 @@ public static class AdoCapabilities
         {
             QueryLanguage = QueryLanguage.Sql,
             PushablePredicates = shapes,
-            PushableFunctions = ScalarFunctions,
+            PushableFunctions = [.. ScalarFunctions, .. MeasuredFunctions(profile)],
             PushableAggregates = Aggregates,
             SupportsProject = true,
             SupportsSort = true,
@@ -90,6 +88,83 @@ public static class AdoCapabilities
             SupportsRowValueInList = maxInList > 0 && RowValuesMeasured(profile.Dialect),
         };
     }
+
+    /// <summary>
+    /// The scalar functions claimed beyond <see cref="ScalarFunctions"/> for the three dialects Chalk
+    /// ships a profile for, each on a measurement rather than a manual: every one was run in all
+    /// three databases against Chalk's own answer, at its edges, on 2026-12-15 (SQLite through
+    /// Microsoft.Data.Sqlite, DuckDB 1.5.1, PostgreSQL 16), and the conformance kit asks each again
+    /// of the database a host points it at. A dialect outside the three gets none of them.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>LTRIM</c> and <c>RTRIM</c> everywhere: the planner writes <c>TRIM(LEADING ' ' FROM s)</c>
+    /// where SQLite takes <c>LTRIM(s)</c>, and all three remove the space alone, leaving a tab and a
+    /// no-break space as Chalk does.
+    /// </para>
+    /// <para>
+    /// <c>POSITION</c>, <c>REPLACE</c>, <c>STARTS_WITH</c> and <c>ENDS_WITH</c> search one string for
+    /// another, so they are claimed only where a <c>LIKE</c> would be: where the profile says the
+    /// database compares code points as Chalk does. Measured with a combining accent, a character
+    /// outside the Basic Multilingual Plane, case, an empty search, and <c>%</c>, <c>_</c>,
+    /// <c>*</c>, <c>?</c> and <c>[</c> in the text. SQLite runs <c>POSITION</c> as <c>INSTR</c>,
+    /// the two tests as <c>GLOB</c> (its <c>LIKE</c> ignores ASCII case), and PostgreSQL the two
+    /// tests as an escaped <c>LIKE</c>, having no <c>ends_with</c>; DuckDB has all four itself.
+    /// </para>
+    /// <para>
+    /// Of the arithmetic, only what agrees at the edges. DuckDB's <c>POWER</c> answers NaN, an
+    /// infinity and a negative zero where Chalk does, so <c>POWER</c> and the <c>SQRT</c> the
+    /// planner writes as <c>POWER(x, 0.5)</c> go there; SQLite answers NULL for a NaN and
+    /// PostgreSQL raises an error for <c>POWER(0, -1)</c> and <c>POWER(-1, 0.5)</c>. <c>EXP</c>
+    /// overflows to infinity in SQLite and DuckDB, as in Chalk, and raises in PostgreSQL.
+    /// <c>LN</c> and <c>LOG10</c> go nowhere: of 0 and a negative, SQLite answers NULL and the
+    /// other two raise, where Chalk answers minus infinity and NaN. Nor does <c>SIGN</c>: DuckDB
+    /// answers it in a one-byte integer whatever the argument, and PostgreSQL in a double for an
+    /// integer and 0 for a NaN.
+    /// </para>
+    /// </remarks>
+    private static IEnumerable<FunctionId> MeasuredFunctions(DialectProfileDescriptor profile)
+    {
+        var sqlite = profile.Dialect.Equals("sqlite", StringComparison.OrdinalIgnoreCase);
+        var duckdb = profile.Dialect.Equals("duckdb", StringComparison.OrdinalIgnoreCase);
+        var postgres = profile.Dialect.Equals("postgresql", StringComparison.OrdinalIgnoreCase)
+            || profile.Dialect.Equals("postgres", StringComparison.OrdinalIgnoreCase);
+        if (!sqlite && !duckdb && !postgres)
+        {
+            yield break;
+        }
+
+        yield return FunctionId.Ltrim;
+        yield return FunctionId.Rtrim;
+
+        if (SearchesAsChalkDoes(profile))
+        {
+            yield return FunctionId.Position;
+            yield return FunctionId.Replace;
+            yield return FunctionId.StartsWith;
+            yield return FunctionId.EndsWith;
+        }
+
+        if (duckdb)
+        {
+            yield return FunctionId.Power;
+        }
+
+        if (duckdb || sqlite)
+        {
+            yield return FunctionId.Exp;
+        }
+    }
+
+    /// <summary>
+    /// Whether the database finds one string in another by code point, as Chalk does: under a binary
+    /// collation, or where the profile says its <c>LIKE</c> matches code points whatever the
+    /// collation (D315). The condition the LIKE shapes are claimed under, without SQLite's exception,
+    /// which is about its <c>LIKE</c> alone.
+    /// </summary>
+    private static bool SearchesAsChalkDoes(DialectProfileDescriptor profile) =>
+        profile.StringCollation == StringCollation.Binary
+        || (profile.LikeMatchesCodePoints && profile.StringCollation != StringCollation.CaseInsensitive);
 
     /// <summary>
     /// The dialects whose row-constructor <c>IN</c> list Chalk has measured (F50, ADR 0027). A

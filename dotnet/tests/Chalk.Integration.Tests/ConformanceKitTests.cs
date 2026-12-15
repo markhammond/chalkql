@@ -200,11 +200,102 @@ public sealed class ConformanceKitTests : IDisposable
     /// A source over a private in-memory database, with the kit's table created but not filled —
     /// the kit's own seed callback does that, which is the path an adapter author takes.
     /// </summary>
+    /// <summary>
+    /// F323: a function a preset leaves out because the database answers it differently is caught
+    /// when a host claims it anyway. SQLite answers NULL for <c>POWER(-7, 0.5)</c>, where Chalk
+    /// gives NaN.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_catches_a_function_sqlite_answers_differently()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+
+        var (source, _) = Build("sqlite", honest: true, extraFunctions: [FunctionId.Power]);
+        var report = await SourceConformance.RunAsync(
+            source,
+            SeedingOptions("sqlite", checks: ConformanceChecks.Dialect),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(report.Passed, report.ToString());
+        var power = report.Findings.Single(f => f.Subject == "POWER at its edges");
+        Assert.Equal(ConformanceOutcome.Fail, power.Outcome);
+        Assert.Contains("= NULL where Chalk gives NaN", power.Observed, StringComparison.Ordinal);
+        Assert.Contains("Remove FunctionId.Power", power.Advice, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The same for PostgreSQL, which raises an error where Chalk answers: for
+    /// <c>POWER(-7, 0.5)</c>, and for an <c>EXP</c> too large for a double.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_catches_functions_postgresql_raises_an_error_for()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+        SkipWithoutPostgres("postgresql");
+
+        var (source, _) = Build("postgresql", honest: true, extraFunctions: [FunctionId.Power, FunctionId.Exp]);
+        var report = await SourceConformance.RunAsync(
+            source,
+            SeedingOptions("postgresql", checks: ConformanceChecks.Dialect),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(report.Passed, report.ToString());
+        foreach (var subject in new[] { "POWER at its edges", "EXP on overflow" })
+        {
+            var finding = report.Findings.Single(f => f.Subject == subject);
+            Assert.Equal(ConformanceOutcome.Fail, finding.Outcome);
+            Assert.Contains("raised an error where Chalk answers", finding.Observed, StringComparison.Ordinal);
+        }
+
+        // What the preset does claim there passes.
+        Assert.All(
+            report.Findings.Where(f => f.Subject is "POSITION by code point" or "REPLACE"
+                or "STARTS_WITH and ENDS_WITH" or "LTRIM and RTRIM"),
+            f => Assert.Equal(ConformanceOutcome.Pass, f.Outcome));
+    }
+
+    private static Chalk.Catalog.SourceCapabilities Claiming(
+        Chalk.Catalog.SourceCapabilities capabilities, IReadOnlyList<FunctionId>? extra)
+    {
+        if (extra is null)
+        {
+            return capabilities;
+        }
+
+        return new Chalk.Catalog.SourceCapabilities
+        {
+            QueryLanguage = capabilities.QueryLanguage,
+            PushablePredicates = capabilities.PushablePredicates,
+            PushableFunctions = [.. capabilities.PushableFunctions, .. extra],
+            PushableAggregates = capabilities.PushableAggregates,
+            NativeFunctions = capabilities.NativeFunctions,
+            UnsupportedFunctions = capabilities.UnsupportedFunctions,
+            SupportsProject = capabilities.SupportsProject,
+            SupportsSort = capabilities.SupportsSort,
+            SupportsLimit = capabilities.SupportsLimit,
+            SupportsOffset = capabilities.SupportsOffset,
+            SupportsDistinct = capabilities.SupportsDistinct,
+            SupportsGroupBy = capabilities.SupportsGroupBy,
+            SupportsHaving = capabilities.SupportsHaving,
+            SupportsInnerJoin = capabilities.SupportsInnerJoin,
+            SupportsOuterJoin = capabilities.SupportsOuterJoin,
+            SupportsSemiAntiJoin = capabilities.SupportsSemiAntiJoin,
+            MaxPushdownRows = capabilities.MaxPushdownRows,
+            MaxInList = capabilities.MaxInList,
+            SupportsParameters = capabilities.SupportsParameters,
+            SupportsValuesJoin = capabilities.SupportsValuesJoin,
+            SupportsMaskPushdown = capabilities.SupportsMaskPushdown,
+            SupportsCase = capabilities.SupportsCase,
+            SupportsRowValueInList = capabilities.SupportsRowValueInList,
+        };
+    }
+
     private (AdoSource Source, DbConnection? KeepAlive) Build(
         string dialect,
         bool honest,
         string? falseUniqueKey = null,
-        DialectProfileDescriptor? profileOverride = null)
+        DialectProfileDescriptor? profileOverride = null,
+        IReadOnlyList<FunctionId>? extraFunctions = null)
     {
         var profile = profileOverride ?? Profile(dialect);
         var connectionString = dialect switch
@@ -238,7 +329,7 @@ public sealed class ConformanceKitTests : IDisposable
             .Dialect(honest
                 ? profile
                 : profile.With(stringCollation: StringCollation.Binary))
-            .Capabilities(AdoCapabilities.For(profile));
+            .Capabilities(Claiming(AdoCapabilities.For(profile), extraFunctions));
 
         // Registered by hand rather than discovered: the table does not exist yet — the kit's seed
         // callback creates it — and a false unique key is a claim no discovery would make.
