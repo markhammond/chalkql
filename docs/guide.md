@@ -926,7 +926,9 @@ is "just scan it". Two settings are worth knowing about:
 
 - `.RowCounts(RowCountMode.Exact)` runs `COUNT(*)` on each table at build time. It is
   off by default, because it costs time, and the planner's estimates work without it.
-- `.Options(new SourceOptions { QueryTimeout = … })` limits how long one query may run.
+- `.Options(new SourceOptions { QueryTimeout = … })` limits how long one query may wait on the
+  database. Time the rows spend with ChalkQL and with you doesn't count, so reading slowly isn't
+  reported as a slow database; to limit a whole statement, cancel it.
   A host can override it per source with `ExecutionOptions.SourceOptions`, without
   rebuilding a source it did not write.
 
