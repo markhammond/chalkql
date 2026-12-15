@@ -27,9 +27,10 @@ namespace Chalk.Sources.DuckDb;
 /// chunk is fetched. <c>ExecutionStats.SourcePaths</c> then names both paths.
 /// </para>
 /// <para>
-/// Cancellation is <c>duckdb_interrupt</c> on the native connection, registered on the token, plus a
-/// token check between chunks: a fetch already inside the native call is what the interrupt is for,
-/// and the check is what stops the next one. Errors come from <c>duckdb_prepare_error</c> and
+/// Cancellation is <c>duckdb_interrupt</c> on the native connection, registered on the token before
+/// the query runs, plus a token check between chunks: a query already inside a native call — the
+/// execute, or a chunk's fetch — is what the interrupt is for, and the check is what stops the next
+/// one. Errors come from <c>duckdb_prepare_error</c> and
 /// <c>duckdb_result_error</c> as a <see cref="DbException"/>, so the source attributes them exactly
 /// as it attributes a provider's own.
 /// </para>
@@ -87,12 +88,30 @@ public sealed class DuckDbFetch : IRemoteFetch
         {
             DuckDbParameters.Bind(prepared, request.Parameters, request.ParameterTypes);
 
+            // The native calls block; duckdb_interrupt is the only thing that reaches them. Registered
+            // before the query runs (F331): an aggregate, a sort or a join does its work inside the
+            // execute call, before there is a first chunk to read, and a timeout or a cancellation
+            // registered after it waited for all of that work. The connection outlives every call
+            // here, so an interrupt that lands late reaches nothing it can harm.
+            await using var interrupting = ct.Register(
+                static state => ((DuckDBNativeConnection)state!).Interrupt(), native);
+
             if (NativeMethods.PreparedStatements.DuckDBExecutePreparedStreaming(
                     prepared, out var result) != DuckDBState.Success)
             {
                 var message = NativeMethods.Query.DuckDBResultError(ref result);
                 NativeMethods.Query.DuckDBDestroyResult(ref result);
+
+                // An interrupted query fails; the token says whose doing that was, and the source
+                // attributes it as a cancellation or the timeout.
+                ct.ThrowIfCancellationRequested();
                 throw new DuckDbNativeException($"DuckDB could not run the query: {message}");
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                NativeMethods.Query.DuckDBDestroyResult(ref result);
+                ct.ThrowIfCancellationRequested();
             }
 
             // Decided before the first chunk: either every column is one this reader copies, or the
@@ -111,10 +130,6 @@ public sealed class DuckDbFetch : IRemoteFetch
 
             using (reader)
             {
-                // The native call blocks; duckdb_interrupt is the only thing that reaches it.
-                await using var interrupting = ct.Register(
-                    static state => ((DuckDBNativeConnection)state!).Interrupt(), native);
-
                 try
                 {
                     await foreach (var batch in reader.ReadAsync(result, ct).ConfigureAwait(false))
