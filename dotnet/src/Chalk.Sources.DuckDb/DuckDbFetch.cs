@@ -237,9 +237,14 @@ internal static class DuckDbParameters
                     statement, index,
                     DuckDBTimestamp.FromDateTime(v).ToDuckDBTimestampStruct());
             case DateTimeOffset v:
-                return NativeMethods.PreparedStatements.DuckDBBindTimestamp(
-                    statement, index,
-                    DuckDBTimestamp.FromDateTime(v.UtcDateTime).ToDuckDBTimestampStruct());
+                // An instant is bound as one (F330): duckdb_bind_timestamp binds a wall clock, which
+                // DuckDB compares with a TIMESTAMPTZ column by reading it in the session's time zone,
+                // so off UTC an instant compared equal to nothing. DuckDB copies the value it binds.
+                using (var instant = NativeMethods.Value.DuckDBCreateTimestampTz(
+                    DuckDBTimestamp.FromDateTime(v.UtcDateTime).ToDuckDBTimestampStruct()))
+                {
+                    return NativeMethods.PreparedStatements.DuckDBBindValue(statement, index, instant);
+                }
 
             // A decimal has no duckdb_bind_decimal in the C API; the varchar form is exact and a
             // parameter is bound once per query, not once per row.
