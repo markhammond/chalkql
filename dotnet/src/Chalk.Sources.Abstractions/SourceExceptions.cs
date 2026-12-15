@@ -161,7 +161,7 @@ public sealed class SourceExecutionException : ChalkException
 }
 
 /// <summary>
-/// A source took longer than its <c>SourceOptions.QueryTimeout</c> (D86). Distinct from
+/// A source waited on its database longer than its <c>SourceOptions.QueryTimeout</c> (D86, F328). Distinct from
 /// <see cref="OperationCanceledException"/>, which is the caller changing their mind: this one is
 /// the source being too slow, and it names how long it was given.
 /// </summary>

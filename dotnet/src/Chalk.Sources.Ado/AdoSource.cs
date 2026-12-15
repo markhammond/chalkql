@@ -351,16 +351,20 @@ public sealed class AdoSource : ISourceRuntime
         TimeSpan timeout,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        using var timer = timeout == Timeout.InfiniteTimeSpan
-            ? null
-            : new CancellationTokenSource(timeout);
-        using var linked = timer is null
-            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
-            : CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
+        using var clock = new DatabaseClock(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, clock.Token);
         var token = linked.Token;
 
         await using var connection = _connect();
-        await OpenAsync(connection, subject, token, ct, timeout).ConfigureAwait(false);
+        clock.Start();
+        try
+        {
+            await OpenAsync(connection, subject, token, ct, timeout).ConfigureAwait(false);
+        }
+        finally
+        {
+            clock.Stop();
+        }
 
         var request = new RemoteFetchRequest
         {
@@ -392,6 +396,7 @@ public sealed class AdoSource : ISourceRuntime
             while (true)
             {
                 bool moved;
+                clock.Start();
                 try
                 {
                     moved = await batches.MoveNextAsync().ConfigureAwait(false);
@@ -399,6 +404,10 @@ public sealed class AdoSource : ISourceRuntime
                 catch (Exception failure) when (Attributable(failure, ct))
                 {
                     throw Attribute(failure, subject, timeout, ct);
+                }
+                finally
+                {
+                    clock.Stop();
                 }
 
                 if (!moved)
@@ -420,6 +429,63 @@ public sealed class AdoSource : ISourceRuntime
         {
             await batches.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The query timeout's clock (F328). It runs while the source waits on the database — opening the
+    /// connection and reading each batch — and stops while a batch is with the engine and the host,
+    /// so the timeout is spent by the database alone, as ADO.NET's own <c>CommandTimeout</c> is. A
+    /// timer over the whole read blamed the database for a consumer that took its time: 178,000 rows
+    /// SQLite answered in a quarter of a second, held for thirty by the host reading them, were
+    /// reported as the source not answering.
+    /// </summary>
+    private sealed class DatabaseClock(TimeSpan budget) : IDisposable
+    {
+        private readonly CancellationTokenSource? _timer =
+            budget == Timeout.InfiniteTimeSpan ? null : new CancellationTokenSource();
+
+        private readonly System.Diagnostics.Stopwatch _waited = new();
+
+        /// <summary>Cancelled once the database has had its budget, summed over every wait.</summary>
+        public CancellationToken Token => _timer?.Token ?? CancellationToken.None;
+
+        /// <summary>The source is about to wait on the database: give it what is left of the budget.</summary>
+        public void Start()
+        {
+            if (_timer is null)
+            {
+                return;
+            }
+
+            var left = budget - _waited.Elapsed;
+            if (left <= TimeSpan.Zero)
+            {
+                _timer.Cancel();
+            }
+            else
+            {
+                _timer.CancelAfter(left);
+            }
+
+            _waited.Start();
+        }
+
+        /// <summary>The database answered, or failed: the batch is the engine's, and its time is not counted.</summary>
+        public void Stop()
+        {
+            if (_timer is null)
+            {
+                return;
+            }
+
+            _waited.Stop();
+            if (!_timer.IsCancellationRequested)
+            {
+                _timer.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        public void Dispose() => _timer?.Dispose();
     }
 
     private async Task OpenAsync(

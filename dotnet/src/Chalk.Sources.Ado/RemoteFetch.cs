@@ -104,7 +104,10 @@ public sealed class RemoteFetchRequest
     /// <summary>Upper bound on rows per batch. An implementation may produce smaller batches.</summary>
     public required int BatchSize { get; init; }
 
-    /// <summary>The per-source timeout, already folded into the token; here to set on a command.</summary>
+    /// <summary>
+    /// The per-source timeout, already folded into the token as time spent waiting on the database;
+    /// here to set on a command.
+    /// </summary>
     public required TimeSpan Timeout { get; init; }
 
     /// <summary>How this source spells and evaluates SQL, for a path that needs to know.</summary>

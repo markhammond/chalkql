@@ -186,6 +186,65 @@ public sealed class AdoLifecycleTests
     }
 
     /// <summary>
+    /// F328: the timeout is spent by the database alone. A consumer that holds a batch for twice the
+    /// timeout — the engine's operators, a host reading slowly — is not the source failing to answer,
+    /// and the scan completes.
+    /// </summary>
+    [Fact]
+    public async Task A_consumer_that_takes_its_time_does_not_spend_the_timeout()
+    {
+        var provider = new FakeProvider { Rows = Rows(40) };
+        var source = Build(provider, new SourceOptions { QueryTimeout = TimeSpan.FromMilliseconds(500) });
+        using var arena = new ExecutionArena();
+        var ct = TestContext.Current.CancellationToken;
+
+        var rows = 0;
+        await foreach (var batch in source.ScanAsync(Scan(batchSize: 4), Context(arena), ct))
+        {
+            rows += batch.Length;
+            batch.Dispose();
+            if (rows == 4)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            }
+        }
+
+        Assert.Equal(40, rows);
+        Assert.Equal(1, provider.Disposed);
+        Assert.Equal(0, arena.OutstandingBytes);
+    }
+
+    /// <summary>
+    /// And it is summed over every wait: a database that answers each batch within the timeout, but
+    /// not all of them, still runs out of it, though the consumer pauses between batches.
+    /// </summary>
+    [Fact]
+    public async Task The_timeout_is_summed_over_every_wait_on_the_database()
+    {
+        var provider = new FakeProvider
+        {
+            Rows = Rows(200),
+            BeforeRow = async (row, ct) => await Task.Delay(TimeSpan.FromMilliseconds(25), ct).ConfigureAwait(false),
+        };
+        var source = Build(provider, new SourceOptions { QueryTimeout = TimeSpan.FromMilliseconds(300) });
+        using var arena = new ExecutionArena();
+        var ct = TestContext.Current.CancellationToken;
+
+        var failure = await Assert.ThrowsAsync<SourceTimeoutException>(async () =>
+        {
+            await foreach (var batch in source.ScanAsync(Scan(batchSize: 4), Context(arena), ct))
+            {
+                batch.Dispose();
+                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+            }
+        });
+
+        Assert.Equal(TimeSpan.FromMilliseconds(300), failure.Timeout);
+        Assert.Equal(1, provider.Disposed);
+        Assert.Equal(0, arena.OutstandingBytes);
+    }
+
+    /// <summary>
     /// A pushed query whose request names no timeout runs under the builder's own
     /// <see cref="SourceOptions.QueryTimeout"/> (D86). The executor leaves the request's timeout
     /// empty for a source the host did not name, and this is where that empty lands.

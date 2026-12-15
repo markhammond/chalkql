@@ -47,8 +47,8 @@ public sealed class RemoteQueryRequest
     public required int BatchSize { get; init; }
 
     /// <summary>
-    /// How long the source may take before the engine gives up on it. <c>null</c> means the source's
-    /// own <see cref="SourceOptions.QueryTimeout"/> applies.
+    /// How long the source may wait on its database before the engine gives up on it. <c>null</c>
+    /// means the source's own <see cref="SourceOptions.QueryTimeout"/> applies.
     /// </summary>
     public TimeSpan? Timeout { get; init; }
 
@@ -69,8 +69,12 @@ public sealed class SourceOptions
     public static SourceOptions Default { get; } = new();
 
     /// <summary>
-    /// How long one query or scan may take. Exceeding it raises <see cref="SourceTimeoutException"/>
-    /// naming the source. <see cref="Timeout.InfiniteTimeSpan"/> waits forever.
+    /// How long one query or scan may wait on the database: opening the connection and reading each
+    /// batch, summed. Time a batch spends with the engine and the host does not count, as it does
+    /// not for ADO.NET's own <c>CommandTimeout</c>, so a host that reads slowly is not reported as a
+    /// database that answered slowly; to limit a whole statement, cancel it. Exceeding it raises
+    /// <see cref="SourceTimeoutException"/> naming the source. <see cref="Timeout.InfiniteTimeSpan"/>
+    /// waits forever.
     /// </summary>
     public TimeSpan QueryTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
