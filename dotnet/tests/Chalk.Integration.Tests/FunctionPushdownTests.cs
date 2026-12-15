@@ -21,6 +21,7 @@ namespace Chalk.Integration.Tests;
 /// <remarks>
 /// The rows are the edges the claims were measured at: a combining accent, a character outside the
 /// Basic Multilingual Plane, case, a tab and a no-break space beside spaces, the empty string, NULL,
+/// strings that go on past a prefix with U+10FFFF, the last code point,
 /// and every character one of the three pattern languages reads specially — <c>%</c> and
 /// <c>_</c> for <c>LIKE</c>, <c>!</c> for PostgreSQL's escape, <c>*</c>, <c>?</c> and <c>[</c>
 /// for SQLite's <c>GLOB</c>. PostgreSQL runs twice: on the fixture's own database, and on one
@@ -37,6 +38,7 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new(5, "üz\U0001D11Eab", 1.0), new(6, "ABC", 100.0), new(7, null, null), new(8, "a_b%c", 0.5),
         new(9, "\tx\t", 3.0), new(10, "éb", 9.0), new(11, " y ", 7.0),
         new(12, "a*[b?", 1.5), new(13, "aXb%c", 2.0), new(14, "x!%c", 3.0), new(15, "a!b", 6.0),
+        new(16, "a\U0010FFFF", 5.0), new(17, "a\U0010FFFFb", 8.0), new(18, "a\U0010FFFF\U0010FFFF", 0.25),
     ];
 
     /// <summary>A statement, its parameter values, and what each dialect is sent; null where nothing is.</summary>
@@ -58,6 +60,8 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             "(\"s\" GLOB 'a[*][[]*')", "STARTS_WITH(\"s\", 'a*[')", "(\"s\" LIKE 'a*[%' ESCAPE '!')"),
         new("SELECT id FROM words WHERE STARTS_WITH(s, 'a!')",
             "(\"s\" GLOB 'a!*')", "STARTS_WITH(\"s\", 'a!')", "(\"s\" LIKE 'a!!%' ESCAPE '!')"),
+        new("SELECT id FROM words WHERE STARTS_WITH(s, 'a')",
+            "(\"s\" GLOB 'a*')", "STARTS_WITH(\"s\", 'a')", "(\"s\" LIKE 'a%' ESCAPE '!')"),
         new("SELECT id FROM words WHERE STARTS_WITH(s, '')",
             "(\"s\" GLOB '*')", "STARTS_WITH(\"s\", '')", "(\"s\" LIKE '%' ESCAPE '!')"),
         new("SELECT id FROM words WHERE ENDS_WITH(s, '%c')",
@@ -68,9 +72,12 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             "(\"s\" GLOB '*b')", "ENDS_WITH(\"s\", 'b')", "(\"s\" LIKE '%b' ESCAPE '!')"),
         new("SELECT id FROM words WHERE NOT STARTS_WITH(s, 'a') OR id = 7",
             "NOT (\"s\" GLOB 'a*')", "NOT STARTS_WITH(\"s\", 'a')", "NOT (\"s\" LIKE 'a%' ESCAPE '!')"),
+        // SQLite: a range its index can seek, bounded by the byte FF, which UTF-8 never uses, so the
+        // strings that go on past "a" with U+10FFFF are inside it.
         new("SELECT id FROM words WHERE STARTS_WITH(s, CAST(? AS VARCHAR))",
-            "GLOB REPLACE(REPLACE(REPLACE(", "STARTS_WITH(\"s\", CAST(? AS VARCHAR))", "LIKE REPLACE(REPLACE(REPLACE(",
-            ["a_"], ["a*["], ["a!"], ["A"], [""], ["%"]),
+            "(\"s\" >= CAST(? AS VARCHAR) AND \"s\" < CAST(? AS VARCHAR) || CAST(X'FF' AS VARCHAR))",
+            "STARTS_WITH(\"s\", CAST(? AS VARCHAR))", "LIKE REPLACE(REPLACE(REPLACE(",
+            ["a_"], ["a*["], ["a!"], ["A"], [""], ["%"], ["a"], ["a\U0010FFFF"]),
         new("SELECT id FROM words WHERE ENDS_WITH(s, CAST(? AS VARCHAR))",
             "GLOB '*' || REPLACE(", "ENDS_WITH(\"s\", CAST(? AS VARCHAR))", "LIKE '%' || REPLACE(",
             ["%c"], ["b?"], ["!%c"], ["_c"], [""], ["́b"]),

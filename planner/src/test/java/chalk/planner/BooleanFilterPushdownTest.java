@@ -203,8 +203,14 @@ class BooleanFilterPushdownTest {
         .contains("WHERE (\"c_name\" GLOB '*[*]1')");
   }
 
+  /**
+   * A prefix that is not a literal is a range in SQLite, which SQLite answers from an index where it
+   * reads the whole table for a GLOB over a computed pattern. The bound past it is the prefix and the
+   * byte FF, which UTF-8 never uses, so the range is exact for UTF-8 text; the prefix is written,
+   * and bound, twice.
+   */
   @Test
-  void sqlite_brackets_a_parameters_wildcards_in_the_sql() {
+  void sqlite_answers_a_parameter_prefix_with_a_range_an_index_can_seek() {
     Planned planned =
         plan(
             TestCatalogs.sqliteProfile(),
@@ -213,8 +219,24 @@ class BooleanFilterPushdownTest {
     assertThat(planned.filterStayedLocal()).isFalse();
     assertThat(planned.sql())
         .contains(
-            "(\"c_name\" GLOB REPLACE(REPLACE(REPLACE(CAST(? AS VARCHAR), '[', '[[]'),"
-                + " '*', '[*]'), '?', '[?]') || '*')");
+            "(\"c_name\" >= CAST(? AS VARCHAR) AND \"c_name\" < CAST(? AS VARCHAR)"
+                + " || CAST(X'FF' AS VARCHAR))")
+        .doesNotContain("GLOB");
+    assertThat(planned.queries().get(0).getParametersCount()).isEqualTo(2);
+  }
+
+  @Test
+  void sqlite_brackets_a_parameter_suffixs_wildcards_in_the_sql() {
+    Planned planned =
+        plan(
+            TestCatalogs.sqliteProfile(),
+            "SELECT c_custkey FROM db.customer WHERE ENDS_WITH(c_name, CAST(? AS VARCHAR))");
+
+    assertThat(planned.filterStayedLocal()).isFalse();
+    assertThat(planned.sql())
+        .contains(
+            "(\"c_name\" GLOB '*' || REPLACE(REPLACE(REPLACE(CAST(? AS VARCHAR), '[', '[[]'),"
+                + " '*', '[*]'), '?', '[?]'))");
     assertThat(planned.queries().get(0).getParametersCount()).isEqualTo(1);
   }
 

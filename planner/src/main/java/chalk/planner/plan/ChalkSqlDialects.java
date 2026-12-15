@@ -233,13 +233,54 @@ public final class ChalkSqlDialects {
      * of ASCII letters unless the connection says otherwise, which is why no LIKE shape is claimed
      * for it; {@code GLOB} compares characters exactly, as Chalk does, and SQLite answers a literal
      * prefix one from an index. {@code [}, {@code *} and {@code ?} in the text are bracketed so
-     * that they match themselves; a parameter's are bracketed in the SQL, with {@code REPLACE}.
+     * that they match themselves; for an {@code ENDS_WITH} whose text is not a literal, they are
+     * bracketed in the SQL, with {@code REPLACE}.
+     *
+     * <p>A {@code STARTS_WITH} whose prefix is not a literal — a parameter, mostly — is spelled as a
+     * range instead, {@code (s >= ? AND s < ? || CAST(X'FF' AS VARCHAR))}, because SQLite answers a
+     * {@code GLOB} over a computed pattern by reading the whole table, and a range from an index
+     * (D386, the owner's sentinel). The upper bound is the prefix followed by the byte {@code FF},
+     * the largest there is, which UTF-8 never uses: every character's encoding begins with a byte
+     * from {@code 00} to {@code F4}, so every string that starts with the prefix sorts below the
+     * bound, U+10FFFF and whatever follows it included, and every other string at or above the
+     * prefix sorts above it. So the range is exact for UTF-8 text where SQLite compares it byte by
+     * byte, which is what its {@code BINARY} collation does and what the profile's binary string
+     * collation claims. Text that is not UTF-8 and has {@code FF} right after the prefix is the one
+     * thing outside it, where {@code GLOB} would match it. The prefix is written twice, and a
+     * parameter is bound twice.
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
       if (call.getKind() == SqlKind.MOD) {
         SqlWriter.Frame frame = writer.startList("(", ")");
         SqlSyntax.BINARY.unparse(writer, SqlStdOperatorTable.PERCENT_REMAINDER, call, 0, 0);
+        writer.endList(frame);
+        return;
+      }
+
+      if (call.getOperator() == SqlLibraryOperators.STARTS_WITH
+          && !(call.operand(1) instanceof SqlCharStringLiteral)) {
+        SqlNode text = call.operand(0);
+        SqlNode prefix = call.operand(1);
+        SqlNode pastEveryCharacter =
+            SqlStdOperatorTable.CONCAT.createCall(
+                SqlParserPos.ZERO,
+                prefix,
+                SqlStdOperatorTable.CAST.createCall(
+                    SqlParserPos.ZERO,
+                    SqlLiteral.createBinaryString(new byte[] {(byte) 0xFF}, SqlParserPos.ZERO),
+                    new SqlDataTypeSpec(
+                        new SqlBasicTypeNameSpec(
+                            org.apache.calcite.sql.type.SqlTypeName.VARCHAR, SqlParserPos.ZERO),
+                        SqlParserPos.ZERO)));
+        SqlCall range =
+            SqlStdOperatorTable.AND.createCall(
+                SqlParserPos.ZERO,
+                SqlStdOperatorTable.GREATER_THAN_OR_EQUAL.createCall(SqlParserPos.ZERO, text, prefix),
+                SqlStdOperatorTable.LESS_THAN.createCall(
+                    SqlParserPos.ZERO, text, pastEveryCharacter));
+        SqlWriter.Frame frame = writer.startList("(", ")");
+        range.unparse(writer, 0, 0);
         writer.endList(frame);
         return;
       }

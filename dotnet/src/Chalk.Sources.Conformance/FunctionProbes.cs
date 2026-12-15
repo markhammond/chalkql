@@ -65,19 +65,34 @@ internal static class FunctionProbes
     {
         string Test(string text, string affix, bool prefix) =>
             $"CASE WHEN {AffixTest(context, $"'{text}'", affix, prefix)} THEN 1 ELSE 0 END";
+        List<Case> cases =
+        [
+            new(Test("Alpha", "al", prefix: true), ChalkType.Int64(true), "0"),
+            new(Test("a*b", "a*", prefix: true), ChalkType.Int64(true), "1"),
+            new(Test("a%b", "a_", prefix: true), ChalkType.Int64(true), "0"),
+            new(Test("ab", "", prefix: true), ChalkType.Int64(true), "1"),
+            new(Test("x_y", "_y", prefix: false), ChalkType.Int64(true), "1"),
+            new(Test("xay", "_y", prefix: false), ChalkType.Int64(true), "0"),
+        ];
+        if (Is(context, "sqlite"))
+        {
+            // A prefix that is not a literal is a range in SQLite, bounded by the prefix and the byte
+            // FF, which UTF-8 never uses. Text that goes on past the prefix with U+10FFFF, the last
+            // code point, is inside it, and text past the prefix's last character is not, where
+            // SQLite compares bytes.
+            string Range(string text, string prefix) =>
+                $"CASE WHEN {text} >= {prefix} AND {text} < {prefix} || CAST(X'FF' AS VARCHAR) THEN 1 ELSE 0 END";
+            cases.Add(new(Range("'Al\U0010FFFFx'", "'Al'"), ChalkType.Int64(true), "1"));
+            cases.Add(new(Range("'Am'", "'Al'"), ChalkType.Int64(true), "0"));
+            cases.Add(new(Range("'al'", "'Al'"), ChalkType.Int64(true), "0"));
+        }
+
         return CheckAsync(
             context,
             "STARTS_WITH and ENDS_WITH",
             [FunctionId.StartsWith, FunctionId.EndsWith],
             "compare case, and read a wildcard in the text as itself, as Chalk does",
-            [
-                new(Test("Alpha", "al", prefix: true), ChalkType.Int64(true), "0"),
-                new(Test("a*b", "a*", prefix: true), ChalkType.Int64(true), "1"),
-                new(Test("a%b", "a_", prefix: true), ChalkType.Int64(true), "0"),
-                new(Test("ab", "", prefix: true), ChalkType.Int64(true), "1"),
-                new(Test("x_y", "_y", prefix: false), ChalkType.Int64(true), "1"),
-                new(Test("xay", "_y", prefix: false), ChalkType.Int64(true), "0"),
-            ],
+            cases,
             ct);
     }
 

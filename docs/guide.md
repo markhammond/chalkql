@@ -859,7 +859,7 @@ asks each one again of your database.
 |---|---|---|---|
 | `LTRIM`, `RTRIM` | sent | sent | sent |
 | `POSITION`, `REPLACE` | sent; `POSITION` as `INSTR` | sent | sent |
-| `STARTS_WITH`, `ENDS_WITH` | sent as `GLOB` | sent | sent as `LIKE … ESCAPE '!'` |
+| `STARTS_WITH`, `ENDS_WITH` | sent as `GLOB`, or a range | sent | sent as `LIKE … ESCAPE '!'` |
 | `POWER`, and `SQRT` | kept: NULL where Chalk gives NaN | sent | kept: an error for `POWER(0, -1)` |
 | `EXP` | sent | sent | kept: an error on overflow |
 | `LN`, `LOG10`, `SIGN` | kept | kept | kept |
@@ -873,8 +873,16 @@ points as Chalk does, which is the condition for `LIKE` too. So EF Core's `Conta
 HotChocolate's `contains`, `startsWith` and `endsWith` filters, run in the database.
 
 `StartsWith("Al")` reaches SQLite as `GLOB 'Al*'`, which matches case exactly, where
-SQLite's `LIKE` does not. SQLite answers it from an index on the column. PostgreSQL
-answers `LIKE 'Al%'` from an index only if the index uses the `C` collation or
+SQLite's `LIKE` does not. SQLite answers it from an index on the column. A prefix that is a
+parameter, as EF Core makes a captured variable, reaches SQLite as a range instead:
+`s >= ? AND s < ? || CAST(X'FF' AS VARCHAR)`. UTF-8 never uses the byte `FF`: every
+character's encoding begins with a byte from `00` to `F4`. So every string that starts
+with the prefix sorts below the bound, and the range is exact for UTF-8 text. SQLite
+answers it from the index too, where it would read the whole table for a `GLOB` over a
+computed pattern. Text that is not UTF-8, with the byte `FF` right after the prefix, is
+the one thing the range misses and `GLOB` would match.
+
+PostgreSQL answers `LIKE 'Al%'` from an index only if the index uses the `C` collation or
 `text_pattern_ops`. Without one, PostgreSQL still does the filtering, by reading the
 table. A parameter's `%`, `_`, `*`, `?` and `[` are escaped in the SQL, so they match
 themselves.

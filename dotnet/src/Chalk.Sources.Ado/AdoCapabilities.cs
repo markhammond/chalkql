@@ -107,9 +107,11 @@ public static class AdoCapabilities
     /// another, so they are claimed only where a <c>LIKE</c> would be: where the profile says the
     /// database compares code points as Chalk does. Measured with a combining accent, a character
     /// outside the Basic Multilingual Plane, case, an empty search, and <c>%</c>, <c>_</c>,
-    /// <c>*</c>, <c>?</c> and <c>[</c> in the text. SQLite runs <c>POSITION</c> as <c>INSTR</c>,
-    /// the two tests as <c>GLOB</c> (its <c>LIKE</c> ignores ASCII case), and PostgreSQL the two
-    /// tests as an escaped <c>LIKE</c>, having no <c>ends_with</c>; DuckDB has all four itself.
+    /// <c>*</c>, <c>?</c> and <c>[</c> in the text. SQLite runs <c>POSITION</c> as <c>INSTR</c>
+    /// and the two tests as <c>GLOB</c> (its <c>LIKE</c> ignores ASCII case), but a prefix that is
+    /// not a literal as a range bounded by the byte <c>FF</c>, which its index can seek.
+    /// PostgreSQL runs the two tests as an escaped <c>LIKE</c>, having no <c>ends_with</c>; DuckDB
+    /// has all four itself.
     /// </para>
     /// <para>
     /// Of the arithmetic, only what agrees at the edges. DuckDB's <c>POWER</c> answers NaN, an
