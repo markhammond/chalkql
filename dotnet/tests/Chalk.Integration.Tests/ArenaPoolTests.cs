@@ -163,6 +163,188 @@ public sealed class ArenaPoolTests(SharedSidecar sidecar) : IClassFixture<Shared
         Assert.Equal(0, pool.RetainedBytes);
     }
 
+    /// <summary>
+    /// F333: an arena idle for less than the host's threshold is kept, and once idle for longer it is
+    /// released, with the bytes it was keeping. Its place in the pool goes with it: the next execution
+    /// gets a new pooled arena, cold, which comes back to the pool rather than being disposed as a
+    /// transient one would be.
+    /// </summary>
+    [Fact]
+    public async Task An_arena_idle_long_enough_is_released_and_its_place_is_reused()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+
+        await using var engine = await CreateEngineAsync();
+        var prepared = await engine.PrepareAsync(Statement);
+        var clock = new ManualClock();
+        using var pool = new ArenaPool(new ArenaOptions(), capacity: 1, name: "ageing") { TimeProvider = clock };
+
+        var rows = await DrainAsync(engine, prepared, pool);
+        var kept = pool.RetainedBytes;
+        Assert.True(kept > 0, "the arena should come back warm.");
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(0, pool.TrimIdle(TimeSpan.FromMinutes(5)));
+        Assert.Equal(1, pool.IdleCount);
+        Assert.Equal(kept, pool.RetainedBytes);
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal(kept, pool.TrimIdle(TimeSpan.FromMinutes(5)));
+        Assert.Equal(0, pool.IdleCount);
+        Assert.Equal(0, pool.RetainedBytes);
+
+        Assert.Equal(rows, await DrainAsync(engine, prepared, pool));
+        Assert.Equal(1, pool.IdleCount);
+        Assert.True(pool.RetainedBytes > 0, "the new arena should keep its working set again.");
+    }
+
+    /// <summary>
+    /// An arena out on an execution is never trimmed, however old the threshold allows: trimming takes
+    /// only idle arenas, so the execution finishes on the arena it started with, and the arena is
+    /// trimmed once it has come back.
+    /// </summary>
+    [Fact]
+    public async Task An_arena_serving_an_execution_is_never_trimmed()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+
+        await using var engine = await CreateEngineAsync();
+        var prepared = await engine.PrepareAsync(Statement);
+        using var pool = new ArenaPool(new ArenaOptions(), capacity: 1, name: "busy");
+        var expected = await DrainAsync(engine, prepared, pool: null);
+
+        long rows = 0;
+        var trimmed = -1L;
+        await using (var execution = await engine.ExecuteAsync(prepared, NoParameters, pool))
+        {
+            await foreach (var batch in execution.Batches)
+            {
+                rows += batch.Length;
+                batch.Dispose();
+                if (trimmed < 0)
+                {
+                    trimmed = pool.TrimIdle(TimeSpan.Zero);
+                }
+            }
+        }
+
+        Assert.Equal(0, trimmed);
+        Assert.Equal(expected, rows);
+        Assert.Equal(1, pool.IdleCount);
+        Assert.True(pool.TrimIdle(TimeSpan.Zero) > 0, "the arena should be trimmed once it is idle.");
+    }
+
+    /// <summary>
+    /// The engine's own pool, <c>ChalkEngine.Arenas</c>, ages its arenas by the engine's
+    /// <c>ExecutionOptions.TimeProvider</c>, so a host trims the default arenas exactly as its own.
+    /// </summary>
+    [Fact]
+    public async Task The_engine_s_own_pool_ages_its_arenas_by_the_engine_s_clock()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+
+        var clock = new ManualClock();
+        await using var engine = await CreateEngineAsync(clock);
+        var prepared = await engine.PrepareAsync(Statement);
+
+        var rows = await DrainAsync(engine, prepared, pool: null);
+        var kept = engine.Arenas.RetainedBytes;
+        Assert.True(kept > 0, "the engine's arena should come back warm.");
+        Assert.Equal(0, engine.Arenas.TrimIdle(TimeSpan.FromMinutes(5)));
+
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(kept, engine.Arenas.TrimIdle(TimeSpan.FromMinutes(5)));
+        Assert.Equal(0, engine.Arenas.RetainedBytes);
+
+        Assert.Equal(rows, await DrainAsync(engine, prepared, pool: null));
+        Assert.True(engine.Arenas.RetainedBytes > 0);
+    }
+
+    /// <summary>
+    /// Trimming every idle arena in a loop while executions run concurrently over the same pool: every
+    /// execution still reads every row, since none ever loses the arena it is running on.
+    /// </summary>
+    [Fact]
+    public async Task Trimming_while_executions_run_never_disturbs_one()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+
+        await using var engine = await CreateEngineAsync();
+        var prepared = await engine.PrepareAsync(Statement);
+        using var pool = new ArenaPool(new ArenaOptions(), capacity: 2, name: "churn");
+        var expected = await DrainAsync(engine, prepared, pool);
+
+        using var stop = new CancellationTokenSource();
+        var trimming = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                pool.TrimIdle(TimeSpan.Zero);
+                await Task.Yield();
+            }
+        });
+
+        var runs = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+        {
+            var counts = new List<long>();
+            for (var i = 0; i < 3; i++)
+            {
+                counts.Add(await DrainAsync(engine, prepared, pool));
+            }
+
+            return counts;
+        })));
+        await stop.CancelAsync();
+        await trimming;
+
+        Assert.All(runs.SelectMany(r => r), count => Assert.Equal(expected, count));
+    }
+
+    /// <summary>
+    /// What keeping an arena's age costs an execution that never trims: a timestamp on return, and
+    /// no allocation. A warm rent and return allocate nothing at all.
+    /// </summary>
+    [Fact]
+    public void A_warm_rent_and_return_allocate_nothing()
+    {
+        using var pool = new ArenaPool(new ArenaOptions(), capacity: 1);
+        for (var i = 0; i < 16; i++)
+        {
+            var (arena, transient) = pool.Rent();
+            pool.Return(arena, transient);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1_000; i++)
+        {
+            var (arena, transient) = pool.Rent();
+            pool.Return(arena, transient);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void Trimming_refuses_a_negative_age_and_a_disposed_pool_releases_nothing()
+    {
+        var pool = new ArenaPool(new ArenaOptions(), capacity: 1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => pool.TrimIdle(TimeSpan.FromSeconds(-1)));
+        pool.Dispose();
+        Assert.Equal(0, pool.TrimIdle(TimeSpan.Zero));
+    }
+
+    /// <summary>A clock that moves only when told, so an arena's age is exact.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
     [Fact]
     public void A_pool_of_zero_capacity_still_keeps_one_arena()
     {
@@ -173,14 +355,14 @@ public sealed class ArenaPoolTests(SharedSidecar sidecar) : IClassFixture<Shared
         Assert.Null(pool.Name);
     }
 
-    private async Task<ChalkEngine> CreateEngineAsync() =>
+    private async Task<ChalkEngine> CreateEngineAsync(TimeProvider? clock = null) =>
         await ChalkEngine.CreateAsync(new ChalkEngineOptions
         {
             ContextId = CorpusFixture.ContextId,
             Functions = CorpusFunctions.Register,
             Sources = CorpusFixture.Shared.Sources,
             Planner = sidecar.CreatePlanner(),
-            Execution = new ExecutionOptions { BatchSize = 4096 },
+            Execution = new ExecutionOptions { BatchSize = 4096, TimeProvider = clock ?? TimeProvider.System },
         });
 
     private static async Task<long> DrainAsync(

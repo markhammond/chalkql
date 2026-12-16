@@ -23,6 +23,11 @@ namespace Chalk.Client;
 /// shared between pools.
 /// </para>
 /// <para>
+/// An idle arena keeps its working set for as long as it stays idle. <see cref="TrimIdle"/> releases the
+/// ones idle longer than the host chooses; when to call it — a timer, memory pressure, never — is the
+/// host's decision, and nothing runs unless it does.
+/// </para>
+/// <para>
 /// A pool is safe to rent from concurrently. <see cref="Dispose"/> releases every idle arena and
 /// marks the pool closed; an arena still serving an execution is <em>not</em> torn out from under it
 /// — it is disposed when that execution hands it back. Under <c>OutputMemory.Pooled</c> the batches
@@ -32,14 +37,16 @@ namespace Chalk.Client;
 /// </remarks>
 public sealed class ArenaPool : IDisposable
 {
-    private readonly ConcurrentBag<ExecutionArena> _idle = [];
+    /// <summary>The idle arenas, each with the timestamp of its return, which is what <see cref="TrimIdle"/> ages.</summary>
+    private readonly ConcurrentBag<IdleArena> _idle = [];
 
     /// <summary>
     /// Every arena this pool made and kept — the idle ones and the ones out on an execution — so that
     /// <see cref="RetainedBytes"/> can answer for the pool rather than for the part of it that
-    /// happens to be idle. Bounded by <see cref="Capacity"/>; transient arenas are not in it.
+    /// happens to be idle. Bounded by <see cref="Capacity"/>; transient arenas are not in it. Changed
+    /// only when an arena is made or trimmed, under its own lock, so a warm rent never takes it.
     /// </summary>
-    private readonly ConcurrentBag<ExecutionArena> _made = [];
+    private readonly List<ExecutionArena> _made = [];
 
     private int _pooled;
     private volatile bool _disposed;
@@ -75,6 +82,12 @@ public sealed class ArenaPool : IDisposable
     /// <summary>How many arenas the pool will keep warm.</summary>
     public int Capacity { get; }
 
+    /// <summary>
+    /// The clock <see cref="TrimIdle"/> ages idle arenas by. <see cref="TimeProvider.System"/> by
+    /// default; the engine's own pool takes <c>ExecutionOptions.TimeProvider</c>.
+    /// </summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
     /// <summary>Arenas currently idle in the pool. For tests and diagnostics.</summary>
     public int IdleCount => _idle.Count;
 
@@ -95,9 +108,12 @@ public sealed class ArenaPool : IDisposable
         get
         {
             long total = 0;
-            foreach (var arena in _made)
+            lock (_made)
             {
-                total += arena.RetainedBytes;
+                foreach (var arena in _made)
+                {
+                    total += arena.RetainedBytes;
+                }
             }
 
             return total;
@@ -109,7 +125,7 @@ public sealed class ArenaPool : IDisposable
     {
         if (_idle.TryTake(out var warm))
         {
-            return (warm, false);
+            return (warm.Arena, false);
         }
 
         // A pool that has never been full still creates pooled arenas; past that, transient ones,
@@ -117,7 +133,11 @@ public sealed class ArenaPool : IDisposable
         if (Interlocked.Increment(ref _pooled) <= Capacity)
         {
             var arena = new ExecutionArena(Options);
-            _made.Add(arena);
+            lock (_made)
+            {
+                _made.Add(arena);
+            }
+
             return (arena, false);
         }
 
@@ -136,7 +156,68 @@ public sealed class ArenaPool : IDisposable
             return;
         }
 
-        _idle.Add(arena);
+        _idle.Add(new IdleArena(arena, TimeProvider.GetTimestamp()));
+    }
+
+    /// <summary>
+    /// Releases every idle arena that has been idle for at least <paramref name="olderThan"/>, and
+    /// returns the bytes they were keeping. An arena serving an execution is never touched: only idle
+    /// arenas are considered, and each is taken out of the pool before it is looked at, so no execution
+    /// can rent it meanwhile. The next execution after a trim gets a new arena, cold, which keeps its
+    /// working set again from then on.
+    /// </summary>
+    /// <param name="olderThan">
+    /// How long an arena must have been idle to be released. <see cref="TimeSpan.Zero"/> releases every
+    /// idle arena.
+    /// </param>
+    /// <returns>The bytes the released arenas were keeping; zero when none were old enough.</returns>
+    /// <remarks>
+    /// The pool runs nothing by itself: a host calls this when it chooses — from a timer, when memory
+    /// is short, or never — so a pool that is never trimmed pays one timestamp per execution and
+    /// nothing else. While a trim looks at the idle arenas, an execution that starts finds none idle
+    /// and gets a new one, as if the pool were busy.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="olderThan"/> is negative.</exception>
+    public long TrimIdle(TimeSpan olderThan)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(olderThan, TimeSpan.Zero);
+        var now = TimeProvider.GetTimestamp();
+        long released = 0;
+        List<IdleArena>? kept = null;
+        while (_idle.TryTake(out var idle))
+        {
+            if (TimeProvider.GetElapsedTime(idle.ReturnedAt, now) < olderThan)
+            {
+                (kept ??= []).Add(idle);
+                continue;
+            }
+
+            released += idle.Arena.RetainedBytes;
+            lock (_made)
+            {
+                _made.Remove(idle.Arena);
+            }
+
+            Interlocked.Decrement(ref _pooled);
+            idle.Arena.Dispose();
+        }
+
+        if (kept is not null)
+        {
+            foreach (var idle in kept)
+            {
+                if (_disposed)
+                {
+                    idle.Arena.Dispose();
+                }
+                else
+                {
+                    _idle.Add(idle);
+                }
+            }
+        }
+
+        return released;
     }
 
     /// <summary>
@@ -148,9 +229,12 @@ public sealed class ArenaPool : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        while (_idle.TryTake(out var arena))
+        while (_idle.TryTake(out var idle))
         {
-            arena.Dispose();
+            idle.Arena.Dispose();
         }
     }
+
+    /// <summary>An idle arena and when it came back.</summary>
+    private readonly record struct IdleArena(ExecutionArena Arena, long ReturnedAt);
 }

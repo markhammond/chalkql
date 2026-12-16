@@ -2470,6 +2470,28 @@ if (Stopwatch.GetElapsedTime(Volatile.Read(ref lastUsed)) > idleTimeout)
     Interlocked.Exchange(ref slot, null)?.Dispose();    // never one a run holds
 ```
 
+A pool does this for you. `ArenaPool.TrimIdle(olderThan)` releases the pool's arenas that
+have been idle at least that long, and returns the bytes they were keeping. It only ever
+looks at idle arenas, so it is safe to call at any time, from any thread, while
+executions run. The pool runs nothing by itself: it records when each arena comes back,
+and that is all it costs until you call `TrimIdle`. When to call it is yours to decide:
+
+```csharp
+// The engine's own pool and a host's are trimmed alike.
+using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+while (await timer.WaitForNextTickAsync(stopping))
+{
+    engine.Arenas.TrimIdle(TimeSpan.FromMinutes(5));
+    reports.TrimIdle(TimeSpan.FromMinutes(5));
+}
+```
+
+Memory pressure is another trigger: when `GC.GetGCMemoryInfo()` shows the process near its
+limit, `TrimIdle(TimeSpan.Zero)` releases every idle arena at once. An arena trimmed from
+a pool leaves its place free, so the next execution gets a new arena from the pool's
+options, cold for one run. The engine's pool ages its arenas by
+`ExecutionOptions.TimeProvider`, and a host's pool by its own `TimeProvider`.
+
 ## Standing views
 
 A standing view keeps a statement's answer current as one row per key. A reader drains it from a

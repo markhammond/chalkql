@@ -22,6 +22,9 @@ Chalk.Client.ArenaPool.IdleCount.get -> int
 Chalk.Client.ArenaPool.Name.get -> string?
 Chalk.Client.ArenaPool.Options.get -> Chalk.Sources.ArenaOptions!
 Chalk.Client.ArenaPool.RetainedBytes.get -> long
+Chalk.Client.ArenaPool.TimeProvider.get -> System.TimeProvider!
+Chalk.Client.ArenaPool.TimeProvider.init -> void
+Chalk.Client.ArenaPool.TrimIdle(System.TimeSpan olderThan) -> long
 Chalk.Client.ArenaPool.WorstCaseBytes.get -> long
 Chalk.Client.BindingConverter
 Chalk.Client.BindingConverter.BindingConverter() -> void
