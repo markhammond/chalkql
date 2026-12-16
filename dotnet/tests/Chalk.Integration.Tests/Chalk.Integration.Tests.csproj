@@ -41,6 +41,9 @@
       costs nothing on a machine that has no PostgreSQL.
     -->
     <PackageReference Include="Npgsql" />
+
+    <!-- The MySQL legs: servers `MySqlFixture` starts from binaries on the machine, one per line. -->
+    <PackageReference Include="MySqlConnector" />
   </ItemGroup>
 
   <!-- CHALK003 is the experimental id incremental maintenance carries: these tests are its checks. -->

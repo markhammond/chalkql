@@ -1,0 +1,133 @@
+server: MySQL 8.4.13
+table: CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+connection: utf8mb4 / utf8mb4_0900_ai_ci, sql_mode ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+
+=== claim: Binary ===
+Chalk source conformance: kit
+server: MySQL 8.4.13, utf8mb4_bin
+FAILED — 37 checks, 2 failed, 10 skipped
+
+SKIP text strategy: VARCHAR: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
+PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Range: declared pushable with Chalk's semantics, observed the same 8 rows the scan gives
+PASS PredicateShape.In: declared pushable with Chalk's semantics, observed the same 4 rows the scan gives
+PASS PredicateShape.IsNull: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Not: declared pushable with Chalk's semantics, observed the same 14 rows the scan gives
+PASS PredicateShape.And: declared pushable with Chalk's semantics, observed the same 7 rows the scan gives
+PASS PredicateShape.Or: declared pushable with Chalk's semantics, observed the same 2 rows the scan gives
+PASS PredicateShape.Like: declared pushable with Chalk's semantics, observed the same 2 rows the scan gives
+PASS PredicateShape.LikePrefix: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS SupportsProject: declared the source projects columns, observed 16 rows of 2 columns, as the scan has
+PASS SupportsCase: declared the source evaluates CASE as Chalk does, observed the same 8 rows the scan gives
+PASS SupportsLimit: declared the source honours LIMIT, observed 3 rows for LIMIT 3
+PASS SupportsGroupBy: declared the source groups as Chalk does, observed 4 groups, as the scan has
+PASS string collation: declared Binary, observed 'alpha' matched only itself, which is code-point comparison
+SKIP string equality: declared StringCollation.Binary, whose equality is Chalk's by definition, observed not asked here: the string collation check asks it
+PASS string ordering (accents): declared Binary, observed code-point order
+PASS LIKE case sensitivity: declared a LIKE shape is pushable, observed LIKE 'alpha' matched only 'alpha'
+PASS default NULL placement: declared Low, observed NULLs first ascending
+PASS BETWEEN inclusivity: declared inclusive at both ends, as SQL says, observed 5 rows for BETWEEN 1 AND 7, both ends included
+PASS empty string versus NULL: declared distinct, as SQL says, observed '' matched the one empty-string row and neither NULL
+FAIL integer division of a negative: declared truncates towards zero (-7 / 3 = -2) in an integer type, as Chalk does, observed -7 / 3 = -2.3333, and not in an integer type — Source 'kit' broke the scan contract for table 'SELECT `int_value` / 3 AS `q` FROM `chalk_conformance` WHERE `int_value` = -7': column 'q' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]. This source's division is real division, so it neither truncates nor floors. Remove FunctionId.Divide from PushableFunctions, or give the planner's dialect an integer-division operator to write instead, the way Chalk's DuckDB dialect writes `//`. A pushed division reaches the client as the wrong type, and inside a pushed predicate it matches the wrong rows.
+PASS modulus of a negative: declared the sign of the dividend, as Chalk does, observed -7 mod 3 = -1
+PASS decimal precision: declared 65, observed 1234567890.123456 survived the round trip exactly
+PASS timestamp precision: declared 6, observed came back as 2026-01-01T00:00:00.0000000Z
+PASS LIKE escape handling: declared PredicateShape.Like is pushable, observed '100!%' ESCAPE '!' matched only the literal '100%'
+FAIL LIKE default escape: declared a LIKE shape is pushable, observed '100\%' with no ESCAPE matched only the literal '100%', so a backslash is an escape by default. Chalk's LIKE has no escape character unless ESCAPE names one, so a pattern holding a backslash would match different rows here. Remove the LIKE shapes from PushablePredicates.
+SKIP string cast truncation: declared the profile makes a claim about this, observed the source refused the probe: Source 'kit' failed running SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1: MySqlException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1' at line 1 [SourceFailed]. The query was: SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1
+PASS parameter round trip: declared the source takes parameters, observed a timestamp with fractional seconds and a decimal at scale 6 each matched the row they came from
+SKIP POSITION by code point: declared FunctionId.Position is not pushable, observed not asked, since nothing would be sent
+SKIP REPLACE: declared FunctionId.Replace is not pushable, observed not asked, since nothing would be sent
+SKIP STARTS_WITH and ENDS_WITH: declared FunctionId.StartsWith and FunctionId.EndsWith are not pushable, observed not asked, since nothing would be sent
+SKIP LTRIM and RTRIM: declared FunctionId.Ltrim and FunctionId.Rtrim are not pushable, observed not asked, since nothing would be sent
+SKIP POWER at its edges: declared FunctionId.Power is not pushable, observed not asked, since nothing would be sent
+SKIP EXP on overflow: declared FunctionId.Exp is not pushable, observed not asked, since nothing would be sent
+SKIP TRUNCATE towards zero: declared FunctionId.Truncate is not pushable, observed not asked, since nothing would be sent
+PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows
+
+
+=== claim: Locale with equality and LIKE ===
+Chalk source conformance: kit
+server: MySQL 8.4.13, utf8mb4_bin
+FAILED — 37 checks, 3 failed, 9 skipped
+
+SKIP text strategy: VARCHAR: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
+PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Range: declared pushable with Chalk's semantics, observed the same 8 rows the scan gives
+PASS PredicateShape.In: declared pushable with Chalk's semantics, observed the same 4 rows the scan gives
+PASS PredicateShape.IsNull: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Not: declared pushable with Chalk's semantics, observed the same 14 rows the scan gives
+PASS PredicateShape.And: declared pushable with Chalk's semantics, observed the same 7 rows the scan gives
+PASS PredicateShape.Or: declared pushable with Chalk's semantics, observed the same 2 rows the scan gives
+PASS PredicateShape.Like: declared pushable with Chalk's semantics, observed the same 2 rows the scan gives
+PASS PredicateShape.LikePrefix: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS SupportsProject: declared the source projects columns, observed 16 rows of 2 columns, as the scan has
+PASS SupportsCase: declared the source evaluates CASE as Chalk does, observed the same 8 rows the scan gives
+PASS SupportsLimit: declared the source honours LIMIT, observed 3 rows for LIMIT 3
+PASS SupportsGroupBy: declared the source groups as Chalk does, observed 4 groups, as the scan has
+PASS string collation: declared Locale, observed 'alpha' matched only itself, which is code-point comparison
+FAIL string equality: declared EqualityMatchesCodePoints: strings equal only when their code points are, whatever the order, observed true: 'alpha' = 'ALPHA', a precomposed é = a decomposed é; the text column grouped into 14 groups where Chalk makes 15. Clear the claim with WithEqualityMatchesCodePoints(false). This database compares strings for equality by its collation, as a nondeterministic one does, so a pushed =, IN, join or GROUP BY would match or merge strings Chalk keeps apart.
+PASS string ordering (accents): declared Locale, observed code-point order
+PASS LIKE case sensitivity: declared a LIKE shape is pushable, observed LIKE 'alpha' matched only 'alpha'
+PASS default NULL placement: declared Low, observed NULLs first ascending
+PASS BETWEEN inclusivity: declared inclusive at both ends, as SQL says, observed 5 rows for BETWEEN 1 AND 7, both ends included
+PASS empty string versus NULL: declared distinct, as SQL says, observed '' matched the one empty-string row and neither NULL
+FAIL integer division of a negative: declared truncates towards zero (-7 / 3 = -2) in an integer type, as Chalk does, observed -7 / 3 = -2.3333, and not in an integer type — Source 'kit' broke the scan contract for table 'SELECT `int_value` / 3 AS `q` FROM `chalk_conformance` WHERE `int_value` = -7': column 'q' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]. This source's division is real division, so it neither truncates nor floors. Remove FunctionId.Divide from PushableFunctions, or give the planner's dialect an integer-division operator to write instead, the way Chalk's DuckDB dialect writes `//`. A pushed division reaches the client as the wrong type, and inside a pushed predicate it matches the wrong rows.
+PASS modulus of a negative: declared the sign of the dividend, as Chalk does, observed -7 mod 3 = -1
+PASS decimal precision: declared 65, observed 1234567890.123456 survived the round trip exactly
+PASS timestamp precision: declared 6, observed came back as 2026-01-01T00:00:00.0000000Z
+PASS LIKE escape handling: declared PredicateShape.Like is pushable, observed '100!%' ESCAPE '!' matched only the literal '100%'
+FAIL LIKE default escape: declared a LIKE shape is pushable, observed '100\%' with no ESCAPE matched only the literal '100%', so a backslash is an escape by default. Chalk's LIKE has no escape character unless ESCAPE names one, so a pattern holding a backslash would match different rows here. Remove the LIKE shapes from PushablePredicates.
+SKIP string cast truncation: declared the profile makes a claim about this, observed the source refused the probe: Source 'kit' failed running SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1: MySqlException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1' at line 1 [SourceFailed]. The query was: SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1
+PASS parameter round trip: declared the source takes parameters, observed a timestamp with fractional seconds and a decimal at scale 6 each matched the row they came from
+SKIP POSITION by code point: declared FunctionId.Position is not pushable, observed not asked, since nothing would be sent
+SKIP REPLACE: declared FunctionId.Replace is not pushable, observed not asked, since nothing would be sent
+SKIP STARTS_WITH and ENDS_WITH: declared FunctionId.StartsWith and FunctionId.EndsWith are not pushable, observed not asked, since nothing would be sent
+SKIP LTRIM and RTRIM: declared FunctionId.Ltrim and FunctionId.Rtrim are not pushable, observed not asked, since nothing would be sent
+SKIP POWER at its edges: declared FunctionId.Power is not pushable, observed not asked, since nothing would be sent
+SKIP EXP on overflow: declared FunctionId.Exp is not pushable, observed not asked, since nothing would be sent
+SKIP TRUNCATE towards zero: declared FunctionId.Truncate is not pushable, observed not asked, since nothing would be sent
+PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows
+
+
+=== claim: Locale ===
+Chalk source conformance: kit
+server: MySQL 8.4.13, utf8mb4_bin
+FAILED — 35 checks, 1 failed, 10 skipped
+
+SKIP text strategy: VARCHAR: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
+PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Range: declared pushable with Chalk's semantics, observed the same 8 rows the scan gives
+PASS PredicateShape.In: declared pushable with Chalk's semantics, observed the same 4 rows the scan gives
+PASS PredicateShape.IsNull: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
+PASS PredicateShape.Not: declared pushable with Chalk's semantics, observed the same 14 rows the scan gives
+PASS PredicateShape.And: declared pushable with Chalk's semantics, observed the same 7 rows the scan gives
+PASS PredicateShape.Or: declared pushable with Chalk's semantics, observed the same 2 rows the scan gives
+PASS SupportsProject: declared the source projects columns, observed 16 rows of 2 columns, as the scan has
+PASS SupportsCase: declared the source evaluates CASE as Chalk does, observed the same 8 rows the scan gives
+PASS SupportsLimit: declared the source honours LIMIT, observed 3 rows for LIMIT 3
+PASS SupportsGroupBy: declared the source groups as Chalk does, observed 4 groups, as the scan has
+PASS string collation: declared Locale, observed 'alpha' matched only itself, which is code-point comparison
+SKIP string equality: declared EqualityMatchesCodePoints is not claimed, observed not asked
+PASS string ordering (accents): declared Locale, observed code-point order
+PASS LIKE case sensitivity: declared no LIKE shape is pushable, observed LIKE 'alpha' matched only 'alpha'
+PASS default NULL placement: declared Low, observed NULLs first ascending
+PASS BETWEEN inclusivity: declared inclusive at both ends, as SQL says, observed 5 rows for BETWEEN 1 AND 7, both ends included
+PASS empty string versus NULL: declared distinct, as SQL says, observed '' matched the one empty-string row and neither NULL
+FAIL integer division of a negative: declared truncates towards zero (-7 / 3 = -2) in an integer type, as Chalk does, observed -7 / 3 = -2.3333, and not in an integer type — Source 'kit' broke the scan contract for table 'SELECT `int_value` / 3 AS `q` FROM `chalk_conformance` WHERE `int_value` = -7': column 'q' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]. This source's division is real division, so it neither truncates nor floors. Remove FunctionId.Divide from PushableFunctions, or give the planner's dialect an integer-division operator to write instead, the way Chalk's DuckDB dialect writes `//`. A pushed division reaches the client as the wrong type, and inside a pushed predicate it matches the wrong rows.
+PASS modulus of a negative: declared the sign of the dividend, as Chalk does, observed -7 mod 3 = -1
+PASS decimal precision: declared 65, observed 1234567890.123456 survived the round trip exactly
+PASS timestamp precision: declared 6, observed came back as 2026-01-01T00:00:00.0000000Z
+PASS LIKE escape handling: declared no LIKE shape declared, observed '100!%' ESCAPE '!' matched only the literal '100%'
+PASS LIKE default escape: declared no LIKE shape is pushable, observed '100\%' with no ESCAPE matched only the literal '100%', so a backslash is an escape by default
+SKIP string cast truncation: declared the profile makes a claim about this, observed the source refused the probe: Source 'kit' failed running SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1: MySqlException: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1' at line 1 [SourceFailed]. The query was: SELECT CAST('0123456789012345678901234567890123456789012345678901234567890123456789012345678901' AS VARCHAR) AS `v` FROM `chalk_conformance` WHERE `id` = 1
+PASS parameter round trip: declared the source takes parameters, observed a timestamp with fractional seconds and a decimal at scale 6 each matched the row they came from
+SKIP POSITION by code point: declared FunctionId.Position is not pushable, observed not asked, since nothing would be sent
+SKIP REPLACE: declared FunctionId.Replace is not pushable, observed not asked, since nothing would be sent
+SKIP STARTS_WITH and ENDS_WITH: declared FunctionId.StartsWith and FunctionId.EndsWith are not pushable, observed not asked, since nothing would be sent
+SKIP LTRIM and RTRIM: declared FunctionId.Ltrim and FunctionId.Rtrim are not pushable, observed not asked, since nothing would be sent
+SKIP POWER at its edges: declared FunctionId.Power is not pushable, observed not asked, since nothing would be sent
+SKIP EXP on overflow: declared FunctionId.Exp is not pushable, observed not asked, since nothing would be sent
+SKIP TRUNCATE towards zero: declared FunctionId.Truncate is not pushable, observed not asked, since nothing would be sent
+PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows
+

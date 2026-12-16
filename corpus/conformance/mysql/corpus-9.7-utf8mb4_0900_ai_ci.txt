@@ -1,0 +1,86 @@
+Chalk corpus over MySQL
+server: MySQL 9.7.4
+tables: CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
+profile: dialect mysql, StringCollation.Locale, NULLs Low, no NULLS FIRST/LAST
+not loaded (no MySQL type for a column): quotes
+
+m1: 49 queries; pushdown 48 agree, 1 FAILED; data 48 agree, 1 DIFFER
+m2: 30 queries; pushdown 30 agree; data 29 agree, 1 DIFFER
+m3: 21 queries; pushdown 19 agree, 2 FAILED; data 21 agree
+m4: 22 queries; pushdown 22 agree; data 21 agree, 1 DIFFER
+m5: 28 queries; pushdown 21 agree, 6 not planned, 1 -; data 21 agree, 6 -, 1 failed reading
+m6: 11 queries; pushdown 11 agree; data 11 agree
+edge: 90 queries; pushdown 81 agree, 5 not compared (a LIMIT inside a tie), 2 FAILED, 2 not planned; data 83 agree, 7 -
+m7: 24 queries; pushdown 19 agree, 4 FAILED, 1 DIFFER; data 24 -
+
+== m1/04_order_by_collated: pushdown agree, data DIFFER
+   TrueException: Rows 10 and 11 break the ORDER BY on column 0: XRPUSDT then SOLUSDT.
+   sent: SELECT `symbol`, `ts`, `open`, `high`, `low`, `close`, `volume`, `vwap`, `trade_count` FROM `bars`
+== m1/37_arithmetic_nulls: pushdown FAILED, data agree
+   SourceContractException: Execution failed at root/RemoteQuery (plan d1be7405514181e1): Source 'ado' broke the scan contract for table 'a pushed query': column 'vwap_doubled' is DECIMAL(38,9) but a row holds 19.9963453372, which needs scale 10. Widen the scale, or round the value in the source. [SourceContract]
+   sent: SELECT `symbol`, `trade_count` + 1 AS `tc_plus`, `vwap` * 2 AS `vwap_doubled`, `trade_count` > 100 AS `busy` FROM `bars`
+== m2/02b_range_on_collation_ordered: pushdown agree, data DIFFER
+   TrueException: Rows 10 and 11 break the ORDER BY on column 0: XRPUSDT then ETHUSDT.
+   sent: SELECT `symbol`, `ts`, `open`, `high`, `low`, `close`, `volume`, `vwap`, `trade_count` FROM `bars` WHERE `ts` >= ? AND `ts` <= ?
+== m3/15_tpch_q5: pushdown FAILED, data agree
+   ExecutionException: Execution failed at root/Sort/HashAggregate (plan cd97a9f24168bcee): minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength') Actual value was -2147483648. [ExecutionFailed] ← ArgumentOutOfRangeException: minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength') Actual value was -2147483648.
+   sent: SELECT `t8`.`n_name`, `t8`.`n_regionkey`, `t7`.`$f1` FROM (SELECT `t6`.`s_nationkey`, `t5`.`$f1` FROM (SELECT `t3`.`c_nationkey`, `t4`.`l_suppkey`, `t4`.`$f1` FROM (SELECT `t2`.`c_nationkey`, `t1`.`o_orderkey` FROM (SELECT `o_orderkey`, `o_custkey` FROM (SELECT `o_orderkey`, `o_custkey`, `o_orderdate` FROM `orders`) AS `t` WHERE `o_orderdate` >= DATE '1994-01-01' AND `o_orderdate` < DATE '1995-01-01') AS `t1` INNER JOIN (SELECT `c_custkey`, `c_nationkey` FROM `customer`) AS `t2` ON `t1`.`o_custkey` = `t2`.`c_custkey`) AS `t3` INNER JOIN (SELECT `l_orderkey`, `l_suppkey`, `l_extendedprice` * (1 - `l_discount`) AS `$f1` FROM `lineitem`) AS `t4` ON `t3`.`o_orderkey` = `t4`.`l_orderkey`) AS `t5` INNER JOIN (SELECT `s_suppkey`, `s_nationkey` FROM `supplier`) AS `t6` ON `t5`.`l_suppkey` = `t6`.`s_suppkey` AND `t5`.`c_nationkey` = `t6`.`s_nationkey`) AS `t7` INNER JOIN (SELECT `n_nationkey`, `n_name`, `n_regionkey` FROM `nation`) AS `t8` ON `t7`.`s_nationkey` = `t8`.`n_nationkey`
+   sent: SELECT `r_regionkey`, `r_name` FROM `region`
+== m3/16_tpch_q10: pushdown FAILED, data agree
+   ExecutionException: Execution failed at root/Project/TopN/HashAggregate (plan 79e48f297f51c534): minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength') Actual value was -2147483648. [ExecutionFailed] ← ArgumentOutOfRangeException: minimumLength ('-2147483648') must be a non-negative value. (Parameter 'minimumLength') Actual value was -2147483648.
+   sent: SELECT `t2`.`c_custkey`, `t2`.`c_name`, `t2`.`c_address`, `t2`.`c_nationkey`, `t2`.`c_phone`, `t2`.`c_acctbal`, `t2`.`c_comment`, `t1`.`o_orderkey` FROM (SELECT `o_orderkey`, `o_custkey` FROM (SELECT `o_orderkey`, `o_custkey`, `o_orderdate` FROM `orders`) AS `t` WHERE `o_orderdate` >= DATE '1993-10-01' AND `o_orderdate` < DATE '1994-01-01') AS `t1` INNER JOIN (SELECT `c_custkey`, `c_name`, `c_address`, `c_nationkey`, `c_phone`, `c_acctbal`, `c_comment` FROM `customer`) AS `t2` ON `t1`.`o_custkey` = `t2`.`c_custkey`
+   sent: SELECT `l_orderkey`, `l_extendedprice`, `l_discount`, `l_returnflag` FROM `lineitem`
+   sent: SELECT `n_nationkey`, `n_name` FROM `nation`
+== m4/02b_moving_average_rows_clustered: pushdown agree, data DIFFER
+   TrueException: Row counts differ: expected 5000, actual 100800.
+   sent: SELECT `symbol`, `ts`, `close` FROM `bars_clustered`
+== m5/05_percentiles: pushdown not planned, data -
+   UnsupportedFeatureException: Unsupported in this build: PERCENTILECONT with a non-constant fraction. The fraction is a literal between 0 and 1. [NonConstantArgument]
+== m5/06_listagg: pushdown not planned, data -
+   UnsupportedFeatureException: Unsupported in this build: LISTAGG with a non-constant separator. The separator is a literal. [NonConstantArgument]
+== m5/07_string_agg_postgresql: pushdown not planned, data -
+   UnsupportedFeatureException: Unsupported in this build: LISTAGG with a non-constant separator. The separator is a literal. [NonConstantArgument]
+== m5/10_list_column: pushdown not planned, data -
+   PlanningException: SQL validation error at line 1, column 16 to line 1, column 32: From line 1, column 16 to line 1, column 32: Cannot apply 'CARDINALITY' to arguments of type 'CARDINALITY(<VARCHAR>)'. Supported form(s): 'CARDINALITY(<MULTISET>)' 'CARDINALITY(<ARRAY>)' 'CARDINALITY(<MAP>)' [SqlValidation]
+== m5/14_cross_join_unnest: pushdown not planned, data -
+   PlanningException: SQL validation error at line 2, column 27 to line 2, column 40: From line 2, column 27 to line 2, column 40: Cannot apply 'UNNEST' to arguments of type 'UNNEST(<VARCHAR>)'. Supported form(s): 'UNNEST(<MULTISET>)' 'UNNEST(<ARRAY>)' 'UNNEST(<MAP>)' UNNEST(<MULTISET>) UNNEST(<ARRAY>) UNNEST(<MAP>) [SqlValidation]
+== m5/15_left_lateral_unnest_ordinality: pushdown not planned, data -
+   PlanningException: SQL validation error at line 3, column 19 to line 3, column 48: From line 3, column 19 to line 3, column 48: Cannot apply 'UNNEST' to arguments of type 'UNNEST(<VARCHAR>)'. Supported form(s): 'UNNEST(<MULTISET>)' 'UNNEST(<ARRAY>)' 'UNNEST(<MAP>)' UNNEST(<MULTISET>) UNNEST(<ARRAY>) UNNEST(<MAP>) [SqlValidation]
+== m5/23_array_to_string: pushdown -, data failed reading
+   ExecutionException: Execution failed at root (plan 3cd9b3b83f6fc8e3): Unable to cast object of type 'System.String' to type 'System.Object[]'. [ExecutionFailed] ← InvalidCastException: Unable to cast object of type 'System.String' to type 'System.Object[]'.
+   sent: SELECT `symbol`, `base`, `quote`, `tick_size`, `tags` FROM `symbols`
+== edge/a1_05_ties_across_the_fetch_boundary: pushdown not compared (a LIMIT inside a tie), data -
+   sent: SELECT `k`, `v` FROM `sorted`
+== edge/a1_06_offset_before_a_tie: pushdown not compared (a LIMIT inside a tie), data -
+   sent: SELECT `k`, `v` FROM `sorted`
+== edge/a1_07_offset_inside_a_tie: pushdown not compared (a LIMIT inside a tie), data -
+   sent: SELECT `k`, `v` FROM `sorted`
+== edge/a1_14_one_nullable_key_nulls_last: pushdown not compared (a LIMIT inside a tie), data -
+   sent: SELECT `id`, `amount` FROM `sales`
+== edge/a1_25_desc_ties_across_the_boundary: pushdown not compared (a LIMIT inside a tie), data -
+   sent: SELECT `k`, `v` FROM `sorted`
+== edge/a2_04_full_on_a_nullable_key: pushdown FAILED, data agree
+   SourceExecutionException: Execution failed at root/Sort/RemoteQuery (plan 5223300b1292e37b): Source 'my' failed running SELECT `id` AS `aid`, `id0` AS `bid` FROM (SELECT `t0`.`id`, `t0`.`amount`, `t1`.`id`, `t1`.`amount` FROM (SELECT `id`, `amount` FROM (SELECT `id`, `amount` FROM `sales`) AS `t` WHERE `id` < 3) AS `t0` LEFT JOIN (SELECT `id`, `amount` FROM `sales`) AS `t1` ON `t0`.`amount` = `t1`.`amount` UNION ALL SELECT `t3`.`id` AS `id`, `t3`.`amount` AS `amount`, `t4`.`id` AS `id0`, `t4`.`amount` AS `amount0` FROM (SELECT `id`, `amount` FROM (SELECT `id`, `amount` FROM `sales`) AS `t2` WHERE `id` < 3) AS `t3` RIGHT JOIN (SELECT `id`, `amount` FROM `sales`) AS `t4` ON `t3`.`amount` = `t4`.`amount` WHERE `t3`.`amount` = `t4`.`amount` IS NOT TRUE) AS `t6`: MySqlException: Duplicate column name 'id' [SourceFailed] ← MySqlException: Duplicate column name 'id'
+   sent: SELECT `id` AS `aid`, `id0` AS `bid` FROM (SELECT `t0`.`id`, `t0`.`amount`, `t1`.`id`, `t1`.`amount` FROM (SELECT `id`, `amount` FROM (SELECT `id`, `amount` FROM `sales`) AS `t` WHERE `id` < 3) AS `t0` LEFT JOIN (SELECT `id`, `amount` FROM `sales`) AS `t1` ON `t0`.`amount` = `t1`.`amount` UNION ALL SELECT `t3`.`id` AS `id`, `t3`.`amount` AS `amount`, `t4`.`id` AS `id0`, `t4`.`amount` AS `amount0` FROM (SELECT `id`, `amount` FROM (SELECT `id`, `amount` FROM `sales`) AS `t2` WHERE `id` < 3) AS `t3` RIGHT JOIN (SELECT `id`, `amount` FROM `sales`) AS `t4` ON `t3`.`amount` = `t4`.`amount` WHERE `t3`.`amount` = `t4`.`amount` IS NOT TRUE) AS `t6`
+== edge/a2_22_full_join_across_the_gap: pushdown FAILED, data agree
+   SourceExecutionException: Execution failed at root/Sort/RemoteQuery (plan 4e5f66b24143876a): Source 'my' failed running SELECT `k` AS `lk`, `k0` AS `rk` FROM (SELECT `t`.`k`, `t0`.`k`, `t0`.`$f2` FROM (SELECT `k` FROM `sorted`) AS `t` LEFT JOIN (SELECT `k`, `k` + 2 AS `$f2` FROM `sorted`) AS `t0` ON `t`.`k` = `t0`.`$f2` UNION ALL SELECT `t1`.`k` AS `k`, `t2`.`k` AS `k0`, `t2`.`$f2` AS `$f2` FROM (SELECT `k` FROM `sorted`) AS `t1` RIGHT JOIN (SELECT `k`, `k` + 2 AS `$f2` FROM `sorted`) AS `t2` ON `t1`.`k` = `t2`.`$f2` WHERE `t1`.`k` <> `t2`.`$f2`) AS `t4`: MySqlException: Duplicate column name 'k' [SourceFailed] ← MySqlException: Duplicate column name 'k'
+   sent: SELECT `k` AS `lk`, `k0` AS `rk` FROM (SELECT `t`.`k`, `t0`.`k`, `t0`.`$f2` FROM (SELECT `k` FROM `sorted`) AS `t` LEFT JOIN (SELECT `k`, `k` + 2 AS `$f2` FROM `sorted`) AS `t0` ON `t`.`k` = `t0`.`$f2` UNION ALL SELECT `t1`.`k` AS `k`, `t2`.`k` AS `k0`, `t2`.`$f2` AS `$f2` FROM (SELECT `k` FROM `sorted`) AS `t1` RIGHT JOIN (SELECT `k`, `k` + 2 AS `$f2` FROM `sorted`) AS `t2` ON `t1`.`k` = `t2`.`$f2` WHERE `t1`.`k` <> `t2`.`$f2`) AS `t4`
+== edge/a5_01_unnest_a_null_array: pushdown not planned, data -
+   PlanningException: SQL validation error at line 2, column 34 to line 2, column 47: From line 2, column 34 to line 2, column 47: Cannot apply 'UNNEST' to arguments of type 'UNNEST(<VARCHAR>)'. Supported form(s): 'UNNEST(<MULTISET>)' 'UNNEST(<ARRAY>)' 'UNNEST(<MAP>)' UNNEST(<MULTISET>) UNNEST(<ARRAY>) UNNEST(<MAP>) [SqlValidation]
+== edge/a5_05_unnest_an_empty_array: pushdown not planned, data -
+   PlanningException: SQL validation error at line 2, column 34 to line 2, column 47: From line 2, column 34 to line 2, column 47: Cannot apply 'UNNEST' to arguments of type 'UNNEST(<VARCHAR>)'. Supported form(s): 'UNNEST(<MULTISET>)' 'UNNEST(<ARRAY>)' 'UNNEST(<MAP>)' UNNEST(<MULTISET>) UNNEST(<ARRAY>) UNNEST(<MAP>) [SqlValidation]
+== m7/14_duck_operator_substitution: pushdown FAILED, data -
+   SourceContractException: Execution failed at root/Sort/RemoteQuery (plan 723956fcd4a054f3): Source 'my' broke the scan contract for table 'SELECT `l_orderkey`, MOD(`l_orderkey`, 7) + 1 AS `after_mod`, 10 - MOD(`l_orderkey`, 7) AS `mod_on_the_right`, - MOD(`l_orderkey`, 7) AS `mod_under_a_prefix`, MOD(`l_orderkey` + 1, 7) AS `mod_over_a_sum`, MOD(`l_orderkey`, 7) * MOD(`l_linenumber`, 3) AS `two_mods`, `l_shipmode` || '-' || `l_returnflag` AS `joined`, `l_shipmode` || '-' || (`l_returnflag` || '!') AS `grouped`, `l_linenumber` FROM (SELECT `l_orderkey`, `l_linenumber`, `l_returnflag`, `l_shipmode` FROM `lineitem`) AS `t` WHERE MOD(`l_orderkey`, 7) = 3 AND `l_orderkey` < 200': column 'joined' is declared STRING in the catalog, but the provider produced a Int64 (its reported field type is Int64). Correct the declared type, or cast the column in the source. [SourceContract]
+   sent: SELECT `l_orderkey`, MOD(`l_orderkey`, 7) + 1 AS `after_mod`, 10 - MOD(`l_orderkey`, 7) AS `mod_on_the_right`, - MOD(`l_orderkey`, 7) AS `mod_under_a_prefix`, MOD(`l_orderkey` + 1, 7) AS `mod_over_a_sum`, MOD(`l_orderkey`, 7) * MOD(`l_linenumber`, 3) AS `two_mods`, `l_shipmode` || '-' || `l_returnflag` AS `joined`, `l_shipmode` || '-' || (`l_returnflag` || '!') AS `grouped`, `l_linenumber` FROM (SELECT `l_orderkey`, `l_linenumber`, `l_returnflag`, `l_shipmode` FROM `lineitem`) AS `t` WHERE MOD(`l_orderkey`, 7) = 3 AND `l_orderkey` < 200
+== m7/15_sqlite_operator_substitution: pushdown FAILED, data -
+   SourceContractException: Execution failed at root/Sort/RemoteQuery (plan 723956fcd4a054f3): Source 'my' broke the scan contract for table 'SELECT `l_orderkey`, MOD(`l_orderkey`, 7) + 1 AS `after_mod`, 10 - MOD(`l_orderkey`, 7) AS `mod_on_the_right`, - MOD(`l_orderkey`, 7) AS `mod_under_a_prefix`, MOD(`l_orderkey` + 1, 7) AS `mod_over_a_sum`, MOD(`l_orderkey`, 7) * MOD(`l_linenumber`, 3) AS `two_mods`, `l_shipmode` || '-' || `l_returnflag` AS `joined`, `l_shipmode` || '-' || (`l_returnflag` || '!') AS `grouped`, `l_linenumber` FROM (SELECT `l_orderkey`, `l_linenumber`, `l_returnflag`, `l_shipmode` FROM `lineitem`) AS `t` WHERE MOD(`l_orderkey`, 7) = 3 AND `l_orderkey` < 200': column 'joined' is declared STRING in the catalog, but the provider produced a Int64 (its reported field type is Int64). Correct the declared type, or cast the column in the source. [SourceContract]
+   sent: SELECT `l_orderkey`, MOD(`l_orderkey`, 7) + 1 AS `after_mod`, 10 - MOD(`l_orderkey`, 7) AS `mod_on_the_right`, - MOD(`l_orderkey`, 7) AS `mod_under_a_prefix`, MOD(`l_orderkey` + 1, 7) AS `mod_over_a_sum`, MOD(`l_orderkey`, 7) * MOD(`l_linenumber`, 3) AS `two_mods`, `l_shipmode` || '-' || `l_returnflag` AS `joined`, `l_shipmode` || '-' || (`l_returnflag` || '!') AS `grouped`, `l_linenumber` FROM (SELECT `l_orderkey`, `l_linenumber`, `l_returnflag`, `l_shipmode` FROM `lineitem`) AS `t` WHERE MOD(`l_orderkey`, 7) = 3 AND `l_orderkey` < 200
+== m7/17_duck_integer_division: pushdown FAILED, data -
+   SourceContractException: Execution failed at root/Sort/RemoteQuery (plan 07ee6b77b3198a6c): Source 'my' broke the scan contract for table 'SELECT `o_orderkey`, `o_custkey`, `o_custkey` / 3 AS `third`, (0 - `o_custkey`) / 3 AS `negative_third`, `o_custkey` / 3 + 1 AS `third_then_plus`, 10 - `o_custkey` / 3 AS `third_on_the_right`, (`o_custkey` + 1) / 3 AS `sum_then_third`, CAST(`o_custkey` AS DOUBLE) / 3 AS `real_third` FROM (SELECT `o_orderkey`, `o_custkey` FROM `orders`) AS `t` WHERE `o_custkey` / 3 = 2': column 'third' is declared I64 in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+   sent: SELECT `o_orderkey`, `o_custkey`, `o_custkey` / 3 AS `third`, (0 - `o_custkey`) / 3 AS `negative_third`, `o_custkey` / 3 + 1 AS `third_then_plus`, 10 - `o_custkey` / 3 AS `third_on_the_right`, (`o_custkey` + 1) / 3 AS `sum_then_third`, CAST(`o_custkey` AS DOUBLE) / 3 AS `real_third` FROM (SELECT `o_orderkey`, `o_custkey` FROM `orders`) AS `t` WHERE `o_custkey` / 3 = 2
+== m7/18_sqlite_integer_division: pushdown FAILED, data -
+   SourceContractException: Execution failed at root/Sort/RemoteQuery (plan 07ee6b77b3198a6c): Source 'my' broke the scan contract for table 'SELECT `o_orderkey`, `o_custkey`, `o_custkey` / 3 AS `third`, (0 - `o_custkey`) / 3 AS `negative_third`, `o_custkey` / 3 + 1 AS `third_then_plus`, 10 - `o_custkey` / 3 AS `third_on_the_right`, (`o_custkey` + 1) / 3 AS `sum_then_third`, CAST(`o_custkey` AS DOUBLE) / 3 AS `real_third` FROM (SELECT `o_orderkey`, `o_custkey` FROM `orders`) AS `t` WHERE `o_custkey` / 3 = 2': column 'third' is declared I64 in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+   sent: SELECT `o_orderkey`, `o_custkey`, `o_custkey` / 3 AS `third`, (0 - `o_custkey`) / 3 AS `negative_third`, `o_custkey` / 3 + 1 AS `third_then_plus`, 10 - `o_custkey` / 3 AS `third_on_the_right`, (`o_custkey` + 1) / 3 AS `sum_then_third`, CAST(`o_custkey` AS DOUBLE) / 3 AS `real_third` FROM (SELECT `o_orderkey`, `o_custkey` FROM `orders`) AS `t` WHERE `o_custkey` / 3 = 2
+== m7/19_duck_integer_division_in_a_predicate: pushdown DIFFER, data -
+   TrueException: Row counts differ: expected 23, actual 9.
+   sent: SELECT `o_orderkey`, `o_custkey` FROM (SELECT `o_orderkey`, `o_custkey` FROM `orders`) AS `t` WHERE `o_custkey` / 3 = 2

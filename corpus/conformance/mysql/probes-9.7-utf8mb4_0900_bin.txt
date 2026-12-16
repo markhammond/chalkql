@@ -1,0 +1,196 @@
+server: MySQL 9.7.4
+table: CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin
+claim: StringCollation.Binary (string predicates, sorts and grouping are sent)
+discovered: id I64, s STRING?, t STRING?, i I64?, flag I8?, d DATE?, ts TIMESTAMP(6)?, n DECIMAL(18,6)?
+
+agree        a backslash in a literal
+  SELECT id FROM my.probe WHERE s = 'C:\temp'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` = 'C:\\temp'
+
+agree        a literal ending in a backslash
+  SELECT id FROM my.probe WHERE s = 'x\' OR id = 1
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` = 'x\\' OR `id` = 1
+
+a backslash in a LIKE pattern — DIFFER: TrueException: Row counts differ: expected 1, actual 0.
+  ChalkQL: (5)
+  MySQL:   
+  SELECT id FROM my.probe WHERE s LIKE 'a\%'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` LIKE 'a\\%'
+
+agree        LIKE with ESCAPE
+  SELECT id FROM my.probe WHERE s LIKE 'a!%%' ESCAPE '!'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` LIKE 'a!%%' ESCAPE '!'
+
+|| in a predicate — DIFFER: TrueException: Row counts differ: expected 1, actual 0.
+  ChalkQL: (1)
+  MySQL:   
+  SELECT id FROM my.probe WHERE s || '-' || t = 'a-b'
+  sent: SELECT `id` FROM (SELECT `id`, `s`, `t` FROM `probe`) AS `t` WHERE `s` || '-' || `t` = 'a-b'
+
+|| in the select list — FAILED: SourceContractException: Execution failed at root/RemoteQuery (plan ebaadf8688ee8236): Source 'my' broke the scan contract for table 'SELECT `id`, `s` || `t` AS `st` FROM `probe`': column 'st' is declared STRING? in the catalog, but the provider produced a Int64 (its reported field type is Int64). Correct the declared type, or cast the column in the source. [SourceContract]
+  SELECT id, s || t AS st FROM my.probe
+  sent: SELECT `id`, `s` || `t` AS `st` FROM `probe`
+
+NOT PLANNED  CONCAT in a predicate: PlanningException: SQL validation error at line 1, column 31 to line 1, column 42: From line 1, column 31 to line 1, column 42: No match found for function signature CONCAT(<CHARACTER>, <CHARACTER>) [SqlValidation]
+  SELECT id FROM my.probe WHERE CONCAT(s, t) = 'ab'
+
+agree        trailing space in =
+  SELECT id FROM my.probe WHERE s = 'pad'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` = 'pad'
+
+agree        trailing space in GROUP BY
+  SELECT s, COUNT(*) AS n FROM my.probe GROUP BY s
+  sent: SELECT `s`, COUNT(*) AS `n` FROM `probe` GROUP BY `s`
+
+agree        trailing space in DISTINCT
+  SELECT DISTINCT s FROM my.probe
+  sent: SELECT `s` FROM `probe` GROUP BY `s`
+
+agree        trailing space in a join
+  SELECT a.id, b.id AS bid FROM my.probe a JOIN my.probe b ON a.s = b.s
+  sent: SELECT `t`.`id`, `t0`.`id` AS `bid` FROM (SELECT `id`, `s` FROM `probe`) AS `t` INNER JOIN (SELECT `id`, `s` FROM `probe`) AS `t0` ON `t`.`s` = `t0`.`s`
+
+agree        tab against the padding
+  SELECT id FROM my.probe WHERE s < 'pad'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` < 'pad'
+
+agree        ORDER BY a string with NULLs
+  SELECT id, s FROM my.probe ORDER BY s, id
+  sent: SELECT `id`, `s` FROM `probe`
+
+agree        ORDER BY DESC NULLS FIRST
+  SELECT id, s FROM my.probe ORDER BY s DESC NULLS FIRST, id
+  sent: SELECT `id`, `s` FROM `probe`
+
+agree        integer division in a predicate
+  SELECT id FROM my.probe WHERE i / 3 = 2
+  sent: SELECT `id` FROM (SELECT `id`, `i` FROM `probe`) AS `t` WHERE `i` DIV 3 = 2
+
+agree        integer division projected
+  SELECT id, i / 3 AS q FROM my.probe
+  sent: SELECT `id`, `i` DIV 3 AS `q` FROM `probe`
+
+agree        MOD of a negative
+  SELECT id, MOD(i, 3) AS m FROM my.probe
+  sent: SELECT `id`, MOD(`i`, 3) AS `m` FROM `probe`
+
+REFERENCE FAILED  division by zero: ExecutionException: Execution failed at root (plan 466fef079ba5c1c8): Attempted to divide by zero. [ExecutionFailed] ← DivideByZeroException: Attempted to divide by zero.
+  SELECT id, i / (i - i) AS z FROM my.probe WHERE id = 1
+  sent: SELECT `id`, `i` FROM (SELECT `id`, `i` FROM `probe`) AS `t` WHERE `id` = 1
+
+SUM of an integer — FAILED: SourceContractException: Execution failed at root/RemoteQuery (plan c98f710d2ba4a543): Source 'my' broke the scan contract for table 'SELECT SUM(`i`) AS `s` FROM `probe`': column 's' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+  SELECT SUM(i) AS s FROM my.probe
+  sent: SELECT SUM(`i`) AS `s` FROM `probe`
+
+AVG of an integer — FAILED: SourceContractException: Execution failed at root/Project/RemoteQuery (plan 999190882a16dbea): Source 'my' broke the scan contract for table 'SELECT SUM(`i`) AS `$f0`, COUNT(`i`) AS `$f1` FROM `probe`': column '$f0' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+  SELECT AVG(i) AS a FROM my.probe
+  sent: SELECT SUM(`i`) AS `$f0`, COUNT(`i`) AS `$f1` FROM `probe`
+
+agree        SUM of a decimal
+  SELECT SUM(n) AS s FROM my.probe
+  sent: SELECT SUM(`n`) AS `s` FROM `probe`
+
+agree        decimal times an integer
+  SELECT id, n * 2 AS n2 FROM my.probe
+  sent: SELECT `id`, `n` * 2 AS `n2` FROM `probe`
+
+agree        a comparison projected
+  SELECT id, i > 5 AS big FROM my.probe
+  sent: SELECT `id`, `i` > 5 AS `big` FROM `probe`
+
+agree        a boolean column
+  SELECT id FROM my.probe WHERE flag
+  sent: SELECT `id` FROM (SELECT `id`, `flag` FROM `probe`) AS `t` WHERE `flag`
+
+agree        a boolean column projected
+  SELECT id, flag FROM my.probe
+  sent: SELECT `id`, `flag` FROM `probe`
+
+agree        CHAR_LENGTH of a multibyte string
+  SELECT id FROM my.probe WHERE CHAR_LENGTH(s) = 4
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE CHAR_LENGTH(`s`) = 4
+
+agree        UPPER
+  SELECT id, UPPER(s) AS u FROM my.probe
+  sent: SELECT `id`, UPPER(`s`) AS `u` FROM `probe`
+
+agree        SUBSTRING
+  SELECT id, SUBSTRING(s FROM 2 FOR 2) AS sub FROM my.probe
+  sent: SELECT `id`, `s`, `t`, `i`, `flag`, `d`, `ts`, `n` FROM `probe`
+
+agree        POSITION
+  SELECT id, POSITION('a' IN s) AS p FROM my.probe
+  sent: SELECT `id`, `s`, `t`, `i`, `flag`, `d`, `ts`, `n` FROM `probe`
+
+agree        TRIM
+  SELECT id, TRIM(s) AS t FROM my.probe
+  sent: SELECT `id`, TRIM(BOTH ' ' FROM `s`) AS `t` FROM `probe`
+
+agree        CAST to VARCHAR
+  SELECT id, CAST(i AS VARCHAR) AS v FROM my.probe
+  sent: SELECT `id`, CAST(`i` AS CHAR) AS `v` FROM `probe`
+
+agree        CAST to INTEGER
+  SELECT id, CAST(n AS INTEGER) AS v FROM my.probe
+  sent: SELECT `id`, `s`, `t`, `i`, `flag`, `d`, `ts`, `n` FROM `probe`
+
+agree        CAST to DOUBLE
+  SELECT id, CAST(i AS DOUBLE) AS v FROM my.probe
+  sent: SELECT `id`, CAST(`i` AS DOUBLE) AS `v` FROM `probe`
+
+agree        CAST a string to a date
+  SELECT id FROM my.probe WHERE d = CAST('2026-03-01' AS DATE)
+  sent: SELECT `id` FROM (SELECT `id`, `d` FROM `probe`) AS `t` WHERE `d` = DATE '2026-03-01'
+
+agree        IS NOT DISTINCT FROM
+  SELECT id FROM my.probe WHERE s IS NOT DISTINCT FROM t
+  sent: SELECT `id` FROM (SELECT `id`, `s`, `t` FROM `probe`) AS `t` WHERE `s` IS NULL AND `t` IS NULL OR `s` = `t`
+
+agree        EXTRACT
+  SELECT id, EXTRACT(YEAR FROM d) AS y, EXTRACT(MONTH FROM ts) AS m FROM my.probe
+  sent: SELECT `id`, `s`, `t`, `i`, `flag`, `d`, `ts`, `n` FROM `probe`
+
+agree        a date plus an interval
+  SELECT id FROM my.probe WHERE d + INTERVAL '1' DAY = DATE '2026-03-02'
+  sent: SELECT `id` FROM (SELECT `id`, `d` FROM `probe`) AS `t` WHERE (`d` + INTERVAL '1' DAY) = DATE '2026-03-02'
+
+agree        a timestamp literal with micros
+  SELECT id FROM my.probe WHERE ts > TIMESTAMP '2026-01-01 00:00:00.000001'
+  sent: SELECT `id` FROM (SELECT `id`, `ts` FROM `probe`) AS `t` WHERE `ts` > TIMESTAMP '2026-01-01 00:00:00.000001'
+
+agree        FLOOR of a timestamp
+  SELECT id, FLOOR(ts TO HOUR) AS h FROM my.probe
+  sent: SELECT `id`, `s`, `t`, `i`, `flag`, `d`, `ts`, `n` FROM `probe`
+
+agree        LIMIT and OFFSET
+  SELECT id FROM my.probe ORDER BY id LIMIT 3 OFFSET 2
+  sent: SELECT `id` FROM `probe`
+
+FULL JOIN — FAILED: SourceExecutionException: Execution failed at root/RemoteQuery (plan 9c9a27c5a0c7a244): Source 'my' failed running SELECT `id`, `id0` AS `bid` FROM (SELECT `t`.`id`, `t`.`i`, `t0`.`id`, `t0`.`$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t` LEFT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t0` ON `t`.`i` = `t0`.`$f8` UNION ALL SELECT `t1`.`id` AS `id`, `t1`.`i` AS `i`, `t2`.`id` AS `id0`, `t2`.`$f8` AS `$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t1` RIGHT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t2` ON `t1`.`i` = `t2`.`$f8` WHERE `t1`.`i` = `t2`.`$f8` IS NOT TRUE) AS `t4`: MySqlException: Duplicate column name 'id' [SourceFailed] ← MySqlException: Duplicate column name 'id'
+  SELECT a.id, b.id AS bid FROM my.probe a FULL JOIN my.probe b ON a.i = b.i + 100
+  sent: SELECT `id`, `id0` AS `bid` FROM (SELECT `t`.`id`, `t`.`i`, `t0`.`id`, `t0`.`$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t` LEFT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t0` ON `t`.`i` = `t0`.`$f8` UNION ALL SELECT `t1`.`id` AS `id`, `t1`.`i` AS `i`, `t2`.`id` AS `id0`, `t2`.`$f8` AS `$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t1` RIGHT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t2` ON `t1`.`i` = `t2`.`$f8` WHERE `t1`.`i` = `t2`.`$f8` IS NOT TRUE) AS `t4`
+
+agree        a window
+  SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS r FROM my.probe
+  sent: SELECT `id` FROM `probe`
+
+agree        COUNT DISTINCT
+  SELECT COUNT(DISTINCT s) AS n FROM my.probe
+  sent: SELECT COUNT(DISTINCT `s`) AS `n` FROM `probe`
+
+agree        CASE
+  SELECT id, CASE WHEN i > 0 THEN 'pos' WHEN i < 0 THEN 'neg' ELSE 'zero' END AS c FROM my.probe
+  sent: SELECT `id`, CASE WHEN `i` > 0 THEN 'pos' WHEN `i` < 0 THEN 'neg' ELSE 'zero' END AS `c` FROM `probe`
+
+agree        COALESCE
+  SELECT id, COALESCE(s, 'none') AS c FROM my.probe
+  sent: SELECT `id`, COALESCE(`s`, 'none') AS `c` FROM `probe`
+
+agree        an empty string
+  SELECT id FROM my.probe WHERE s = ''
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` = ''
+
+agree        IN over strings
+  SELECT id FROM my.probe WHERE s IN ('a', 'café', 'pad')
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` IN ('a', 'café', 'pad')
+

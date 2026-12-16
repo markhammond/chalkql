@@ -214,6 +214,75 @@ public sealed class RemoteFixture : IDisposable
     private readonly Lock _postgresGate = new();
 
     /// <summary>
+    /// The tables loaded into a MySQL database: every table of the POCO fixture, so the whole corpus
+    /// can be pointed at MySQL by putting it first in a catalog, where unqualified names resolve.
+    /// </summary>
+    public static IReadOnlyList<string> MySqlTables { get; } =
+    [
+        "bars", "bars_small", "bars_clustered", "symbols", "trades_sparse", "lineitem", "funding",
+        "events", "customer", "orders", "nation", "region", "supplier", "sales", "sorted", "terms",
+        "quotes",
+    ];
+
+    /// <summary>
+    /// Loads <see cref="MySqlTables"/> into a MySQL database and returns it as a source named
+    /// <paramref name="sourceId"/>, discovered as a host's would be. Once per
+    /// <paramref name="sourceId"/> and profile: a second call with the same key returns the first
+    /// call's source.
+    /// </summary>
+    /// <param name="sourceId">The source's id and schema name.</param>
+    /// <param name="key">What makes two loads the same: the server line and collation, say.</param>
+    /// <param name="profile">The profile the source is registered with.</param>
+    /// <param name="connectionString">A database this may create tables in.</param>
+    /// <param name="connect">Opens a connection: the provider is the caller's, as a host's is.</param>
+    public AdoSource AttachMySql(
+        string sourceId,
+        string key,
+        DialectProfileDescriptor profile,
+        string connectionString,
+        Func<string, DbConnection> connect)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentNullException.ThrowIfNull(connect);
+        lock (_mysqlGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_mysql.TryGetValue(key, out var source))
+            {
+                source = Load(sourceId, profile, connectionString, connect, [.. MySqlTables.Except(MySqlLeftOut)]);
+                _mysql.Add(key, source);
+            }
+
+            return source;
+        }
+    }
+
+    /// <summary>
+    /// The tables of <see cref="MySqlTables"/> with a column MySQL has no type for — a composite,
+    /// say — and which are therefore not loaded. A query that reads one is not planned against MySQL.
+    /// </summary>
+    public IReadOnlyList<string> MySqlLeftOut => _mysqlLeftOut ??= [.. MySqlTables.Where(t =>
+        Poco.Source.DescribeSchema().FindTable(t)!.Columns.Any(c => !MySqlSpells(c.Type)))];
+
+    private IReadOnlyList<string>? _mysqlLeftOut;
+
+    private static bool MySqlSpells(ChalkType type)
+    {
+        try
+        {
+            _ = MySqlTypeOf(type);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private readonly Lock _mysqlGate = new();
+    private readonly Dictionary<string, AdoSource> _mysql = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The reader a DuckDB source gets unless the caller names another: whatever
     /// <c>UseNativeReader</c> sets, read back off a throwaway builder rather than named here, so the
     /// fixture cannot drift from the default a host would get (D148a).
@@ -466,7 +535,8 @@ public sealed class RemoteFixture : IDisposable
         string sourceId,
         DialectProfileDescriptor profile,
         string connectionString,
-        Func<string, DbConnection> connect)
+        Func<string, DbConnection> connect,
+        IReadOnlyList<string>? only = null)
     {
         // One connection stays open for the fixture's lifetime: an in-memory database exists only
         // while something is connected to it, and every source connection is a second one into the
@@ -477,13 +547,13 @@ public sealed class RemoteFixture : IDisposable
 
         // duck2 holds nothing but its share of the partitioned table: it exists to be a *second*
         // source in the same engine, not a second copy of everything (D110).
-        var tables = sourceId switch
+        IEnumerable<string> tables = only ?? (sourceId switch
         {
             "duck2" => [],
             "duck" => Tables.Concat(DuckOnlyTables),
             PostgresSourceId => PostgresTables,
             _ => Tables,
-        };
+        });
 
         foreach (var table in tables)
         {
@@ -531,7 +601,11 @@ public sealed class RemoteFixture : IDisposable
             // cross-source cost comparison meaningless. A real deployment knows its row counts too;
             // this is the fixture saying so rather than pretending not to.
             .RowCounts(AdoSourceBuilder.RowCountMode.Exact)
-            .DiscoverTables();
+
+            // MySQL's schema is its database, and discovery with none named reads every database
+            // the account can see, the server's own included: so the database is named, as a
+            // host would have to.
+            .DiscoverTables(profile.Dialect == "mysql" ? keepAlive.Database : null);
 
         // D148: the DuckDB sources read through the native data-chunk path, so the whole M4 kit,
         // the pushdown corpus, the UDF remote corpus and the M5 federation corpus run over it. The
@@ -559,8 +633,9 @@ public sealed class RemoteFixture : IDisposable
         DbConnection connection, TableDescriptor table, DialectProfileDescriptor profile)
     {
         // The in-memory engines are new every run; a PostgreSQL database may not be, when
-        // CHALK_TEST_POSTGRES names one the developer already had.
-        if (profile.Dialect == "postgresql")
+        // CHALK_TEST_POSTGRES names one the developer already had, and a MySQL one is shared by
+        // every case of a run.
+        if (profile.Dialect is "postgresql" or "mysql")
         {
             var drop = new StringBuilder("DROP TABLE IF EXISTS ");
             Quote(drop, table.Name, profile);
@@ -623,7 +698,7 @@ public sealed class RemoteFixture : IDisposable
         // Npgsql has no such problem and every statement is a network round trip, so PostgreSQL
         // takes a hundred rows at a time: a hundred thousand bars in a thousand statements rather
         // than a hundred thousand.
-        var rowsPerStatement = profile.Dialect == "postgresql" ? 100 : 1;
+        var rowsPerStatement = profile.Dialect is "postgresql" or "mysql" ? 100 : 1;
 
         var projection = Enumerable.Range(0, table.Columns.Count).ToArray();
         var request = new ScanRequest
@@ -758,7 +833,7 @@ public sealed class RemoteFixture : IDisposable
         // placeholder and would send `$p0` to the server, which rejects it, so PostgreSQL gets `@`.
         // The real query path solves the same problem through DialectProfile.ParameterStyle; this is
         // the loader, so it says it directly.
-        var marker = profile.Dialect == "postgresql" ? "@p" : "$p";
+        var marker = profile.Dialect is "postgresql" or "mysql" ? "@p" : "$p";
         var sql = new StringBuilder("INSERT INTO ");
         Quote(sql, table.Name, profile);
         sql.Append(" VALUES ");
@@ -809,7 +884,8 @@ public sealed class RemoteFixture : IDisposable
     };
 
     /// <summary>The SQL type a Chalk type is spelled as, in a dialect that has to store it exactly.</summary>
-    private static string SqlTypeOf(ChalkType type, DialectProfileDescriptor profile) => type.Kind switch
+    private static string SqlTypeOf(ChalkType type, DialectProfileDescriptor profile) =>
+        profile.Dialect == "mysql" ? MySqlTypeOf(type) : type.Kind switch
     {
         TypeKind.Bool => profile.HasBoolean ? "BOOLEAN" : "INTEGER",
         TypeKind.I8 or TypeKind.I16 or TypeKind.I32 => "INTEGER",
@@ -837,26 +913,56 @@ public sealed class RemoteFixture : IDisposable
     };
 
     /// <summary>
+    /// The type a MySQL host would give each column. A <c>VARCHAR</c> needs a length there;
+    /// <c>DATETIME(6)</c> is the zone-less timestamp, and an instant is stored as its UTC
+    /// <c>DATETIME(6)</c> because MySQL has no type that keeps an offset. <c>BOOLEAN</c> is
+    /// <c>TINYINT(1)</c>, which MySqlConnector reads back as a bool.
+    /// </summary>
+    private static string MySqlTypeOf(ChalkType type) => type.Kind switch
+    {
+        TypeKind.Bool => "BOOLEAN",
+        TypeKind.I8 => "TINYINT",
+        TypeKind.I16 => "SMALLINT",
+        TypeKind.I32 => "INT",
+        TypeKind.I64 => "BIGINT",
+        TypeKind.Fp32 => "FLOAT",
+        TypeKind.Fp64 => "DOUBLE",
+        TypeKind.Decimal => "DECIMAL(" + type.Precision + "," + type.Scale + ")",
+        TypeKind.String or TypeKind.List => "VARCHAR(1024)",
+        TypeKind.Binary => "VARBINARY(1024)",
+        TypeKind.Date => "DATE",
+        TypeKind.Time => "TIME(6)",
+        TypeKind.Timestamp or TypeKind.TimestampTz => "DATETIME(6)",
+        TypeKind.Uuid => "CHAR(36)",
+        _ => throw new NotSupportedException($"no MySQL spelling for {type.Kind} in the remote fixture."),
+    };
+
+    /// <summary>
     /// The POCO table a copy's rows come from. A partition is named after its symbol and reads from
     /// <c>bars</c>, so the two names part company in exactly one place — here.
     /// </summary>
     private static string SourceTableOf(string name) =>
-        name.StartsWith("bars_", StringComparison.Ordinal) && name != "bars_small" ? "bars" : name;
+        name.StartsWith("bars_", StringComparison.Ordinal) && name is not ("bars_small" or "bars_clustered")
+            ? "bars"
+            : name;
 
     private static void Quote(StringBuilder sql, string name, DialectProfileDescriptor profile)
     {
-        sql.Append('"');
+        // MySQL reads a double-quoted name as a string unless ANSI_QUOTES is set, which it is not
+        // by default.
+        var quote = profile.Quoting == IdentifierQuoting.BackTick ? '`' : '"';
+        sql.Append(quote);
         foreach (var c in name)
         {
-            if (c == '"')
+            if (c == quote)
             {
-                sql.Append('"');
+                sql.Append(quote);
             }
 
             sql.Append(c);
         }
 
-        sql.Append('"');
+        sql.Append(quote);
     }
 
     private static void Execute(DbConnection connection, string sql)

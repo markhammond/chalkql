@@ -71,10 +71,52 @@ public sealed class SharedPostgres : IDisposable
     }
 }
 
+/// <summary>
+/// One MySQL server per release line for the whole run, each started on first use and stopped when
+/// the collection ends — <see cref="SharedPostgres"/>'s arrangement, keyed by line.
+/// </summary>
+public sealed class SharedMySql : IDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, MySqlFixture> _servers = new(StringComparer.Ordinal);
+    private bool _disposed;
+
+    /// <summary>The server of <paramref name="line"/>. Its <c>SkipReason</c> says why if there is none.</summary>
+    public MySqlFixture Fixture(string line)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_servers.TryGetValue(line, out var server))
+            {
+                server = MySqlFixture.Start(line);
+                _servers.Add(line, server);
+            }
+
+            return server;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            foreach (var server in _servers.Values)
+            {
+                server.Dispose();
+            }
+
+            _servers.Clear();
+        }
+    }
+}
+
 [CollectionDefinition(Name)]
 public sealed class SidecarCollection
     : ICollectionFixture<SharedSidecar>,
       ICollectionFixture<SharedPostgres>,
+      ICollectionFixture<SharedMySql>,
       ICollectionFixture<PolicyEngines>
 {
     public const string Name = "sidecar";
