@@ -2338,6 +2338,138 @@ it uses every available processor.
 
 See chapter 14 of [the tutorial](tutorial.md).
 
+## Memory: sizing arenas
+
+Every execution rents its scratch and intermediate memory — hash tables, sort buffers,
+staged columns — from an **arena**, and gives it back when it ends. The arena keeps what
+it rented warm for the next execution, so a statement run again and again settles into
+renting nothing from the .NET heap. How much an arena keeps between executions is the
+one thing worth sizing.
+
+### The engine's pool
+
+By default an engine owns a pool of arenas, one per processor
+(`ExecutionOptions.ArenaPoolSize`). Each one keeps at most 64 MB idle
+(`ExecutionOptions.Arena.RetainBytes`). An execution takes an arena from the pool and
+gives it back when it ends. The engine's worst case is `ArenaPoolSize × RetainBytes`,
+which it logs when it starts. Most statements fit comfortably.
+
+### An arena keeps its working set, under a ceiling
+
+An execution's **working set** is what the arena must keep for the next run of it to
+rent nothing from the heap: for each size of buffer, the most of that size it had rented
+at once. It can be larger than the execution's peak, because buffers of one size sit idle
+while buffers of another are rented.
+
+After each execution, the arena keeps its working set and 1% more
+(`ArenaOptions.WorkingSetMargin`), up to `RetainBytes`. So `RetainBytes` is a ceiling,
+not an amount: a generous one costs nothing a statement does not use.
+
+- **`RetainBytes`** is the most an idle arena keeps.
+- **`MaxBytes`** is the most one execution may rent at once. A run that needs more fails
+  with `ArenaBudgetExceededException`, rather than growing without bound. It is unset by
+  default.
+
+A statement whose working set is larger than `RetainBytes` rents the difference from the
+heap on every run. A sort of thirty million rows needs about 1.9 GB: under the default
+64 MB it allocates all of it afresh each time, and on an arena with a 4 GB ceiling it
+allocates 6.3 MB.
+
+### Sizing a statement you know nothing about
+
+Give the statement an arena of its own, with a ceiling rather than a guess:
+
+```csharp
+using var arena = new ExecutionArena(new ArenaOptions
+{
+    RetainBytes = budget,       // the most you will keep idle for this statement
+    MaxBytes = hardLimit,       // optional: the most one execution may rent at once
+});
+```
+
+The first run always rents from the heap, since nothing is pooled yet, and as it ends
+the arena records its working set and keeps that much. After each run, once the
+execution has been disposed, read two numbers:
+
+```csharp
+var before = arena.HeapFallbackBytes;
+await using (var execution = await engine.ExecuteAsync(query, parameters, arena))
+{
+    await foreach (var batch in execution.Batches)
+        batch.Dispose();
+}
+
+var reallocated = arena.HeapFallbackBytes - before;  // rented from the heap by this run
+var needs = arena.WorkingSetBytes;                     // the most any run has needed
+```
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `reallocated` is zero from the second run on | the ceiling covers the working set | nothing: the arena keeps `needs` and 1% |
+| `needs` is above the ceiling, and `reallocated` is the same every run | each run rents the difference afresh | if memory allows, a new arena whose `RetainBytes` is at least `needs` and 1%; if not, accept it, or bound the statement |
+| `reallocated` is above zero now and then, and `needs` creeps up | the data is growing past the margin | nothing: each rise costs one run, then the arena keeps the new size |
+
+An arena serves one execution at a time. A statement that runs concurrently needs an
+`ArenaPool` of its own — `new ArenaPool(options, capacity, name)`, passed to
+`ExecuteAsync` — sized to how many run at once. A pool does not report its arenas'
+working sets, so measure the statement on a single arena first, and give the pool's
+`RetainBytes` at least that. `ExecutionStats.ArenaPoolName` says which pool an execution
+was charged to.
+
+### Budgeting the process
+
+Between them, a process's arenas keep about:
+
+- each dedicated arena's `WorkingSetBytes`, and its margin, plus
+- the engine's own pool, at worst `ArenaPoolSize × RetainBytes`.
+
+So keep dedicated arenas for the few statements whose working set dwarfs the default
+64 MB, and leave everything else on the engine's pool.
+
+### Shrinking an arena
+
+`WorkingSetBytes` never falls, and what an arena keeps follows it: after one large run,
+an arena keeps that much, up to its ceiling, for as long as it lives. Most hosts never
+need to do anything about this. If an arena's memory matters, watch
+`LastWorkingSetBytes`, the working set of the run that ended last, and decide when to
+replace the arena:
+
+- **When the statement needs less.** Keep the largest `LastWorkingSetBytes` over the
+  last N runs. Once that stays under half of `WorkingSetBytes`, replace the arena. One
+  run is too few to go by, since a run's working set moves with its data.
+- **When the statement has stopped running.** Replace the arena, or drop it, once it has
+  been idle longer than you are willing to keep its memory.
+
+Replacing means disposing the arena and creating a new one with the same options. The
+new one's first run rents from the heap, then it keeps only what the statement now
+needs.
+
+Never dispose an arena an execution is using. If something other than the code that runs
+the statement replaces it, such as a timer, take the arena out of the code's hands
+first. Keep it in a slot that each run checks it out of and back into, so whoever holds
+the arena holds it alone:
+
+```csharp
+ExecutionArena? slot;   // the arena, while no run holds it
+long lastUsed;          // when a run last gave it back
+
+// Each run:
+var arena = Interlocked.Exchange(ref slot, null) ?? new ExecutionArena(options);
+try
+{
+    // execute on arena, and read its counters
+}
+finally
+{
+    Volatile.Write(ref lastUsed, Stopwatch.GetTimestamp());
+    Interlocked.Exchange(ref slot, arena)?.Dispose();   // another got in first: keep one
+}
+
+// The timer:
+if (Stopwatch.GetElapsedTime(Volatile.Read(ref lastUsed)) > idleTimeout)
+    Interlocked.Exchange(ref slot, null)?.Dispose();    // never one a run holds
+```
+
 ## Standing views
 
 A standing view keeps a statement's answer current as one row per key. A reader drains it from a
