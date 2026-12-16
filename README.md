@@ -6,7 +6,7 @@ ChalkQL applies **zero-trust principles to SQL**, rewriting queries to enforce n
 
 Targets .NET 10; requires JDK 21+ for the Calcite planner.
 
-**Jump to:** [Why ChalkQL?](#why-chalkql) · [How it works](#how-it-works) · [Getting started](#getting-started-and-net-integration) · [Security](#security-and-governance) · [Federation](#federation-and-query-semantics) · [Standing views](#standing-views-and-incremental-maintenance) · [Performance](#performance-and-memory-model) · [Comparison](#comparison-with-similar-projects) · [Prior art](#prior-art-and-inspirations) · [License](#license)
+**Jump to:** [Why ChalkQL?](#why-chalkql) · [How it works](#how-it-works) · [Getting started](#getting-started-and-net-integration) · [Security](#security-and-governance) · [Federation](#federation-and-query-semantics) · [Standing views](#standing-views-and-incremental-maintenance) · [Performance](#performance-and-memory-model) · [Comparison](#comparison-with-similar-projects) · [Prior art](#prior-art-and-inspiration) · [License](#license)
 
 ---
 
@@ -376,7 +376,7 @@ Beyond access control, several open-source projects overlap with parts of ChalkQ
 
 The comparison reflects publicly documented capabilities and is intended to distinguish architectural models rather than imply that an undocumented capability cannot be implemented by another project.
 
-## Prior art and inspirations
+## Prior art and inspiration
 
 Approaches worth overthinking. Several open-source projects approach data access, authorisation and querying in ways worth contemplating:
 
