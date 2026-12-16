@@ -92,6 +92,7 @@ Chalk.Sources.ExecutionArena.Trim() -> void
 Chalk.Sources.ExecutionArena.TrimmedBytes.get -> long
 Chalk.Sources.ExecutionArena.UnpooledReturnBytes.get -> long
 Chalk.Sources.ExecutionArena.WorkingSetBytes.get -> long
+Chalk.Sources.ExecutionArena.LastWorkingSetBytes.get -> long
 Chalk.Sources.ArenaOptions.WorkingSetMargin.get -> double
 Chalk.Sources.ArenaOptions.WorkingSetMargin.init -> void
 Chalk.Sources.ExecutionException

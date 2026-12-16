@@ -331,6 +331,54 @@ public sealed class ArenaTests
         Assert.Equal(64 << 10, arena.WorkingSetBytes);
     }
 
+    /// <summary>
+    /// F332: the working set of the execution that ended last, beside the largest. An execution needing
+    /// 4 MiB and then one needing 64 KiB leave the largest at 4 MiB and the last at 64 KiB, and the
+    /// arena still keeps far more than the last needed, up to the largest; one needing 4 MiB again
+    /// raises the last with it. Before any execution has ended both are zero.
+    /// </summary>
+    [Fact]
+    public void The_last_working_set_falls_when_an_execution_needs_less()
+    {
+        const int Mib = 1 << 20;
+        static void Large(ExecutionArena arena)
+        {
+            arena.BeginExecution();
+            var first = arena.Rent<byte>(Mib);
+            var second = arena.Rent<byte>(Mib);
+            arena.Return(first);
+            arena.Return(second);
+            var whole = arena.Rent<byte>(2 * Mib);
+            arena.Return(whole);
+            arena.EndExecution();
+        }
+
+        static void Small(ExecutionArena arena)
+        {
+            arena.BeginExecution();
+            var scratch = arena.Rent<byte>(64 << 10);
+            arena.Return(scratch);
+            arena.EndExecution();
+        }
+
+        using var arena = new ExecutionArena(new ArenaOptions { WorkingSetMargin = 0 });
+        Assert.Equal(0, arena.LastWorkingSetBytes);
+        Assert.Equal(0, arena.WorkingSetBytes);
+
+        Large(arena);
+        Assert.Equal(4 * Mib, arena.LastWorkingSetBytes);
+        Assert.Equal(4 * Mib, arena.WorkingSetBytes);
+
+        Small(arena);
+        Assert.Equal(64 << 10, arena.LastWorkingSetBytes);
+        Assert.Equal(4 * Mib, arena.WorkingSetBytes);
+        Assert.InRange(arena.RetainedBytes, 2 * Mib, 4 * Mib);
+
+        Large(arena);
+        Assert.Equal(4 * Mib, arena.LastWorkingSetBytes);
+        Assert.Equal(4 * Mib, arena.WorkingSetBytes);
+    }
+
     [Fact]
     public void Trim_keeps_RetainBytes_and_no_more()
     {

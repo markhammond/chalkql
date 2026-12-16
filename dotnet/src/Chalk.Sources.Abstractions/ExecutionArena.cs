@@ -115,6 +115,7 @@ public sealed class ExecutionArena : IDisposable
     private long _executionPeak;
     private long _retained;
     private long _workingSet;
+    private long _lastWorkingSet;
     private long _rentals;
     private long _rentedBytes;
     private long _heapFallbacks;
@@ -231,6 +232,21 @@ public sealed class ExecutionArena : IDisposable
     /// served exactly, never pooled, does not count, since no retention could serve it again.
     /// </remarks>
     public long WorkingSetBytes => Volatile.Read(ref _workingSet);
+
+    /// <summary>
+    /// The working set of the execution that ended last, measured as <see cref="WorkingSetBytes"/>
+    /// measures each one (F332). <see cref="WorkingSetBytes"/> is the largest of these and never falls;
+    /// this one does when an execution needs less than an earlier one did. A host running a statement
+    /// again and again reads it to see the statement's working set shrink, and recycle the arena, or give
+    /// it a lower ceiling, once the arena keeps more than its executions now need. Zero before any
+    /// execution has ended.
+    /// </summary>
+    /// <remarks>
+    /// The arena's retention still follows <see cref="WorkingSetBytes"/>: an arena that once served a
+    /// larger execution may keep up to that much, within <see cref="ArenaOptions.RetainBytes"/>, for as
+    /// long as it lives. Letting go is the host's decision, made with this figure.
+    /// </remarks>
+    public long LastWorkingSetBytes => Volatile.Read(ref _lastWorkingSet);
 
     /// <summary>
     /// The table states the execution using this arena pinned when it began (F188), which its scans
@@ -603,8 +619,9 @@ public sealed class ExecutionArena : IDisposable
     }
 
     /// <summary>
-    /// Takes the execution just ended's working set, each class's most rented at once in bytes, into
-    /// <see cref="WorkingSetBytes"/>. The caller holds <see cref="_gate"/>.
+    /// Takes the execution just ended's working set, each class's most rented at once in bytes, as
+    /// <see cref="LastWorkingSetBytes"/>, and into <see cref="WorkingSetBytes"/> where it is the largest
+    /// yet. The caller holds <see cref="_gate"/>.
     /// </summary>
     private void NoteWorkingSetLocked()
     {
@@ -617,6 +634,7 @@ public sealed class ExecutionArena : IDisposable
             }
         }
 
+        Volatile.Write(ref _lastWorkingSet, bytes);
         if (bytes > _workingSet)
         {
             Volatile.Write(ref _workingSet, bytes);
