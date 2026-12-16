@@ -21,11 +21,14 @@ public abstract class NorthwindFunctionsQueryChalkTestBase<TFixture> : Northwind
         SqlGoldens.Track(this, Fixture.TestSqlLoggerFactory, keepsGoldens);
     }
 
-    public override Task Sum_over_truncate_works_correctly_in_projection(bool async)
-        => AssertTranslationFailed(() => base.Sum_over_truncate_works_correctly_in_projection(async));
+    // A decimal's Math.Round to even, .NET's default, has no ChalkQL spelling: ChalkQL's ROUND takes a decimal's
+    // midpoint away from zero (D388). It is not translated rather than answered otherwise, and inside a Sum it
+    // cannot be left to the client (F350).
+    public override Task Sum_over_round_works_correctly_in_projection(bool async)
+        => AssertTranslationFailed(() => base.Sum_over_round_works_correctly_in_projection(async));
 
-    public override Task Sum_over_truncate_works_correctly_in_projection_2(bool async)
-        => AssertTranslationFailed(() => base.Sum_over_truncate_works_correctly_in_projection_2(async));
+    public override Task Sum_over_round_works_correctly_in_projection_2(bool async)
+        => AssertTranslationFailed(() => base.Sum_over_round_works_correctly_in_projection_2(async));
 }
 
 /// <summary>The suite over the rows in process, which keeps the SQL goldens.</summary>

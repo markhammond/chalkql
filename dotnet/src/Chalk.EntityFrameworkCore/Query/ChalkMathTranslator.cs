@@ -8,9 +8,18 @@ namespace Chalk.EntityFrameworkCore.Query;
 
 /// <summary>
 /// <c>Math</c>'s methods as ChalkQL's built-ins (design 83 §3.5): <c>ABS</c>, <c>CEIL</c>, <c>FLOOR</c>,
-/// <c>ROUND</c>, <c>POWER</c>, <c>SQRT</c>, <c>LN</c>, <c>LOG10</c>, <c>EXP</c> and <c>SIGN</c>. <c>Math.Max</c> and
-/// <c>Math.Min</c> EF Core asks of the translating visitor, <see cref="ChalkSqlTranslatingExpressionVisitor"/>.
+/// <c>ROUND</c>, <c>TRUNCATE</c>, <c>POWER</c>, <c>SQRT</c>, <c>LN</c>, <c>LOG10</c>, <c>EXP</c> and <c>SIGN</c>.
+/// <c>Math.Max</c> and <c>Math.Min</c> EF Core asks of the translating visitor,
+/// <see cref="ChalkSqlTranslatingExpressionVisitor"/>.
 /// </summary>
+/// <remarks>
+/// A rounding is translated only where ChalkQL answers as C# does (D388, F350). ChalkQL rounds a decimal's
+/// midpoint away from zero and a double's or a float's to even, and C#'s <c>Math.Round</c> rounds to even unless
+/// told otherwise. So a double's <c>Math.Round</c> is <c>ROUND</c>, and so is a decimal's with
+/// <see cref="MidpointRounding.AwayFromZero"/>; a decimal's to even has no ChalkQL spelling and is not translated,
+/// which refuses it in a filter and leaves it to C# in a projection. <see cref="MidpointRounding.ToZero"/> is
+/// <c>TRUNCATE</c>, as are <c>Math.Truncate</c> and <c>decimal.Truncate</c>.
+/// </remarks>
 internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTranslator
 {
     private static readonly Dictionary<string, string> Unary = new(StringComparer.Ordinal)
@@ -18,6 +27,7 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
         [nameof(Math.Abs)] = "ABS",
         [nameof(Math.Ceiling)] = ChalkFunctions.Ceil,
         [nameof(Math.Floor)] = ChalkFunctions.Floor,
+        [nameof(Math.Truncate)] = "TRUNCATE",
         [nameof(Math.Sqrt)] = "SQRT",
         [nameof(Math.Exp)] = "EXP",
         [nameof(Math.Log10)] = "LOG10",
@@ -26,7 +36,7 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
     public SqlExpression? Translate(
         SqlExpression? instance, MethodInfo method, IReadOnlyList<SqlExpression> arguments, IDiagnosticsLogger<DbLoggerCategory.Query> logger)
     {
-        if (instance is not null || (method.DeclaringType != typeof(Math) && method.DeclaringType != typeof(MathF)))
+        if (instance is not null || !IsMath(method))
         {
             return null;
         }
@@ -37,11 +47,51 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
         {
             (var name, 1) when Unary.TryGetValue(name, out var builtIn) => f.Call(builtIn, returnType, mapping, arguments[0]),
             (nameof(Math.Log), 1) => f.Call("LN", returnType, mapping, arguments[0]),
-            (nameof(Math.Round), 1) => f.Call("ROUND", returnType, mapping, arguments[0]),
-            (nameof(Math.Round), 2) when arguments[1].Type == typeof(int) => f.Call("ROUND", returnType, mapping, arguments[0], arguments[1]),
+            (nameof(Math.Round), 1) => Round(returnType, mapping, arguments[0], null, MidpointRounding.ToEven),
+            (nameof(Math.Round), 2) when arguments[1].Type == typeof(int) =>
+                Round(returnType, mapping, arguments[0], arguments[1], MidpointRounding.ToEven),
+            (nameof(Math.Round), 2) when Mode(arguments[1]) is { } mode => Round(returnType, mapping, arguments[0], null, mode),
+            (nameof(Math.Round), 3) when Mode(arguments[2]) is { } mode =>
+                Round(returnType, mapping, arguments[0], arguments[1], mode),
             (nameof(Math.Pow), 2) => f.Call("POWER", returnType, mapping, arguments[0], arguments[1]),
             (nameof(Math.Sign), 1) => f.AsInt(f.Call("SIGN", arguments[0].Type, mapping, arguments[0])),
             _ => null,
         };
     }
+
+    /// <summary>
+    /// <c>Math</c>'s, <c>MathF</c>'s, and <c>decimal</c>'s own <c>Truncate</c>, <c>Round</c>, <c>Floor</c> and
+    /// <c>Ceiling</c>, which answer as <c>Math</c>'s do.
+    /// </summary>
+    private static bool IsMath(MethodInfo method) =>
+        method.DeclaringType == typeof(Math)
+        || method.DeclaringType == typeof(MathF)
+        || (method.DeclaringType == typeof(decimal)
+            && method.Name is nameof(decimal.Truncate) or nameof(decimal.Round) or nameof(decimal.Floor) or nameof(decimal.Ceiling));
+
+    /// <summary>
+    /// <c>Math.Round</c> under <paramref name="mode"/>, where ChalkQL answers as C# does, or null. ChalkQL's
+    /// <c>ROUND</c> takes a decimal's midpoint away from zero and a double's to even (D388); a directed rounding
+    /// to no digits is <c>FLOOR</c> or <c>CEIL</c>, and towards zero is <c>TRUNCATE</c> to any.
+    /// </summary>
+    private SqlExpression? Round(
+        Type returnType, Microsoft.EntityFrameworkCore.Storage.RelationalTypeMapping? mapping, SqlExpression value,
+        SqlExpression? digits, MidpointRounding mode)
+    {
+        var type = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
+        var roundsHere = type == typeof(decimal) ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven;
+        SqlExpression[] operands = digits is null ? [value] : [value, digits];
+        return mode switch
+        {
+            _ when mode == roundsHere => f.Call("ROUND", returnType, mapping, operands),
+            MidpointRounding.ToZero => f.Call("TRUNCATE", returnType, mapping, operands),
+            MidpointRounding.ToNegativeInfinity when digits is null => f.Call(ChalkFunctions.Floor, returnType, mapping, value),
+            MidpointRounding.ToPositiveInfinity when digits is null => f.Call(ChalkFunctions.Ceil, returnType, mapping, value),
+            _ => null,
+        };
+    }
+
+    /// <summary>A <see cref="MidpointRounding"/> written as a constant, or null when it is anything else.</summary>
+    private static MidpointRounding? Mode(SqlExpression argument) =>
+        argument is SqlConstantExpression { Value: MidpointRounding mode } ? mode : null;
 }

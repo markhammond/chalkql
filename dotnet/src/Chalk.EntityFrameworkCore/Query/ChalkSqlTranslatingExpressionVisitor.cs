@@ -7,7 +7,9 @@ namespace Chalk.EntityFrameworkCore.Query;
 /// <summary>
 /// EF Core's translation of expressions, with <c>Math.Max</c>, <c>Math.Min</c> and <c>EF.Functions.Greatest</c>
 /// and <c>Least</c> as ChalkQL's <c>GREATEST</c> and <c>LEAST</c> (design 83 §3.5), which EF Core asks the
-/// provider for rather than a method translator; and one timestamp minus another as the interval between them.
+/// provider for rather than a method translator; one timestamp minus another as the interval between them; and
+/// C#'s conversion of a number with a fraction to an integer, which truncates, as ChalkQL's <c>TRUNCATE</c> under
+/// the cast.
 /// </summary>
 internal sealed class ChalkSqlTranslatingExpressionVisitor(
     RelationalSqlTranslatingExpressionVisitorDependencies dependencies,
@@ -37,6 +39,49 @@ internal sealed class ChalkSqlTranslatingExpressionVisitor(
         static bool IsTimeSpan(Type type) => (Nullable.GetUnderlyingType(type) ?? type) == typeof(TimeSpan);
 
         static bool IsTimestamp(Type type) => (Nullable.GetUnderlyingType(type) ?? type) is var t && (t == typeof(DateTime) || t == typeof(DateTimeOffset));
+    }
+
+    /// <summary>
+    /// C#'s explicit conversion of a decimal, a double or a float to an integer type drops the fraction:
+    /// <c>(int)1.5m</c> is 1 and <c>(int)-1.5</c> is -1. ChalkQL's cast to an integer rounds (D388), so the
+    /// conversion is written <c>CAST(TRUNCATE(x) AS …)</c>, which answers as C# does (F350).
+    /// </summary>
+    protected override Expression VisitUnary(UnaryExpression unaryExpression)
+    {
+        if (unaryExpression.NodeType is ExpressionType.Convert or ExpressionType.ConvertChecked
+            && IsInteger(unaryExpression.Type)
+            && IsFractional(unaryExpression.Operand.Type)
+            && Visit(unaryExpression.Operand) is SqlExpression operand)
+        {
+            var sql = Dependencies.SqlExpressionFactory;
+            var truncated = IsWhole(operand)
+                ? operand
+                : sql.Function(
+                    "TRUNCATE",
+                    [operand],
+                    nullable: true,
+                    argumentsPropagateNullability: [true],
+                    operand.Type,
+                    operand.TypeMapping);
+            return sql.Convert(
+                truncated, unaryExpression.Type, Dependencies.TypeMappingSource.FindMapping(unaryExpression.Type));
+        }
+
+        return base.VisitUnary(unaryExpression);
+
+        // A rounding to no digits leaves no fraction for the cast to treat its own way.
+        static bool IsWhole(SqlExpression operand) =>
+            operand is SqlFunctionExpression { Name: ChalkFunctions.Floor or ChalkFunctions.Ceil }
+                or SqlFunctionExpression { Name: "ROUND" or "TRUNCATE", Arguments.Count: 1 };
+
+        static bool IsInteger(Type type) =>
+            (Nullable.GetUnderlyingType(type) ?? type) is var t
+            && (t == typeof(int) || t == typeof(long) || t == typeof(short) || t == typeof(sbyte)
+                || t == typeof(byte) || t == typeof(ushort) || t == typeof(uint) || t == typeof(ulong));
+
+        static bool IsFractional(Type type) =>
+            (Nullable.GetUnderlyingType(type) ?? type) is var t
+            && (t == typeof(decimal) || t == typeof(double) || t == typeof(float));
     }
 
     public override SqlExpression? GenerateGreatest(IReadOnlyList<SqlExpression> expressions, Type resultType) =>

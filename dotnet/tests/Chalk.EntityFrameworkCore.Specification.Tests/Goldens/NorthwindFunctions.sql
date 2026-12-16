@@ -27,23 +27,23 @@ SELECT "o"."OrderID", "o"."CustomerID", "o"."EmployeeID", "o"."OrderDate"
 FROM "Orders" AS "o"
 WHERE "o"."OrderDate" = @arg
 -- test: Sum_over_round_works_correctly_in_projection
--- statement
-SELECT "o"."OrderID", (
-    SELECT COALESCE(SUM(ROUND("o0"."UnitPrice", 2)), 0.0)
-    FROM "Order Details" AS "o0"
-    WHERE "o"."OrderID" = "o0"."OrderID") AS "Sum"
-FROM "Orders" AS "o"
-WHERE "o"."OrderID" < 10300
 -- test: Sum_over_round_works_correctly_in_projection_2
+-- test: Sum_over_truncate_works_correctly_in_projection
 -- statement
 SELECT "o"."OrderID", (
-    SELECT COALESCE(SUM(ROUND("o0"."UnitPrice" * "o0"."UnitPrice", 2)), 0.0)
+    SELECT COALESCE(SUM(TRUNCATE("o0"."UnitPrice")), 0.0)
     FROM "Order Details" AS "o0"
     WHERE "o"."OrderID" = "o0"."OrderID") AS "Sum"
 FROM "Orders" AS "o"
 WHERE "o"."OrderID" < 10300
--- test: Sum_over_truncate_works_correctly_in_projection
 -- test: Sum_over_truncate_works_correctly_in_projection_2
+-- statement
+SELECT "o"."OrderID", (
+    SELECT COALESCE(SUM(TRUNCATE("o0"."UnitPrice" * "o0"."UnitPrice")), 0.0)
+    FROM "Order Details" AS "o0"
+    WHERE "o"."OrderID" = "o0"."OrderID") AS "Sum"
+FROM "Orders" AS "o"
+WHERE "o"."OrderID" < 10300
 -- test: Where_functions_nested
 -- statement
 SELECT "c"."CustomerID", "c"."Address", "c"."City", "c"."CompanyName", "c"."ContactName", "c"."ContactTitle", "c"."Country", "c"."Fax", "c"."Phone", "c"."PostalCode", "c"."Region"

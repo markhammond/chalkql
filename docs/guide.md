@@ -1645,7 +1645,8 @@ refused as it is configured: ChalkQL binds no array parameter.
 
 - `string`: `ToUpper`, `ToLower`, `Trim`, `TrimStart`, `TrimEnd`, `Substring`, `Replace`, `Contains`,
   `StartsWith`, `EndsWith`, `IndexOf`, `Length`, `string.IsNullOrEmpty` and `+`;
-- `Math`: `Abs`, `Ceiling`, `Floor`, `Round`, `Pow`, `Sqrt`, `Log`, `Log10`, `Exp`, `Sign`, `Max`, `Min`;
+- `Math`: `Abs`, `Ceiling`, `Floor`, `Round`, `Truncate`, `Pow`, `Sqrt`, `Log`, `Log10`, `Exp`, `Sign`, `Max`,
+  `Min`, and `decimal.Truncate`;
 - dates and times: `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `DayOfYear`, `DateTime.Date`, the
   `Add…` methods, and `DateTime.Now` and `Today`, which read the engine's clock, as every query's
   `CURRENT_TIMESTAMP` does;
@@ -1654,6 +1655,14 @@ refused as it is configured: ChalkQL binds no array parameter.
 A method with no built-in is reported by EF Core as untranslatable when the query is compiled, before
 anything runs. A host's own function, registered with the engine, is mapped with EF Core's
 `HasDbFunction`.
+
+**Rounding answers as C# does, or is refused.** C# truncates a conversion to an integer: `(int)1.5m` is `1`.
+ChalkQL's cast rounds, so `(int)x` and `(long)x` of a decimal or a double are written
+`CAST(TRUNCATE(x) AS …)`. `Math.Round` rounds a midpoint to even unless told otherwise, as ChalkQL rounds a
+double, so a double's `Math.Round` is `ROUND`. A decimal's is `ROUND` only with
+`MidpointRounding.AwayFromZero`, which is how ChalkQL rounds a decimal: `Math.Round(price)` and
+`Math.Round(price, 2)` aren't translated, so they're refused in a filter and evaluated in C# in a
+projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`.
 
 **Raw ChalkQL.** `FromSql` and `Database.SqlQuery<T>` take ChalkQL, such as an `ASOF JOIN` or `GROUPING SETS`,
 and LINQ composes over it:

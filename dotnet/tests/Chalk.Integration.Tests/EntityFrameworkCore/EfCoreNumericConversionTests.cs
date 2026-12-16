@@ -32,47 +32,48 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    /// <summary>An expression, and the values the filter form compares it with.</summary>
-    private sealed record Probe(string Name, Expression<Func<Trade, long>> Value);
+    /// <summary>
+    /// An expression, and whether the provider translates it. One it translates must answer as C# does in a
+    /// filter; one it does not is refused in a filter, and C# evaluates it in a projection.
+    /// </summary>
+    private sealed record Probe(string Name, bool Translated, Expression<Func<Trade, long>> Value);
 
+    /// <summary>
+    /// The provider translates a conversion or a rounding only where ChalkQL answers as C# does (D388, F350):
+    /// an explicit conversion to an integer as <c>CAST(TRUNCATE(x) AS …)</c>, since C# truncates; a double's
+    /// <c>Math.Round</c> to even and a decimal's away from zero as <c>ROUND</c>; towards zero as
+    /// <c>TRUNCATE</c>. A decimal's rounding to even, and a double's away from zero, have no ChalkQL spelling.
+    /// </summary>
     private static readonly Probe[] Probes =
     [
-        new("(int)decimal", t => (int)t.Price),
-        new("(long)decimal", t => (long)t.Price),
-        new("(int)double", t => (int)t.Score),
-        new("(long)double", t => (long)t.Score),
-        new("Convert.ToInt32(decimal)", t => Convert.ToInt32(t.Price)),
-        new("Convert.ToInt32(double)", t => Convert.ToInt32(t.Score)),
-        new("(long)Math.Round(decimal)", t => (long)Math.Round(t.Price)),
-        new("(long)Math.Round(double)", t => (long)Math.Round(t.Score)),
-        new("(long)Math.Round(decimal, MidpointRounding.AwayFromZero)", t => (long)Math.Round(t.Price, MidpointRounding.AwayFromZero)),
-        new("(long)Math.Truncate(decimal)", t => (long)Math.Truncate(t.Price)),
-        new("(long)Math.Truncate(double)", t => (long)Math.Truncate(t.Score)),
-        new("(long)decimal.Truncate(decimal)", t => (long)decimal.Truncate(t.Price)),
-        new("(long)Math.Floor(decimal)", t => (long)Math.Floor(t.Price)),
-        new("(long)Math.Ceiling(double)", t => (long)Math.Ceiling(t.Score)),
+        new("(int)decimal", true, t => (int)t.Price),
+        new("(long)decimal", true, t => (long)t.Price),
+        new("(int)double", true, t => (int)t.Score),
+        new("(long)double", true, t => (long)t.Score),
+        new("Convert.ToInt32(decimal)", false, t => Convert.ToInt32(t.Price)),
+        new("Convert.ToInt32(double)", false, t => Convert.ToInt32(t.Score)),
+        new("(long)Math.Round(decimal)", false, t => (long)Math.Round(t.Price)),
+        new("(long)Math.Round(double)", true, t => (long)Math.Round(t.Score)),
+        new("(long)Math.Round(decimal, MidpointRounding.AwayFromZero)", true, t => (long)Math.Round(t.Price, MidpointRounding.AwayFromZero)),
+        new("(long)Math.Round(double, MidpointRounding.AwayFromZero)", false, t => (long)Math.Round(t.Score, MidpointRounding.AwayFromZero)),
+        new("(long)Math.Round(decimal, MidpointRounding.ToZero)", true, t => (long)Math.Round(t.Price, MidpointRounding.ToZero)),
+        new("(long)(Math.Round(decimal, 1, MidpointRounding.AwayFromZero) * 10)", true, t => (long)(Math.Round(t.Price, 1, MidpointRounding.AwayFromZero) * 10)),
+        new("(long)(Math.Round(decimal, 1) * 10)", false, t => (long)(Math.Round(t.Price, 1) * 10)),
+        new("(long)(Math.Round(double, 1) * 10)", true, t => (long)(Math.Round(t.Score, 1) * 10)),
+        new("(long)Math.Truncate(decimal)", true, t => (long)Math.Truncate(t.Price)),
+        new("(long)Math.Truncate(double)", true, t => (long)Math.Truncate(t.Score)),
+        new("(long)decimal.Truncate(decimal)", true, t => (long)decimal.Truncate(t.Price)),
+        new("(long)Math.Floor(decimal)", true, t => (long)Math.Floor(t.Price)),
+        new("(long)Math.Ceiling(double)", true, t => (long)Math.Ceiling(t.Score)),
     ];
 
     /// <summary>
-    /// The conversions whose answer differs from C#'s, as the provider stands: an explicit conversion to
-    /// an integer is sent as <c>CAST</c>, which rounds (D388) where C# truncates, and <c>Math.Round</c> of a
-    /// decimal is sent as <c>ROUND</c>, which rounds a decimal half away from zero where C# rounds to even.
-    /// A double's <c>Math.Round</c> agrees: both round it to even. Pinned so that a change either way is
-    /// seen; what the provider should send instead is the owner's decision.
-    /// </summary>
-    private static readonly string[] KnownDisagreements =
-    [
-        "(int)decimal", "(long)decimal", "(int)double", "(long)double",
-        "(long)Math.Round(decimal)",
-    ];
-
-    /// <summary>
-    /// Every probe, in a filter and in a projection, against LINQ to objects: each agrees but those
-    /// <see cref="KnownDisagreements"/> names. The report is written to
-    /// <c>corpus/conformance/ef-core-numeric-conversions.txt</c>.
+    /// Every probe, in a filter and in a projection, against LINQ to objects: none answers otherwise than
+    /// C#, and each the provider translates is translated, each it does not is refused in a filter. The
+    /// report is written to <c>corpus/conformance/ef-core-numeric-conversions.txt</c>.
     /// </summary>
     [Fact]
-    public async Task Each_conversion_reads_as_linq_to_objects_but_the_known_disagreements()
+    public async Task Each_conversion_reads_as_linq_to_objects_or_is_not_translated()
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await AdoNetDesk.CreateAsync(sidecar, Rows);
@@ -83,7 +84,7 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
             .Append("decimals: ").Append(string.Join(", ", Prices.Select(p => p.ToString(CultureInfo.InvariantCulture))))
             .Append("\ndoubles:  ").Append(string.Join(", ", Scores.Select(s => s.ToString("R", CultureInfo.InvariantCulture))))
             .Append("\n\n");
-        var disagreements = new List<string>();
+        var failures = new List<string>();
 
         foreach (var probe in Probes)
         {
@@ -126,16 +127,19 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
                 .Append("  filter:     ").Append(filter).Append('\n')
                 .Append("  projection: ").Append(projection).Append('\n')
                 .Append("  filter SQL: ").Append(sql).Append('\n');
-            if (filter.StartsWith("DIFFERS", StringComparison.Ordinal) || projection.StartsWith("DIFFERS", StringComparison.Ordinal))
+            var filterAsExpected = probe.Translated
+                ? filter == "agrees"
+                : filter.StartsWith("REFUSED", StringComparison.Ordinal);
+            if (!filterAsExpected || projection != "agrees")
             {
-                disagreements.Add(probe.Name);
+                failures.Add(probe.Name);
             }
         }
 
-        report.Append("\ndisagreements: ").Append(disagreements.Count == 0 ? "none" : string.Join(", ", disagreements)).Append('\n');
+        report.Append("\nnot as expected: ").Append(failures.Count == 0 ? "none" : string.Join(", ", failures)).Append('\n');
         await File.WriteAllTextAsync(
             Path.Combine(RepoLayout.Corpus.FullName, "conformance", "ef-core-numeric-conversions.txt"), report.ToString(), Ct);
-        Assert.True(KnownDisagreements.SequenceEqual(disagreements), report.ToString());
+        Assert.True(failures.Count == 0, report.ToString());
     }
 
     private static async Task<string> Outcome(Func<Task<string>> run)
