@@ -345,6 +345,80 @@ public sealed class ArenaPoolTests(SharedSidecar sidecar) : IClassFixture<Shared
         public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
     }
 
+    /// <summary>
+    /// An execution handing its arena back as the pool is disposed: whichever comes first, the arena is
+    /// released, never left idle in a closed pool where nothing would ever dispose it.
+    /// </summary>
+    [Fact]
+    public void A_return_racing_the_pool_s_dispose_leaves_no_arena_idle()
+    {
+        var leftIdle = LeftIdleAfterDispose(20_000, () =>
+        {
+            var pool = new ArenaPool(new ArenaOptions(), capacity: 1);
+            var (arena, transient) = pool.Rent();
+            return (pool, () => pool.Return(arena, transient));
+        });
+
+        Assert.Equal(0, leftIdle);
+    }
+
+    /// <summary>
+    /// A trim putting back an arena too young to release, as the pool is disposed: the arena is
+    /// released, not put back into a closed pool.
+    /// </summary>
+    [Fact]
+    public void A_trim_racing_the_pool_s_dispose_leaves_no_arena_idle()
+    {
+        var leftIdle = LeftIdleAfterDispose(20_000, () =>
+        {
+            var pool = new ArenaPool(new ArenaOptions(), capacity: 1) { TimeProvider = new ManualClock() };
+            var (arena, transient) = pool.Rent();
+            pool.Return(arena, transient);
+            return (pool, () => pool.TrimIdle(TimeSpan.FromMinutes(1)));
+        });
+
+        Assert.Equal(0, leftIdle);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="rounds"/> races, each between disposing a new pool and the operation
+    /// <paramref name="arrange"/> sets up on it, released together on two threads; counts the rounds
+    /// that left an arena idle in the disposed pool.
+    /// </summary>
+    private static int LeftIdleAfterDispose(int rounds, Func<(ArenaPool Pool, Action Race)> arrange)
+    {
+        using var start = new Barrier(2);
+        using var done = new Barrier(2);
+        Action? race = null;
+        var racer = new Thread(() =>
+        {
+            for (var i = 0; i < rounds; i++)
+            {
+                start.SignalAndWait();
+                race!();
+                done.SignalAndWait();
+            }
+        });
+        racer.Start();
+
+        var leftIdle = 0;
+        for (var i = 0; i < rounds; i++)
+        {
+            var (pool, next) = arrange();
+            race = next;
+            start.SignalAndWait();
+            pool.Dispose();
+            done.SignalAndWait();
+            if (pool.IdleCount != 0)
+            {
+                leftIdle++;
+            }
+        }
+
+        racer.Join();
+        return leftIdle;
+    }
+
     [Fact]
     public void A_pool_of_zero_capacity_still_keeps_one_arena()
     {

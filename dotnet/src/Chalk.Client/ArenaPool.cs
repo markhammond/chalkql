@@ -156,7 +156,7 @@ public sealed class ArenaPool : IDisposable
             return;
         }
 
-        _idle.Add(new IdleArena(arena, TimeProvider.GetTimestamp()));
+        Keep(new IdleArena(arena, TimeProvider.GetTimestamp()));
     }
 
     /// <summary>
@@ -174,7 +174,7 @@ public sealed class ArenaPool : IDisposable
     /// <remarks>
     /// The pool runs nothing by itself: a host calls this when it chooses — from a timer, when memory
     /// is short, or never — so a pool that is never trimmed pays one timestamp per execution and
-    /// nothing else. While a trim looks at the idle arenas, an execution that starts finds none idle
+    /// allocates nothing. While a trim looks at the idle arenas, an execution that starts finds none idle
     /// and gets a new one, as if the pool were busy.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="olderThan"/> is negative.</exception>
@@ -206,14 +206,7 @@ public sealed class ArenaPool : IDisposable
         {
             foreach (var idle in kept)
             {
-                if (_disposed)
-                {
-                    idle.Arena.Dispose();
-                }
-                else
-                {
-                    _idle.Add(idle);
-                }
+                Keep(idle);
             }
         }
 
@@ -229,6 +222,35 @@ public sealed class ArenaPool : IDisposable
     public void Dispose()
     {
         _disposed = true;
+
+        // The other half of Keep's handshake: the flag is set before the pool is emptied, with a full
+        // fence between, so an arena put back concurrently is released by one side or the other.
+        Interlocked.MemoryBarrier();
+        ReleaseIdle();
+    }
+
+    /// <summary>
+    /// Puts an idle arena back, or releases it if the pool has been disposed meanwhile. A plain check
+    /// of the flag before the add is not enough: <see cref="Dispose"/> could set it and empty the pool
+    /// between the check and the add, leaving the arena idle in a closed pool, never disposed. So the
+    /// arena goes in first and the flag is read after, with a full fence between; <see cref="Dispose"/>
+    /// does the opposite, also fenced. Whichever comes second sees the other: either
+    /// <see cref="Dispose"/> empties the pool after this arena is in it, or this reads the flag set and
+    /// empties the pool itself. Each arena is taken out once, so none is disposed twice.
+    /// </summary>
+    private void Keep(IdleArena idle)
+    {
+        _idle.Add(idle);
+        Interlocked.MemoryBarrier();
+        if (_disposed)
+        {
+            ReleaseIdle();
+        }
+    }
+
+    /// <summary>Disposes every arena idle in the pool.</summary>
+    private void ReleaseIdle()
+    {
         while (_idle.TryTake(out var idle))
         {
             idle.Arena.Dispose();
