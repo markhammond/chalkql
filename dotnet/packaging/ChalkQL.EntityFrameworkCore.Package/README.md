@@ -33,7 +33,7 @@ HotChocolate's filtering, sorting and Relay keyset paging work over it; ChalkQL'
 what to keep in mind under a policy.
 
 A query through EF Core costs about what it does through Dapper over the same data source; ChalkQL's README
-[weighs the cost of each API](https://github.com/markhammond/chalkql#weighing-the-cost-of-api-abstractions).
+[weighs the cost of each API](https://github.com/markhammond/chalkql#indicative-benchmarks-api-abstraction-cost).
 
 See the [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md) for the types, the
 functions LINQ translates to, and raw ChalkQL through `FromSql`.
