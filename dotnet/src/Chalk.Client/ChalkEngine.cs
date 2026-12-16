@@ -163,7 +163,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             CancellationGracePeriod = options.Execution.CancellationGracePeriod,
             Functions = functions,
         };
-        _arenas = new ArenaPool(options.Execution.Arena, options.Execution.ArenaPoolSize);
+        _arenas = new ArenaPool(options.Execution.Arena, options.Execution.ArenaPoolSize)
+        {
+            TimeProvider = options.Execution.TimeProvider,
+        };
 
         var arenaPoolSize = _arenas.Capacity;
         var retainBytes = options.Execution.Arena.RetainBytes;
