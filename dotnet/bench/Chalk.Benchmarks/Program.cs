@@ -71,9 +71,15 @@ public class ExecutionBenchmarks
     [Benchmark(Baseline = true, Description = "duckdb window")]
     public async Task<long> DuckDbWindow() => await ConsumeDuckDbAsync(_windowDuckDb!);
 
+    /// <summary>
+    /// The hop on an arena of its own, whose retention holds the ordered hop's working set: the sort of
+    /// thirty million rows needs about 1.9 GB pooled, which the engine's default retention of 64 MB
+    /// cannot keep, so on the engine's own pool every run would allocate it afresh (ADR 0051). The
+    /// ceiling is 4 GB; the arena keeps its working set and its margin, not the ceiling.
+    /// </summary>
     [BenchmarkCategory("hop")]
     [Benchmark(Description = "chalkql hop")]
-    public async Task<long> Hop() => await ConsumeAsync(_hop);
+    public async Task<long> Hop() => await ConsumeAsync(_hop, _hopArena);
 
     [BenchmarkCategory("hop")]
     [Benchmark(Baseline = true, Description = "duckdb hop")]
@@ -165,6 +171,7 @@ public class ExecutionBenchmarks
     private PreparedQuery _window = null!;
     private PreparedQuery _windowClustered = null!;
     private PreparedQuery _hop = null!;
+    private ExecutionArena _hopArena = null!;
     private PreparedQuery _windowUnordered = null!;
     private PreparedQuery _hopUnordered = null!;
 
@@ -232,6 +239,7 @@ public class ExecutionBenchmarks
         // The hop case. Three overlapping fifteen-minute windows per row, so the operator produces three output rows
         // for every input one — which is what makes bytes per *output* row the number to read for it.
         _hop = await _engine.PrepareAsync(HopSql + HopOrder);
+        _hopArena = new ExecutionArena(new ArenaOptions { RetainBytes = HopRetainBytes });
         _hopUnordered = await _engine.PrepareAsync(HopSql);
 
         _duckDbConnection = await CreateAndPopulateDuckDbMemoryTable();
@@ -418,13 +426,17 @@ public class ExecutionBenchmarks
     {
         if (_duckDbConnection is not null)
             await _duckDbConnection.DisposeAsync();
+        _hopArena.Dispose();
         await _engine.DisposeAsync();
         await _sidecar.DisposeAsync();
     }
 
-    private async Task<long> ConsumeAsync(PreparedQuery query)
+    /// <summary>The ceiling of the hop's own arena: above its 1.9 GB working set, so it is kept between runs.</summary>
+    internal const long HopRetainBytes = 4L << 30;
+
+    private async Task<long> ConsumeAsync(PreparedQuery query, ExecutionArena? arena = null)
     {
-        await using var execution = await _engine.ExecuteAsync(query);
+        await using var execution = await _engine.ExecuteAsync(query, (IReadOnlyList<object?>?)null, arena);
         long rows = 0;
         await foreach (var batch in execution.Batches)
         {
