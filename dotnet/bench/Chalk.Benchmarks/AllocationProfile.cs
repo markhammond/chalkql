@@ -333,7 +333,7 @@ internal static class AllocationProfile
             + $"{unpooled} bytes returned unpooled, {trimmed} bytes trimmed");
         Console.WriteLine(
             $"  arena after: {arena.OutstandingBytes} outstanding, {arena.RetainedBytes} retained, "
-            + $"{arena.PeakBytes} peak");
+            + $"{arena.PeakBytes} peak, {arena.WorkingSetBytes} working set (what retention must hold)");
         Console.WriteLine($"  execution stats: peak pooled {run.PeakPooledBytes} bytes");
         listener.Report(Console.Out);
         if (query.PlanText is { Length: > 0 } text)
