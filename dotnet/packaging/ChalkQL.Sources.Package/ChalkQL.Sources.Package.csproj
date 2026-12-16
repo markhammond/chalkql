@@ -15,6 +15,8 @@
     <PackageReleaseNotes>
       ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). The SQL ChalkQL $(Version) sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit. The SQLite, DuckDB and PostgreSQL presets now send STARTS_WITH, ENDS_WITH, POSITION, REPLACE, LTRIM and RTRIM, and POWER and EXP where the database answers them as ChalkQL does, and the conformance kit checks each function a source declares.
 
+      PostgreSQL discovery marks char(n), citext and nondeterministically collated columns, and reads a date-time column's precision; DuckDB's types its timestamps at their microseconds. The PostgreSQL preset sends string equality; a database whose default collation is nondeterministic clears it with WithEqualityMatchesCodePoints(false). SourceOptions.QueryTimeout counts only time spent waiting on the database. A DuckDB query can be cancelled or timed out before its first row, and a DateTimeOffset is bound to DuckDB as an instant.
+
       Requires exactly ChalkQL $(Version).
 
       Full release notes:
