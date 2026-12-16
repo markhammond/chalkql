@@ -23,17 +23,18 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL 0.8.0 hardens disclosure when a policy meets a runtime error, for example from a data source's quirks, without giving up query plan optimisation.
+      ChalkQL $(Version) opens ChalkQL to .NET's data stack, and says when an answer could differ between runs.
 
-      - **Casts and floating-point arithmetic in policies:** CAST(level AS INTEGER) &lt;= 2 works as a row filter, and ROUND(score * 4, 0) / 4 as a mask. A mask or placeholder that can fail is refused when the engine is created, naming the rule and the call.
-      - **Settled closed:** a row filter that fails for a row leaves it out; a rule condition that fails falls through to the next rule. What cannot be settled stops the query with PolicyIndeterminateException, naming the table and a correlation id, never the value.
-      - **Observer:** WithEntitlements(options, audit:, indeterminate:) takes an IIndeterminateDecisions that hears each decision with its reason, a count and the correlation id.
-      - **Databases:** a policy's part that can fail is evaluated by ChalkQL, not sent; a database that fails anyway before returning a row has its table read again and the policy evaluated here. Maintained views settle the same way at each update.
-      - **Fixes:** AND, OR and CASE WHEN evaluate later operands only for undecided rows; casts in comparisons are kept in SQL sent to sources (SQLite had compared text); a pushed row filter under a pruning projection is recognised; a BOOLEAN mask on a path-entitled table prepares for a context's shape.
-      - **Compatibility:** new API for indeterminate decisions. The IR gains Rel.quarantine and GUARDED: a 0.8 engine refuses an entitled plan from an earlier planner, so upgrade ChalkQL and ChalkQL.Sources together. A query a raising policy condition used to fail now answers.
+      - **ADO.NET:** engine.AsDataSource() gives a DbDataSource, so Dapper, DataAdapter and reporting tools can query an engine. Commands prepare once into a statement cache, take named parameters and lists, and honour CommandTimeout and Cancel. Every ChalkException answers a SQLSTATE; ReadBatchAsync hands over Arrow batches whole.
+      - **Total ordering:** PrepareOptions.TotalOrdering (Off, Report, Require) says whether a statement's rows and their order are fixed, and names each clause that leaves them open; Require refuses what is left, as NotTotallyOrdered. A standing view is judged on its rows, its key ordering it; PrepareOptions.ResultKey names that key for a statement prepared for a view.
+      - **Views:** view.UpdatesAsync() yields each stamp as the view moves.
+      - **String filters run in the database:** EF Core's StartsWith, EndsWith and Contains, and HotChocolate's startsWith, endsWith and contains, are sent to SQLite, DuckDB and PostgreSQL in each one's own terms, so only matching rows come back; POWER and EXP go where the database answers them as ChalkQL does.
+      - **More runs in the database:** equality, IN, joins and grouping on strings are sent to PostgreSQL, whose equality is byte-wise under any deterministic collation; a filter on a PostgreSQL or DuckDB timestamp is sent; every SUM is sent as written; StartsWith over an in-process table is answered from its index. A synchronous read under a synchronization context, as in a WinForms or WPF app or a test runner, waits once a batch rather than once a row.
+      - **Fixes:** seven wrong answers (a limit's own ORDER BY; a semi-join over a sub-query with a LIMIT; a correlated sub-query over a unique GROUP BY; EXISTS over NOT EXISTS; microseconds added to a timestamp literal; a string's MIN and MAX under PostgreSQL's locale; string functions over a PostgreSQL char(n) or citext column); SQL SQLite and DuckDB refused; a nested loop over a database query; declared parameter types counted per parameter. LINQ's string and Math methods now run in process, and a native function that answers true or false is accepted as a filter.
+      - **Compatibility:** ChalkException is now a DbException. A timestamp parameter compared with a discovered PostgreSQL or DuckDB timestamp is truncated to its microseconds, as Npgsql truncates it. A partitioned table must be at least as fine as each of its partitions. Declared parameter types are one per parameter. ValueAt reads a day-time interval as a TimeSpan. ChalkQL.Sources and ChalkQL.EntityFrameworkCore require exactly this version.
 
       Full release notes:
-      https://github.com/markhammond/chalkql/releases/tag/v0.8.0
+      https://github.com/markhammond/chalkql/releases/tag/v$(Version)
     </PackageReleaseNotes>
 
     <IncludeSymbols>true</IncludeSymbols>
