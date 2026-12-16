@@ -539,7 +539,7 @@ internal sealed class ReferenceInterpreter
                         type)
                     : Arithmetic.Binary(call.Function, operands[0]!, operands[1]!, type),
             FunctionId.Negate or FunctionId.Abs or FunctionId.Floor
-                or FunctionId.Ceil or FunctionId.Round or FunctionId.Sign =>
+                or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Arithmetic.Unary(call.Function, operands, type),
 
             // F308: over FP64, following IEEE 754, whatever numeric kind the operands are.
@@ -862,6 +862,7 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Sign => a > 0 ? 1f : a < 0 ? -1f : a,
                         FunctionId.Floor => MathF.Floor(a),
                         FunctionId.Ceil => MathF.Ceiling(a),
+                        FunctionId.Truncate => (float)TowardZero((double)a, digits),
                         _ => (float)RoundAway((double)a, digits),
                     };
                 }
@@ -876,6 +877,7 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Sign => a > 0 ? 1d : a < 0 ? -1d : a,
                         FunctionId.Floor => Math.Floor(a),
                         FunctionId.Ceil => Math.Ceiling(a),
+                        FunctionId.Truncate => TowardZero(a, digits),
                         _ => RoundAway(a, digits),
                     };
                 }
@@ -890,6 +892,7 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Sign => Math.Sign(a),
                         FunctionId.Floor => decimal.Floor(a),
                         FunctionId.Ceil => decimal.Ceiling(a),
+                        FunctionId.Truncate => TowardZero(a, digits),
                         _ => RoundAway(a, digits),
                     };
                     return Conversions.Rescale(result, type);
@@ -916,6 +919,13 @@ internal sealed class ReferenceInterpreter
 
         private static decimal RoundAway(decimal value, int digits) =>
             Numeric.ExactRounding.Round(value, digits, MidpointRounding.AwayFromZero);
+
+        // D388: TRUNCATE, the digits past the count dropped towards zero, on the same exact value.
+        private static double TowardZero(double value, int digits) =>
+            Numeric.ExactRounding.Round(value, digits, MidpointRounding.ToZero);
+
+        private static decimal TowardZero(decimal value, int digits) =>
+            Numeric.ExactRounding.Round(value, digits, MidpointRounding.ToZero);
     }
 
     /// <summary>A number as FP64, as LN, LOG10, EXP and POWER take it (F308).</summary>
@@ -1594,12 +1604,13 @@ internal sealed class ReferenceInterpreter
             _ => throw new InvalidCastException($"cannot read {value.GetType().Name} as a decimal"),
         };
 
+        // D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a DECIMAL do.
         private static long ToInteger(object value) => value switch
         {
             long integer => integer,
-            float single => checked((long)MathF.Truncate(single)),
-            double real => checked((long)Math.Truncate(real)),
-            decimal number => checked((long)decimal.Truncate(number)),
+            float single => checked((long)Math.Round((double)single, MidpointRounding.AwayFromZero)),
+            double real => checked((long)Math.Round(real, MidpointRounding.AwayFromZero)),
+            decimal number => checked((long)decimal.Round(number, 0, MidpointRounding.AwayFromZero)),
             bool flag => flag ? 1 : 0,
             _ => throw new InvalidCastException($"cannot read {value.GetType().Name} as an integer"),
         };

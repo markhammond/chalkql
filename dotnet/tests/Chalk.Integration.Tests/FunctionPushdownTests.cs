@@ -104,19 +104,27 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     ];
 
     /// <summary>
-    /// F336: a cast to an integer that drops a fraction truncates towards zero in Chalk, a decimal's
-    /// and a double's alike. SQLite's cast does too and is sent it as written; PostgreSQL's and
-    /// DuckDB's round, so they are sent it over <c>TRUNC</c>. The rows hold halves, quarters and
-    /// their negatives, where rounding and truncating part company.
+    /// F336, D388: a cast to an integer that drops a fraction rounds half away from zero in Chalk, a
+    /// decimal's and a double's alike. PostgreSQL and DuckDB cast a decimal so and are sent it as
+    /// written; DuckDB is sent a double's over its ROUND, which rounds so where its cast rounds to
+    /// even; PostgreSQL rounds a double to even either way and SQLite truncates, so they keep what they
+    /// would answer otherwise. TRUNCATE is claimed nowhere and stays in Chalk. The rows hold halves,
+    /// quarters and their negatives, where the rules part company.
     /// </summary>
     private static readonly Case[] CastCases =
     [
-        new("SELECT id, CAST(d AS INTEGER), CAST(n AS BIGINT) FROM words",
-            "CAST(\"d\" AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)"),
-        new("SELECT id FROM words WHERE CAST(d AS INTEGER) = 1 OR CAST(n AS INTEGER) = 1",
-            "CAST(\"d\" AS INTEGER) = 1", "CAST(TRUNC(\"d\") AS INTEGER) = 1", "CAST(TRUNC(\"d\") AS INTEGER) = 1"),
+        new("SELECT id, CAST(d AS INTEGER) FROM words",
+            null, "CAST(\"d\" AS INTEGER)", "CAST(\"d\" AS INTEGER)"),
+        new("SELECT id FROM words WHERE CAST(d AS INTEGER) = 1",
+            null, "WHERE CAST(\"d\" AS INTEGER) = 1", "WHERE CAST(\"d\" AS INTEGER) = 1"),
         new("SELECT id FROM words WHERE CAST(d AS BIGINT) < 0",
-            "CAST(\"d\" AS BIGINT) < 0", "CAST(TRUNC(\"d\") AS BIGINT) < 0", "CAST(TRUNC(\"d\") AS BIGINT) < 0"),
+            null, "CAST(\"d\" AS BIGINT) < 0", "CAST(\"d\" AS BIGINT) < 0"),
+        new("SELECT id, CAST(n AS BIGINT) FROM words",
+            null, "CAST(ROUND(\"n\") AS BIGINT)", null),
+        new("SELECT id FROM words WHERE CAST(n AS INTEGER) = 2",
+            null, "CAST(ROUND(\"n\") AS INTEGER) = 2", null),
+        // As doubles, so each database's DECIMAL scale prints alike.
+        new("SELECT id, CAST(TRUNCATE(d, 1) AS DOUBLE), TRUNCATE(n), CAST(TRUNCATE(d) AS DOUBLE) FROM words", null, null, null),
     ];
 
     [Fact]
@@ -137,8 +145,31 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         CheckAsync(ArithmeticCases, "arithmetic", locale: false);
 
     [Fact]
-    public Task A_cast_to_an_integer_truncates_in_each_database_as_in_chalk() =>
+    public Task A_cast_to_an_integer_rounds_in_each_database_as_in_chalk() =>
         CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// D388: what ChalkQL answers itself. A cast to an integer rounds half away from zero, written as a
+    /// constant too, which the planner does not fold by Calcite's own rule; TRUNCATE drops the digits.
+    /// </summary>
+    [Fact]
+    public async Task A_cast_to_an_integer_rounds_half_away_from_zero_and_truncate_drops_the_fraction()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(
+            "poco", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+
+        var answer = await AnswerAsync(
+            engine,
+            "SELECT CAST(1.5 AS INTEGER), CAST(-2.5 AS INTEGER), CAST(2.5E0 AS INTEGER), "
+                + "CAST(0.49999999999999994E0 AS INTEGER), CAST(d AS INTEGER), TRUNCATE(-1.57, 1), TRUNCATE(d) "
+                + "FROM words WHERE id = 12",
+            [],
+            TestContext.Current.CancellationToken);
+
+        // d is -1.75 on row 12; each TRUNCATE keeps its operand's scale.
+        Assert.Equal("2:-3:3:0:-2:-1.50:-1.0000000000", answer);
+    }
 
     /// <summary>
     /// F336: a dialect Chalk has not measured is not sent such a cast, since its cast may round
@@ -274,11 +305,21 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
     }
 
-    /// <summary>The function a statement that stays in Chalk is about: its first call but SQRT, which arrives as POWER.</summary>
+    /// <summary>
+    /// The function a statement that stays in Chalk is about: its first call but SQRT, which arrives as
+    /// POWER; or, for a cast, a cast of a column, which a database that would answer it otherwise is not
+    /// sent (F336).
+    /// </summary>
     private static string? Function(string sql)
     {
-        var call = sql.Split(' ', ',', '(').FirstOrDefault(w => w is "SQRT" or "LN" or "LOG10" or "EXP" or "SIGN" or "POWER");
-        return call == "SQRT" ? "POWER" : call;
+        var call = sql.Split(' ', ',', '(').FirstOrDefault(
+            w => w is "SQRT" or "LN" or "LOG10" or "EXP" or "SIGN" or "POWER" or "TRUNCATE" or "CAST");
+        return call switch
+        {
+            "SQRT" => "POWER",
+            "CAST" => "CAST(\"",
+            _ => call,
+        };
     }
 
     private static async Task<string> AnswerAsync(

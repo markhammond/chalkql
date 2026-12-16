@@ -9,8 +9,6 @@ import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDialect;
-import org.apache.calcite.sql.SqlFunction;
-import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
@@ -75,27 +73,6 @@ public final class ChalkSqlDialects {
           ReturnTypes.ARG0_NULLABLE,
           InferTypes.FIRST_KNOWN,
           OperandTypes.NUMERIC_NUMERIC);
-
-  /**
-   * A number with its fraction dropped, towards zero: {@code TRUNC(x)} (F336). Reached only through
-   * {@link SourceDialects#integerCastTruncation}, which writes it under a cast to an integer where
-   * the dialect's own cast rounds.
-   *
-   * <p>Chalk truncates when it casts a number with a fraction to an integer: {@code CAST(1.5 AS
-   * INTEGER)} is 1 and {@code CAST(-1.5 AS INTEGER)} is -1, for a decimal and a double alike.
-   * PostgreSQL and DuckDB round instead, measured on 2026-12-16 (PostgreSQL 16.13, DuckDB through
-   * DuckDB.NET 1.5.5): a decimal half away from zero, so {@code 1.5} is 2 and {@code 2.5} is 3, and
-   * a double to even. Both have {@code trunc} for a decimal and a double, keeping the operand's
-   * type, so {@code CAST(TRUNC(x) AS INTEGER)} is Chalk's answer there.
-   */
-  public static final SqlFunction TRUNCATE_FRACTION =
-      new SqlFunction(
-          "TRUNC",
-          SqlKind.OTHER_FUNCTION,
-          ReturnTypes.ARG0_NULLABLE,
-          null,
-          OperandTypes.NUMERIC,
-          SqlFunctionCategory.NUMERIC);
 
   /**
    * A cast to a character type, without the character set.

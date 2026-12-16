@@ -1,0 +1,152 @@
+using System.Globalization;
+using System.Linq.Expressions;
+using System.Text;
+using Chalk.Integration.Tests.Data;
+using Chalk.TestKit;
+using Microsoft.EntityFrameworkCore;
+using Trade = Chalk.Integration.Tests.Data.Trade;
+
+namespace Chalk.Integration.Tests.EntityFrameworkCore;
+
+/// <summary>
+/// C#'s numeric conversions and rounding through the EF Core provider, against LINQ to objects over the
+/// same rows: a decimal and a double at every midpoint a rounding rule could disagree on — halves either
+/// side of zero, and the double just below one half.
+/// </summary>
+/// <remarks>
+/// C# truncates an explicit conversion to an integer (<c>(int)1.5m</c> is 1), rounds <c>Math.Round</c> and
+/// <c>Convert.ToInt32</c> to even (<c>Math.Round(2.5m)</c> is 2), and <c>Math.Truncate</c>,
+/// <c>Math.Floor</c> and <c>Math.Ceiling</c> are directed. Each expression is asked twice: in a filter,
+/// which EF Core must translate, and in a projection, which it may evaluate on the client. The report names
+/// the SQL each was sent as.
+/// </remarks>
+[Collection(SidecarCollection.Name)]
+public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
+{
+    private static readonly decimal[] Prices = [1.5m, -1.5m, 2.5m, -2.5m, 0.5m, -0.5m, 0.4999m, 3m];
+
+    private static readonly double[] Scores = [1.5, -1.5, 2.5, -2.5, 0.5, -0.5, 0.49999999999999994, 3];
+
+    private static IReadOnlyList<Trade> Rows { get; } =
+        [.. AdoNetDesk.Trades(Prices.Length).Select((t, i) => t with { Price = Prices[i], Score = Scores[i] })];
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>An expression, and the values the filter form compares it with.</summary>
+    private sealed record Probe(string Name, Expression<Func<Trade, long>> Value);
+
+    private static readonly Probe[] Probes =
+    [
+        new("(int)decimal", t => (int)t.Price),
+        new("(long)decimal", t => (long)t.Price),
+        new("(int)double", t => (int)t.Score),
+        new("(long)double", t => (long)t.Score),
+        new("Convert.ToInt32(decimal)", t => Convert.ToInt32(t.Price)),
+        new("Convert.ToInt32(double)", t => Convert.ToInt32(t.Score)),
+        new("(long)Math.Round(decimal)", t => (long)Math.Round(t.Price)),
+        new("(long)Math.Round(double)", t => (long)Math.Round(t.Score)),
+        new("(long)Math.Round(decimal, MidpointRounding.AwayFromZero)", t => (long)Math.Round(t.Price, MidpointRounding.AwayFromZero)),
+        new("(long)Math.Truncate(decimal)", t => (long)Math.Truncate(t.Price)),
+        new("(long)Math.Truncate(double)", t => (long)Math.Truncate(t.Score)),
+        new("(long)decimal.Truncate(decimal)", t => (long)decimal.Truncate(t.Price)),
+        new("(long)Math.Floor(decimal)", t => (long)Math.Floor(t.Price)),
+        new("(long)Math.Ceiling(double)", t => (long)Math.Ceiling(t.Score)),
+    ];
+
+    /// <summary>
+    /// The conversions whose answer differs from C#'s, as the provider stands: an explicit conversion to
+    /// an integer is sent as <c>CAST</c>, which rounds half away from zero (D388) where C# truncates, and
+    /// <c>Math.Round</c> is sent as <c>ROUND</c>, which rounds half away from zero where C# rounds to even.
+    /// Pinned so that a change either way is seen; what the provider should send instead is the owner's
+    /// decision.
+    /// </summary>
+    private static readonly string[] KnownDisagreements =
+    [
+        "(int)decimal", "(long)decimal", "(int)double", "(long)double",
+        "(long)Math.Round(decimal)", "(long)Math.Round(double)",
+    ];
+
+    /// <summary>
+    /// Every probe, in a filter and in a projection, against LINQ to objects: each agrees but those
+    /// <see cref="KnownDisagreements"/> names. The report is written to
+    /// <c>corpus/conformance/ef-core-numeric-conversions.txt</c>.
+    /// </summary>
+    [Fact]
+    public async Task Each_conversion_reads_as_linq_to_objects_but_the_known_disagreements()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, Rows);
+        await using var db = EfCoreQueryTests.Context(desk);
+
+        var report = new StringBuilder()
+            .Append("EF Core numeric conversions over ChalkQL, against LINQ to objects\n")
+            .Append("decimals: ").Append(string.Join(", ", Prices.Select(p => p.ToString(CultureInfo.InvariantCulture))))
+            .Append("\ndoubles:  ").Append(string.Join(", ", Scores.Select(s => s.ToString("R", CultureInfo.InvariantCulture))))
+            .Append("\n\n");
+        var disagreements = new List<string>();
+
+        foreach (var probe in Probes)
+        {
+            var compiled = probe.Value.Compile();
+            var expected = Rows.OrderBy(t => t.Id).Select(t => compiled(t)).ToList();
+
+            var projection = await Outcome(async () =>
+            {
+                var read = await db.Trades.OrderBy(t => t.Id).Select(probe.Value).ToListAsync(Ct);
+                return read.SequenceEqual(expected)
+                    ? "agrees"
+                    : $"DIFFERS: read [{string.Join(", ", read)}], C# [{string.Join(", ", expected)}]";
+            });
+
+            var filter = await Outcome(async () =>
+            {
+                var wrong = new List<string>();
+                foreach (var k in expected.Distinct().Order())
+                {
+                    var target = k;
+                    var predicate = Expression.Lambda<Func<Trade, bool>>(
+                        Expression.Equal(probe.Value.Body, Expression.Constant(target)), probe.Value.Parameters);
+                    var want = Rows.AsQueryable().Where(predicate).Select(t => t.Id).Order().ToList();
+                    var got = await db.Trades.Where(predicate).Select(t => t.Id).OrderBy(i => i).ToListAsync(Ct);
+                    if (!want.SequenceEqual(got))
+                    {
+                        wrong.Add($"= {target}: read ids [{string.Join(", ", got)}], C# [{string.Join(", ", want)}]");
+                    }
+                }
+
+                return wrong.Count == 0 ? "agrees" : "DIFFERS: " + string.Join("; ", wrong);
+            });
+
+            var sql = await Outcome(() => Task.FromResult(
+                db.Trades.Where(Expression.Lambda<Func<Trade, bool>>(
+                    Expression.Equal(probe.Value.Body, Expression.Constant(1L)), probe.Value.Parameters))
+                    .Select(t => t.Id).ToQueryString().ReplaceLineEndings(" ")));
+
+            report.Append(probe.Name).Append('\n')
+                .Append("  filter:     ").Append(filter).Append('\n')
+                .Append("  projection: ").Append(projection).Append('\n')
+                .Append("  filter SQL: ").Append(sql).Append('\n');
+            if (filter.StartsWith("DIFFERS", StringComparison.Ordinal) || projection.StartsWith("DIFFERS", StringComparison.Ordinal))
+            {
+                disagreements.Add(probe.Name);
+            }
+        }
+
+        report.Append("\ndisagreements: ").Append(disagreements.Count == 0 ? "none" : string.Join(", ", disagreements)).Append('\n');
+        await File.WriteAllTextAsync(
+            Path.Combine(RepoLayout.Corpus.FullName, "conformance", "ef-core-numeric-conversions.txt"), report.ToString(), Ct);
+        Assert.True(KnownDisagreements.SequenceEqual(disagreements), report.ToString());
+    }
+
+    private static async Task<string> Outcome(Func<Task<string>> run)
+    {
+        try
+        {
+            return await run();
+        }
+        catch (Exception failure) when (failure is InvalidOperationException or System.Data.Common.DbException)
+        {
+            return "REFUSED: " + failure.GetType().Name + ": " + failure.Message.ReplaceLineEndings(" ")[..Math.Min(240, failure.Message.Length)];
+        }
+    }
+}

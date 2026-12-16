@@ -342,6 +342,10 @@ enum FunctionId {
   // evaluates the condition over the batch and, should it raise, over each row alone. A statement
   // cannot write it. It is not a source function in any dialect, so it never pushes.
   FUNCTION_ID_GUARDED = 85;
+  // (x) or (x, I32 digits): x with its digits past the count dropped, towards zero, in x's own type —
+  // TRUNCATE(1.57, 1) is 1.5 and TRUNCATE(-1.5) is -1 — on the exact value of a double, as ROUND (D388).
+  // What a host writes to drop a fraction, a cast to an integer rounding it half away from zero.
+  FUNCTION_ID_TRUNCATE = 86;
 }
 
 // Aggregate functions. Argument and result types are on the Measure.

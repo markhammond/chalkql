@@ -73,6 +73,7 @@ public final class FunctionMapping {
     Map<String, FunctionId> map = new LinkedHashMap<>();
     map.put("ABS", FunctionId.FUNCTION_ID_ABS);
     map.put("ROUND", FunctionId.FUNCTION_ID_ROUND);
+    map.put("TRUNCATE", FunctionId.FUNCTION_ID_TRUNCATE);
     map.put("POWER", FunctionId.FUNCTION_ID_POWER);
     map.put("SQRT", FunctionId.FUNCTION_ID_SQRT);
     map.put("LN", FunctionId.FUNCTION_ID_LN);

@@ -320,6 +320,54 @@ public sealed class ArithmeticKernelTests
     }
 
     /// <summary>
+    /// TRUNCATE drops the digits past its count, towards zero, on the exact value (D388): a double's
+    /// 655.925 is 655.92499999… and 1.005 is 1.00499999…, so they lose what a DECIMAL's exact digits
+    /// keep only past the count, and a negative stays on its side of zero.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task Truncate_drops_digits_towards_zero_in_both_engines(int batchSize)
+    {
+        var source = TestData.Source(RoundingBoundaries);
+        var row = RoundingBoundaries.RowType();
+
+        var whole = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Fp64(true), IrBuilder.Ref(row, 0));
+        var two = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Fp64(true), IrBuilder.Ref(row, 0), IrBuilder.Lit(2));
+        var hundreds = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Fp64(true), IrBuilder.Ref(row, 0), IrBuilder.Lit(-2));
+        var singles = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Fp32(true), IrBuilder.Ref(row, 1), IrBuilder.Lit(2));
+        var decimals = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Dec(18, 4, true), IrBuilder.Ref(row, 2), IrBuilder.Lit(2));
+        var decimalWhole = IrBuilder.Call(FunctionId.Truncate, IrBuilder.Dec(18, 4, true), IrBuilder.Ref(row, 2));
+
+        foreach (var reference in new[] { false, true })
+        {
+            Assert.Equal(
+                [2.0, -2.0, 655.0, 2.0, 1.0, 0.0, 0.0, 1250.0, null],
+                await Runner.ProjectAsync(whole, source, RoundingBoundaries, batchSize, reference));
+            Assert.Equal(
+                [2.5, -2.5, 655.92, 2.67, 1.0, 0.28, 0.12, 1250.0, null],
+                await Runner.ProjectAsync(two, source, RoundingBoundaries, batchSize, reference));
+            Assert.Equal(
+                [0.0, -0.0, 600.0, 0.0, 0.0, 0.0, 0.0, 1200.0, null],
+                await Runner.ProjectAsync(hundreds, source, RoundingBoundaries, batchSize, reference));
+            Assert.Equal(
+                [2.5f, -2.5f, 655.92f, 2.67f, 1.0f, 0.28f, 0.12f, 1250f, null],
+                await Runner.ProjectAsync(singles, source, RoundingBoundaries, batchSize, reference));
+            Assert.Equal(
+                [2.5m, -2.5m, 655.92m, 2.67m, 1.00m, 0.28m, 0.12m, 1250m, null],
+                await Runner.ProjectAsync(decimals, source, RoundingBoundaries, batchSize, reference));
+            Assert.Equal(
+                [2m, -2m, 655m, 2m, 1m, 0m, 0m, 1250m, null],
+                await Runner.ProjectAsync(decimalWhole, source, RoundingBoundaries, batchSize, reference));
+        }
+
+        await Runner.AssertEnginesAgreeAsync(
+            IrBuilder.Plan(IrBuilder.Project(
+                IrBuilder.Read(RoundingBoundaries.Name, row),
+                [("a", whole), ("b", two), ("c", hundreds), ("d", singles), ("e", decimals), ("f", decimalWhole)])),
+            source);
+    }
+
+    /// <summary>
     /// The neighbours of midpoints at two decimal places: 655.925, 2.675, 1.005 and 0.285 are below
     /// their midpoints in binary, as doubles and as floats, and round down; 0.125 is a midpoint exactly
     /// and rounds away; 1250 sits on a hundreds midpoint. The same digits as a DECIMAL are exact and

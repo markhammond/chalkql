@@ -51,19 +51,31 @@ public sealed class CastKernelTests
         Assert.Null(values[2]);
     }
 
+    /// <summary>
+    /// D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a DECIMAL do, a
+    /// double's, a float's and a decimal's alike, on either executor: 1.5 is 2, -2.5 is -3 and 2.5 is 3,
+    /// never to even.
+    /// </summary>
     [Theory]
     [MemberData(nameof(BatchSizes))]
-    public async Task Floating_point_to_integer_truncates_towards_zero(int batchSize)
+    public async Task A_number_with_a_fraction_cast_to_an_integer_rounds_half_away_from_zero(int batchSize)
     {
         var row = TestData.Numbers.RowType();
-        var expr = IrBuilder.Cast(IrBuilder.Ref(row, 2), IrBuilder.I64(true), CastFailure.Null);
+        var doubles = IrBuilder.Cast(IrBuilder.Ref(row, 2), IrBuilder.I64(true), CastFailure.Null);
+        var floats = IrBuilder.Cast(IrBuilder.Ref(row, 3), IrBuilder.I64(true), CastFailure.Null);
+        var decimals = IrBuilder.Cast(IrBuilder.Ref(row, 4), IrBuilder.I32(true), CastFailure.Null);
 
-        var values = await Runner.ProjectAsync(expr, Source, TestData.Numbers, batchSize);
+        foreach (var reference in new[] { false, true })
+        {
+            var fromDouble = await Runner.ProjectAsync(doubles, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -3L, 4L, null, null, 0L, null, 0L, 3L], fromDouble);    // NaN and 1e308 are no integer
 
-        Assert.Equal(1L, values[0]);     // 1.5
-        Assert.Equal(-2L, values[1]);    // -2.5 truncates towards zero, not down
-        Assert.Null(values[3]);          // NaN cannot be an integer
-        Assert.Null(values[6]);          // 1e308 does not fit
+            var fromFloat = await Runner.ProjectAsync(floats, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -3L, 4L, null, null, 0L, null, 0L, 3L], fromFloat);     // 1e38 does not fit either
+
+            var fromDecimal = await Runner.ProjectAsync(decimals, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -3L, 4L, 0L, null, 0L, 12346L, 0L, 3L], fromDecimal);   // -0.0005 is 0
+        }
     }
 
     /// <summary>

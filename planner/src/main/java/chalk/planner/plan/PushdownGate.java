@@ -520,17 +520,19 @@ public final class PushdownGate {
   }
 
   /**
-   * F336: a cast to an integer that drops a fraction stays with Chalk where this source's dialect
-   * could round it. Chalk truncates towards zero; SQLite's cast does too, and PostgreSQL's and
-   * DuckDB's are written over a truncation ({@link SourceDialects#integerCastTruncation}), so those
-   * three are sent it. Any other dialect keeps it here: MySQL's rounds, measured, and one Chalk has
-   * not measured may. A source that interprets the pushed plan itself is not written SQL, and
-   * evaluates the cast as the IR says, so it is not asked.
+   * F336, D388: a cast to an integer that drops a fraction stays with Chalk where this source's
+   * dialect would not answer it as Chalk does, which rounds half away from zero. PostgreSQL and
+   * DuckDB are sent a decimal's, and DuckDB a double's over its {@code ROUND}
+   * ({@link SourceDialects#integerCast}); anything else stays here — SQLite truncates, MySQL rounds a
+   * double to even, and a dialect Chalk has not measured may do either. A source that interprets
+   * the pushed plan itself is not written SQL, and evaluates the cast as the IR says, so it is not
+   * asked.
    */
   private boolean roundsAFraction(RexCall cast) {
     return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
         && SourceDialects.castDropsAFraction(cast)
-        && !SourceDialects.castsToIntegerAsChalkDoes(dialect());
+        && SourceDialects.integerCast(dialect(), cast.getOperands().get(0).getType())
+            == SourceDialects.IntegerCast.KEPT;
   }
 
   /**

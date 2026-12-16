@@ -231,9 +231,8 @@ public final class SourceDialects {
 
   /**
    * Whether this call is a cast to an integer of a value that can carry a fraction — a decimal with
-   * a scale, or a floating-point number (F336). Chalk truncates such a value towards zero; a
-   * database's own cast may round it instead, so the call is written over a truncation, sent as it
-   * is, or kept, according to {@link #castsToIntegerAsChalkDoes}.
+   * a scale, or a floating-point number (F336). Chalk rounds such a value half away from zero (D388);
+   * {@link #integerCast} says how a dialect is sent it.
    */
   public static boolean castDropsAFraction(RexCall call) {
     if (call.getKind() != SqlKind.CAST
@@ -246,25 +245,35 @@ public final class SourceDialects {
         || (SqlTypeUtil.isDecimal(from) && from.getScale() > 0);
   }
 
-  /**
-   * The function this dialect drops a fraction with, written under a cast to an integer because
-   * its own cast rounds where Chalk's truncates (F336): {@code TRUNC} for PostgreSQL and DuckDB.
-   * Null for SQLite, whose cast truncates already, and for every dialect Chalk has not measured.
-   */
-  public static @Nullable SqlOperator integerCastTruncation(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb
-        ? ChalkSqlDialects.TRUNCATE_FRACTION
-        : null;
+  /** How a cast to an integer that drops a fraction reaches a source (F336, D388). */
+  public enum IntegerCast {
+    /** Sent as written: the dialect's cast rounds half away from zero, as Chalk's does. */
+    AS_WRITTEN,
+    /** Sent as {@code CAST(ROUND(x) AS …)}: its cast does not, and its one-operand ROUND does. */
+    OVER_ROUND,
+    /** Kept in Chalk: nothing the dialect has answers as Chalk does, or Chalk has not measured it. */
+    KEPT
   }
 
   /**
-   * Whether a cast to an integer that drops a fraction answers as Chalk's does once it is sent
-   * here (F336): SQLite's cast truncates towards zero itself, measured; PostgreSQL and DuckDB round,
-   * and are sent the cast over {@link #integerCastTruncation}. Anywhere else the cast stays with
-   * Chalk, since a dialect Chalk has not measured may round — MySQL's does.
+   * How a cast to an integer of a {@code from} that can carry a fraction is sent to this dialect
+   * (F336, D388). Chalk rounds half away from zero, a decimal's and a double's alike. Measured on
+   * 2026-12-16: PostgreSQL 16.13 and DuckDB (through DuckDB.NET 1.5.5) cast a decimal so, and are
+   * sent it as written; PostgreSQL casts a double half to even and its {@code ROUND} of one does the
+   * same, so a double's cast stays here; DuckDB casts a double half to even but its {@code ROUND}
+   * rounds one half away from zero on its exact value, so it is sent the cast over {@code ROUND}.
+   * SQLite truncates, and its {@code ROUND} is not exact ({@code ROUND(0.49999999999999994)} is 1),
+   * so both stay here, as they do for every dialect Chalk has not measured.
    */
-  public static boolean castsToIntegerAsChalkDoes(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Sqlite || integerCastTruncation(dialect) != null;
+  public static IntegerCast integerCast(SqlDialect dialect, RelDataType from) {
+    boolean decimal = SqlTypeUtil.isDecimal(from);
+    if (dialect instanceof ChalkSqlDialects.Postgres) {
+      return decimal ? IntegerCast.AS_WRITTEN : IntegerCast.KEPT;
+    }
+    if (dialect instanceof ChalkSqlDialects.DuckDb) {
+      return decimal ? IntegerCast.AS_WRITTEN : IntegerCast.OVER_ROUND;
+    }
+    return IntegerCast.KEPT;
   }
 
   // ------------------------------------------------------- can this dialect write an offset (F121)

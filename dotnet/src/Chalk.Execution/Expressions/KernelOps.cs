@@ -178,6 +178,13 @@ internal readonly struct RoundOp<T> : IUnaryNumericOp<T>
     public static T Apply(T value) => T.Round(value, 0, MidpointRounding.AwayFromZero);
 }
 
+/// <summary>TRUNCATE with no digit count: the fraction dropped, towards zero (D388).</summary>
+internal readonly struct TruncateOp<T> : IUnaryNumericOp<T>
+    where T : IFloatingPoint<T>
+{
+    public static T Apply(T value) => T.Truncate(value);
+}
+
 /// <summary>
 /// SIGN: one, zero or minus one in the operand's own type (F308). A zero keeps its sign and a NaN stays
 /// NaN, as IEEE 754 has them, rather than raising as <see cref="Math.Sign(double)"/> would.

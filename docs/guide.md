@@ -3468,14 +3468,17 @@ Three rules of arithmetic hold everywhere a number is rounded:
 - A DECIMAL result, and a cast to a DECIMAL, round a midpoint away from zero, as
   PostgreSQL, DuckDB, SQL Server and SQLite do. So a statement gives the same answer
   wherever it runs.
-- A cast to an integer drops the fraction, towards zero: `CAST(1.5 AS INTEGER)` is `1` and
-  `CAST(-1.5 AS INTEGER)` is `-1`, for a DECIMAL and a double alike. SQLite's cast does the
-  same. PostgreSQL and DuckDB round instead, so ChalkQL sends them
-  `CAST(TRUNC(x) AS INTEGER)`, and keeps the cast itself for any other database.
+- A cast to an integer rounds a midpoint away from zero too: `CAST(1.5 AS INTEGER)` is
+  `2`, `CAST(-2.5 AS INTEGER)` is `-3`, and `CAST(0.4 AS INTEGER)` is `0`, for a DECIMAL
+  and a double alike. A database is sent the cast only where it gives the same answer:
+  PostgreSQL and DuckDB a DECIMAL's as written, and DuckDB a double's as
+  `CAST(ROUND(x) AS …)`, since its cast rounds a double to even. Anywhere else, ChalkQL
+  casts the value itself. To drop a fraction instead, write `TRUNCATE(x)`.
 - `ROUND` on a double or a float rounds the exact value the number holds, not a scaled
   copy of it. So `ROUND(655.925, 2)` is `655.92`, because that double is really
   `655.92499999999995…`. The same digits as a DECIMAL round to `655.93`, because a
-  decimal is exact.
+  decimal is exact. `TRUNCATE(x, n)` drops the digits past `n` towards zero on the same
+  exact value, so `TRUNCATE(-1.57, 1)` is `-1.5`; `n` defaults to 0, and may be negative.
 
 The casts between DECIMAL and floating point are exact in both directions.
 

@@ -26,6 +26,11 @@ import org.apache.calcite.rex.RexVisitorImpl;
  * value per expression it was given, so it cannot be called repeatedly against one accumulating
  * list; and one call with everything is also what the planner did before step 22, so no plan that
  * has no user function in it folds differently.
+ *
+ * <p>A cast to an integer that drops a fraction is skipped the same way (F336, D388). Chalk rounds
+ * it half away from zero and Calcite's own evaluation truncates, so folding {@code CAST(1.5 AS
+ * INTEGER)} here would give 1 where the same cast over a column gives 2. Left unreduced, it is
+ * evaluated as Chalk evaluates it.
  */
 public final class ChalkRexExecutor implements RexExecutor {
   private final RexExecutor delegate;
@@ -38,7 +43,7 @@ public final class ChalkRexExecutor implements RexExecutor {
   public void reduce(RexBuilder rexBuilder, List<RexNode> constExps, List<RexNode> reducedValues) {
     List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
-      if (!callsUserFunction(expression)) {
+      if (!keptAsWritten(expression)) {
         reducible.add(expression);
       }
     }
@@ -57,8 +62,29 @@ public final class ChalkRexExecutor implements RexExecutor {
     delegate.reduce(rexBuilder, reducible, reduced);
     int next = 0;
     for (RexNode expression : constExps) {
-      reducedValues.add(callsUserFunction(expression) ? expression : reduced.get(next++));
+      reducedValues.add(keptAsWritten(expression) ? expression : reduced.get(next++));
     }
+  }
+
+  /** Whether {@code expression} must not be folded: it calls a declared function, or casts as Chalk does. */
+  private static boolean keptAsWritten(RexNode expression) {
+    return callsUserFunction(expression) || roundsToAnInteger(expression);
+  }
+
+  /** Whether anything under {@code expression} is a cast to an integer that drops a fraction (F336). */
+  static boolean roundsToAnInteger(RexNode expression) {
+    boolean[] found = {false};
+    expression.accept(
+        new RexVisitorImpl<Void>(true) {
+          @Override
+          public Void visitCall(RexCall call) {
+            if (SourceDialects.castDropsAFraction(call)) {
+              found[0] = true;
+            }
+            return super.visitCall(call);
+          }
+        });
+    return found[0];
   }
 
   /** Whether anything under {@code expression} is a call to a function the catalog declared. */

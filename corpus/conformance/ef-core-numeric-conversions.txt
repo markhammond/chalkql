@@ -1,0 +1,62 @@
+EF Core numeric conversions over ChalkQL, against LINQ to objects
+decimals: 1.5, -1.5, 2.5, -2.5, 0.5, -0.5, 0.4999, 3
+doubles:  1.5, -1.5, 2.5, -2.5, 0.5, -0.5, 0.49999999999999994, 3
+
+(int)decimal
+  filter:     DIFFERS: = -2: read ids [2], C# [4]; = -1: read ids [6], C# [2]; = 0: read ids [7], C# [5, 6, 7]; = 1: read ids [5], C# [1]; = 2: read ids [1], C# [3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [1, -1, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(CAST("t"."Price" AS INTEGER) AS BIGINT) = 1
+(long)decimal
+  filter:     DIFFERS: = -2: read ids [2], C# [4]; = -1: read ids [6], C# [2]; = 0: read ids [7], C# [5, 6, 7]; = 1: read ids [5], C# [1]; = 2: read ids [1], C# [3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [1, -1, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST("t"."Price" AS BIGINT) = 1
+(int)double
+  filter:     DIFFERS: = -2: read ids [2], C# [4]; = -1: read ids [6], C# [2]; = 0: read ids [7], C# [5, 6, 7]; = 1: read ids [5], C# [1]; = 2: read ids [1], C# [3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [1, -1, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(CAST("t"."Score" AS INTEGER) AS BIGINT) = 1
+(long)double
+  filter:     DIFFERS: = -2: read ids [2], C# [4]; = -1: read ids [6], C# [2]; = 0: read ids [7], C# [5, 6, 7]; = 1: read ids [5], C# [1]; = 2: read ids [1], C# [3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [1, -1, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST("t"."Score" AS BIGINT) = 1
+Convert.ToInt32(decimal)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Convert.ToInt32(t.Price) == -2)' could not be translated. Additional information: Translation of method 'System.Convert.ToInt32' failed. If this method can be mapped to your custom f
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Convert.ToInt32(t.Price) == 1)' could not be translated. Additional information: Translation of method 'System.Convert.ToInt32' failed. If this method can be mapped to your custom fu
+Convert.ToInt32(double)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Convert.ToInt32(t.Score) == -2)' could not be translated. Additional information: Translation of method 'System.Convert.ToInt32' failed. If this method can be mapped to your custom f
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Convert.ToInt32(t.Score) == 1)' could not be translated. Additional information: Translation of method 'System.Convert.ToInt32' failed. If this method can be mapped to your custom fu
+(long)Math.Round(decimal)
+  filter:     DIFFERS: = -2: read ids [2], C# [2, 4]; = 0: read ids [7], C# [5, 6, 7]; = 2: read ids [1], C# [1, 3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [2, -2, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(ROUND("t"."Price") AS BIGINT) = 1
+(long)Math.Round(double)
+  filter:     DIFFERS: = -2: read ids [2], C# [2, 4]; = 0: read ids [7], C# [5, 6, 7]; = 2: read ids [1], C# [1, 3]; = 3: read ids [3, 8], C# [8]
+  projection: DIFFERS: read [2, -2, 3, -3, 1, -1, 0, 3], C# [2, -2, 2, -2, 0, 0, 0, 3]
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(ROUND("t"."Score") AS BIGINT) = 1
+(long)Math.Round(decimal, MidpointRounding.AwayFromZero)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Round(         d: t.Price,          mode: AwayFromZero) == -3)' could not be translated. Additional information: Translation of method 'System.Math.Round' failed. If this method
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Round(         d: t.Price,          mode: AwayFromZero) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Round' failed. If this method 
+(long)Math.Truncate(decimal)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Price) == -2)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom funct
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Price) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom functi
+(long)Math.Truncate(double)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Score) == -2)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom funct
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Score) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom functi
+(long)decimal.Truncate(decimal)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Price) == -2)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom funct
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)Math.Truncate(t.Price) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Truncate' failed. If this method can be mapped to your custom functi
+(long)Math.Floor(decimal)
+  filter:     agrees
+  projection: agrees
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(FLOOR("t"."Price") AS BIGINT) = 1
+(long)Math.Ceiling(double)
+  filter:     agrees
+  projection: agrees
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(CEIL("t"."Score") AS BIGINT) = 1
+
+disagreements: (int)decimal, (long)decimal, (int)double, (long)double, (long)Math.Round(decimal), (long)Math.Round(double)

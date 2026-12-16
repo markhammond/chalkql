@@ -477,7 +477,9 @@ internal static class NumberLanes
                 Decimals.Write(lane, (decimal)value, type.Precision, type.Scale);
                 return;
             default:
-                WriteInteger(kind, type, checked((long)Math.Truncate(value)), lane);
+                // D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a
+                // DECIMAL do, on the double's exact value.
+                WriteInteger(kind, type, checked((long)Math.Round(value, MidpointRounding.AwayFromZero)), lane);
                 return;
         }
     }
@@ -496,7 +498,9 @@ internal static class NumberLanes
                 System.Runtime.InteropServices.MemoryMarshal.Write(lane, (double)value);
                 return;
             default:
-                WriteInteger(kind, type, checked((long)decimal.Truncate(value)), lane);
+                // D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a
+                // DECIMAL do.
+                WriteInteger(kind, type, checked((long)decimal.Round(value, 0, MidpointRounding.AwayFromZero)), lane);
                 return;
         }
     }
