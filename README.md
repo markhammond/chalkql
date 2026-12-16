@@ -2,242 +2,44 @@
 
 [![NuGet](https://img.shields.io/nuget/v/ChalkQL.svg)](https://www.nuget.org/packages/ChalkQL) [![ci](https://github.com/markhammond/chalkql/actions/workflows/ci.yml/badge.svg)](https://github.com/markhammond/chalkql/actions/workflows/ci.yml)
 
-ChalkQL applies **zero-trust principles to SQL**, rewriting queries to enforce need-to-know access and tenant isolation across federated data sources. *Federated SQL query planning and optimisation for .NET, powered by [Apache Calcite](https://calcite.apache.org).*
+ChalkQL applies **zero-trust principles to SQL**, rewriting queries to enforce need-to-know access and tenant isolation across federated data sources. *SQL query planning and optimisation for .NET, powered by [Apache Calcite](https://calcite.apache.org).*
 
-Targets .NET 10. JDK 21+ required for the Apache Calcite planner.
+Targets .NET 10; requires JDK 21+ for the Calcite planner.
 
-## Democratise access to your data with confidence.
+**Jump to:** [Why ChalkQL?](#why-chalkql) · [How it works](#how-it-works) · [Getting started](#getting-started-and-net-integration) · [Security](#security-and-governance) · [Federation](#federation-and-query-semantics) · [Standing views](#standing-views-and-incremental-maintenance) · [Performance](#performance-and-memory-model) · [Comparison](#comparison-with-similar-projects) · [Prior art](#prior-art-and-inspirations) · [License](#license)
 
-The objective is simple: write the SQL you mean and let ChalkQL enforce fine-grained authorisation.
+---
 
-Applications and agents increasingly need to query data they do not completely own, across sources with different capabilities and trust boundaries. Access control is too often entangled with individual queries, views, ORMs or application code, conflating query intent with what a principal is permitted to know.
+## Why ChalkQL?
+
+**Democratise access to your data with confidence.** Write the SQL you mean and let ChalkQL enforce fine-grained authorisation.
+
+Applications and agents increasingly query data they do not fully own, across sources with different capabilities and trust boundaries. Too often, access control ends up entangled with individual queries, views, ORMs or application code — conflating what is asked with what a principal may know.
 
 ### Who is this for, anyway?
 
-ChalkQL is most useful where ***who may know what*** matters, or where the data needed to answer a question does not live neatly in one place.
+ChalkQL is most useful where ***who may know what*** matters, or where data does not live neatly in one place.
 
-Database row-level security is often exactly the right tool when access can be expressed cleanly within one database and its schema; in that case, ChalkQL’s entitlement layer may add little.
+> [!NOTE]
+> Database row-level security is often the right tool when access fits cleanly within one database and schema; in that case, ChalkQL’s entitlement layer adds little.
 
-ChalkQL is aimed at the less tidy middle ground: authorisation follows relationships the original schema was not designed around, different principals reach the same data through different scopes, disclosure rules extend beyond rows, or the _correct_ answer spans several sources of truth.
+ChalkQL targets the messy middle ground: authorisation follows relationships the original schema was never designed around, principals reach the same data through different scopes, disclosure rules extend beyond rows, or the _correct_ answer spans several sources of truth.
 
-It is intended for applications that need to:
+It is built for applications that need to:
 
-* expose SQL or analytical capability across trust boundaries without granting unrestricted access to the underlying data;
-* compartmentalise data by tenant, role, relationship or resource scope, including transitive and multi-dimensional relationships;
-* query across fragmented sources of truth — databases, application-owned state, embedded data and services — without first consolidating everything into one database;
-* keep application-defined authorisation independent of individual queries and of the physical source in which data happens to reside;
-* evolve access rules as the domain changes, rather than requiring the original storage model to have anticipated every future boundary.
+- expose SQL or analytics across trust boundaries without granting unrestricted access to underlying data;
+- compartmentalise data by tenant, role, relationship or resource scope — including transitive and multi-dimensional relationships;
+- query across fragmented sources — databases, application state, embedded data and services — without consolidating everything first;
+- keep authorisation independent of individual queries and where the data physically lives;
+- evolve access rules alongside the domain, rather than expecting the original storage model to have anticipated every future boundary.
 
-The architecture may already have evolved, the data may already be distributed, and the boundaries may matter more than the original storage model anticipated. Replacing every source with the theoretically perfect model is neither necessary nor practical.
+When the architecture has already evolved and the data is already distributed, replacing every source with the theoretically perfect model is neither necessary nor practical.
 
-### _Live streaming queries the ~~hard~~ easy way._
+## How it works
 
-The [tutorial](docs/tutorial.md) develops this step by step, culminating in a live inventory view combining streaming state, temporal joins and tenancy-aware access control — using idiomatic SQL throughout.
+ChalkQL is primarily an embedded **.NET library**.
 
-A **standing view** keeps a statement's answer current as one row per key, and sends each reader only what changed since it last read. By default each update recomputes the statement in full; a view that asks for incremental maintenance computes only what changed, in the manner of DBSP and Differential Dataflow. Incremental maintenance is experimental (`CHALK003`). See [`Chalk.Incremental`](dotnet/src/Chalk.Incremental/README.md).
-
-### Drinking from the firehose?
-
-For real-time data needs, check out the companion [Tapline](https://github.com/markhammond/tapline) library.
-
-### Access control you can reason about.
-
-ChalkQL’s entitlement layer is entirely optional. When used, policy is explicit and inspectable rather than reconstructed from views, predicates, ORMs or application code.
-
-Entitlements may draw on application state, relationships, roles, resource scopes or other domain-specific context to govern what a principal may access or derive:
-
-* **Rows and columns** — restrict which rows and columns a principal may access.
-* **Value disclosure** — allow direct access, masking, or testing the presence of a value without revealing it.
-* **Tenant isolation** — constrain access to the appropriate tenant or resource scope, including through transitive relationships.
-* **Aggregate disclosure** — allow approved statistical aggregates over restricted values without direct access.
-* **Multi-dimensional resource scopes** — express access along more than one independent ownership or tenancy dimension.
-
-Relationship and resource-scope constraints can only restrict what is visible, confining access on a strictly need-to-know basis. The sole exception is an explicit “read what you own” policy, permitting the designated resource owner to retain access as a fail-safe.
-
-### Security, meet first principles.
-
-Treating SQL as a _mathematically closed language_ is foundational to ChalkQL’s security architecture: every permitted derivation of protected data must remain expressible within the relational plan that ChalkQL can inspect and rewrite.
-
-Entitlement policy is embedded into that plan before optimisation and execution. Structural enforcement at the relational level means access controls remain part of the query through joins, subqueries, CTEs and aggregation, rather than depending on each query author to reproduce the right predicates.
-
-### Federation for (almost) everyone.
-
-ChalkQL queries data on demand, wherever it resides, without introducing a persistence layer.
-
-Operations are pushed down where supported; the remainder executes locally. A single plan can therefore span heterogeneous remote sources and application-provided virtual tables:
-
-- Cross-source joins, subject to data-source capabilities
-- Virtual tables backed by application data
-- Indexed in-memory virtual tables
-- POCO and `Akade.IndexedSet` collections
-- ADO.NET and DuckDB sources
-- Custom sources through `ISourceRuntime`
-
-### The element of _least_ surprise.
-
-A federated plan executes each operation where it makes most sense: in a source where possible, or in ChalkQL otherwise. ChalkQL keeps one meaning either way:
-
-- **NULL ordering.** NULLs sort last ascending and first descending. A sort is pushed down only when the source can be told where NULLs go, or already puts them there.
-- **Integer arithmetic.** Integer division, `MOD` and integer sums are consistent across dialects. ChalkQL writes each source's native operator, and casts a widened sum back to its declared type.
-- **String comparisons.** `LIKE` and other string comparisons are pushed down only when the source's collation matches ChalkQL's semantics.
-
-Don't assume an order SQL leaves unspecified. A `LIMIT` without `ORDER BY`, tied sort keys, a first row per group without an ordering, or a `STRING_AGG` without `WITHIN GROUP` can produce different answers across executions. SQL and source databases offer no guarantee here, and neither does ChalkQL.
-
-Lint your SQL. The planner knows what each source guarantees; ask it to report statements that are not totally ordered:
-
-```csharp
-var prepared = await engine.PrepareAsync(sql,
-    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
-
-foreach (var reason in prepared.TotalOrdering!.Reasons)
-    Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
-```
-
-`Report` identifies each clause that leaves row selection or ordering open. Where a table declares an order covering a unique key, ChalkQL uses it to stabilise otherwise open first-row selection before reporting what remains. Set `TotalOrdering` to `Require` to reject any remaining ambiguity with `NotTotallyOrdered`.
-
-Through ADO.NET and EF Core, the data source sets the policy. Inspect `ChalkCommand.TotalOrdering`, or watch for `ChalkEventId.NotTotallyOrderedWarning` in EF Core's `LogTo`, and ignore it or make it throw with `ConfigureWarnings`. The provider logs each open statement once.
-
-Variations in floating-point sums arising from non-associativity are tolerated rather than reported as ordering ambiguities.
-
-### A veritable club sandwich.
-
-ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()` exposes an engine as an ADO.NET `DbDataSource`, allowing Dapper, `DataTable`, data adapters and reporting tools to query it just like a database:
-
-```csharp
-await using var dataSource = engine.AsDataSource();
-await using var connection = await dataSource.OpenConnectionAsync();
-
-var rates = await connection.QueryAsync<UsdRate>(
-    "SELECT currency, ts, rate FROM usd_rates WHERE currency IN @currencies",
-    new { currencies = new[] { "EUR", "JPY" } });
-```
-
-EF Core uses the same data source through `ChalkQL.EntityFrameworkCore`, a read-only provider. LINQ queries in, no `SaveChanges`, and one model spanning every source federated by the engine:
-
-```csharp
-services.AddDbContext<RatesContext>(o => o.UseChalk(dataSource));
-
-var latest = await db.UsdRates
-    .Where(r => r.Currency == "EUR" || r.Currency == "JPY")
-    .OrderByDescending(r => r.Ts)
-    .Take(10)
-    .ToListAsync();
-```
-
-And with EF Core in place, ChalkQL makes a rather capable GraphQL backend too. Relax and enjoy [Hot Chocolate ☕️](https://chillicream.com/docs/hotchocolate) with filtering, sorting, projection and Relay cursor paging, all served by the same federated query engine.
-
-ADO.NET or a dollop of EF Core on top, ChalkQL in the middle, ADO.NET sources at the bottom. Entitlements survive every layer. Open the data source from an entitled engine and set the principal’s context, on the connection or with `Database.SetChalkContext` under EF Core, and every command receives the same policy-aware rewriting as a native ChalkQL query.
-
-Prepared statements are cached, so repeatedly sending the same SQL text (as ADO.NET clients are fond of doing) doesn’t mean repeatedly paying the cost of planning.
-
-### Sovereignty at the seams.
-
-Federation creates a subtle trust boundary: a query spanning independently governed data sources may inadvertently disclose information from one source to another simply through the work pushed down during execution.
-
-Where data sources are physically segregated by sovereign zone, hosts can model each zone with a separate catalogue and select the appropriate one for each request. The implications of sovereignty are manifold, and their consequences become non-obvious once encoded in a query plan.
-
-ChalkQL favours a deliberately simple approach, using separate catalogues so that a single query can never cross a sovereign boundary by construction.
-
-### Make every last delta count.
-
-Standing queries, on the shoulders of giants, remain active as inputs change. With incremental view maintenance (experimental), ChalkQL propagates input changes through a supported query plan, updating the result without recomputing the entire query.
-
-This makes it possible to express live views over changing application and source state using SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
-
-Live views never stall the data feeding them: an update a refresh overtakes is published at the version it read, and every commit carries a stamp a host can wait on to read its own writes. Parameters rebind without planning again, and window functions are maintained from the rows a change reaches.
-
-Spend twice the memory budget and enjoy tighter tail latency with the optional low-jitter profile.
-
-### Bring your own functions.
-
-SQL-defined, host-language and native functions can participate in the same plan, with pushdown where eligible.
-
-Host-language functions are ordinary .NET delegates and can use familiar CLR types such as `decimal`, `DateOnly`, `DateTime`, `DateTimeOffset`, `TimeSpan` and `Guid`.
-
-Functions and aggregates may also return **composite types**:
-
-```csharp
-public readonly record struct Classification(
-    Utf8String Category,
-    double Confidence);
-```
-
-SQL addresses their fields directly:
-
-```sql
-SELECT id,
-       classify_transaction(description, amount).category   AS category,
-       classify_transaction(description, amount).confidence AS confidence
-FROM transactions
-WHERE classify_transaction(description, amount).confidence > 0.8
-```
-
-Repeated immutable or stable expressions within one execution step are computed once per batch, so the classifier above runs once per row rather than once for every field reference.
-
-The same record may be exposed as a column of an in-process table, while a composite result returns to the host as an Arrow struct column that can be read back into the corresponding record type.
-
-Composite types are deliberately flat: fields are scalar, and recursive or nested composite types are not supported.
-
-They also provide a foundation for future async functions, allowing a remote invocation to return a structured result in a single call.
-
-### Zero-cost abstractions, rules.
-
-ChalkQL favours abstractions whose cost disappears when they are not used, and which stay close to the metal when they are.
-
-STRING and BINARY values staged in Apache Arrow buffers can be accessed as `ReadOnlySpan<byte>` rather than decoded or copied per row.
-
-```csharp
-ReadOnlySpan<byte> symbol = batch.Column(0).GetUtf8(row);
-```
-
-The same bytes can pass straight into host-language functions and aggregates, or be used for allocation-free lookup against string-keyed collections.
-
-Decode or copy only when the value needs to outlive the batch.
-
-### Hints for better planning.
-
-ChalkQL supports partial parameter binding and incremental query optimisation. Representative parameter values let it tune prepared statements for expected workloads without constraining later executions.
-
-`PrepareAsync(sql, parameterValueHints)` supplies those values as planning hints rather than execution constraints.
-
-`LIMIT ?` and `OFFSET ?` remain ordinary execution parameters and may still be pushed to a source in that source's own dialect.
-
-Parameter hints influence the plan. Execution parameters determine the result.
-
-### Privacy-aware diagnostics.
-
-Useful diagnostics should not require keeping the values you were trying not to leak.
-
-With redaction enabled, SQL literals become typed, stable pseudonyms while the shape of the statement remains useful for traces, slow-query logs and diagnostics:
-
-```sql
--- host SQL
-WHERE holder_email = 'jane.doe@example.com'
-  AND date_of_birth = DATE '1987-04-23'
-
--- PreparedQuery.RedactedSql
-WHERE "holder_email" = /*REDACTED-a571576b:CHAR*/
-  AND "date_of_birth" = /*REDACTED-c50c7437:DATE*/
-```
-
-**Redaction does not depend on successful parsing.** If the statement itself is malformed, ChalkQL falls back to token-level redaction so recognised literals are still removed:
-
-```sql
-SELCT account_id
-FROM accounts
-WHERE holder_email = /*REDACTED-c94b5d85:CHAR*/
-  AND national_id = /*REDACTED-30702dd9:CHAR*/
-```
-
-Parameterised values remain parameters and require no redaction. The same pseudonyms are used in redacted plan text.
-
-Errors are just as careful. Each carries a short code, such as `DuplicateName`, so a host can log why something failed without the names in its message. The [error glossary](docs/errors.md) explains every code.
-
-## Choose your own topology
-
-ChalkQL is predominantly an embedded **.NET library**.
-
-A host application may instantiate any number of `ChalkEngine` contexts, each with an application-defined instance name. Engines and planner sidecars have a many-to-many relationship, with planning workloads partitioned by instance and governed through priorities, deadlines, time-slicing and compute budgets.
+A host can instantiate any number of named `ChalkEngine` contexts. Engines and planner sidecars connect many-to-many, partitioning planning workloads by instance under configurable priorities, deadlines, time-slicing and compute budgets.
 
 ```text
 ┌─ your .NET application ─────────────┐           N : M          ┌─ planner JVM sidecars ─┐
@@ -245,14 +47,14 @@ A host application may instantiate any number of `ChalkEngine` contexts, each wi
 └─────────────────────────────────────┘   planning · scheduling  └────────────────────────┘
 ```
 
-Apache Calcite query planning and optimisation are provided by lightweight JVM sidecars, while ChalkQL’s vectorised execution engine remains inside the .NET host.
+Lightweight JVM sidecars handle Apache Calcite planning and optimisation, while ChalkQL’s vectorised execution engine runs inside the .NET host.
 
 ```text
       your app · .NET                                  planner sidecar · JVM 21
            │ SQL + parameters                          on the prepare path only
   ┌────────▼───────────────┐       prepare query       ┌──────────────────────┐
   │ ChalkEngine            │────── SQL + catalog ─────▶│ Apache Calcite:      │
-  │  instance name         │                           │ parse → validate →    │
+  │  instance name         │                           │ parse → validate →   │
   │   <application-defined>│◀──── plan IR + digest ────│ optimise → plan IR   │
   │  catalog   declarations│     gRPC — UDS or TCP     └──────────────────────┘
   │  policy    entitlements│
@@ -275,150 +77,323 @@ Apache Calcite query planning and optimisation are provided by lightweight JVM s
   table may fan out over several, and a join may span all of them at once
 ```
 
-For development and co-located deployment, ChalkQL can own the local planner process:
+### Process isolation, as a feature
+
+Apache Calcite has catalysed a Cambrian explosion in query-engine development, while the .NET ecosystem has been comparatively underserved.
+
+ChalkQL bridges the two with a symbiotic architecture: Calcite runs in a sidecar — preserving planner extensibility while ring-fencing JVM memory from the host — handling parsing, validation, decorrelation and optimisation without imposing an opinionated deployment model. The host retains full control of lifecycle, execution policy and in-process vectorised execution.
+
+## Getting started and .NET integration
+
+### Starting the planner
+
+See the [tutorial](docs/tutorial.md) for a step-by-step walkthrough, culminating in a live inventory view combining streaming state, temporal joins and tenancy-aware access control in idiomatic SQL.
+
+For development and co-located deployments, ChalkQL can own the local planner process:
 
 ```csharp
 await using var sidecar = await PlannerProcess.StartAsync();
 var planner = sidecar.CreatePlanner();
 ```
 
-The matching planner JAR is embedded in `Chalk.Client.dll` and materialised lazily into a content-addressed per-user cache when first needed.
+The matching planner JAR ships inside `Chalk.Client.dll` and extracts lazily into a content-addressed per-user cache on first use. Production deployments can instead run the planner independently — locally or on another host — over gRPC.
 
-Production deployments may instead run the same planner independently — including on another host — and connect over gRPC.
+### ADO.NET, Dapper, EF Core and GraphQL
 
-The host retains control of application lifecycle and execution policy, while Calcite underpins relational planning and optimisation.
+A veritable club sandwich: ADO.NET or a dollop of EF Core on top, ChalkQL in the middle, ADO.NET sources at the bottom.
 
-### Process isolation, as a feature.
+ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()` exposes a `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools can query it like any database:
 
-Apache Calcite has helped catalyse a Cambrian explosion in query-engine development, while the .NET ecosystem has been comparatively underserved.
+```csharp
+await using var dataSource = engine.AsDataSource();
+await using var connection = await dataSource.OpenConnectionAsync();
 
-ChalkQL adopts a symbiotic architecture to unite the two ecosystems: Calcite runs in a sidecar, preserving planner extensibility while ring-fencing its memory from the host process.
+var rates = await connection.QueryAsync<UsdRate>(
+    "SELECT currency, ts, rate FROM usd_rates WHERE currency IN @currencies",
+    new { currencies = new[] { "EUR", "JPY" } });
+```
 
-By delegating parsing, validation, decorrelation and optimisation to Calcite, ChalkQL pairs sophisticated relational planning with embedded vectorised execution — without imposing an opinionated deployment model on the host application.
+EF Core uses the same data source via `ChalkQL.EntityFrameworkCore`, a read-only provider: LINQ queries in, no `SaveChanges`, and one model spanning every federated source:
 
-## Beyond access control
+```csharp
+services.AddDbContext<RatesContext>(o => o.UseChalk(dataSource));
 
-A handful of open-source projects overlap with parts of ChalkQL’s capability set, though the comparison is not exhaustive: BetweenRows focuses on policy-enforced SQL proxying, SQE combines DataFusion query execution with fine-grained access control, and AccessFlow provides broader data access governance and proxying.
+var latest = await db.UsdRates
+    .Where(r => r.Currency == "EUR" || r.Currency == "JPY")
+    .OrderByDescending(r => r.Ts)
+    .Take(10)
+    .ToListAsync();
+```
 
-| Capability                                                         |       **ChalkQL**        |       BetweenRows        |        SQE          |     AccessFlow    |
-|--------------------------------------------------------------------|:------------------------:|:------------------------:|:-------------------:|:-----------------:|
-| `SELECT` queries                                                   |            ✅¹           |            ✅            |         ✅         |       ✅          |
-| **Row- and column-level access control**                           |            ✅            |            ✅            |         ✅         |         ✅        |
-| **Tenant isolation**                                               |            ✅            |            ✅            |    ◐<br>policy     |         ✅        |
-| **Multi-dimensional resource scopes**                              |  **✅<br>first-class**   |    ◐<br>policy / ABAC    |    ◐<br>policy     | ◐<br>policy / ABAC |
-| **Relationship-scope confinement**                                 |          **✅**          | ✅<br>explicit FK anchors|         —          |         —          |
-| **Aggregate disclosure**                                           |          **✅**          |            —             |         —          |         —          |
-| Logical-plan policy rewriting                                      |            ✅            |            ✅            |         ✅         |         ◐          |
-| Policy enforcement before optimisation                             |            ✅            |            ✅            |         ✅         |         —          |
-| JOIN / CTE / subquery bypass resistance                            |            ✅            |            ✅            |         ✅         |         ◐          |
-| **Federated query execution**                                      |          **✅**          |            —             |         ◐          |         —          |
-| **Federated query planning**                                       |          **✅**          |            —             |         —          |         —          |
-| **Federated query optimisation**                                   |          **✅**          |            —             |         —          |         —          |
-| **Cross-source joins**                                             |          **✅²**         |            —             |         ◐⁴         |         —          |
-| **Virtual tables**                                                 |          **✅**          |            —             |         —          |         —          |
-| **Indexed in-memory virtual tables**                               |          **✅**          |            —             |         —          |         —          |
-| **Partial parameter binding &amp; incremental query optimisation** |          **✅**          |            —             |         —          |         —          |
-| **Resource usage limits**                                          |          **✅³**         |            ◐             |         ✅         |         ◐          |
-| SQL-defined UDFs                                                   |          **✅**          |            —             |         —          |         —          |
-| Native / application UDFs                                          |          **✅**          |            —             |         —          |         —          |
-| **Local-only / non-pushdown UDFs**                                 |          **✅**          |            —             |         —          |         —          |
-| Embeddable as a library                                            |          **✅**          |            —             |         —          |         —          |
-| Primary deployment                                                 |       **Embedded**       |     Service / proxy      | Embedded / service |  Service / proxy   |
-| Primary runtime                                                    | **.NET + JVM / Calcite** |    Rust / DataFusion     | Rust / DataFusion  |   Java / Spring    |
-| Managed / hosted service                                           |            🚫            |            —             |         —          |         —          |
-| Admin portal                                                       |            —             |            ✅            |   ◐<br>Dashboard   |         ✅         |
-| Source-data persistence                                            |            🚫            |            —             |    ✅<br>Iceberg   |         —          |
+With EF Core in place, ChalkQL doubles as a capable GraphQL backend — relax and enjoy [Hot Chocolate ☕️](https://chillicream.com/docs/hotchocolate) with filtering, sorting, projection and Relay cursor paging over the same federated engine.
+
+Entitlements survive every layer. Open the data source from an entitled engine (`entitled.AsDataSource()`) and set the principal’s context on the connection (or with `Database.SetChalkContext` under EF Core), and every command receives the same policy-aware rewriting as a native ChalkQL query. Prepared statements are cached, so repeated SQL text — as ADO.NET clients are fond of sending — avoids repeated planning.
+
+## Security and governance
+
+### Access control you can reason about
+
+ChalkQL’s entitlement layer is optional. When enabled, policy is explicit and inspectable rather than scattered across views, predicates, ORMs or application code.
+
+Entitlements can draw on application state, relationships, roles, resource scopes or other domain context to govern what a principal may read or derive:
+
+- **Rows and columns** — restrict which rows and columns are visible.
+- **Value disclosure** — allow direct reads, masking, or presence checks without revealing the value.
+- **Tenant isolation** — confine access to a tenant or resource scope, including across transitive relationships.
+- **Aggregate disclosure** — permit approved statistical aggregates over restricted values without direct access.
+- **Multi-dimensional resource scopes** — express access across multiple independent ownership or tenancy dimensions.
+
+Relationship and resource-scope constraints only narrow visibility, enforcing need-to-know access. The sole exception is an explicit “read what you own” policy, letting the designated resource owner retain access as a fail-safe.
+
+### Plan-level enforcement
+
+Security, meet first principles. ChalkQL treats SQL as a _mathematically closed language_: every permitted derivation of protected data must be expressible within a relational plan ChalkQL can inspect and rewrite.
+
+Policy is woven into that plan before optimisation and execution. Enforcing rules structurally means access controls hold across joins, subqueries, CTEs and aggregation, without relying on every query author to reproduce the right predicates.
+
+### Data sovereignty
+
+Sovereignty at the seams. Federation introduces a subtle trust boundary: a query spanning independently governed sources can inadvertently disclose information from one source to another simply through pushed-down work.
+
+Sovereignty implications quickly become non-obvious once encoded inside a query plan. ChalkQL favours a deliberately simple approach: model each sovereign zone as a separate catalogue and pick the right one per request, so a single query can never cross a sovereign boundary by construction.
+
+### Privacy-aware diagnostics
+
+Useful diagnostics shouldn’t require keeping the values you were trying not to leak.
+
+With redaction enabled, SQL literals become typed, stable pseudonyms, preserving statement shape for traces and slow-query logs:
+
+```sql
+-- host SQL
+WHERE holder_email = 'jane.doe@example.com'
+  AND date_of_birth = DATE '1987-04-23'
+
+-- PreparedQuery.RedactedSql
+WHERE "holder_email" = /*REDACTED-a571576b:CHAR*/
+  AND "date_of_birth" = /*REDACTED-c50c7437:DATE*/
+```
+
+**Redaction does not depend on successful parsing.** Malformed SQL falls back to token-level redaction so recognised literals are still scrubbed:
+
+```sql
+SELCT account_id
+FROM accounts
+WHERE holder_email = /*REDACTED-c94b5d85:CHAR*/
+  AND national_id = /*REDACTED-30702dd9:CHAR*/
+```
+
+Parameters stay untouched, and the same pseudonyms carry through into redacted plan text. Errors are just as careful: each carries a short code (such as `DuplicateName`) so hosts can log failures without leaking schema or entity names. See the [error glossary](docs/errors.md).
+
+## Federation and query semantics
+
+### Data sources and pushdown
+
+Federation for (almost) everyone. ChalkQL queries data on demand, with no persistence layer of its own. Supported operations push down to the source and the rest execute locally, letting a single plan span heterogeneous remote sources and application-provided virtual tables:
+
+- Cross-source joins, subject to data-source capabilities
+- Virtual tables backed by application data
+- Indexed in-memory virtual tables
+- POCO and `Akade.IndexedSet` collections
+- ADO.NET and DuckDB sources
+- Custom sources through `ISourceRuntime`
+
+### Dialect consistency and ordering lint
+
+The element of _least_ surprise. Operations run in the source where possible and in ChalkQL otherwise — with one meaning either way:
+
+- **NULL ordering.** NULLs sort last ascending and first descending. Sorts push down only when the source supports or already matches that order.
+- **Integer arithmetic.** Division, `MOD` and integer sums behave consistently across dialects; ChalkQL emits each source’s native operator and casts widened sums back to their declared type.
+- **String comparisons.** Equality, `IN`, string joins and `LIKE` push down where the source compares code points as ChalkQL does — as PostgreSQL does, even under a locale. Ordering, ranges and a string’s `MIN`/`MAX` push down only where the source’s collation is ChalkQL’s own.
+
+Don’t rely on an order SQL leaves unspecified — `LIMIT` without `ORDER BY`, tied sort keys, unordered first-row-per-group, or `STRING_AGG` without `WITHIN GROUP`. Neither SQL nor ChalkQL guarantees determinism there.
+
+Lint your SQL instead. The planner knows what each source guarantees and can report statements that aren’t totally ordered:
+
+```csharp
+var prepared = await engine.PrepareAsync(sql,
+    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+
+foreach (var reason in prepared.TotalOrdering!.Reasons)
+    Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
+```
+
+`Report` identifies every clause leaving row selection or ordering open, after using any table-declared unique-key ordering to stabilise first-row selection. Set `TotalOrdering` to `Require` to reject remaining ambiguity with `NotTotallyOrdered`. Floating-point non-associativity in sums is tolerated rather than flagged.
+
+Under ADO.NET and EF Core, the data source sets the policy: inspect `ChalkCommand.TotalOrdering`, or handle `ChalkEventId.NotTotallyOrderedWarning` via `LogTo` and `ConfigureWarnings` (each open statement is logged once).
+
+### User-defined functions and composite types
+
+Bring your own functions. SQL-defined, host-language and native functions participate in the same plan, with pushdown where eligible. Host-language functions are ordinary .NET delegates using standard CLR types (`decimal`, `DateOnly`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `Guid`).
+
+Functions and aggregates can also return **composite types**:
+
+```csharp
+public readonly record struct Classification(
+    Utf8String Category,
+    double Confidence);
+```
+
+SQL addresses their fields directly:
+
+```sql
+SELECT id,
+       classify_transaction(description, amount).category   AS category,
+       classify_transaction(description, amount).confidence AS confidence
+FROM transactions
+WHERE classify_transaction(description, amount).confidence > 0.8
+```
+
+Repeated immutable or stable expressions are computed once rather than once per reference, so `classify_transaction` runs once per row, not once per field.
+
+The same record type works as an in-process table column and returns to the host as an Arrow struct column. Composite types are deliberately flat (scalar fields only; no nesting or recursion) and lay the groundwork for future async functions returning structured results in a single remote call.
+
+### Planning hints
+
+Hints for better planning. Pass representative values via `PrepareAsync(sql, parameterValueHints)` to enable partial parameter binding and incremental optimisation without constraining future executions. `LIMIT ?` and `OFFSET ?` stay ordinary execution parameters and can still push down in each source’s dialect.
+
+Parameter hints influence the plan. Execution parameters determine the result.
+
+## Standing views and incremental maintenance
+
+_Live streaming queries the ~~hard~~ easy way — make every last delta count._
+
+A **standing view** stays active as inputs change, maintaining one row per key and delivering only the deltas since each reader’s last read. Express live views over changing state in idiomatic SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
+
+Updates recompute in full by default. Opt into **incremental view maintenance** (`CHALK003`, experimental) to propagate only input deltas through a supported plan — on the shoulders of DBSP and Differential Dataflow. See [`Chalk.Incremental`](dotnet/src/Chalk.Incremental/README.md) and the [tutorial](docs/tutorial.md).
+
+Live views never stall upstream feeds: an update a refresh overtakes is published at the version it read, and every commit carries a stamp hosts can wait on to read their own writes. Parameters rebind without re-planning, window functions are maintained from the rows a change reaches, and an optional low-jitter profile trades twice the memory budget for tighter tail latency.
+
+> [!TIP]
+> **Drinking from the firehose?** For real-time data needs, check out the companion [Tapline](https://github.com/markhammond/tapline) library.
+
+## Performance and memory model
+
+### Zero-copy Arrow access
+
+Zero-cost abstractions, rules. ChalkQL favours abstractions whose cost vanishes when unused and stays close to the metal when used.
+
+Read `STRING` and `BINARY` values straight from Apache Arrow buffers as `ReadOnlySpan<byte>` without per-row decoding or copies:
+
+```csharp
+ReadOnlySpan<byte> symbol = batch.Column(0).GetUtf8(row);
+```
+
+Pass those bytes straight into host-language functions, aggregates, or allocation-free lookups on string-keyed collections — decode or copy only when a value must outlive the batch.
+
+### Predictable memory and arena pools
+
+ChalkQL prioritises predictable memory use and low managed allocation alongside throughput. Scratch and intermediate memory come from reusable arenas: each engine owns a bounded `ArenaPool` by default, excess concurrency receives transient arenas released on completion, and hosts can supply separate pools to partition retained memory between workloads. An arena keeps its working set between executions, under a ceiling the host sets, and a pool releases arenas idle longer than the host chooses — see [sizing arenas](docs/guide.md#memory-sizing-arenas).
+
+### Indicative benchmarks: engine vs. DuckDB
+
+ChalkQL’s vectorised executor is designed to keep managed allocation out of the hot path. These are indicative single-threaded measurements over 10M rows. DuckDB runs in-process via `DuckDB.NET` with `SET threads = 1` as a familiar native baseline (normalised to `1.00`; lower is faster). Hogging more cores may significantly reduce wall-clock time depending on workload.
+
+| Method | Categories | Ratio | Gen0 | Allocated | Alloc Ratio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 'chalkql group by' | group by | 1.39 | - | 2.55 KB | 0.50 |
+| 'duckdb group by' | group by | 1.00 | - | 5.07 KB | 1.00 |
+| | | | | | |
+| 'chalkql hop' | hop | 0.77 | - | 6414.52 KB¹ | 0.21 |
+| 'duckdb hop' | hop | 1.00 | 3000.0000 | 30576.6 KB | 1.00 |
+| | | | | | |
+| 'chalkql scan + filter + project' | scan | 0.87 | 166.6667 | 1636.31 KB | 0.36 |
+| 'duckdb scan + filter + project' | scan | 1.00 | 400.0000 | 4555.1 KB | 1.00 |
+| | | | | | |
+| 'chalkql sort' | sort | 0.28 | - | 1636.45 KB | 0.20 |
+| 'duckdb sort' | sort | 1.00 | 1000.0000 | 8195.37 KB | 1.00 |
+| | | | | | |
+| 'chalkql window' | window | 0.62 | - | 1636.85 KB | 0.20 |
+| 'chalkql window (clustered)' | window | 0.47 | - | 1636.88 KB | 0.20 |
+| 'duckdb window' | window | 1.00 | 1000.0000 | 8195.37 KB | 1.00 |
+
+¹ ChalkQL’s `hop` sorts its 30 million output rows on an arena of its own, whose retention (`ArenaOptions.RetainBytes`) holds the sort’s 1.9 GB working set between runs. At the engine’s default 64 MB retention, each run allocates that working set afresh: 1,850,175 KB.
+
+GC counts are BenchmarkDotNet collections per 1,000 operations — included because allocated bytes alone don’t show whether allocation pressure stays short-lived or reaches older generations. This isn’t a database shoot-out; it compares single-threaded execution characteristics rather than peak throughput.
+
+<a id="weighing-the-cost-of-api-abstractions"></a>
+
+### Indicative benchmarks: API abstraction cost
+
+Weighing the cost of API abstractions. Arrow batches avoid per-row object materialisation, whereas ADO.NET, Dapper and EF Core map each row to the same record type. Each API reads the same in-process rows from pooled output buffers; ChalkQL’s direct path recycles its batch buffers, allocating the same 4.5 KB for 10 rows as for 1,000.
+
+| Method | Rows | Ratio | Gen0 | Allocated | Alloc Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ChalkQL, Arrow batches | 10 | 1.00 | 0.4883 | 4.5 KB | 1.00 |
+| ADO.NET reader, typed getters | 10 | 1.01 | 0.9766 | 9.3 KB | 2.07 |
+| Dapper | 10 | 1.02 | 1.4648 | 14.18 KB | 3.15 |
+| EF Core, LINQ | 10 | 1.10 | 1.9531 | 21.87 KB | 4.86 |
+| EF Core, compiled query | 10 | 1.07 | 1.4648 | 15.41 KB | 3.42 |
+| EF Core, LINQ on a pooled context | 10 | 1.11 | 1.9531 | 21.98 KB | 4.88 |
+| | | | | | |
+| ChalkQL, Arrow batches | 1000 | 1.00 | 0.4883 | 4.5 KB | 1.00 |
+| ADO.NET reader, typed getters | 1000 | 2.70 | 35.1563 | 288.18 KB | 64.04 |
+| Dapper | 1000 | 3.11 | 52.7344 | 440.01 KB | 97.78 |
+| EF Core, LINQ | 1000 | 3.41 | 54.6875 | 486.37 KB | 108.08 |
+| EF Core, compiled query | 1000 | 3.14 | 56.6406 | 464.02 KB | 103.12 |
+| EF Core, LINQ on a pooled context | 1000 | 3.42 | 54.6875 | 486.44 KB | 108.10 |
+
+Measured with `dotnet run -c Release --project dotnet/bench/Chalk.Benchmarks -- --access`.
+
+## Comparison with similar projects
+
+Beyond access control, several open-source projects overlap with parts of ChalkQL (not exhaustive): BetweenRows focuses on policy-enforced SQL proxying, SQE pairs DataFusion execution with fine-grained access control, and AccessFlow provides broader data access governance and proxying.
+
+| Capability | **ChalkQL** | BetweenRows | SQE | AccessFlow |
+| --- | :---: | :---: | :---: | :---: |
+| `SELECT` queries | ✅¹ | ✅ | ✅ | ✅ |
+| **Row- and column-level access control** | ✅ | ✅ | ✅ | ✅ |
+| **Tenant isolation** | ✅ | ✅ | ◐<br>policy | ✅ |
+| **Multi-dimensional resource scopes** | **✅<br>first-class** | ◐<br>policy / ABAC | ◐<br>policy | ◐<br>policy / ABAC |
+| **Relationship-scope confinement** | **✅** | ✅<br>explicit FK anchors | — | — |
+| **Aggregate disclosure** | **✅** | — | — | — |
+| Logical-plan policy rewriting | ✅ | ✅ | ✅ | ◐ |
+| Policy enforcement before optimisation | ✅ | ✅ | ✅ | — |
+| JOIN / CTE / subquery bypass resistance | ✅ | ✅ | ✅ | ◐ |
+| **Federated query execution** | **✅** | — | ◐ | — |
+| **Federated query planning** | **✅** | — | — | — |
+| **Federated query optimisation** | **✅** | — | — | — |
+| **Cross-source joins** | **✅²** | — | ◐⁴ | — |
+| **Virtual tables** | **✅** | — | — | — |
+| **Indexed in-memory virtual tables** | **✅** | — | — | — |
+| **Partial parameter binding & incremental query optimisation** | **✅** | — | — | — |
+| **Resource usage limits** | **✅³** | ◐ | ✅ | ◐ |
+| SQL-defined UDFs | **✅** | — | — | — |
+| Native / application UDFs | **✅** | — | — | — |
+| **Local-only / non-pushdown UDFs** | **✅** | — | — | — |
+| Embeddable as a library | **✅** | — | — | — |
+| Primary deployment | **Embedded** | Service / proxy | Embedded / service | Service / proxy |
+| Primary runtime | **.NET + JVM / Calcite** | Rust / DataFusion | Rust / DataFusion | Java / Spring |
+| Managed / hosted service | 🚫 | — | — | — |
+| Admin portal | — | ✅ | ◐<br>Dashboard | ✅ |
+| Source-data persistence | 🚫 | — | ✅<br>Iceberg | — |
 
 **Legend:** ✅ supported · ◐ achievable through a more general mechanism or only partially comparable · — not demonstrated/documented · 🚫 deliberately not provided by ChalkQL.
 
-**1.** Read-only `SELECT`. No DML (planned), DDL or transactions.
-
-**2.** Cross-source joins depend on data-source capabilities. Complex correlated `LATERAL` joins may currently be refused by the query planner as a precautionary measure due to an Apache Calcite planning limitation.
-
-**3.** An optional working-set limit bounds memory available to query execution.
-
-**4.** SQE supports cross-catalog querying; this is not necessarily equivalent to heterogeneous federated planning across arbitrary source types.
+1. Read-only `SELECT`. No DML (planned), DDL or transactions.
+2. Cross-source joins depend on data-source capabilities. Complex correlated `LATERAL` joins may currently be refused by the query planner as a precautionary measure due to an Apache Calcite planning limitation.
+3. An optional working-set limit bounds memory available to query execution.
+4. SQE supports cross-catalog querying; this is not necessarily equivalent to heterogeneous federated planning across arbitrary source types.
 
 The comparison reflects publicly documented capabilities and is intended to distinguish architectural models rather than imply that an undocumented capability cannot be implemented by another project.
 
-## Indicative numbers
+## Prior art and inspirations
 
-ChalkQL’s vectorised executor is designed to keep managed allocation out of the hot path.
+Approaches worth overthinking. Several open-source projects approach data access, authorisation and querying in ways worth contemplating:
 
-The figures below are indicative measurements for single-threaded toy query execution over 10M rows. DuckDB is invoked in-process via `DuckDB.NET` and explicitly configured with `SET threads = 1` for a like-for-like comparison. Hogging more cores may significantly reduce wall-clock execution time depending on workload.
-
-For each query, elapsed time is normalised to DuckDB at `1.00` (lower is faster); DuckDB is included as a familiar native baseline.
-
-| Method                            | Categories | Ratio | Gen0      | Allocated     | Alloc Ratio |
-|-----------------------------------|------------|------:|----------:|--------------:|------------:|
-| 'chalkql group by'                | group by   |  1.39 |         - |       2.55 KB |        0.50 |
-| 'duckdb group by'                 | group by   |  1.00 |         - |       5.07 KB |        1.00 |
-|                                   |            |       |           |               |             |
-| 'chalkql hop'                     | hop        |  0.77 |         - | 1850175.04 KB |       60.51 |
-| 'duckdb hop'                      | hop        |  1.00 | 3000.0000 |    30576.6 KB |        1.00 |
-|                                   |            |       |           |               |             |
-| 'chalkql scan + filter + project' | scan       |  0.87 |  166.6667 |    1636.31 KB |        0.36 |
-| 'duckdb scan + filter + project'  | scan       |  1.00 |  400.0000 |     4555.1 KB |        1.00 |
-|                                   |            |       |           |               |             |
-| 'chalkql sort'                    | sort       |  0.28 |         - |    1636.45 KB |        0.20 |
-| 'duckdb sort'                     | sort       |  1.00 | 1000.0000 |    8195.37 KB |        1.00 |
-|                                   |            |       |           |               |             |
-| 'chalkql window'                  | window     |  0.62 |         - |    1636.85 KB |        0.20 |
-| 'chalkql window (clustered)'      | window     |  0.47 |         - |    1636.88 KB |        0.20 |
-| 'duckdb window'                   | window     |  1.00 | 1000.0000 |    8195.37 KB |        1.00 |
-
-GC counts are BenchmarkDotNet collections per 1,000 benchmark operations. They are included because total allocated bytes do not show whether allocation pressure remains short-lived or reaches older generations.
-
-These are not intended as a database shoot-out. They compare single-threaded execution characteristics rather than maximum system throughput.
-
-### Weighing the cost of API abstractions.
-
-Query execution overhead varies. Arrow batches avoid materialising individual objects, while alternative APIs map each row to the same record type, making the differences in allocation and execution cost visible.
-
-Each API reads the same in-process rows with output buffers drawn from a memory pool. ChalkQL’s direct path recycles its batch buffers, allocating the same 4.5 KB for ten rows as for a thousand.
-
-| Method                              | Rows | Ratio | Gen0    | Allocated | Alloc Ratio |
-|-------------------------------------|-----:|------:|--------:|----------:|------------:|
-| ChalkQL, Arrow batches              |   10 |  1.00 |  0.4883 |    4.5 KB |        1.00 |
-| ADO.NET reader, typed getters       |   10 |  1.01 |  0.9766 |    9.3 KB |        2.07 |
-| Dapper                              |   10 |  1.02 |  1.4648 |  14.18 KB |        3.15 |
-| EF Core, LINQ                       |   10 |  1.10 |  1.9531 |  21.87 KB |        4.86 |
-| EF Core, compiled query             |   10 |  1.07 |  1.4648 |  15.41 KB |        3.42 |
-| EF Core, LINQ on a pooled context   |   10 |  1.11 |  1.9531 |  21.98 KB |        4.88 |
-|                                     |      |       |         |           |             |
-| ChalkQL, Arrow batches              | 1000 |  1.00 |  0.4883 |    4.5 KB |        1.00 |
-| ADO.NET reader, typed getters       | 1000 |  2.70 | 35.1563 | 288.18 KB |       64.04 |
-| Dapper                              | 1000 |  3.11 | 52.7344 | 440.01 KB |       97.78 |
-| EF Core, LINQ                       | 1000 |  3.41 | 54.6875 | 486.37 KB |      108.08 |
-| EF Core, compiled query             | 1000 |  3.14 | 56.6406 | 464.02 KB |      103.12 |
-| EF Core, LINQ on a pooled context   | 1000 |  3.42 | 54.6875 | 486.44 KB |      108.10 |
-
-Measured with `bench/Chalk.Benchmarks -- --access`.
-
-### Predictable execution.
-
-ChalkQL deliberately prioritises predictable memory use and low managed allocation alongside execution throughput.
-
-Scratch and intermediate memory are served from reusable arenas; an engine owns a bounded `ArenaPool` by default, with excess concurrent executions receiving transient arenas which are released when they finish. Hosts may also supply separate arena pools to partition retained memory between workloads.
-
-## Approaches worth overthinking
-
-Several open-source projects approach data access, authorisation and querying in ways worth contemplating:
-
-* [**Triceps**](https://triceps.sourceforge.net) — a toolkit for building your own CEP when you might want replayable event streams with time-travel debugging.
-* [**Elixir Ecto**](https://github.com/elixir-ecto/ecto) — a sublime non-ORM for composable querying.
-* [**Hasura**](https://github.com/hasura/graphql-engine) — summoning the power of declarative data access.
-* [**Authz**](https://github.com/eko/authz) — treating authorisation as expressive application policy.
-* [**SpiceDB**](https://github.com/authzed/spicedb) — modelling authorisation as reachability through a relationship graph.
-* [**CQEngine**](https://github.com/npgall/cqengine) — making querying application-owned collections delightful.
-* [**Cayuga**](https://sourceforge.net/projects/cayuga/) — formal query semantics and scalable stream processing needn't be opposing goals.
-* [**BabyKusto**](https://github.com/davidnx/baby-kusto-csharp) — the little .NET engine that could, with a pleasant query language for mere humans.
-* [**Apache Calcite**](https://github.com/apache/calcite) — the venerable relational parsing, planning and optimisation foundation on which ChalkQL rests.
-* [**Readyset**](https://github.com/readysettech/readyset) — an incremental-dataflow engine for materialising just about anything SQL-shaped. Also witchcraft.
+- [**Triceps**](https://triceps.sourceforge.net) — a toolkit for building your own CEP when you might want replayable event streams with time-travel debugging.
+- [**Elixir Ecto**](https://github.com/elixir-ecto/ecto) — a sublime non-ORM for composable querying.
+- [**Hasura**](https://github.com/hasura/graphql-engine) — summoning the power of declarative data access.
+- [**Authz**](https://github.com/eko/authz) — treating authorisation as expressive application policy.
+- [**SpiceDB**](https://github.com/authzed/spicedb) — modelling authorisation as reachability through a relationship graph.
+- [**CQEngine**](https://github.com/npgall/cqengine) — making querying application-owned collections delightful.
+- [**Cayuga**](https://sourceforge.net/projects/cayuga/) — formal query semantics and scalable stream processing needn't be opposing goals.
+- [**BabyKusto**](https://github.com/davidnx/baby-kusto-csharp) — the little .NET engine that could, with a pleasant query language for mere humans.
+- [**Apache Calcite**](https://github.com/apache/calcite) — the venerable relational parsing, planning and optimisation foundation on which ChalkQL rests.
+- [**Readyset**](https://github.com/readysettech/readyset) — an incremental-dataflow engine for materialising just about anything SQL-shaped. Also witchcraft.
 
 There’s a lot to consider.
 
-## A kindred spirit
+### A kindred spirit
 
 [**calcite-dotnet**](https://github.com/ikvmnet/calcite-dotnet) builds upon the remarkable [**IKVM**](https://github.com/ikvmnet/ikvm) to provide in-process interoperability between Apache Calcite and the .NET runtime.
 
@@ -428,9 +403,9 @@ The tenacity required to see such an ambitious integration through is itself a s
 
 ChalkQL is source available under the Elastic License 2.0 (ELv2). Commercial use is permitted, including embedding ChalkQL in proprietary applications and SaaS products. The licence does not permit providing ChalkQL to third parties as a hosted or managed service that gives them access to a substantial set of ChalkQL's features or functionality.
 
-## TL;DR
+## Feedback and contributing
 
-_Technically_ sound, yes. Still, it was tempting to name the library _Derpinator_, in reference to preventing derpy agentic behaviour. **Read this far? Then ChalkQL may be for you!** 
+_Technically_ sound, yes. Still, it was tempting to name the library _Derpinator_, in reference to preventing derpy agentic behaviour. **Read this far? Then ChalkQL may be for you!**
 Feedback, experiments, adversarial SQL and contributions are welcome.
 
 <img width="56" height="56" alt="derp_smiley" src="docs/assets/derp_smiley.svg">
