@@ -30,15 +30,15 @@ namespace Chalk.Integration.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres postgres)
 {
-    private sealed record Word(int Id, string? S, double? N);
+    private sealed record Word(int Id, string? S, double? N, decimal? D);
 
     private static readonly Word[] Rows =
     [
-        new(1, "abc", 4.0), new(2, "xabcx", 2.5), new(3, "", 0.0), new(4, "  pad  ", -1.0),
-        new(5, "üz\U0001D11Eab", 1.0), new(6, "ABC", 100.0), new(7, null, null), new(8, "a_b%c", 0.5),
-        new(9, "\tx\t", 3.0), new(10, "éb", 9.0), new(11, " y ", 7.0),
-        new(12, "a*[b?", 1.5), new(13, "aXb%c", 2.0), new(14, "x!%c", 3.0), new(15, "a!b", 6.0),
-        new(16, "a\U0010FFFF", 5.0), new(17, "a\U0010FFFFb", 8.0), new(18, "a\U0010FFFF\U0010FFFF", 0.25),
+        new(1, "abc", 4.0, 1.5m), new(2, "xabcx", 2.5, -1.5m), new(3, "", 0.0, 2.5m), new(4, "  pad  ", -1.0, 0.5m),
+        new(5, "üz\U0001D11Eab", 1.0, -2.5m), new(6, "ABC", 100.0, 3.0m), new(7, null, null, null), new(8, "a_b%c", 0.5, 0.4999m),
+        new(9, "\tx\t", 3.0, -0.5m), new(10, "éb", 9.0, 1.0m), new(11, " y ", 7.0, 1.75m),
+        new(12, "a*[b?", 1.5, -1.75m), new(13, "aXb%c", 2.0, 0.0m), new(14, "x!%c", 3.0, 9.5m), new(15, "a!b", 6.0, -9.5m),
+        new(16, "a\U0010FFFF", 5.0, 0.25m), new(17, "a\U0010FFFFb", 8.0, 2.0m), new(18, "a\U0010FFFF\U0010FFFF", 0.25, 7.25m),
     ];
 
     /// <summary>A statement, its parameter values, and what each dialect is sent; null where nothing is.</summary>
@@ -103,6 +103,22 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id, SIGN(n) FROM words", null, null, null),
     ];
 
+    /// <summary>
+    /// F336: a cast to an integer that drops a fraction truncates towards zero in Chalk, a decimal's
+    /// and a double's alike. SQLite's cast does too and is sent it as written; PostgreSQL's and
+    /// DuckDB's round, so they are sent it over <c>TRUNC</c>. The rows hold halves, quarters and
+    /// their negatives, where rounding and truncating part company.
+    /// </summary>
+    private static readonly Case[] CastCases =
+    [
+        new("SELECT id, CAST(d AS INTEGER), CAST(n AS BIGINT) FROM words",
+            "CAST(\"d\" AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)"),
+        new("SELECT id FROM words WHERE CAST(d AS INTEGER) = 1 OR CAST(n AS INTEGER) = 1",
+            "CAST(\"d\" AS INTEGER) = 1", "CAST(TRUNC(\"d\") AS INTEGER) = 1", "CAST(TRUNC(\"d\") AS INTEGER) = 1"),
+        new("SELECT id FROM words WHERE CAST(d AS BIGINT) < 0",
+            "CAST(\"d\" AS BIGINT) < 0", "CAST(TRUNC(\"d\") AS BIGINT) < 0", "CAST(TRUNC(\"d\") AS BIGINT) < 0"),
+    ];
+
     [Fact]
     public Task The_string_functions_run_in_each_database_and_answer_as_chalk() =>
         CheckAsync(StringCases, "strings", locale: false);
@@ -119,6 +135,64 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     [Fact]
     public Task Arithmetic_runs_only_where_it_answers_as_chalk() =>
         CheckAsync(ArithmeticCases, "arithmetic", locale: false);
+
+    [Fact]
+    public Task A_cast_to_an_integer_truncates_in_each_database_as_in_chalk() =>
+        CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// F336: a dialect Chalk has not measured is not sent such a cast, since its cast may round
+    /// (MySQL's does). It is sent the column, and Chalk casts it. Planned only: no database is asked.
+    /// </summary>
+    [Fact]
+    public async Task A_cast_to_an_integer_stays_in_chalk_for_a_dialect_it_has_not_measured()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var dialect in new[] { "mysql", "mssql", "ansi" })
+        {
+            var ansi = DialectProfiles.Ansi;
+            var profile = new DialectProfileDescriptor
+            {
+                Dialect = dialect,
+                Quoting = ansi.Quoting,
+                QuotedCasing = ansi.QuotedCasing,
+                UnquotedCasing = ansi.UnquotedCasing,
+                CaseSensitiveIdentifiers = ansi.CaseSensitiveIdentifiers,
+                MaxNumericPrecision = ansi.MaxNumericPrecision,
+                MaxTimestampPrecision = ansi.MaxTimestampPrecision,
+                HasBoolean = ansi.HasBoolean,
+                DefaultNullCollation = ansi.DefaultNullCollation,
+                SupportsNullOrderingClause = ansi.SupportsNullOrderingClause,
+                StringCollation = ansi.StringCollation,
+                ParameterPlaceholder = ansi.ParameterPlaceholder,
+            };
+            var builder = new AdoSourceBuilder("db", () => throw new InvalidOperationException("planning only"), "db")
+                .Dialect(profile)
+                .Capabilities(AdoCapabilities.For(profile));
+            builder.AddTable(
+                "words",
+                [
+                    new() { Name = "id", Type = ChalkType.Int32() },
+                    new() { Name = "n", Type = ChalkType.Float64(nullable: true) },
+                    new() { Name = "d", Type = ChalkType.Decimal(10, 4, nullable: true) },
+                ]);
+            await using var engine = await EngineAsync("untuned-" + dialect, builder.Build());
+
+            var prepared = await engine.PrepareAsync(
+                "SELECT id, CAST(d AS INTEGER) AS di, CAST(n AS BIGINT) AS ni FROM words", ct: ct);
+            var sent = string.Join(
+                " | ",
+                PlanWalker.Rels(prepared.Plan.Root)
+                    .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                    .Select(r => r.RemoteQuery.QueryText));
+
+            Assert.Contains("\"d\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("CAST(\"d\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("CAST(\"n\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("TRUNC", sent, StringComparison.Ordinal);
+        }
+    }
 
     private async Task CheckAsync(IReadOnlyList<Case> cases, string database, bool locale)
     {
@@ -274,17 +348,18 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
 
         using (var create = keep.CreateCommand())
         {
-            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL)";
+            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL, d DECIMAL(10,4) NULL)";
             create.ExecuteNonQuery();
         }
 
         foreach (var row in Rows)
         {
             using var insert = keep.CreateCommand();
-            insert.CommandText = "INSERT INTO words VALUES ($id, $s, $n)";
+            insert.CommandText = "INSERT INTO words VALUES ($id, $s, $n, $d)";
             insert.Parameters.AddWithValue("$id", row.Id);
             insert.Parameters.AddWithValue("$s", (object?)row.S ?? DBNull.Value);
             insert.Parameters.AddWithValue("$n", (object?)row.N ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$d", (object?)row.D ?? DBNull.Value);
             insert.ExecuteNonQuery();
         }
 
@@ -302,17 +377,18 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         await connection.OpenAsync();
         await using (var create = connection.CreateCommand())
         {
-            create.CommandText = "CREATE TABLE words(id INTEGER NOT NULL, s VARCHAR, n DOUBLE)";
+            create.CommandText = "CREATE TABLE words(id INTEGER NOT NULL, s VARCHAR, n DOUBLE, d DECIMAL(10,4))";
             await create.ExecuteNonQueryAsync();
         }
 
         foreach (var row in Rows)
         {
             await using var insert = connection.CreateCommand();
-            insert.CommandText = "INSERT INTO words VALUES ($1, $2, $3)";
+            insert.CommandText = "INSERT INTO words VALUES ($1, $2, $3, $4)";
             insert.Parameters.Add(new DuckDBParameter(row.Id));
             insert.Parameters.Add(new DuckDBParameter((object?)row.S ?? DBNull.Value));
             insert.Parameters.Add(new DuckDBParameter((object?)row.N ?? DBNull.Value));
+            insert.Parameters.Add(new DuckDBParameter((object?)row.D ?? DBNull.Value));
             await insert.ExecuteNonQueryAsync();
         }
 
@@ -324,17 +400,18 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         using var db = new NpgsqlConnection(connection);
         db.Open();
         using (var create = new NpgsqlCommand(
-            "DROP TABLE IF EXISTS words; CREATE TABLE words(id integer NOT NULL, s text, n double precision)", db))
+            "DROP TABLE IF EXISTS words; CREATE TABLE words(id integer NOT NULL, s text, n double precision, d numeric(10,4))", db))
         {
             create.ExecuteNonQuery();
         }
 
         foreach (var row in Rows)
         {
-            using var insert = new NpgsqlCommand("INSERT INTO words VALUES (@id, @s, @n)", db);
+            using var insert = new NpgsqlCommand("INSERT INTO words VALUES (@id, @s, @n, @d)", db);
             insert.Parameters.AddWithValue("id", row.Id);
             insert.Parameters.AddWithValue("s", (object?)row.S ?? DBNull.Value);
             insert.Parameters.AddWithValue("n", (object?)row.N ?? DBNull.Value);
+            insert.Parameters.AddWithValue("d", (object?)row.D ?? DBNull.Value);
             insert.ExecuteNonQuery();
         }
     }

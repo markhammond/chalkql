@@ -15,14 +15,18 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.calcite.avatica.util.Casing;
 import org.apache.calcite.config.NullCollation;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.sql.SqlDialect;
 import org.apache.calcite.sql.SqlIdentifier;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNodeList;
 import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.dialect.PostgresqlSqlDialect;
 import org.apache.calcite.sql.parser.SqlParserPos;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -223,6 +227,44 @@ public final class SourceDialects {
 
   public static @Nullable SqlOperator integerDivision(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.DuckDb ? ChalkSqlDialects.INTEGER_DIVIDE : null;
+  }
+
+  /**
+   * Whether this call is a cast to an integer of a value that can carry a fraction — a decimal with
+   * a scale, or a floating-point number (F336). Chalk truncates such a value towards zero; a
+   * database's own cast may round it instead, so the call is written over a truncation, sent as it
+   * is, or kept, according to {@link #castsToIntegerAsChalkDoes}.
+   */
+  public static boolean castDropsAFraction(RexCall call) {
+    if (call.getKind() != SqlKind.CAST
+        || call.getOperands().size() != 1
+        || !SqlTypeUtil.isIntType(call.getType())) {
+      return false;
+    }
+    RelDataType from = call.getOperands().get(0).getType();
+    return SqlTypeUtil.isApproximateNumeric(from)
+        || (SqlTypeUtil.isDecimal(from) && from.getScale() > 0);
+  }
+
+  /**
+   * The function this dialect drops a fraction with, written under a cast to an integer because
+   * its own cast rounds where Chalk's truncates (F336): {@code TRUNC} for PostgreSQL and DuckDB.
+   * Null for SQLite, whose cast truncates already, and for every dialect Chalk has not measured.
+   */
+  public static @Nullable SqlOperator integerCastTruncation(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb
+        ? ChalkSqlDialects.TRUNCATE_FRACTION
+        : null;
+  }
+
+  /**
+   * Whether a cast to an integer that drops a fraction answers as Chalk's does once it is sent
+   * here (F336): SQLite's cast truncates towards zero itself, measured; PostgreSQL and DuckDB round,
+   * and are sent the cast over {@link #integerCastTruncation}. Anywhere else the cast stays with
+   * Chalk, since a dialect Chalk has not measured may round — MySQL's does.
+   */
+  public static boolean castsToIntegerAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite || integerCastTruncation(dialect) != null;
   }
 
   // ------------------------------------------------------- can this dialect write an offset (F121)

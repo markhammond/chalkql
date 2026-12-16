@@ -3463,11 +3463,15 @@ a narrower type, use `Parameter(name, type)`, and still implement it with `decim
 `DateTime`. A date or time may also be written as its raw count: `int` days, or `long`
 units.
 
-Two rules of arithmetic hold everywhere a number is rounded:
+Three rules of arithmetic hold everywhere a number is rounded:
 
 - A DECIMAL result, and a cast to a DECIMAL, round a midpoint away from zero, as
   PostgreSQL, DuckDB, SQL Server and SQLite do. So a statement gives the same answer
   wherever it runs.
+- A cast to an integer drops the fraction, towards zero: `CAST(1.5 AS INTEGER)` is `1` and
+  `CAST(-1.5 AS INTEGER)` is `-1`, for a DECIMAL and a double alike. SQLite's cast does the
+  same. PostgreSQL and DuckDB round instead, so ChalkQL sends them
+  `CAST(TRUNC(x) AS INTEGER)`, and keeps the cast itself for any other database.
 - `ROUND` on a double or a float rounds the exact value the number holds, not a scaled
   copy of it. So `ROUND(655.925, 2)` is `655.92`, because that double is really
   `655.92499999999995…`. The same digits as a DECIMAL round to `655.93`, because a

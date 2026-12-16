@@ -5,6 +5,7 @@ import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.NullCollation;
 import chalk.ir.v1.PredicateShape;
+import chalk.ir.v1.QueryLanguage;
 import chalk.ir.v1.SourceCapabilities;
 import chalk.ir.v1.StringCollation;
 import chalk.planner.ir.FunctionMapping;
@@ -519,6 +520,20 @@ public final class PushdownGate {
   }
 
   /**
+   * F336: a cast to an integer that drops a fraction stays with Chalk where this source's dialect
+   * could round it. Chalk truncates towards zero; SQLite's cast does too, and PostgreSQL's and
+   * DuckDB's are written over a truncation ({@link SourceDialects#integerCastTruncation}), so those
+   * three are sent it. Any other dialect keeps it here: MySQL's rounds, measured, and one Chalk has
+   * not measured may. A source that interprets the pushed plan itself is not written SQL, and
+   * evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean roundsAFraction(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castDropsAFraction(cast)
+        && !SourceDialects.castsToIntegerAsChalkDoes(dialect());
+  }
+
+  /**
    * F193: a date, a time or a timestamp written as text is Chalk's text, the same whichever source
    * holds the value. A source writes its own: SQLite gives back the text it stored, SQL Server pads
    * the fraction to its precision, PostgreSQL and DuckDB trim it. So the cast stays with Chalk.
@@ -639,7 +654,10 @@ public final class PushdownGate {
               GREATER_THAN_OR_EQUAL, IS_NULL, IS_NOT_NULL ->
           predicate(call);
       case CAST ->
-          !truncates(call.getType()) && !writesDatetimeAsText(call) && !readsDatetimeFromText(call);
+          !truncates(call.getType())
+              && !writesDatetimeAsText(call)
+              && !readsDatetimeFromText(call)
+              && !roundsAFraction(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
     };

@@ -249,11 +249,49 @@ public final class SourceSql {
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
-      return integerDivision == null
-          ? unguarded
+      RelNode divided =
+          integerDivision == null
+              ? unguarded
+              : substitute(
+                  unguarded,
+                  rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+
+      // F336: a cast to an integer that drops a fraction is written over the dialect's own
+      // truncation where its cast rounds. The gate has kept the cast wherever there is none.
+      SqlOperator truncation = SourceDialects.integerCastTruncation(dialect);
+      return truncation == null
+          ? divided
           : substitute(
-              unguarded,
-              rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+              divided,
+              rel -> new IntegerCastTruncation(truncation, rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * {@code CAST(x AS INTEGER)} written as {@code CAST(TRUNC(x) AS INTEGER)} where {@code x} can
+     * carry a fraction (F336). The cast itself is kept — the operand's type is the one the plan
+     * declared, and the cast is what makes the column the source returns the plan's integer — so
+     * only its operand changes, and it changes to a value the dialect's rounding cannot move.
+     */
+    private static final class IntegerCastTruncation extends RexShuttle {
+      private final SqlOperator operator;
+      private final RexBuilder rexBuilder;
+
+      IntegerCastTruncation(SqlOperator operator, RexBuilder rexBuilder) {
+        this.operator = operator;
+        this.rexBuilder = rexBuilder;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!(visited instanceof RexCall cast) || !SourceDialects.castDropsAFraction(cast)) {
+          return visited;
+        }
+
+        RexNode operand = cast.getOperands().get(0);
+        RexNode truncated = rexBuilder.makeCall(operand.getType(), operator, List.of(operand));
+        return cast.clone(cast.getType(), List.of(truncated));
+      }
     }
 
     /** {@code $chalk$guarded(condition)} written as the condition. */

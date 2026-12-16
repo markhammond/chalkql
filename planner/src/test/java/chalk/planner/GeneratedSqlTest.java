@@ -356,6 +356,55 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F336: a cast to an integer that drops a fraction answers as Chalk's, which truncates, wherever
+   * it is sent. PostgreSQL and DuckDB round, so they are sent it over {@code TRUNC}, a decimal's
+   * and a double's alike, in a select list and in a predicate; SQLite truncates, so it is sent the
+   * cast as it is.
+   */
+  @Test
+  void a_cast_to_an_integer_that_drops_a_fraction_truncates_wherever_it_is_sent() {
+    String sql =
+        "SELECT CAST(vwap AS INTEGER) AS v, CAST(high AS BIGINT) AS h FROM db.bars"
+            + " WHERE CAST(vwap AS INTEGER) = 1";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(inDialect(profile, sql))
+          .as(profile.getDialect())
+          .contains("CAST(TRUNC(\"vwap\") AS INTEGER) AS \"v\"")
+          .contains("CAST(TRUNC(\"high\") AS BIGINT) AS \"h\"")
+          .contains("WHERE CAST(TRUNC(\"vwap\") AS INTEGER) = 1");
+    }
+    assertThat(inDialect(TestCatalogs.sqliteProfile(), "SELECT CAST(high AS BIGINT) AS h FROM db.bars"))
+        .contains("CAST(\"high\" AS BIGINT) AS \"h\"")
+        .doesNotContain("TRUNC");
+  }
+
+  /**
+   * F336: any other dialect keeps such a cast, since it may round — MySQL's does, measured — and is
+   * sent the column instead. A cast that drops nothing is sent everywhere, as before.
+   */
+  @Test
+  void a_cast_to_an_integer_that_drops_a_fraction_stays_with_chalk_where_the_dialect_may_round() {
+    for (DialectProfile profile : List.of(ansiProfile(), sqlServerProfile(), mysqlProfile())) {
+      Pushed rounding = pushed(profile, "SELECT CAST(high AS INTEGER) AS h, volume FROM db.bars");
+      assertThat(rounding.queries()).as(profile.getDialect()).isNotEmpty();
+      for (RemoteQuery query : rounding.queries()) {
+        assertThat(query.getQueryText())
+            .as(profile.getDialect())
+            .containsIgnoringCase("high")
+            .doesNotContainPattern("(?i)CAST\\([`\"\\[]?high")
+            .doesNotContain("TRUNC");
+      }
+
+      Pushed exact = pushed(profile, "SELECT CAST(volume AS INTEGER) AS v FROM db.bars");
+      assertThat(exact.queries()).as(profile.getDialect()).hasSize(1);
+      assertThat(exact.queries().get(0).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("(?i)CAST\\([`\"\\[]?volume");
+    }
+  }
+
+  /**
    * F303: a cast of a string compared with a value is written out in every dialect Chalk builds.
    * Calcite's writer dropped it, and {@code l_comment > 2} is a refusal in DuckDB and PostgreSQL and
    * a comparison of text in SQLite, where {@code '10' > '2'} is false.
@@ -740,6 +789,11 @@ class GeneratedSqlTest {
   /** The SQL Server product {@code SourceDialects.parseProduct} resolves, over a tuned profile. */
   private static DialectProfile sqlServerProfile() {
     return TestCatalogs.duckDbProfile().toBuilder().setDialect("mssql").build();
+  }
+
+  /** MySQL's stock dialect, which Chalk has not tuned, over a tuned profile. */
+  private static DialectProfile mysqlProfile() {
+    return TestCatalogs.duckDbProfile().toBuilder().setDialect("mysql").build();
   }
 
   private static SourceCapabilities ansiCapabilities() {
