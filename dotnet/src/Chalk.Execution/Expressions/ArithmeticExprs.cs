@@ -218,7 +218,7 @@ internal sealed class DecimalUnaryExpr : VectorExprBase
     }
 }
 
-/// <summary>Floating-point ROUND to a number of digits, which SQL rounds half away from zero.</summary>
+/// <summary>Floating-point ROUND or TRUNCATE to a number of digits: ROUND half to even, as IEEE 754 rounds (D388).</summary>
 internal sealed class RoundDigitsExpr<T> : VectorExprBase
     where T : unmanaged, System.Numerics.IFloatingPoint<T>
 {
@@ -227,8 +227,8 @@ internal sealed class RoundDigitsExpr<T> : VectorExprBase
     private readonly MidpointRounding _mode;
 
     /// <param name="mode">
-    /// <see cref="MidpointRounding.AwayFromZero"/> for ROUND, <see cref="MidpointRounding.ToZero"/> for
-    /// TRUNCATE (D388).
+    /// <see cref="MidpointRounding.ToEven"/> for a double's or a float's ROUND,
+    /// <see cref="MidpointRounding.ToZero"/> for TRUNCATE (D388).
     /// </param>
     public RoundDigitsExpr(ChalkType type, IVectorExpr operand, IVectorExpr digits, MidpointRounding mode)
         : base(type)
@@ -265,7 +265,8 @@ internal sealed class RoundDigitsExpr<T> : VectorExprBase
 }
 
 /// <summary>
-/// ROUND to a signed number of digits, half away from zero as SQL rounds, on the exact value (F134,
+/// ROUND to a signed number of digits on the exact value (F134; D388: a decimal half away from zero, the
+/// overloads with a mode for a double's half to even and TRUNCATE's towards zero,
 /// <see cref="Numeric.ExactRounding"/>): a negative count rounds to a power of ten, and a count at or
 /// beyond the value's own precision leaves it as it is.
 /// </summary>

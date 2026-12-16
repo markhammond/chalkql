@@ -27,10 +27,12 @@ import org.apache.calcite.rex.RexVisitorImpl;
  * list; and one call with everything is also what the planner did before step 22, so no plan that
  * has no user function in it folds differently.
  *
- * <p>A cast to an integer that drops a fraction is skipped the same way (F336, D388). Chalk rounds
- * it half away from zero and Calcite's own evaluation truncates, so folding {@code CAST(1.5 AS
- * INTEGER)} here would give 1 where the same cast over a column gives 2. Left unreduced, it is
- * evaluated as Chalk evaluates it.
+ * <p>Rounding is folded by Chalk's own rule, not Calcite's ({@link ChalkRounding}; F336, F351,
+ * D388): a cast to an integer that drops a fraction, {@code ROUND} and {@code TRUNCATE}, of a
+ * constant. Calcite truncates such a cast, and rounds a double by its shortest decimal digits half
+ * up, so {@code CAST(1.5 AS INTEGER)} folded to 1 and {@code ROUND(655.925E0, 2)} to 655.93, where
+ * the same over a column gave 2 and 655.92. What Chalk's rule cannot fold here is left unreduced, and
+ * the executor evaluates it.
  */
 public final class ChalkRexExecutor implements RexExecutor {
   private final RexExecutor delegate;
@@ -41,17 +43,20 @@ public final class ChalkRexExecutor implements RexExecutor {
 
   @Override
   public void reduce(RexBuilder rexBuilder, List<RexNode> constExps, List<RexNode> reducedValues) {
-    List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());
+    // Chalk's own rounding first (F336, F351, D388), then Calcite's evaluation for the rest. An
+    // expression whose rounding Chalk cannot fold here is left as it was, for the executor.
+    List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
+      rounded.add(ChalkRounding.fold(rexBuilder, expression));
+    }
+
+    List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());
+    for (RexNode expression : rounded) {
       if (!keptAsWritten(expression)) {
         reducible.add(expression);
       }
     }
 
-    if (reducible.size() == constExps.size()) {
-      delegate.reduce(rexBuilder, constExps, reducedValues);
-      return;
-    }
     if (reducible.isEmpty()) {
       // Leaving an expression as it was is a legal answer: it means nothing was folded.
       reducedValues.addAll(constExps);
@@ -61,30 +66,18 @@ public final class ChalkRexExecutor implements RexExecutor {
     List<RexNode> reduced = new java.util.ArrayList<>(reducible.size());
     delegate.reduce(rexBuilder, reducible, reduced);
     int next = 0;
-    for (RexNode expression : constExps) {
-      reducedValues.add(keptAsWritten(expression) ? expression : reduced.get(next++));
+    for (int i = 0; i < constExps.size(); i++) {
+      reducedValues.add(keptAsWritten(rounded.get(i)) ? constExps.get(i) : reduced.get(next++));
     }
   }
 
-  /** Whether {@code expression} must not be folded: it calls a declared function, or casts as Chalk does. */
+  /**
+   * Whether {@code expression} must not be folded: it calls a declared function, or it still rounds
+   * something {@link ChalkRounding} could not fold, which Calcite's evaluation would round its own
+   * way.
+   */
   private static boolean keptAsWritten(RexNode expression) {
-    return callsUserFunction(expression) || roundsToAnInteger(expression);
-  }
-
-  /** Whether anything under {@code expression} is a cast to an integer that drops a fraction (F336). */
-  static boolean roundsToAnInteger(RexNode expression) {
-    boolean[] found = {false};
-    expression.accept(
-        new RexVisitorImpl<Void>(true) {
-          @Override
-          public Void visitCall(RexCall call) {
-            if (SourceDialects.castDropsAFraction(call)) {
-              found[0] = true;
-            }
-            return super.visitCall(call);
-          }
-        });
-    return found[0];
+    return callsUserFunction(expression) || ChalkRounding.roundsSomething(expression);
   }
 
   /** Whether anything under {@code expression} is a call to a function the catalog declared. */

@@ -465,9 +465,10 @@ internal static class KernelRegistry
                 FunctionId.Truncate => digits is null
                     ? new UnaryNumericExpr<T, TruncateOp<T>>(result, operand)
                     : new RoundDigitsExpr<T>(result, operand, digits, MidpointRounding.ToZero),
+                // D388: a double or a float rounds half to even; a decimal, above, away from zero.
                 _ => digits is null
                     ? new UnaryNumericExpr<T, RoundOp<T>>(result, operand)
-                    : new RoundDigitsExpr<T>(result, operand, digits, MidpointRounding.AwayFromZero),
+                    : new RoundDigitsExpr<T>(result, operand, digits, MidpointRounding.ToEven),
             };
     }
 

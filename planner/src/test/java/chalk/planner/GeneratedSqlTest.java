@@ -356,43 +356,36 @@ class GeneratedSqlTest {
   }
 
   /**
-   * F336, D388: a cast to an integer that drops a fraction rounds half away from zero in Chalk, and
-   * is sent only where it rounds so there. PostgreSQL and DuckDB cast a decimal so, and are sent it
-   * as written, in a select list and in a predicate; DuckDB is sent a double's over its {@code ROUND},
-   * which rounds so where its cast rounds to even; PostgreSQL and SQLite keep a double's.
+   * F336, D388: a cast to an integer that drops a fraction rounds a decimal half away from zero and a
+   * double half to even in Chalk, as PostgreSQL and DuckDB cast them, so both are sent it as written,
+   * in a select list and in a predicate. SQLite truncates, and keeps both.
    */
   @Test
   void a_cast_to_an_integer_that_drops_a_fraction_is_sent_where_it_rounds_as_chalk_does() {
     String decimals =
         "SELECT CAST(vwap AS INTEGER) AS v FROM db.bars WHERE CAST(vwap AS INTEGER) = 1";
+    String doubles = "SELECT CAST(high AS BIGINT) AS h, volume FROM db.bars";
     for (DialectProfile profile :
         List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
       assertThat(inDialect(profile, decimals))
           .as(profile.getDialect())
           .contains("CAST(\"vwap\" AS INTEGER) AS \"v\"")
-          .contains("WHERE CAST(\"vwap\" AS INTEGER) = 1")
-          .doesNotContain("ROUND(");
+          .contains("WHERE CAST(\"vwap\" AS INTEGER) = 1");
+      assertThat(inDialect(profile, doubles))
+          .as(profile.getDialect())
+          .contains("CAST(\"high\" AS BIGINT) AS \"h\"");
     }
 
-    String doubles = "SELECT CAST(high AS BIGINT) AS h, volume FROM db.bars";
-    assertThat(inDialect(TestCatalogs.duckDbProfile(), doubles))
-        .contains("CAST(ROUND(\"high\") AS BIGINT) AS \"h\"");
-    for (DialectProfile profile :
-        List.of(TestCatalogs.postgresProfile(), TestCatalogs.sqliteProfile())) {
-      for (RemoteQuery query : pushed(profile, doubles).queries()) {
-        assertThat(query.getQueryText())
-            .as(profile.getDialect())
-            .contains("\"high\"")
-            .doesNotContainPattern("(?i)CAST\\(\"high\"")
-            .doesNotContain("ROUND(");
-      }
+    for (RemoteQuery query : pushed(TestCatalogs.sqliteProfile(), doubles).queries()) {
+      assertThat(query.getQueryText())
+          .contains("\"high\"")
+          .doesNotContainPattern("(?i)CAST\\(\"high\"");
     }
   }
 
   /**
-   * F336, D388: any other dialect keeps such a cast, since it may not round half away from zero —
-   * MySQL's rounds a double to even, measured — and is sent the column instead. A cast that drops
-   * nothing is sent everywhere, as before.
+   * F336, D388: any other dialect keeps such a cast, since Chalk has not measured how it rounds,
+   * and is sent the column instead. A cast that drops nothing is sent everywhere, as before.
    */
   @Test
   void a_cast_to_an_integer_that_drops_a_fraction_stays_with_chalk_where_the_dialect_may_round() {

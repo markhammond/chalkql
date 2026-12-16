@@ -52,13 +52,13 @@ public sealed class CastKernelTests
     }
 
     /// <summary>
-    /// D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a DECIMAL do, a
-    /// double's, a float's and a decimal's alike, on either executor: 1.5 is 2, -2.5 is -3 and 2.5 is 3,
-    /// never to even.
+    /// D388: a cast to an integer rounds as ROUND does, on either executor: a double's and a float's
+    /// half to even (1.5 is 2, -2.5 is -2 and 2.5 is 2), a decimal's half away from zero (-2.5 is -3
+    /// and 2.5 is 3).
     /// </summary>
     [Theory]
     [MemberData(nameof(BatchSizes))]
-    public async Task A_number_with_a_fraction_cast_to_an_integer_rounds_half_away_from_zero(int batchSize)
+    public async Task A_number_with_a_fraction_cast_to_an_integer_rounds_as_round_does(int batchSize)
     {
         var row = TestData.Numbers.RowType();
         var doubles = IrBuilder.Cast(IrBuilder.Ref(row, 2), IrBuilder.I64(true), CastFailure.Null);
@@ -68,10 +68,10 @@ public sealed class CastKernelTests
         foreach (var reference in new[] { false, true })
         {
             var fromDouble = await Runner.ProjectAsync(doubles, Source, TestData.Numbers, batchSize, reference);
-            Assert.Equal([2L, -3L, 4L, null, null, 0L, null, 0L, 3L], fromDouble);    // NaN and 1e308 are no integer
+            Assert.Equal([2L, -2L, 4L, null, null, 0L, null, 0L, 2L], fromDouble);    // NaN and 1e308 are no integer
 
             var fromFloat = await Runner.ProjectAsync(floats, Source, TestData.Numbers, batchSize, reference);
-            Assert.Equal([2L, -3L, 4L, null, null, 0L, null, 0L, 3L], fromFloat);     // 1e38 does not fit either
+            Assert.Equal([2L, -2L, 4L, null, null, 0L, null, 0L, 2L], fromFloat);     // 1e38 does not fit either
 
             var fromDecimal = await Runner.ProjectAsync(decimals, Source, TestData.Numbers, batchSize, reference);
             Assert.Equal([2L, -3L, 4L, 0L, null, 0L, 12346L, 0L, 3L], fromDecimal);   // -0.0005 is 0

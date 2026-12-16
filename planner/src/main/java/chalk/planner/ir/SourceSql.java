@@ -256,47 +256,7 @@ public final class SourceSql {
                   unguarded,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
 
-      // F336, D388: a cast to an integer that drops a fraction is written over the dialect's ROUND
-      // where its cast would not round as Chalk's does and its ROUND does. The gate has kept the
-      // cast wherever neither holds.
-      return substitute(
-          divided, rel -> new IntegerCastRounding(dialect, rel.getCluster().getRexBuilder()));
-    }
-
-    /**
-     * {@code CAST(x AS INTEGER)} written as {@code CAST(ROUND(x) AS INTEGER)} where the dialect's
-     * own cast of {@code x} would not round half away from zero and its {@code ROUND} does (F336,
-     * D388; {@link SourceDialects#integerCast}). The cast itself is kept — the cast is what makes
-     * the column the source returns the plan's integer — so only its operand changes, to a value
-     * with no fraction left for the dialect's cast to treat its own way.
-     */
-    private static final class IntegerCastRounding extends RexShuttle {
-      private final SqlDialect dialect;
-      private final RexBuilder rexBuilder;
-
-      IntegerCastRounding(SqlDialect dialect, RexBuilder rexBuilder) {
-        this.dialect = dialect;
-        this.rexBuilder = rexBuilder;
-      }
-
-      @Override
-      public RexNode visitCall(RexCall call) {
-        RexNode visited = super.visitCall(call);
-        if (!(visited instanceof RexCall cast)
-            || !SourceDialects.castDropsAFraction(cast)) {
-          return visited;
-        }
-
-        RexNode operand = cast.getOperands().get(0);
-        if (SourceDialects.integerCast(dialect, operand.getType())
-            != SourceDialects.IntegerCast.OVER_ROUND) {
-          return visited;
-        }
-
-        RexNode rounded =
-            rexBuilder.makeCall(operand.getType(), SqlStdOperatorTable.ROUND, List.of(operand));
-        return cast.clone(cast.getType(), List.of(rounded));
-      }
+      return divided;
     }
 
     /** {@code $chalk$guarded(condition)} written as the condition. */

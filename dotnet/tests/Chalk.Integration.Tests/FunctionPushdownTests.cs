@@ -104,12 +104,10 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     ];
 
     /// <summary>
-    /// F336, D388: a cast to an integer that drops a fraction rounds half away from zero in Chalk, a
-    /// decimal's and a double's alike. PostgreSQL and DuckDB cast a decimal so and are sent it as
-    /// written; DuckDB is sent a double's over its ROUND, which rounds so where its cast rounds to
-    /// even; PostgreSQL rounds a double to even either way and SQLite truncates, so they keep what they
-    /// would answer otherwise. TRUNCATE is claimed nowhere and stays in Chalk. The rows hold halves,
-    /// quarters and their negatives, where the rules part company.
+    /// F336, D388: a cast to an integer that drops a fraction rounds a decimal half away from zero and
+    /// a double half to even in Chalk, as PostgreSQL and DuckDB cast them, so both are sent it as
+    /// written; SQLite truncates, so it keeps the cast. TRUNCATE is claimed nowhere and stays in Chalk.
+    /// The rows hold halves, quarters and their negatives, where the rules part company.
     /// </summary>
     private static readonly Case[] CastCases =
     [
@@ -120,9 +118,9 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id FROM words WHERE CAST(d AS BIGINT) < 0",
             null, "CAST(\"d\" AS BIGINT) < 0", "CAST(\"d\" AS BIGINT) < 0"),
         new("SELECT id, CAST(n AS BIGINT) FROM words",
-            null, "CAST(ROUND(\"n\") AS BIGINT)", null),
+            null, "CAST(\"n\" AS BIGINT)", "CAST(\"n\" AS BIGINT)"),
         new("SELECT id FROM words WHERE CAST(n AS INTEGER) = 2",
-            null, "CAST(ROUND(\"n\") AS INTEGER) = 2", null),
+            null, "WHERE CAST(\"n\" AS INTEGER) = 2", "WHERE CAST(\"n\" AS INTEGER) = 2"),
         // As doubles, so each database's DECIMAL scale prints alike.
         new("SELECT id, CAST(TRUNCATE(d, 1) AS DOUBLE), TRUNCATE(n), CAST(TRUNCATE(d) AS DOUBLE) FROM words", null, null, null),
     ];
@@ -149,8 +147,9 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         CheckAsync(CastCases, "casts", locale: false);
 
     /// <summary>
-    /// D388: what ChalkQL answers itself. A cast to an integer rounds half away from zero, written as a
-    /// constant too, which the planner does not fold by Calcite's own rule; TRUNCATE drops the digits.
+    /// D388: what ChalkQL answers itself, over constants as over a column. A cast to an integer and
+    /// ROUND round a decimal half away from zero and a double half to even, on its exact value, folded
+    /// by ChalkQL's rule and not Calcite's (F351); TRUNCATE drops the digits.
     /// </summary>
     [Fact]
     public async Task A_cast_to_an_integer_rounds_half_away_from_zero_and_truncate_drops_the_fraction()
@@ -162,13 +161,14 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         var answer = await AnswerAsync(
             engine,
             "SELECT CAST(1.5 AS INTEGER), CAST(-2.5 AS INTEGER), CAST(2.5E0 AS INTEGER), "
-                + "CAST(0.49999999999999994E0 AS INTEGER), CAST(d AS INTEGER), TRUNCATE(-1.57, 1), TRUNCATE(d) "
+                + "CAST(0.49999999999999994E0 AS INTEGER), CAST(d AS INTEGER), TRUNCATE(-1.57, 1), TRUNCATE(d), "
+                + "ROUND(655.925E0, 2), ROUND(2.5E0), CAST(n AS INTEGER), ROUND(n) "
                 + "FROM words WHERE id = 12",
             [],
             TestContext.Current.CancellationToken);
 
-        // d is -1.75 on row 12; each TRUNCATE keeps its operand's scale.
-        Assert.Equal("2:-3:3:0:-2:-1.50:-1.0000000000", answer);
+        // d is -1.75 and n is 1.5 on row 12; each TRUNCATE keeps its operand's scale.
+        Assert.Equal("2:-3:2:0:-2:-1.50:-1.0000000000:655.92:2:2:2", answer);
     }
 
     /// <summary>

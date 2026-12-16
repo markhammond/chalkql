@@ -270,8 +270,8 @@ public sealed class ArithmeticKernelTests
 
         Assert.Equal(1d, floors[0]);
         Assert.Equal(2d, ceils[0]);
-        Assert.Equal(2d, rounds[0]);      // SQL rounds half away from zero, not half-even
-        Assert.Equal(-3d, rounds[1]);     // -2.5 -> -3
+        Assert.Equal(2d, rounds[0]);      // 1.5 -> 2
+        Assert.Equal(-2d, rounds[1]);     // D388: a double rounds half to even, -2.5 -> -2
         Assert.Null(floors[4]);
     }
 
@@ -279,7 +279,8 @@ public sealed class ArithmeticKernelTests
     /// The values a scaled rounding gets wrong, through both engines (F134): a double is rounded on
     /// its exact value, so 655.925 to two places is 655.92 and 2.675 is 2.67, while the same digits
     /// as a DECIMAL are exact in base ten and round the other way; a negative count rounds to a power
-    /// of ten; and a midpoint that is exactly representable rounds away from zero.
+    /// of ten; and a midpoint that is exactly representable rounds to even as a double (0.125 is 0.12,
+    /// 1250 to hundreds is 1200) and away from zero as a DECIMAL (D388).
     /// </summary>
     [Theory]
     [MemberData(nameof(BatchSizes))]
@@ -297,13 +298,13 @@ public sealed class ArithmeticKernelTests
         foreach (var reference in new[] { false, true })
         {
             var doubles = await Runner.ProjectAsync(two, source, RoundingBoundaries, batchSize, reference);
-            Assert.Equal([2.5, -2.5, 655.92, 2.67, 1.0, 0.28, 0.13, 1250.0, null], doubles);
+            Assert.Equal([2.5, -2.5, 655.92, 2.67, 1.0, 0.28, 0.12, 1250.0, null], doubles);
 
             var coarse = await Runner.ProjectAsync(hundreds, source, RoundingBoundaries, batchSize, reference);
-            Assert.Equal([0.0, -0.0, 700.0, 0.0, 0.0, 0.0, 0.0, 1300.0, null], coarse);
+            Assert.Equal([0.0, -0.0, 700.0, 0.0, 0.0, 0.0, 0.0, 1200.0, null], coarse);
 
             var floats = await Runner.ProjectAsync(singles, source, RoundingBoundaries, batchSize, reference);
-            Assert.Equal([2.5f, -2.5f, 655.92f, 2.67f, 1.0f, 0.28f, 0.13f, 1250f, null], floats);
+            Assert.Equal([2.5f, -2.5f, 655.92f, 2.67f, 1.0f, 0.28f, 0.12f, 1250f, null], floats);
 
             var exact = await Runner.ProjectAsync(decimals, source, RoundingBoundaries, batchSize, reference);
             Assert.Equal([2.5m, -2.5m, 655.93m, 2.68m, 1.01m, 0.29m, 0.13m, 1250m, null], exact);

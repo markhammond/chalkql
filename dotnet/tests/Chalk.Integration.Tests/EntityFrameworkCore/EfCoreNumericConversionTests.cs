@@ -55,15 +55,15 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
 
     /// <summary>
     /// The conversions whose answer differs from C#'s, as the provider stands: an explicit conversion to
-    /// an integer is sent as <c>CAST</c>, which rounds half away from zero (D388) where C# truncates, and
-    /// <c>Math.Round</c> is sent as <c>ROUND</c>, which rounds half away from zero where C# rounds to even.
-    /// Pinned so that a change either way is seen; what the provider should send instead is the owner's
-    /// decision.
+    /// an integer is sent as <c>CAST</c>, which rounds (D388) where C# truncates, and <c>Math.Round</c> of a
+    /// decimal is sent as <c>ROUND</c>, which rounds a decimal half away from zero where C# rounds to even.
+    /// A double's <c>Math.Round</c> agrees: both round it to even. Pinned so that a change either way is
+    /// seen; what the provider should send instead is the owner's decision.
     /// </summary>
     private static readonly string[] KnownDisagreements =
     [
         "(int)decimal", "(long)decimal", "(int)double", "(long)double",
-        "(long)Math.Round(decimal)", "(long)Math.Round(double)",
+        "(long)Math.Round(decimal)",
     ];
 
     /// <summary>

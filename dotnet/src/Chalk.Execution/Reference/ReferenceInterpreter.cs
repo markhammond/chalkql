@@ -863,7 +863,7 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Floor => MathF.Floor(a),
                         FunctionId.Ceil => MathF.Ceiling(a),
                         FunctionId.Truncate => (float)TowardZero((double)a, digits),
-                        _ => (float)RoundAway((double)a, digits),
+                        _ => (float)RoundEven((double)a, digits),
                     };
                 }
 
@@ -878,7 +878,7 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Floor => Math.Floor(a),
                         FunctionId.Ceil => Math.Ceiling(a),
                         FunctionId.Truncate => TowardZero(a, digits),
-                        _ => RoundAway(a, digits),
+                        _ => RoundEven(a, digits),
                     };
                 }
 
@@ -913,9 +913,10 @@ internal sealed class ReferenceInterpreter
             }
         }
 
-        // F134: the same exact rounding as the vectorised engine, so the two agree on every midpoint.
-        private static double RoundAway(double value, int digits) =>
-            Numeric.ExactRounding.Round(value, digits, MidpointRounding.AwayFromZero);
+        // F134, D388: the same exact rounding as the vectorised engine, so the two agree on every
+        // midpoint: a double's or a float's to even, a decimal's away from zero.
+        private static double RoundEven(double value, int digits) =>
+            Numeric.ExactRounding.Round(value, digits, MidpointRounding.ToEven);
 
         private static decimal RoundAway(decimal value, int digits) =>
             Numeric.ExactRounding.Round(value, digits, MidpointRounding.AwayFromZero);
@@ -1604,12 +1605,13 @@ internal sealed class ReferenceInterpreter
             _ => throw new InvalidCastException($"cannot read {value.GetType().Name} as a decimal"),
         };
 
-        // D388: a cast to an integer rounds half away from zero, as ROUND and a cast to a DECIMAL do.
+        // D388: a cast to an integer rounds as ROUND does: a double's or a float's half to even, a
+        // decimal's half away from zero.
         private static long ToInteger(object value) => value switch
         {
             long integer => integer,
-            float single => checked((long)Math.Round((double)single, MidpointRounding.AwayFromZero)),
-            double real => checked((long)Math.Round(real, MidpointRounding.AwayFromZero)),
+            float single => checked((long)Math.Round((double)single, MidpointRounding.ToEven)),
+            double real => checked((long)Math.Round(real, MidpointRounding.ToEven)),
             decimal number => checked((long)decimal.Round(number, 0, MidpointRounding.AwayFromZero)),
             bool flag => flag ? 1 : 0,
             _ => throw new InvalidCastException($"cannot read {value.GetType().Name} as an integer"),
