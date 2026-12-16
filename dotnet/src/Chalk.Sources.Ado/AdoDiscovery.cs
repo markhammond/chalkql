@@ -47,13 +47,13 @@ internal static class AdoDiscovery
         DbConnection connection, string schema, DialectProfileDescriptor profile)
     {
         var differing = IsPostgres(profile) ? PostgresDifferingColumns(connection, schema) : NoneDiffer;
-        var tables = FromSchemaCollections(connection, schema, differing);
+        var tables = FromSchemaCollections(connection, schema, differing, profile);
         if (tables.Count > 0)
         {
             return tables;
         }
 
-        tables = FromInformationSchema(connection, schema, differing);
+        tables = FromInformationSchema(connection, schema, differing, profile);
         if (tables.Count > 0)
         {
             return tables;
@@ -85,7 +85,8 @@ internal static class AdoDiscovery
     // ---------------------------------------------------------------- 1. GetSchema
 
     private static List<TableRegistration> FromSchemaCollections(
-        DbConnection connection, string schema, IReadOnlyDictionary<string, int> differing)
+        DbConnection connection, string schema, IReadOnlyDictionary<string, int> differing,
+        DialectProfileDescriptor profile)
     {
         var tableRows = TryGetSchema(connection, "Tables", schema);
         var columnRows = TryGetSchema(connection, "Columns", schema);
@@ -112,7 +113,8 @@ internal static class AdoDiscovery
                 Flag(row, "IS_NULLABLE", "ALLOWDBNULL") ?? true,
                 (int)Number(row, "NUMERIC_PRECISION", "PRECISION", "COLUMN_PRECISION"),
                 (int)Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE"),
-                Differing(differing, tableSchema, table, name)));
+                Differing(differing, tableSchema, table, name),
+                TimePrecision(Reported(row, "DATETIME_PRECISION"), profile)));
         }
 
         var tables = new List<TableRegistration>();
@@ -144,7 +146,8 @@ internal static class AdoDiscovery
     // ---------------------------------------------------------------- 2. information_schema
 
     private static List<TableRegistration> FromInformationSchema(
-        DbConnection connection, string schema, IReadOnlyDictionary<string, int> differing)
+        DbConnection connection, string schema, IReadOnlyDictionary<string, int> differing,
+        DialectProfileDescriptor profile)
     {
         var filter = schema.Length == 0 ? string.Empty : " AND table_schema = '" + schema.Replace("'", "''", StringComparison.Ordinal) + "'";
         var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.OrdinalIgnoreCase);
@@ -172,7 +175,8 @@ internal static class AdoDiscovery
                     !Str(reader, 4).Equals("NO", StringComparison.OrdinalIgnoreCase),
                     Int(reader, 5),
                     Int(reader, 6),
-                    Differing(differing, tableSchema, table, Str(reader, 2))));
+                    Differing(differing, tableSchema, table, Str(reader, 2)),
+                    TimePrecision(reported: null, profile)));
             }
         }
         catch (Exception failure) when (failure is DbException or InvalidOperationException or NotSupportedException)
@@ -317,10 +321,29 @@ internal static class AdoDiscovery
 
     // ---------------------------------------------------------------- shared
 
+    /// <summary>
+    /// A date-time column's fractional-second precision (F330): what the provider reports, as
+    /// PostgreSQL does in <c>datetime_precision</c>, or where it reports none, the most its dialect
+    /// holds, as for DuckDB, whose <c>TIMESTAMP</c> is microseconds and says nothing. A database keeps
+    /// no time finer than that, and a column typed finer than its dialect has no comparison sent.
+    /// Null leaves the declared type to decide, which an unknown dialect's nanoseconds already do.
+    /// </summary>
+    private static int? TimePrecision(long? reported, DialectProfileDescriptor profile) =>
+        reported is >= 0 and <= 9
+            ? (int)reported
+            : profile.MaxTimestampPrecision is > 0 and < 9 ? (int)profile.MaxTimestampPrecision : null;
+
+    /// <summary>A number the provider reports, or null where it reports none.</summary>
+    private static long? Reported(DataRow row, string column) =>
+        row.Table.Columns.Contains(column) && row[column] is not (null or DBNull)
+            ? Number(row, column)
+            : null;
+
     private static ColumnDescriptor Column(
-        string table, string name, string declared, bool nullable, int precision, int scale, int? differs = null)
+        string table, string name, string declared, bool nullable, int precision, int scale,
+        int? differs = null, int? timePrecision = null)
     {
-        var type = AdoTypeMapping.FromSqlType(declared, nullable, precision, scale)
+        var type = AdoTypeMapping.FromSqlType(declared, nullable, precision, scale, timePrecision)
             ?? throw new CatalogValidationException(
                 ChalkErrorCodes.UnsupportedType,
                 $"table '{table}'",

@@ -62,6 +62,17 @@ public sealed class OutputStringArrayTests : IDisposable
             .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb, maxInList: 1000))
             .RowCounts(AdoSourceBuilder.RowCountMode.Exact)
             .DiscoverTables()
+            // Declared by hand, overriding discovery, with `sent_at` at nanoseconds: DuckDB exports
+            // a TIMESTAMP in microseconds, which is what discovery now declares (F330), so only a
+            // declaration finer than the export makes a query that reads it fall back.
+            .AddTable(
+                "messages",
+                [
+                    new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() },
+                    new ColumnDescriptor { Name = "content", Type = ChalkType.String() },
+                    new ColumnDescriptor { Name = "note", Type = ChalkType.String(nullable: true) },
+                    new ColumnDescriptor { Name = "sent_at", Type = ChalkType.Timestamp(9) },
+                ])
             .UseArrowReader()
             .Build();
 
@@ -151,7 +162,7 @@ public sealed class OutputStringArrayTests : IDisposable
     {
         Assert.SkipWhen(!_sidecar.Sidecar.IsAvailable, _sidecar.SkipReason ?? string.Empty);
 
-        // DuckDB exports a TIMESTAMP in microseconds; discovery declares a DuckDB TIMESTAMP as
+        // DuckDB exports a TIMESTAMP in microseconds; the fixture declares this one as
         // TIMESTAMP(9), so the exported type is not the declared one, the whole query goes to
         // DbDataReaderFetch, and the text column comes back with it.
         const string Sql = "SELECT content, sent_at FROM messages ORDER BY id";

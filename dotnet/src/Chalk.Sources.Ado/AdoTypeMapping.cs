@@ -36,7 +36,15 @@ public static class AdoTypeMapping
     /// <param name="nullable">Whether the column admits NULL.</param>
     /// <param name="precision">Declared numeric precision, or 0.</param>
     /// <param name="scale">Declared numeric scale, or 0.</param>
-    public static ChalkType? FromSqlType(string sqlType, bool nullable, int precision = 0, int scale = 0)
+    public static ChalkType? FromSqlType(string sqlType, bool nullable, int precision = 0, int scale = 0) =>
+        FromSqlType(sqlType, nullable, precision, scale, timePrecision: null);
+
+    /// <summary>
+    /// The same, with a date-time column's fractional-second precision where the source knows it
+    /// (F330): 0 to 9, 0 included, which a declared type's <c>(0)</c> cannot say apart from none.
+    /// </summary>
+    internal static ChalkType? FromSqlType(
+        string sqlType, bool nullable, int precision, int scale, int? timePrecision)
     {
         ArgumentNullException.ThrowIfNull(sqlType);
         var (name, declaredPrecision, declaredScale) = Parse(sqlType);
@@ -69,11 +77,12 @@ public static class AdoTypeMapping
                 ChalkType.Binary(nullable),
 
             "DATE" => ChalkType.Date(nullable),
-            "TIME" or "TIME WITHOUT TIME ZONE" => ChalkType.Time(TimePrecision(precision), nullable),
+            "TIME" or "TIME WITHOUT TIME ZONE" =>
+                ChalkType.Time(TimePrecision(precision, timePrecision), nullable),
             "TIMESTAMP" or "DATETIME" or "DATETIME2" or "TIMESTAMP WITHOUT TIME ZONE" =>
-                ChalkType.Timestamp(TimePrecision(precision), nullable),
+                ChalkType.Timestamp(TimePrecision(precision, timePrecision), nullable),
             "TIMESTAMPTZ" or "TIMESTAMP WITH TIME ZONE" or "DATETIMEOFFSET" =>
-                ChalkType.TimestampTz(TimePrecision(precision), nullable),
+                ChalkType.TimestampTz(TimePrecision(precision, timePrecision), nullable),
 
             "UUID" or "UNIQUEIDENTIFIER" or "GUID" => ChalkType.Uuid(nullable),
 
@@ -174,7 +183,12 @@ public static class AdoTypeMapping
     /// A declared temporal precision, clamped to what the IR carries. Zero — which is what most
     /// providers report — means "the source did not say", and Chalk's own default applies (D16).
     /// </summary>
-    private static int TimePrecision(int precision) => precision is > 0 and <= 9 ? precision : 9;
+    /// <summary>
+    /// A known precision as it is; otherwise a declared one above zero; otherwise nanoseconds, the
+    /// finest Chalk holds, which is right for a value of any precision.
+    /// </summary>
+    private static int TimePrecision(int precision, int? known) =>
+        known is >= 0 and <= 9 ? known.Value : precision is > 0 and <= 9 ? precision : 9;
 
     /// <summary>The CLR type a provider column reports, for a mismatch message.</summary>
     internal static string Describe(DbDataReader reader, int ordinal)

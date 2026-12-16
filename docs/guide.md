@@ -1336,6 +1336,13 @@ read as a wall-clock time. Only one thing is tolerated: time finer than the para
 precision is truncated, as Npgsql truncates it, because a microsecond column cannot hold
 the rest.
 
+A parameter compared with a column takes the column's precision. Discovery reads it from
+PostgreSQL's `datetime_precision`, and DuckDB keeps microseconds. So `DateTime.UtcNow`,
+which on Linux and Windows carries a seventh digit, compared with a PostgreSQL or DuckDB
+timestamp is truncated to the microsecond, as it would be over Npgsql, and the comparison
+is sent to the database. A literal with more digits than the column keeps them: it is
+compared in Chalk, exactly.
+
 ### Your own types
 
 A host type, such as a strongly typed identifier or a money type, binds through a
