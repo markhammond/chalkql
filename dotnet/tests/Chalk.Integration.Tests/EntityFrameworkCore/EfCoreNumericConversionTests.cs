@@ -23,9 +23,11 @@ namespace Chalk.Integration.Tests.EntityFrameworkCore;
 [Collection(SidecarCollection.Name)]
 public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
 {
-    private static readonly decimal[] Prices = [1.5m, -1.5m, 2.5m, -2.5m, 0.5m, -0.5m, 0.4999m, 3m];
+    private static readonly decimal[] Prices = [1.5m, -1.5m, 2.5m, -2.5m, 0.5m, -0.5m, 0.4999m, 3m, 0.15m, 0.3m, -0.45m];
 
-    private static readonly double[] Scores = [1.5, -1.5, 2.5, -2.5, 0.5, -0.5, 0.49999999999999994, 3];
+    // 0.15, 0.3 and -0.45 lie just off their decimal: C# rounds them to digits by scaling first, ChalkQL by their
+    // exact value.
+    private static readonly double[] Scores = [1.5, -1.5, 2.5, -2.5, 0.5, -0.5, 0.49999999999999994, 3, 0.15, 0.3, -0.45];
 
     private static IReadOnlyList<Trade> Rows { get; } =
         [.. AdoNetDesk.Trades(Prices.Length).Select((t, i) => t with { Price = Prices[i], Score = Scores[i] })];
@@ -59,7 +61,10 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
         new("(long)Math.Round(decimal, MidpointRounding.ToZero)", true, t => (long)Math.Round(t.Price, MidpointRounding.ToZero)),
         new("(long)(Math.Round(decimal, 1, MidpointRounding.AwayFromZero) * 10)", true, t => (long)(Math.Round(t.Price, 1, MidpointRounding.AwayFromZero) * 10)),
         new("(long)(Math.Round(decimal, 1) * 10)", false, t => (long)(Math.Round(t.Price, 1) * 10)),
-        new("(long)(Math.Round(double, 1) * 10)", true, t => (long)(Math.Round(t.Score, 1) * 10)),
+        new("(long)(Math.Round(double, 1) * 10)", false, t => (long)(Math.Round(t.Score, 1) * 10)),
+        new("(long)(Math.Round(double, 1, MidpointRounding.ToZero) * 10)", false, t => (long)(Math.Round(t.Score, 1, MidpointRounding.ToZero) * 10)),
+        new("(long)(Math.Round(decimal, 1, MidpointRounding.ToZero) * 10)", true, t => (long)(Math.Round(t.Price, 1, MidpointRounding.ToZero) * 10)),
+        new("(long)Math.Round(double, 0)", true, t => (long)Math.Round(t.Score, 0)),
         new("(long)Math.Truncate(decimal)", true, t => (long)Math.Truncate(t.Price)),
         new("(long)Math.Truncate(double)", true, t => (long)Math.Truncate(t.Score)),
         new("(long)decimal.Truncate(decimal)", true, t => (long)decimal.Truncate(t.Price)),

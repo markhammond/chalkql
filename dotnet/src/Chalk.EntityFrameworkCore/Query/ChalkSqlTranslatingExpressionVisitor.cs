@@ -72,7 +72,8 @@ internal sealed class ChalkSqlTranslatingExpressionVisitor(
         // A rounding to no digits leaves no fraction for the cast to treat its own way.
         static bool IsWhole(SqlExpression operand) =>
             operand is SqlFunctionExpression { Name: ChalkFunctions.Floor or ChalkFunctions.Ceil }
-                or SqlFunctionExpression { Name: "ROUND" or "TRUNCATE", Arguments.Count: 1 };
+                or SqlFunctionExpression { Name: "ROUND" or "TRUNCATE", Arguments.Count: 1 }
+                or SqlFunctionExpression { Name: "ROUND" or "TRUNCATE", Arguments: [_, SqlConstantExpression { Value: 0 }] };
 
         static bool IsInteger(Type type) =>
             (Nullable.GetUnderlyingType(type) ?? type) is var t

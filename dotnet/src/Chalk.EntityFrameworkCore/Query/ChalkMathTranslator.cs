@@ -18,7 +18,10 @@ namespace Chalk.EntityFrameworkCore.Query;
 /// told otherwise. So a double's <c>Math.Round</c> is <c>ROUND</c>, and so is a decimal's with
 /// <see cref="MidpointRounding.AwayFromZero"/>; a decimal's to even has no ChalkQL spelling and is not translated,
 /// which refuses it in a filter and leaves it to C# in a projection. <see cref="MidpointRounding.ToZero"/> is
-/// <c>TRUNCATE</c>, as are <c>Math.Truncate</c> and <c>decimal.Truncate</c>.
+/// <c>TRUNCATE</c>, as are <c>Math.Truncate</c> and <c>decimal.Truncate</c>. A double's or a float's rounding to
+/// a number of digits is not translated: C# scales the value by a power of ten and rounds the product, where
+/// ChalkQL rounds the exact value, so <c>Math.Round(0.15, 1)</c> is 0.2 in C# and 0.1 in ChalkQL, which has 0.15 as
+/// 0.1499999999999999944…; to no digits the two are the same.
 /// </remarks>
 internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTranslator
 {
@@ -72,7 +75,8 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
     /// <summary>
     /// <c>Math.Round</c> under <paramref name="mode"/>, where ChalkQL answers as C# does, or null. ChalkQL's
     /// <c>ROUND</c> takes a decimal's midpoint away from zero and a double's to even (D388); a directed rounding
-    /// to no digits is <c>FLOOR</c> or <c>CEIL</c>, and towards zero is <c>TRUNCATE</c> to any.
+    /// to no digits is <c>FLOOR</c> or <c>CEIL</c>, and towards zero is <c>TRUNCATE</c> to any. A double's or a
+    /// float's to a number of digits other than a constant 0 is null: C# rounds it scaled, ChalkQL exactly.
     /// </summary>
     private SqlExpression? Round(
         Type returnType, Microsoft.EntityFrameworkCore.Storage.RelationalTypeMapping? mapping, SqlExpression value,
@@ -80,6 +84,11 @@ internal sealed class ChalkMathTranslator(ChalkFunctions f) : IMethodCallTransla
     {
         var type = Nullable.GetUnderlyingType(value.Type) ?? value.Type;
         var roundsHere = type == typeof(decimal) ? MidpointRounding.AwayFromZero : MidpointRounding.ToEven;
+        if (type != typeof(decimal) && digits is not (null or SqlConstantExpression { Value: 0 }))
+        {
+            return null;
+        }
+
         SqlExpression[] operands = digits is null ? [value] : [value, digits];
         return mode switch
         {
