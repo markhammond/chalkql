@@ -199,7 +199,7 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         Assert.Equal("2:-3:2:0:-2:-1.50:-1.0000000000:655.92:2:2:2", answer);
     }
 
-    private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text);
+    private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text, string Exponent);
 
     /// <summary>
     /// F352: a constant cast to a DECIMAL answers as the same cast over a column does: into the DECIMAL's
@@ -215,7 +215,7 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         await using var engine = await EngineAsync(
             "poco-casts",
             new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase)
-                .AddTable("numbers", new[] { new Number(1, 0.3, 0.125, 2.5, 0.125m, "0.125") })
+                .AddTable("numbers", new[] { new Number(1, 0.3, 0.125, 2.5, 0.125m, "0.125", "1.23e-4") })
                 .Build());
 
         (string Constant, string Column, string Expected)[] pairs =
@@ -226,6 +226,9 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             ("CAST(2.5E0 AS DECIMAL(2, 0))", "CAST(half AS DECIMAL(2, 0))", "3"),
             ("CAST(0.125 AS DECIMAL(10, 2))", "CAST(decimal_eighth AS DECIMAL(10, 2))", "0.13"),
             ("CAST('0.125' AS DECIMAL(10, 2))", "CAST(text AS DECIMAL(10, 2))", "0.13"),
+
+            // F353: text with an exponent reads as a number from a column, as it does as a constant.
+            ("CAST('1.23e-4' AS DECIMAL(10, 6))", "CAST(exponent AS DECIMAL(10, 6))", "0.000123"),
         ];
         foreach (var (constant, column, expected) in pairs)
         {

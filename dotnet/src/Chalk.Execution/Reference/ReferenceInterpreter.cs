@@ -1347,16 +1347,17 @@ internal sealed class ReferenceInterpreter
                         || (text.Equals("false", StringComparison.OrdinalIgnoreCase)
                             ? false
                             : throw new FormatException($"'{text}' is not a BOOL literal")),
-                    TypeKind.Fp32 => float.Parse(text, CultureInfo.InvariantCulture),
-                    TypeKind.Fp64 => double.Parse(text, CultureInfo.InvariantCulture),
-                    TypeKind.Decimal => Rescale(decimal.Parse(text, CultureInfo.InvariantCulture), target),
+                    // A SQL number literal (F353), as the kernels read it: no group separator, no trailing sign.
+                    TypeKind.Fp32 => float.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture),
+                    TypeKind.Fp64 => double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture),
+                    TypeKind.Decimal => Rescale(decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture), target),
                     TypeKind.Date => (long)(DateOnly.Parse(text, CultureInfo.InvariantCulture).DayNumber - 719_162),
                     TypeKind.Time => TimeOnly.Parse(text, CultureInfo.InvariantCulture).Ticks
                         / TimeSpan.TicksPerMicrosecond,
                     TypeKind.Timestamp or TypeKind.TimestampTz => TimestampUnits(
                         ReadTimestamp(text, instant: target.Kind == TypeKind.TimestampTz),
                         target),
-                    _ => CheckRange(long.Parse(text, CultureInfo.InvariantCulture), target),
+                    _ => CheckRange(long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture), target),
                 };
             }
 

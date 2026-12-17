@@ -321,10 +321,12 @@ internal sealed class CastFromStringExpr : CastExprBase
                 return;
 
             case TypeKind.Decimal:
+                // A SQL number literal, as for a double (F353): a sign, digits with a point, an exponent;
+                // no group separator and no trailing sign, which NumberStyles.Number would read.
                 NumberLanes.WriteDecimal(
                     Kind,
                     Type,
-                    decimal.Parse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture),
+                    decimal.Parse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture),
                     lane);
                 return;
 

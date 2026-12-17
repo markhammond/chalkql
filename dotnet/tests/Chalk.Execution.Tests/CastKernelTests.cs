@@ -14,6 +14,7 @@ public sealed class CastKernelTests
         TestData.Numbers,
         TestData.Instants,
         TestData.Casts,
+        TestData.NumberTexts,
         TestData.Extremes,
         TestData.Rounding,
         TestData.Empty);
@@ -330,6 +331,30 @@ public sealed class CastKernelTests
         Assert.Equal(true, booleans[0]);
         Assert.Equal(false, booleans[1]);
         Assert.Null(booleans[2]);
+    }
+
+    /// <summary>
+    /// F353: text cast to a DECIMAL or a double is read as a SQL number literal, as standard SQL and
+    /// PostgreSQL read it, the same on both engines: spaces either side, a sign, digits with a point, an
+    /// exponent. A group separator and a trailing sign are refused; a DECIMAL read them before, and the
+    /// reference engine's double too.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task Text_reads_as_a_sql_number_literal(int batchSize)
+    {
+        var row = TestData.NumberTexts.RowType();
+        var asDecimal = IrBuilder.Cast(IrBuilder.Ref(row, 0), IrBuilder.Dec(12, 6, true), CastFailure.Null);
+        var asDouble = IrBuilder.Cast(IrBuilder.Ref(row, 0), IrBuilder.Fp64(true), CastFailure.Null);
+
+        foreach (var reference in new[] { false, true })
+        {
+            var decimals = await Runner.ProjectAsync(asDecimal, Source, TestData.NumberTexts, batchSize, reference);
+            Assert.Equal([0.000123m, -0.125m, 5m, 0.5m, 100m, null, null, null, null], decimals);
+
+            var doubles = await Runner.ProjectAsync(asDouble, Source, TestData.NumberTexts, batchSize, reference);
+            Assert.Equal([1.23e-4, -0.125, 5d, 0.5, 100d, null, null, null, null], doubles);
+        }
     }
 
     [Theory]

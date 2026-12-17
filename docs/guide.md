@@ -2173,6 +2173,10 @@ To have a DECIMAL where you would write an exponent, use one of:
   `0.000123`;
 - a cast from text: `CAST('1.23e-4' AS DECIMAL(10, 6))`.
 
+Text cast to a number is read as a number literal is written: spaces either side, a sign,
+digits with an optional point, and an optional exponent. A thousands separator or a trailing
+sign is refused, as standard SQL and PostgreSQL refuse them, so `'1,000.5'` is not a number.
+
 A cast of a double, such as `CAST(1.23e-4 AS DECIMAL(10, 6))`, rounds the double's exact
 value to the DECIMAL's scale. That gives the digits written when the scale is coarse enough,
 but not always: a DOUBLE column holding `0.3`, cast to DECIMAL(20, 18), is
