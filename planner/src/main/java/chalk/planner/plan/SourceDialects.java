@@ -227,7 +227,11 @@ public final class SourceDialects {
   }
 
   public static @Nullable SqlOperator integerDivision(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.DuckDb ? ChalkSqlDialects.INTEGER_DIVIDE : null;
+    if (dialect instanceof ChalkSqlDialects.DuckDb) {
+      return ChalkSqlDialects.INTEGER_DIVIDE;
+    }
+    // F334: MySQL's `/` divides two integers as decimals; its DIV truncates as Chalk's division does.
+    return dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect ? ChalkSqlDialects.MYSQL_DIV : null;
   }
 
   /**

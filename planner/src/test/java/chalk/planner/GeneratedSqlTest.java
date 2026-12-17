@@ -507,6 +507,25 @@ class GeneratedSqlTest {
         .contains("CAST(\"volume\" AS DECIMAL(12, 2))");
   }
 
+  /**
+   * F334: MySQL is sent an integer division as {@code DIV}, which truncates towards zero as Chalk
+   * does, where its {@code /} would divide as decimals; a division with a fraction stays {@code /}.
+   */
+  @Test
+  void mysql_is_sent_an_integer_division_as_div() {
+    String sql =
+        remoteQuery(mysqlProfile(), "SELECT volume / 3 AS v, (volume + 1) / 2 * 2 AS w FROM db.bars WHERE volume / 3 = 2")
+            .getQueryText();
+    assertThat(sql)
+        .contains("\"volume\" DIV 3 AS \"v\"")
+        .contains("(\"volume\" + 1) DIV 2 * 2 AS \"w\"")
+        .contains("WHERE \"volume\" DIV 3 = 2")
+        .doesNotContain("/ 3");
+    assertThat(remoteQuery(mysqlProfile(), "SELECT vwap / 3 AS q FROM db.bars").getQueryText())
+        .contains("\"vwap\" / 3")
+        .doesNotContain("DIV");
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

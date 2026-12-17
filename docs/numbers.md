@@ -149,6 +149,7 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | A double cast to a DECIMAL | kept: casts the digits | kept: casts the digits | kept | kept |
 | A DECIMAL or text cast to a DECIMAL that drops digits | sent | sent | kept: does not round | kept |
 | A cast to `REAL`, or a comparison of one | sent | sent | kept: a double there | sent, unless its profile says its floats are doubles |
+| Integer division | sent, as `/` | sent, as `//` | sent, as `/` | sent: as `DIV` to MySQL, as `/` elsewhere |
 | `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
 
 Why each is sent or kept:
@@ -156,6 +157,11 @@ Why each is sent or kept:
 - **A cast to an integer.** PostgreSQL and DuckDB round a DECIMAL half away from zero and a
   double half to even, as ChalkQL does. SQLite truncates, so `CAST(1.5 AS INTEGER)` is `1`
   there.
+- **Integer division.** ChalkQL divides two integers to an integer, dropping the fraction
+  towards zero: `-7 / 3` is `-2`. PostgreSQL's and SQLite's `/` do the same. DuckDB's `/`
+  divides as decimals, so it is sent `//`, and so does MySQL's, which is sent `DIV`. A
+  division by zero raises an error in ChalkQL and PostgreSQL, and answers NULL in DuckDB,
+  SQLite and MySQL.
 - **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a
   digit count, and DuckDB multiplies by a power of ten first. So `trunc(0.3, 1)` is `0.3` in
   DuckDB, where ChalkQL truncates the exact value to `0.2`.
@@ -241,8 +247,9 @@ it, so those answers are ChalkQL's, though more rows may come back to be compute
 sent once that database has been measured to answer as ChalkQL does.
 
 Two things can still differ until such a database has a preset. A cast to `REAL` is sent to it
-unless its profile says its floats are doubles, which a MySQL profile should. And MySQL
-divides two integers as decimals, where ChalkQL's integer division drops the fraction.
+unless its profile says its floats are doubles, which a MySQL profile should. And integer
+division is sent as `/`, or as `DIV` to MySQL, whose `/` divides two integers as decimals:
+another database whose `/` does the same would answer otherwise.
 
 A column such a database declares `REAL` is read as a 4-byte float unless its profile says its
 floats are doubles.
