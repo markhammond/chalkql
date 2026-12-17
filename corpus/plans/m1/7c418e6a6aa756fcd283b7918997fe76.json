@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "9782482763932712581",
+  "planDigest": "9355160990344661496",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -53,24 +53,24 @@
         "name": "avg_qty",
         "type": {
           "kind": "TYPE_KIND_DECIMAL",
-          "precision": 15,
-          "scale": 2
+          "precision": 38,
+          "scale": 6
         }
       },
       {
         "name": "avg_price",
         "type": {
           "kind": "TYPE_KIND_DECIMAL",
-          "precision": 15,
-          "scale": 2
+          "precision": 38,
+          "scale": 6
         }
       },
       {
         "name": "avg_disc",
         "type": {
           "kind": "TYPE_KIND_DECIMAL",
-          "precision": 15,
-          "scale": 2
+          "precision": 38,
+          "scale": 6
         }
       },
       {
@@ -132,24 +132,24 @@
           "name": "avg_qty",
           "type": {
             "kind": "TYPE_KIND_DECIMAL",
-            "precision": 15,
-            "scale": 2
+            "precision": 38,
+            "scale": 6
           }
         },
         {
           "name": "avg_price",
           "type": {
             "kind": "TYPE_KIND_DECIMAL",
-            "precision": 15,
-            "scale": 2
+            "precision": 38,
+            "scale": 6
           }
         },
         {
           "name": "avg_disc",
           "type": {
             "kind": "TYPE_KIND_DECIMAL",
-            "precision": 15,
-            "scale": 2
+            "precision": 38,
+            "scale": 6
           }
         },
         {
@@ -239,24 +239,24 @@
               "name": "avg_qty",
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               }
             },
             {
               "name": "avg_price",
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               }
             },
             {
               "name": "avg_disc",
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               }
             },
             {
@@ -1197,15 +1197,15 @@
             {
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               },
               "cast": {
                 "input": {
                   "type": {
                     "kind": "TYPE_KIND_DECIMAL",
-                    "precision": 35,
-                    "scale": 22
+                    "precision": 38,
+                    "scale": 6
                   },
                   "call": {
                     "function": "FUNCTION_ID_DIVIDE",
@@ -1213,8 +1213,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {
@@ -1233,8 +1233,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {
@@ -1257,15 +1257,15 @@
             {
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               },
               "cast": {
                 "input": {
                   "type": {
                     "kind": "TYPE_KIND_DECIMAL",
-                    "precision": 35,
-                    "scale": 22
+                    "precision": 38,
+                    "scale": 6
                   },
                   "call": {
                     "function": "FUNCTION_ID_DIVIDE",
@@ -1273,8 +1273,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {
@@ -1293,8 +1293,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {
@@ -1317,15 +1317,15 @@
             {
               "type": {
                 "kind": "TYPE_KIND_DECIMAL",
-                "precision": 15,
-                "scale": 2
+                "precision": 38,
+                "scale": 6
               },
               "cast": {
                 "input": {
                   "type": {
                     "kind": "TYPE_KIND_DECIMAL",
-                    "precision": 35,
-                    "scale": 22
+                    "precision": 38,
+                    "scale": 6
                   },
                   "call": {
                     "function": "FUNCTION_ID_DIVIDE",
@@ -1333,8 +1333,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {
@@ -1353,8 +1353,8 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 15,
-                          "scale": 2
+                          "precision": 38,
+                          "scale": 6
                         },
                         "cast": {
                           "input": {

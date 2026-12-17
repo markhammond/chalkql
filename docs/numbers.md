@@ -120,6 +120,13 @@ possible. For example, `qty * usd_price / usd_rate` over three `DECIMAL(28,8)` c
 Arithmetic is performed exactly and rounded half away from zero to the result's scale. A
 result whose integer part still does not fit is refused.
 
+**Averages.** An average of an integer or a `DECIMAL(p, s)` is a `DECIMAL(38, max(s, 6))`, as
+SQL Server types a DECIMAL's average, so it keeps a fraction: `AVG` over 1 and 2 is
+`1.500000`, and over 1, 2 and 4 `2.333333`. It is computed exactly and rounded half away from
+zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB and SQLite keep
+the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
+drops it. An average of a double or a float is a double.
+
 ## Computations over literal numbers
 
 A computation over literal numbers alone, such as `ROUND(2.5E0)` or
@@ -209,7 +216,7 @@ PostgreSQL 16.13, DuckDB 1.5.1, SQLite 3.51 and MySQL 8.4.13, each run on the da
 | `SUM`, `AVG`, `COUNT` of an integer `a / b` | error | error | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
 | `SUM`, `AVG`, `MAX`, `COUNT` of a double `x / y` | inf, inf, inf, 2 | error | inf, inf, inf, 2 | 7, 7, 7, 1 | 7, 7, 7, 1 |
 | `SUM`, `MAX`, `COUNT` of a double `x / y` with 0 / 0 | NaN, NaN, 2 | error | NaN, NaN, 2 | 7, 7, 1 | 7, 7, 1 |
-| `SUM`, `AVG`, `COUNT` of `a / NULLIF(b, 0)` | 7, 7, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
+| `SUM`, `AVG`, `COUNT` of `a / NULLIF(b, 0)` | 7, 7.000000, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
 
 In ChalkQL a DECIMAL divided by zero raises an error, as an integer does, and so does `MOD` by
 zero; PostgreSQL raises for both, and DuckDB and SQLite answer `MOD` by zero NULL. Through

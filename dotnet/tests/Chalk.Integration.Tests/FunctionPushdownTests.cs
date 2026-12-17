@@ -287,6 +287,69 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         static string Normal(string answer) => answer.StartsWith("ERROR", StringComparison.Ordinal) ? "ERROR" : answer;
     }
 
+    /// <summary>
+    /// An average of integers keeps its fraction: it is a DECIMAL(38, 6), as SQL Server types a DECIMAL's
+    /// average, and as PostgreSQL, MySQL, DuckDB and SQLite give it a fraction, where an INTEGER, Calcite's
+    /// default, dropped it (1 and 2 averaged 1). A midpoint at the sixth place rounds half away from zero,
+    /// as every DECIMAL does. The same in process and over each database.
+    /// </summary>
+    [Fact]
+    public async Task An_average_of_integers_keeps_its_fraction_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-avg", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-avg", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-avg",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-avg", postgres.Fixture.CreateDatabase($"function_pushdown_avg_{Environment.ProcessId}"))));
+        }
+
+        (string Sql, string Expected)[] cases =
+        [
+            ("SELECT AVG(id) FROM words WHERE id IN (1, 2)", "1.500000"),
+            ("SELECT AVG(-id) FROM words WHERE id IN (1, 2)", "-1.500000"),
+            ("SELECT AVG(id) FROM words WHERE id IN (1, 2, 4)", "2.333333"),
+            ("SELECT AVG(CAST(CASE WHEN id = 1 THEN 0.000002 ELSE 0.000003 END AS DECIMAL(10, 6))) FROM words WHERE id IN (1, 2)", "0.000003"),
+            ("SELECT AVG(CAST(CASE WHEN id = 1 THEN -0.000002 ELSE -0.000003 END AS DECIMAL(10, 6))) FROM words WHERE id IN (1, 2)", "-0.000003"),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (sql, expected) in cases)
+            {
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = await AnswerAsync(engine, sql, [], ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: {sql} answered {answer} where {expected} was expected");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
     private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text, string Exponent);
 
     /// <summary>

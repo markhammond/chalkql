@@ -46,7 +46,7 @@ public sealed class SumAsWrittenTests(SharedSidecar sidecar, SharedPostgres post
         ("SELECT k, SUM(qty), SUM(price) FROM lots GROUP BY k", "1:12:6.75 2:NULL:10.75"),
         (Pivot, "6.75:3:10.75:2:NULL:0"),
         ("SELECT AVG(qty), AVG(price) FROM lots WHERE id > 100", "NULL:NULL"),
-        ("SELECT k, AVG(qty) FROM lots GROUP BY k", "1:6 2:NULL"),
+        ("SELECT k, AVG(qty) FROM lots GROUP BY k", "1:6.000000 2:NULL"),
     ];
 
     [Fact]
