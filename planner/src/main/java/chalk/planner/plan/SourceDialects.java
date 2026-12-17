@@ -259,6 +259,21 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this call is a cast of a double or a float to a DECIMAL, which no dialect is sent (F354).
+   * Chalk casts the number's exact value, rounded into the scale half away from zero (F135).
+   * PostgreSQL 16.13 and DuckDB (through DuckDB.NET 1.5.5), measured on 2026-12-17, cast its decimal
+   * digits instead: {@code 655.925E0} to DECIMAL(10, 2) is 655.93 there and 655.92 here, the double
+   * being 655.92499999999995…, and {@code 0.3E0} to DECIMAL(20, 18) is 0.3 there and
+   * 0.299999999999999989 here. A dialect Chalk has not measured is not trusted with it either.
+   */
+  public static boolean castsADoubleToDecimal(RexCall call) {
+    return call.getKind() == SqlKind.CAST
+        && call.getOperands().size() == 1
+        && SqlTypeUtil.isDecimal(call.getType())
+        && SqlTypeUtil.isApproximateNumeric(call.getOperands().get(0).getType());
+  }
+
+  /**
    * Whether this dialect answers this {@code TRUNCATE} as Chalk does, so it may be sent, written
    * {@code trunc} (D388). Measured on 2026-12-17 against PostgreSQL 16.13 and DuckDB (through
    * DuckDB.NET 1.5.5): both truncate a decimal to any digit count exactly, a negative count and one

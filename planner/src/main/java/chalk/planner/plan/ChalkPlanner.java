@@ -661,7 +661,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
 
   // RexBuilder is stateless; no need to store one
   private RexBuilder createRexBuilder() {
-    return new RexBuilder(getTypeFactory());
+    return new ChalkRexBuilder(getTypeFactory());
   }
 
   @Override

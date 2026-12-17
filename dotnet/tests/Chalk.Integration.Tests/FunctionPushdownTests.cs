@@ -39,6 +39,10 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new(9, "\tx\t", 3.0, -0.5m), new(10, "éb", 9.0, 1.0m), new(11, " y ", 7.0, 1.75m),
         new(12, "a*[b?", 1.5, -1.75m), new(13, "aXb%c", 2.0, 0.0m), new(14, "x!%c", 3.0, 9.5m), new(15, "a!b", 6.0, -9.5m),
         new(16, "a\U0010FFFF", 5.0, 0.25m), new(17, "a\U0010FFFFb", 8.0, 2.0m), new(18, "a\U0010FFFF\U0010FFFF", 0.25, 7.25m),
+
+        // Doubles whose decimal digits round otherwise than their exact value: 655.925 is 655.92499999999995…
+        // and 0.12499999999999999 is 0.12499999999999998612…; and DECIMAL midpoints at two places.
+        new(19, "q", 655.925, 0.125m), new(20, "r", 0.12499999999999999, -0.125m),
     ];
 
     /// <summary>A statement, its parameter values, and what each dialect is sent; null where nothing is.</summary>
@@ -136,6 +140,12 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         // A double to a digit count stays here: PostgreSQL has no TRUNC for it, and DuckDB scales it
         // by a power of ten first, where ChalkQL truncates the exact value.
         new("SELECT id, TRUNCATE(n, 1) FROM words", null, null, null),
+
+        // F354: a double cast to a DECIMAL stays here: both cast its decimal digits, 655.925 to 655.93 and
+        // 0.12499999999999999 to 0.13, where ChalkQL casts its exact value, to 655.92 and 0.12.
+        new("SELECT id, CAST(n AS DECIMAL(10, 2)) FROM words", null, null, null),
+        new("SELECT id FROM words WHERE CAST(n AS DECIMAL(10, 2)) = 655.92", null, null, null),
+        new("SELECT id, CAST(n AS DECIMAL(24, 18)) FROM words", null, null, null),
     ];
 
     [Fact]
@@ -182,6 +192,41 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
 
         // d is -1.75 and n is 1.5 on row 12; each TRUNCATE keeps its operand's scale.
         Assert.Equal("2:-3:2:0:-2:-1.50:-1.0000000000:655.92:2:2:2", answer);
+    }
+
+    private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text);
+
+    /// <summary>
+    /// F352: a constant cast to a DECIMAL answers as the same cast over a column does: into the DECIMAL's
+    /// scale away from zero, and a double from its exact value. 0.3 as a double is 0.29999999999999998889…,
+    /// and 0.125 and 2.5 are exact midpoints. Planning made a literal of a double's written digits where they
+    /// fit, and rounded the rest, a DECIMAL's and text's too, to even.
+    /// </summary>
+    [Fact]
+    public async Task A_constant_cast_to_a_decimal_answers_as_over_a_column()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(
+            "poco-casts",
+            new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                .AddTable("numbers", new[] { new Number(1, 0.3, 0.125, 2.5, 0.125m, "0.125") })
+                .Build());
+
+        (string Constant, string Column, string Expected)[] pairs =
+        [
+            ("CAST(0.3E0 AS DECIMAL(20, 18))", "CAST(three AS DECIMAL(20, 18))", "0.299999999999999989"),
+            ("CAST(0.125E0 AS DECIMAL(10, 2))", "CAST(eighth AS DECIMAL(10, 2))", "0.13"),
+            ("CAST(-0.125E0 AS DECIMAL(10, 2))", "CAST(-eighth AS DECIMAL(10, 2))", "-0.13"),
+            ("CAST(2.5E0 AS DECIMAL(2, 0))", "CAST(half AS DECIMAL(2, 0))", "3"),
+            ("CAST(0.125 AS DECIMAL(10, 2))", "CAST(decimal_eighth AS DECIMAL(10, 2))", "0.13"),
+            ("CAST('0.125' AS DECIMAL(10, 2))", "CAST(text AS DECIMAL(10, 2))", "0.13"),
+        ];
+        foreach (var (constant, column, expected) in pairs)
+        {
+            Assert.Equal(expected, await AnswerAsync(engine, $"SELECT {constant} FROM numbers", [], ct));
+            Assert.Equal(expected, await AnswerAsync(engine, $"SELECT {column} FROM numbers", [], ct));
+        }
     }
 
     /// <summary>
@@ -403,7 +448,8 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
 
         using (var create = keep.CreateCommand())
         {
-            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL, d DECIMAL(10,4) NULL)";
+            // DOUBLE, as the others declare it: ChalkQL reads a column declared REAL as a 4-byte float.
+            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n DOUBLE NULL, d DECIMAL(10,4) NULL)";
             create.ExecuteNonQuery();
         }
 

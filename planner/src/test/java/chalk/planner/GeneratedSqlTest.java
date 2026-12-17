@@ -438,6 +438,32 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F354: a double cast to a DECIMAL stays with Chalk in every dialect, since PostgreSQL and DuckDB
+   * cast its decimal digits where Chalk casts its exact value; the source is sent the column. A
+   * decimal's and an integer's cast to a DECIMAL are sent as before.
+   */
+  @Test
+  void a_cast_of_a_double_to_a_decimal_stays_with_chalk() {
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile(), ansiProfile(), mysqlProfile())) {
+      assertThat(
+              remoteQuery(profile, "SELECT CAST(high AS DECIMAL(10, 2)) AS h FROM db.bars WHERE CAST(high AS DECIMAL(10, 2)) > 1")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("high")
+          .doesNotContainPattern("(?i)CAST\\([`\"\\[]?high");
+    }
+
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, "SELECT CAST(vwap AS DECIMAL(20, 2)) AS v, CAST(volume AS DECIMAL(20, 2)) AS w FROM db.bars")
+              .getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" AS DECIMAL(20, 2))")
+          .contains("CAST(\"volume\" AS DECIMAL(20, 2))");
+    }
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

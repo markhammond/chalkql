@@ -2194,14 +2194,18 @@ The same digits as a DECIMAL and as a double:
 | `ROUND(655.925, 2)` | `655.930` | `ROUND(655.925E0, 2)` | `655.92` |
 | `TRUNCATE(0.3, 1)` | `0.3` | `TRUNCATE(0.3E0, 1)` | `0.2` |
 
-**Where it is computed.** A constant cast to an integer, `ROUND` and `TRUNCATE` are
-rounded by the same rules while the statement is planned. A database is sent a cast to an
+**Where it is computed.** A constant cast, `ROUND` and `TRUNCATE` are rounded by the same
+rules while the statement is planned, so a constant answers as a column holding the same value
+does: `CAST(0.3E0 AS DECIMAL(20, 18))` is `0.299999999999999989` too. A database is sent a cast to an
 integer only where it gives the same answer: PostgreSQL and DuckDB cast a DECIMAL and a
 double as ChalkQL does, so they are sent it; SQLite truncates, so ChalkQL casts the value
 itself there, and for any database it has not measured. PostgreSQL and DuckDB are sent
 `TRUNCATE`, as their `trunc`, over a DECIMAL to any `n` and over a double to none. A double
 to a number of digits is truncated by ChalkQL: PostgreSQL has no such `trunc`, and DuckDB's
-multiplies by a power of ten first, so `trunc(0.3, 1)` is `0.3` there.
+multiplies by a power of ten first, so `trunc(0.3, 1)` is `0.3` there. A cast of a double to
+a DECIMAL is computed by ChalkQL for every database: PostgreSQL and DuckDB cast the double's
+decimal digits rather than its value, so `655.925E0` cast to DECIMAL(10, 2) is `655.93`
+there and `655.92` in ChalkQL.
 
 Through EF Core, C#'s conversions and `Math.Round` are translated only where ChalkQL gives
 C#'s answer, and a double rounded to digits answers as .NET 11 does, on .NET 10 too: see

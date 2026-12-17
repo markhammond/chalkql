@@ -534,6 +534,16 @@ public final class PushdownGate {
   }
 
   /**
+   * F354: a cast of a double or a float to a DECIMAL stays with Chalk, which casts the exact value,
+   * where a SQL source casts its decimal digits ({@link SourceDialects#castsADoubleToDecimal}). A
+   * source that interprets the pushed plan evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean castsADoubleToDecimal(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castsADoubleToDecimal(cast);
+  }
+
+  /**
    * F193: a date, a time or a timestamp written as text is Chalk's text, the same whichever source
    * holds the value. A source writes its own: SQLite gives back the text it stored, SQL Server pads
    * the fraction to its precision, PostgreSQL and DuckDB trim it. So the cast stays with Chalk.
@@ -657,7 +667,8 @@ public final class PushdownGate {
           !truncates(call.getType())
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
-              && !roundsAFraction(call);
+              && !roundsAFraction(call)
+              && !castsADoubleToDecimal(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
     };

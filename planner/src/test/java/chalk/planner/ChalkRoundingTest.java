@@ -2,6 +2,7 @@ package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import chalk.planner.plan.ChalkRexBuilder;
 import chalk.planner.plan.ChalkRexExecutor;
 import chalk.planner.types.ChalkTypeSystem;
 import java.math.BigDecimal;
@@ -26,7 +27,7 @@ import org.junit.jupiter.api.Test;
  */
 class ChalkRoundingTest {
   private final RelDataTypeFactory types = new JavaTypeFactoryImpl(ChalkTypeSystem.INSTANCE);
-  private final RexBuilder rex = new RexBuilder(types);
+  private final RexBuilder rex = new ChalkRexBuilder(types);
   private final RelDataType integer = types.createSqlType(SqlTypeName.INTEGER);
   private final RelDataType real = types.createSqlType(SqlTypeName.DOUBLE);
 
@@ -40,6 +41,10 @@ class ChalkRoundingTest {
 
   private RexNode cast(RexNode operand) {
     return rex.makeAbstractCast(integer, operand, false);
+  }
+
+  private RexNode toDecimal(RexNode operand, int precision, int scale) {
+    return rex.makeCast(types.createSqlType(SqlTypeName.DECIMAL, precision, scale), operand);
   }
 
   private RexNode round(RexNode operand, int digits) {
@@ -104,5 +109,45 @@ class ChalkRoundingTest {
   @Test
   void a_cast_too_wide_for_its_integer_is_left_for_the_executor_to_refuse() {
     assertThat(folded(cast(dbl(3e10)))).containsExactly((BigDecimal) null);
+  }
+
+  /**
+   * F352: a constant cast to a DECIMAL rounds into it away from zero, as a column does, and a double
+   * from its exact value: 0.3 as a double is 0.29999999999999998889…, and 0.125 and 2.5 are exact
+   * midpoints. Calcite made a literal of a double's digits where they fit, and rounded to even.
+   */
+  @Test
+  void a_constant_cast_to_a_decimal_rounds_as_a_column_does() {
+    assertThat(folded(
+            toDecimal(dbl(0.3), 20, 18), toDecimal(dbl(0.125), 10, 2), toDecimal(dbl(-0.125), 10, 2),
+            toDecimal(dbl(2.5), 2, 0), toDecimal(decimal("0.125"), 10, 2), toDecimal(decimal("-0.125"), 10, 2),
+            toDecimal(dbl(9007199254740993d), 20, 0), toDecimal(dbl(1.23e-4), 10, 6)))
+        .extracting(v -> v == null ? null : v.toPlainString())
+        .containsExactly(
+            "0.299999999999999989", "0.13", "-0.13", "3", "0.13", "-0.13", "9007199254740992", "0.000123");
+  }
+
+  @Test
+  void a_cast_of_a_double_literal_to_an_exact_type_stays_a_cast_until_folded() {
+    assertThat(toDecimal(dbl(0.3), 20, 18)).isNotInstanceOf(RexLiteral.class);
+    assertThat(rex.makeCast(integer, dbl(2.0))).isNotInstanceOf(RexLiteral.class);
+    assertThat(toDecimal(decimal("0.3"), 20, 18)).isInstanceOf(RexLiteral.class);
+  }
+
+  /** Text that reads as a number casts to a DECIMAL as a text column does; text that doesn't is Calcite's. */
+  @Test
+  void a_constant_cast_of_text_to_a_decimal_rounds_away_from_zero() {
+    RelDataType decimal = types.createSqlType(SqlTypeName.DECIMAL, 10, 2);
+    assertThat(folded(
+            rex.makeCast(decimal, rex.makeLiteral("0.125")), rex.makeCast(decimal, rex.makeLiteral(" -0.125 ")),
+            rex.makeCast(decimal, rex.makeLiteral("1.25e-1"))))
+        .extracting(v -> v == null ? null : v.toPlainString())
+        .containsExactly("0.13", "-0.13", "0.13");
+  }
+
+  @Test
+  void a_cast_too_wide_for_its_decimal_is_left_for_the_executor_to_refuse() {
+    assertThat(folded(toDecimal(dbl(12345.5), 4, 0), toDecimal(decimal("999.995"), 5, 2)))
+        .containsExactly(null, null);
   }
 }
