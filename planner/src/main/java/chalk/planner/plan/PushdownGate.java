@@ -738,7 +738,22 @@ public final class PushdownGate {
     }
     return pushableFunctions.contains(id)
         && !unsupportedFunctions.contains(id)
-        && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call));
+        && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
+        && !divisorMayBeZeroThere(call);
+  }
+
+  /**
+   * F348: a division or a {@code MOD} whose divisor may be zero goes to a SQL source only where its
+   * dialect answers a zero divisor as Chalk does ({@link SourceDialects#answersAZeroDivisorAsChalkDoes});
+   * elsewhere Chalk computes it, so a zero divisor raises an error, or gives an infinity, as it would
+   * in process, where the source would answer NULL and an aggregate over it would drop the row. A
+   * divisor that cannot be zero, a constant or {@code NULLIF(x, 0)}, is sent anywhere. A source that
+   * interprets the pushed plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean divisorMayBeZeroThere(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.divisorMayBeZero(call)
+        && !SourceDialects.answersAZeroDivisorAsChalkDoes(dialect(), call);
   }
 
   /**

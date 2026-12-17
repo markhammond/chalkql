@@ -151,6 +151,8 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | A DECIMAL or text cast to a DECIMAL that drops digits | sent | sent | kept: does not round | kept |
 | A cast to `REAL`, or a comparison of one | sent | sent | kept: a double there | sent, unless its profile says its floats are doubles |
 | Integer division | sent, as `/` | sent, as `//` | sent, as `/` | sent: as `DIV` to MySQL, as `/` elsewhere |
+| A division or `MOD` whose divisor may be zero | sent for an integer or a DECIMAL; kept for a double | sent for a double; kept for an integer or a DECIMAL | kept | kept |
+| A division by a constant other than zero, or by `NULLIF(x, 0)` | sent | sent | sent | sent |
 | `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
 
 Why each is sent or kept:
@@ -162,6 +164,12 @@ Why each is sent or kept:
   towards zero: `-7 / 3` is `-2`. PostgreSQL's and SQLite's `/` do the same. DuckDB's `/`
   divides as decimals, so it is sent `//`, and so does MySQL's, which is sent `DIV`. Each
   answers a division by zero its own way: see [Division by zero](#division-by-zero).
+- **A divisor that may be zero.** A column or a parameter may be zero, and the databases
+  answer a zero divisor their own way. ChalkQL sends such a division only where a zero divisor
+  is answered as ChalkQL answers it: PostgreSQL raises an error for an integer or a DECIMAL,
+  as ChalkQL does, and DuckDB gives an infinity or NaN for a double. A constant other than
+  zero cannot be zero, nor can `NULLIF(x, 0)`, so a division by either is sent anywhere. See
+  [Division by zero](#division-by-zero).
 - **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a
   digit count, and DuckDB multiplies by a power of ten first. So `trunc(0.3, 1)` is `0.3` in
   DuckDB, where ChalkQL truncates the exact value to `0.2`.
@@ -177,13 +185,23 @@ Why each is sent or kept:
 
 A division or `MOD` by zero raises an error in ChalkQL for an integer or a DECIMAL, as
 standard SQL asks, and gives an infinity or NaN for a double, as IEEE 754 does. The databases
-answer it otherwise, and an aggregate over such a division shows how far apart the answers
-fall: an error stops the statement; an infinity or a NaN poisons a sum, an average and a
-maximum, which says so in the result; and a NULL drops out of them, so they answer over fewer
-rows without saying so.
+answer it otherwise, so ChalkQL sends a division or `MOD` whose divisor may be zero only to a
+database that answers a zero divisor as ChalkQL does, and computes it itself for the others. A
+zero divisor then gets ChalkQL's answer wherever the column lives: see
+[What each database is sent](#what-each-database-is-sent). On a table whose row predicate must
+be enforced at the database (`PushdownRequired`), a row predicate that divides by a column
+which may be zero, on a database that answers a zero divisor otherwise, cannot be sent there,
+and is refused when the statement is prepared.
+
+### Poisoned aggregates
+
+An aggregate over a division by zero shows how far apart the answers fall. An error stops the
+statement. An infinity or a NaN poisons a sum, an average and a maximum, and the result says
+so. A NULL drops out of them, so they answer over fewer rows without saying so: the hardest of
+the three to notice.
 
 Measured over two rows, `a / b` of 7 / 1 and 7 / 0 (and, for NaN, 7 / 1 and 0 / 0), on
-PostgreSQL 16.13, DuckDB 1.5.1, SQLite 3.51 and MySQL 8.4.13:
+PostgreSQL 16.13, DuckDB 1.5.1, SQLite 3.51 and MySQL 8.4.13, each run on the database itself:
 
 | Computation | ChalkQL | PostgreSQL | DuckDB | SQLite | MySQL |
 |---|---|---|---|---|---|
@@ -194,15 +212,20 @@ PostgreSQL 16.13, DuckDB 1.5.1, SQLite 3.51 and MySQL 8.4.13:
 | `SUM`, `AVG`, `COUNT` of `a / NULLIF(b, 0)` | 7, 7, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
 
 In ChalkQL a DECIMAL divided by zero raises an error, as an integer does, and so does `MOD` by
-zero; DuckDB and SQLite answer `MOD` by zero NULL. A division is sent as
-[What each database is sent](#what-each-database-is-sent) says, so a zero divisor is answered
-as that database answers it.
+zero; PostgreSQL raises for both, and DuckDB and SQLite answer `MOD` by zero NULL. Through
+ChalkQL, every one of these answers as the ChalkQL column says, whichever database holds the
+rows.
 
-**Asking for NULL.** `a / NULLIF(b, 0)` divides by NULL where `b` is zero, so ChalkQL and
-every database answer NULL alike, and an aggregate over it agrees everywhere, as the last row
-shows. Write it where a zero divisor should mean no value. ChalkQL does not rewrite a division
-so itself: a NULL in place of an error would drop rows from a sum, an average or a count
-without saying so.
+### Asking for NULL
+
+Where consistency comes first, write `a / NULLIF(b, 0)`. It divides by NULL where `b` is zero,
+so it answers NULL alike in ChalkQL and in every database, whether ChalkQL runs it or the
+database runs it alone, and an aggregate over it agrees everywhere, as the table's last row
+shows. Since its divisor cannot be zero, ChalkQL sends it to every database, so the division
+also runs where the data is.
+
+ChalkQL does not rewrite a division so itself: a NULL in place of an error would drop rows
+from a sum, an average or a count without saying so.
 
 ## Floating-point aggregates
 
@@ -273,9 +296,10 @@ can differ from the same query through ChalkQL.
 ## Databases without a preset
 
 A database without a ChalkQL preset, such as MySQL or SQL Server, is not sent a cast that
-rounds, a `TRUNCATE`, or a cast into a DECIMAL that drops digits: ChalkQL computes those for
-it, so those answers are ChalkQL's, though more rows may come back to be computed. Each is
-sent once that database has been measured to answer as ChalkQL does.
+rounds, a `TRUNCATE`, a cast into a DECIMAL that drops digits, or a division or `MOD` whose
+divisor may be zero: ChalkQL computes those for it, so those answers are ChalkQL's, though
+more rows may come back to be computed. Each is sent once that database has been measured to
+answer as ChalkQL does.
 
 Two things can still differ until such a database has a preset. A cast to `REAL` is sent to it
 unless its profile says its floats are doubles, which a MySQL profile should. And integer

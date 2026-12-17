@@ -526,6 +526,52 @@ class GeneratedSqlTest {
         .doesNotContain("DIV");
   }
 
+  /**
+   * F348: a division or a MOD whose divisor may be zero is sent only where a zero divisor is answered
+   * as in Chalk: PostgreSQL for an integer or a DECIMAL, which it raises on as Chalk does, and DuckDB
+   * for a double, which it answers an infinity or NaN as Chalk does. Elsewhere the source is sent the
+   * column. A divisor that cannot be zero, a constant or {@code NULLIF(x, 0)}, is sent everywhere.
+   */
+  @Test
+  void a_division_whose_divisor_may_be_zero_is_sent_only_where_zero_is_answered_as_in_chalk() {
+    SourceCapabilities mod =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    String integers = "SELECT volume / volume AS q, MOD(volume, volume) AS m FROM db.bars";
+    String doubles = "SELECT high / high AS q FROM db.bars";
+    String decimals = "SELECT vwap / vwap AS q FROM db.bars";
+
+    assertThat(remoteQuery(mod, TestCatalogs.postgresProfile(), integers).getQueryText())
+        .contains("\"volume\" / \"volume\" AS \"q\"")
+        .containsPattern("(?i)MOD\\(\"volume\", \"volume\"\\)|\"volume\" % \"volume\"");
+    assertThat(remoteQuery(TestCatalogs.postgresProfile(), decimals).getQueryText()).contains("\"vwap\" / \"vwap\"");
+    assertThat(remoteQuery(TestCatalogs.postgresProfile(), doubles).getQueryText()).doesNotContain("\"high\" /");
+    assertThat(remoteQuery(TestCatalogs.duckDbProfile(), doubles).getQueryText()).contains("\"high\" / \"high\" AS \"q\"");
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(mod, profile, integers).getQueryText())
+          .as(profile.getDialect())
+          .doesNotContainPattern("\"volume\" (/|//|DIV|%) \"volume\"")
+          .doesNotContainPattern("(?i)MOD\\(");
+      assertThat(remoteQuery(profile, decimals).getQueryText()).as(profile.getDialect()).doesNotContain("\"vwap\" /");
+    }
+    for (DialectProfile profile : List.of(TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, doubles).getQueryText()).as(profile.getDialect()).doesNotContain("\"high\" /");
+    }
+
+    String nullIf = "SELECT volume / NULLIF(volume, 0) AS q, high / NULLIF(high, 0) AS r FROM db.bars";
+    String constants = "SELECT volume / 3 AS q, high / 2.5E0 AS r FROM db.bars";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, nullIf).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("\"volume\" (/|//|DIV) CASE WHEN \"volume\" = 0 THEN NULL ELSE \"volume\" END")
+          .contains("\"high\" / CASE WHEN \"high\" = 0E0 THEN NULL ELSE \"high\" END");
+      assertThat(remoteQuery(profile, constants).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("\"volume\" (/|//|DIV) 3")
+          .contains("\"high\" / 2.5E0");
+    }
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

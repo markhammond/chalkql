@@ -17,6 +17,8 @@ import org.apache.calcite.avatica.util.Casing;
 import org.apache.calcite.config.NullCollation;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexLiteral;
+import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlDialect;
 import org.apache.calcite.sql.SqlIdentifier;
 import org.apache.calcite.sql.SqlKind;
@@ -275,6 +277,76 @@ public final class SourceDialects {
         && call.getOperands().size() == 1
         && SqlTypeUtil.isDecimal(call.getType())
         && SqlTypeUtil.isApproximateNumeric(call.getOperands().get(0).getType());
+  }
+
+  /**
+   * Whether this call is a division or a {@code MOD} whose divisor may be zero (F348). A divisor
+   * cannot be zero when it is a constant other than zero, a NULL, or {@code NULLIF(x, 0)}, which
+   * Calcite writes {@code CASE WHEN x = 0 THEN NULL ELSE x END} and which is NULL where {@code x} is
+   * zero; a cast of one of those is one too. Anything else, a column or a parameter, may be zero.
+   */
+  public static boolean divisorMayBeZero(RexCall call) {
+    return (call.getKind() == SqlKind.DIVIDE || call.getKind() == SqlKind.MOD)
+        && call.getOperands().size() == 2
+        && !cannotBeZero(call.getOperands().get(1));
+  }
+
+  private static boolean cannotBeZero(RexNode divisor) {
+    RexNode d = withoutCasts(divisor);
+    if (d instanceof RexLiteral literal) {
+      if (literal.isNull()) {
+        return true;
+      }
+      java.math.BigDecimal value = literal.getValueAs(java.math.BigDecimal.class);
+      return value != null && value.signum() != 0;
+    }
+    if (d instanceof RexCall nullIf
+        && nullIf.getKind() == SqlKind.CASE
+        && nullIf.getOperands().size() == 3
+        && withoutCasts(nullIf.getOperands().get(1)) instanceof RexLiteral then
+        && then.isNull()
+        && nullIf.getOperands().get(0) instanceof RexCall test
+        && test.getKind() == SqlKind.EQUALS) {
+      RexNode left = withoutCasts(test.getOperands().get(0));
+      RexNode right = withoutCasts(test.getOperands().get(1));
+      RexNode otherwise = withoutCasts(nullIf.getOperands().get(2));
+      return (isZero(right) && left.equals(otherwise)) || (isZero(left) && right.equals(otherwise));
+    }
+    return false;
+  }
+
+  private static boolean isZero(RexNode node) {
+    if (!(node instanceof RexLiteral literal) || literal.isNull()) {
+      return false;
+    }
+    java.math.BigDecimal value = literal.getValueAs(java.math.BigDecimal.class);
+    return value != null && value.signum() == 0;
+  }
+
+  private static RexNode withoutCasts(RexNode node) {
+    RexNode d = node;
+    while (d instanceof RexCall cast && cast.getKind() == SqlKind.CAST && cast.getOperands().size() == 1) {
+      d = cast.getOperands().get(0);
+    }
+    return d;
+  }
+
+  /**
+   * Whether this dialect answers a zero divisor in this division or {@code MOD} as Chalk does, so
+   * one whose divisor may be zero may be sent (F348). Chalk raises an error for an integer or a
+   * DECIMAL and answers an infinity or NaN for a double, as IEEE 754 does. Measured on 2026-12-17:
+   * PostgreSQL 16.13 raises for every type, as Chalk does for an integer and a DECIMAL but not a
+   * double; DuckDB 1.5.1 answers NULL for an integer division and a {@code MOD} and an infinity or
+   * NaN for a double's division, as Chalk does for that alone; SQLite and MySQL answer NULL for
+   * every type. Elsewhere such a division stays with Chalk, so a zero divisor is answered as Chalk
+   * answers it, wherever the column lives.
+   */
+  public static boolean answersAZeroDivisorAsChalkDoes(SqlDialect dialect, RexCall call) {
+    boolean approximate = SqlTypeUtil.isApproximateNumeric(call.getType());
+    if (dialect instanceof ChalkSqlDialects.Postgres) {
+      return !approximate;
+    }
+    return dialect instanceof ChalkSqlDialects.DuckDb && approximate && call.getKind() == SqlKind.DIVIDE;
   }
 
   /**

@@ -199,6 +199,94 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         Assert.Equal("2:-3:2:0:-2:-1.50:-1.0000000000:655.92:2:2:2", answer);
     }
 
+    /// <summary>
+    /// F348: a zero divisor is answered as ChalkQL answers it whichever database holds the column: an error
+    /// for an integer, a DECIMAL and a MOD, and an infinity or NaN for a double, and a sum over them as one
+    /// over ChalkQL's. A division whose divisor may be zero is sent only where the database answers so,
+    /// PostgreSQL for an integer or a DECIMAL and DuckDB for a double; SQLite, and DuckDB for an integer,
+    /// would answer NULL, which an aggregate drops without saying so. One over <c>NULLIF(x, 0)</c> cannot
+    /// divide by zero, is sent to every database, and answers NULL alike.
+    /// </summary>
+    [Fact]
+    public async Task A_zero_divisor_is_answered_alike_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var reference = await EngineAsync(
+            "poco-zero", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("sqlite", await EngineAsync("sqlite-zero", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-zero",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-zero", postgres.Fixture.CreateDatabase($"function_pushdown_zero_{Environment.ProcessId}"))));
+        }
+
+        (string Sql, string? Expected, bool SentEverywhere)[] cases =
+        [
+            ("SELECT id, id / (id - id) FROM words", "ERROR", false),
+            ("SELECT id, MOD(id, id - id) FROM words", "ERROR", false),
+            ("SELECT id, d / (d - d) FROM words", "ERROR", false),
+            ("SELECT id, n / (n - n) FROM words", null, false),
+            ("SELECT SUM(n / (n - n)) FROM words", "NaN", false),
+            ("SELECT SUM(id / NULLIF(id - 12, 0)), COUNT(id / NULLIF(id - 12, 0)) FROM words", null, true),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (sql, expected, sentEverywhere) in cases)
+            {
+                var chalk = Normal(await AnswerAsync(reference, sql, [], ct));
+                if (expected is not null && chalk != expected)
+                {
+                    failures.Add($"chalk: {sql} answered {chalk} where {expected} was expected");
+                }
+
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = Normal(await AnswerAsync(engine, sql, [], ct));
+                    if (answer != chalk)
+                    {
+                        failures.Add($"{name}: {sql} answered {answer} where ChalkQL answers {chalk}");
+                    }
+
+                    var prepared = await engine.PrepareAsync(sql, ct: ct);
+                    var sent = string.Join(" | ", PlanWalker.Rels(prepared.Plan.Root)
+                        .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery).Select(r => r.RemoteQuery.QueryText));
+                    if (sentEverywhere && !sent.Contains("CASE WHEN", StringComparison.Ordinal))
+                    {
+                        failures.Add($"{name}: {sql} was not sent its division: {sent}");
+                    }
+                }
+            }
+
+            // Doubles divided by zero are infinities and NaN, not NULL: 4.0 / 0.0, -1.0 / 0.0 and 0.0 / 0.0.
+            var doubles = await AnswerAsync(reference, "SELECT id, n / (n - n) FROM words", [], ct);
+            Assert.Contains("1:Infinity", doubles, StringComparison.Ordinal);
+            Assert.Contains("4:-Infinity", doubles, StringComparison.Ordinal);
+            Assert.Contains("3:NaN", doubles, StringComparison.Ordinal);
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+
+        static string Normal(string answer) => answer.StartsWith("ERROR", StringComparison.Ordinal) ? "ERROR" : answer;
+    }
+
     private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text, string Exponent);
 
     /// <summary>
