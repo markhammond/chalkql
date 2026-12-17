@@ -1,0 +1,210 @@
+# Numbers
+
+ChalkQL gives a number the same answer wherever it is computed: by ChalkQL itself, by a
+database it sends SQL to, or while a statement is planned. This page says how a number is
+typed, rounded and cast, and what each database is sent. It sits beside the
+[guide](guide.md), which covers the rest of ChalkQL.
+
+- [Types](#types)
+- [Literals](#literals)
+- [Rounding](#rounding)
+- [Casts](#casts)
+- [DECIMAL arithmetic](#decimal-arithmetic)
+- [Constants](#constants)
+- [What each database is sent](#what-each-database-is-sent)
+- [Sums of doubles](#sums-of-doubles)
+- [EF Core and .NET](#ef-core-and-net)
+- [Not yet measured](#not-yet-measured)
+
+## Types
+
+ChalkQL has two kinds of number with a fraction. A `DECIMAL(p, s)` holds decimal digits
+exactly, up to 38 of them. A `DOUBLE` or a `REAL` holds a binary fraction, the one nearest the
+digits it was given. They round differently, and which one a number is starts with how it is
+written. The integers, `TINYINT`, `SMALLINT`, `INTEGER` and `BIGINT`, hold whole numbers of 1,
+2, 4 and 8 bytes.
+
+**Floating-point widths.** Within ChalkQL's own SQL there is no ambiguity: `REAL` is always a
+4-byte float, and `DOUBLE`, `DOUBLE PRECISION` and `FLOAT` are always 8-byte doubles. SQL
+itself leaves their widths to each database, and the databases differ:
+
+| Spelling | PostgreSQL | MySQL | SQL Server | DuckDB | SQLite | ChalkQL |
+|---|---|---|---|---|---|---|
+| `REAL` | 4 bytes | 8 bytes | 4 bytes | 4 bytes | 8 bytes | 4 bytes |
+| `FLOAT` | 8 bytes | 4 bytes | 8 bytes | 4 bytes | 8 bytes | 8 bytes |
+| `DOUBLE PRECISION` | 8 bytes | 8 bytes | 8 bytes | 8 bytes | 8 bytes | 8 bytes |
+
+Only `DOUBLE PRECISION` means 8 bytes everywhere. Nothing means 4 bytes everywhere: SQLite has
+no 4-byte float, and stores every floating-point value as a double whatever its column is
+declared. So a column SQLite declares `REAL` is a `DOUBLE` to ChalkQL, and keeps all its digits:
+the SQLite preset says its floats are all doubles (`FloatsAreDoubles`). A profile of your own
+can say so too. A MySQL source, which has no preset yet, may want to: its `REAL` is a double
+unless its `sql_mode` includes `REAL_AS_FLOAT`.
+
+## Literals
+
+A number written with an exponent is a `DOUBLE`, as standard SQL makes it an approximate number:
+`1e5`, `6.023E-23` and `1.23e-4` are doubles. A number written without one is exact: `0.000123`
+is a `DECIMAL(7, 6)`, `123.45` a `DECIMAL(5, 2)`, and a whole number an `INTEGER`, or a
+`BIGINT` where it needs one. Calcite's
+[SQL reference](https://calcite.apache.org/docs/reference.html#scalar-types) gives the same
+examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`.
+
+To have a DECIMAL where you would write an exponent, use one of:
+
+- the digits without the exponent: `0.000123`;
+- a typed literal, which is never a double: `DECIMAL '1.23e-4'` is the `DECIMAL(7, 6)`
+  `0.000123`;
+- a cast from text: `CAST('1.23e-4' AS DECIMAL(10, 6))`.
+
+## Rounding
+
+Three rules hold everywhere a number is rounded:
+
+- A DECIMAL rounds a midpoint away from zero: a DECIMAL result, a cast to a DECIMAL, a cast to
+  an integer, and `ROUND`. `CAST(2.5 AS INTEGER)` is `3`, `CAST(-2.5 AS INTEGER)` is `-3`, and
+  `ROUND(0.125, 2)` is `0.13`, as PostgreSQL and MySQL do.
+- A double or a float rounds a midpoint to even, IEEE 754's own rule, in a cast to an integer
+  and in `ROUND`: `CAST(2.5E0 AS INTEGER)` and `ROUND(2.5E0)` are both `2`, and
+  `CAST(1.5E0 AS INTEGER)` is `2`, as PostgreSQL and MySQL do. It rounds the exact value the
+  number holds, not a scaled copy of it. So `ROUND(655.925E0, 2)` is `655.92`, because that
+  double is really `655.92499999999995…`, where the same digits as a DECIMAL round to `655.93`.
+- `TRUNCATE(x, n)` drops the digits past `n` towards zero, on the same exact value, for a
+  DECIMAL and a double alike: `TRUNCATE(-1.57, 1)` is `-1.5`, and `TRUNCATE(0.3E0, 1)` is `0.2`,
+  because that double is really `0.29999999999999998…`. `n` defaults to 0, and may be negative.
+  It is how to drop a fraction, where a cast to an integer rounds.
+
+The same digits as a DECIMAL and as a double:
+
+| As a DECIMAL | Answer | As a double | Answer |
+|---|---|---|---|
+| `CAST(2.5 AS INTEGER)` | `3` | `CAST(2.5E0 AS INTEGER)` | `2` |
+| `ROUND(2.5)` | `3.0` | `ROUND(2.5E0)` | `2` |
+| `ROUND(0.125, 2)` | `0.130` | `ROUND(0.125E0, 2)` | `0.12` |
+| `ROUND(655.925, 2)` | `655.930` | `ROUND(655.925E0, 2)` | `655.92` |
+| `TRUNCATE(0.3, 1)` | `0.3` | `TRUNCATE(0.3E0, 1)` | `0.2` |
+
+## Casts
+
+- **To an integer**, a number with a fraction rounds by the rules above: a DECIMAL away from
+  zero, a double to even. To drop the fraction instead, use `TRUNCATE`.
+- **To a DECIMAL**, a number rounds into the DECIMAL's scale half away from zero, as every
+  DECIMAL does. A double is rounded from its exact value, so `CAST(1.23e-4 AS DECIMAL(10, 6))`
+  is `0.000123`, but a `DOUBLE` column holding `0.3`, cast to `DECIMAL(20, 18)`, is
+  `0.299999999999999989`. A value too wide for the type is refused.
+- **From a DECIMAL to a double** is the double nearest its value, and from a double to a `REAL`
+  the float nearest it.
+- **From text**, a number is read as a number literal is written: spaces either side, a sign,
+  digits with an optional point, and an optional exponent. A thousands separator or a trailing
+  sign is refused, as standard SQL and PostgreSQL refuse them, so `'1,000.5'` is not a number.
+
+## DECIMAL arithmetic
+
+A DECIMAL sum, difference, product or quotient is typed as SQL Server types it, with up to 38
+digits. A product of `DECIMAL(p1, s1)` and `DECIMAL(p2, s2)` has scale `s1 + s2`, and a
+quotient keeps at least six fractional digits. Where a result would need more than 38 digits,
+its integer digits are kept and its scale gives way, though not below six places unless the
+integer digits need them too. So `qty * usd_price / usd_rate` over three `DECIMAL(28,8)`
+columns is a `DECIMAL(38,6)`. Each result is computed exactly and rounded half away from zero
+to its scale, as every DECIMAL is. A result whose integer part still does not fit is refused.
+
+## Constants
+
+A constant cast, `ROUND` and `TRUNCATE` are rounded by the same rules while the statement is
+planned, so a constant answers as a column holding the same value does:
+`CAST(0.3E0 AS DECIMAL(20, 18))` is `0.299999999999999989` too, and
+`CAST(0.125 AS DECIMAL(10, 2))` is `0.13`.
+
+## What each database is sent
+
+ChalkQL sends a computation to a database only where the database was measured to give
+ChalkQL's answer. Otherwise the database is sent the column, and ChalkQL computes the rest. The
+answer is the same either way; only where the work is done differs. Measured against PostgreSQL
+16.13, DuckDB 1.5 and SQLite:
+
+| Computation | PostgreSQL | DuckDB | SQLite | Other databases |
+|---|---|---|---|---|
+| A DECIMAL or a double cast to an integer | sent | sent | kept: SQLite truncates | kept |
+| `TRUNCATE` of a DECIMAL, to any digits | sent, as `trunc` | sent, as `trunc` | kept: no `trunc` | kept |
+| `TRUNCATE` of a double, to no digits | sent, as `trunc` | sent, as `trunc` | kept | kept |
+| `TRUNCATE` of a double, to some digits | kept: no such `trunc` | kept: scales first | kept | kept |
+| A double cast to a DECIMAL | kept: casts the digits | kept: casts the digits | kept | kept |
+| A DECIMAL or text cast to a DECIMAL that drops digits | sent | sent | kept: does not round | kept |
+| A cast to `REAL`, or a comparison of one | sent | sent | kept: a double there | sent, unless its profile says its floats are doubles |
+| `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
+
+The reasons, measured:
+
+- **A cast to an integer.** PostgreSQL and DuckDB round a DECIMAL half away from zero and a
+  double half to even, as ChalkQL does. SQLite truncates, so `CAST(1.5 AS INTEGER)` is `1`
+  there.
+- **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a digit
+  count, and DuckDB multiplies by a power of ten first, so `trunc(0.3, 1)` is `0.3` there, where
+  ChalkQL truncates the exact value to `0.2`.
+- **A double cast to a DECIMAL.** PostgreSQL and DuckDB cast the double's decimal digits rather
+  than its value: `655.925E0` cast to `DECIMAL(10, 2)` is `655.93` there and `655.92` in
+  ChalkQL, and `0.12499999999999999` is `0.13` there and `0.12` here.
+- **A cast that drops digits into a DECIMAL.** PostgreSQL and DuckDB round it half away from
+  zero, as ChalkQL does: `0.125` to two places is `0.13`, and `0.4999` is `0.50`. SQLite does
+  not round at all, and gives back `0.4999`.
+- **A cast to `REAL`.** SQLite computes it as a double, keeping digits a 4-byte float drops.
+
+"Other databases" are those ChalkQL has no preset for, such as MySQL and SQL Server; see
+[Not yet measured](#not-yet-measured).
+
+## Sums of doubles
+
+Adding doubles in a different order can change the last bits of the sum. So a standing view
+refuses a `SUM` or `AVG` over `DOUBLE` or `REAL` with `InexactAccumulation`, unless it is cast
+to a DECIMAL or the view asks for `Exactness = EqualUpToRounding`: see
+[What a view refuses](guide.md#what-a-view-refuses) in the guide. A view that takes one keeps
+the sum exactly and rounds it once when it is read, so it never drifts: see
+[Incremental maintenance](guide.md#incremental-maintenance). Integer and DECIMAL sums are exact
+either way.
+
+## EF Core and .NET
+
+**C#'s conversions and `Math.Round`.** C# truncates a conversion to an integer: `(int)1.5m` is
+`1`. ChalkQL's cast rounds, so `(int)x` and `(long)x` of a decimal or a double are written
+`CAST(TRUNCATE(x) AS …)`. `Math.Round` rounds a midpoint to even unless told otherwise, as
+ChalkQL rounds a double, so a double's `Math.Round` is `ROUND`. A decimal's is `ROUND` only
+with `MidpointRounding.AwayFromZero`, which is how ChalkQL rounds a decimal: `Math.Round(price)`
+and `Math.Round(price, 2)` aren't translated, so they're refused in a filter and evaluated in C#
+in a projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`, as
+are `Math.Truncate` and `decimal.Truncate`.
+
+**A double rounded to digits answers as .NET 11 does.** .NET 10 and earlier round a double or a
+float to a number of digits by multiplying by a power of ten and rounding the product, which
+gives the wrong answer for a value just off a decimal boundary:
+`Math.Round(655.925, 2, MidpointRounding.AwayFromZero)` is `655.93` there, though the double is
+really `655.92499999999995…`, and `Math.Round(0.15, 1)` is `0.2`. .NET 11 rounds the exact
+value, as ChalkQL's `ROUND` and `TRUNCATE` do. So, by default, the EF Core provider answers such
+a rounding as .NET 11 does on any runtime:
+
+```csharp
+options.UseChalk(dataSource);                              // exact rounding is on
+options.UseChalk(dataSource).UseChalkExactRounding(false); // the runtime's own Math.Round
+```
+
+With it on, `Math.Round`, `MathF.Round`, `double.Round` and `float.Round` to a number of digits
+read a column as `ROUND` (to even) or `TRUNCATE` (`ToZero`); another mode over a column runs in
+C# in a projection, and is refused in a filter with a message saying why. A rounding with no
+column in it, of a captured variable say, is computed in C# as each command runs, in any mode.
+With it off, on .NET 10, a double's rounding to digits isn't translated, and C# computes it with
+the runtime's `Math.Round`. On .NET 11 and later the option does nothing, since `Math.Round`
+already rounds the exact value, and is translated as it stands.
+
+**`ChalkMath.Round`.** The same exact rounding is yours to call, in LINQ or in a function you
+register: `ChalkMath.Round(value, digits[, mode])` for a double or a float gives .NET 11's answer
+on any runtime, and `ChalkMath.RuntimeRoundsExactly` says whether the runtime's own `Math.Round`
+already does. Your own LINQ over a list in memory still uses the runtime's `Math.Round`, so on
+.NET 10 it can differ from the same query through ChalkQL.
+
+## Not yet measured
+
+A database without a ChalkQL preset, such as MySQL or SQL Server, is sent only what every SQL
+engine computes alike. Casts that round, `TRUNCATE`, and casts into a DECIMAL that drop digits
+are computed by ChalkQL for it, so its answers are ChalkQL's, but more rows may come back to be
+computed. Each of those is sent once that database has been measured to answer as ChalkQL does.
+A column such a database declares `REAL` is read as a 4-byte float unless its profile says its
+floats are doubles.
