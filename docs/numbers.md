@@ -13,6 +13,7 @@ sends to each database. For everything else, see the [guide](guide.md).
 - [DECIMAL arithmetic](#decimal-arithmetic)
 - [Computations over literal numbers](#computations-over-literal-numbers)
 - [What each database is sent](#what-each-database-is-sent)
+- [Division by zero](#division-by-zero)
 - [Floating-point aggregates](#floating-point-aggregates)
 - [EF Core and .NET](#ef-core-and-net)
 - [Databases without a preset](#databases-without-a-preset)
@@ -159,9 +160,8 @@ Why each is sent or kept:
   there.
 - **Integer division.** ChalkQL divides two integers to an integer, dropping the fraction
   towards zero: `-7 / 3` is `-2`. PostgreSQL's and SQLite's `/` do the same. DuckDB's `/`
-  divides as decimals, so it is sent `//`, and so does MySQL's, which is sent `DIV`. A
-  division by zero raises an error in ChalkQL and PostgreSQL, and answers NULL in DuckDB,
-  SQLite and MySQL.
+  divides as decimals, so it is sent `//`, and so does MySQL's, which is sent `DIV`. Each
+  answers a division by zero its own way: see [Division by zero](#division-by-zero).
 - **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a
   digit count, and DuckDB multiplies by a power of ten first. So `trunc(0.3, 1)` is `0.3` in
   DuckDB, where ChalkQL truncates the exact value to `0.2`.
@@ -172,6 +172,37 @@ Why each is sent or kept:
   zero, as ChalkQL does: `0.125` to two places is `0.13`, and `0.4999` is `0.50`. SQLite does
   not round at all, and gives back `0.4999`.
 - **A cast to `REAL`.** SQLite computes it as a double, keeping digits a 4-byte float drops.
+
+## Division by zero
+
+A division or `MOD` by zero raises an error in ChalkQL for an integer or a DECIMAL, as
+standard SQL asks, and gives an infinity or NaN for a double, as IEEE 754 does. The databases
+answer it otherwise, and an aggregate over such a division shows how far apart the answers
+fall: an error stops the statement; an infinity or a NaN poisons a sum, an average and a
+maximum, which says so in the result; and a NULL drops out of them, so they answer over fewer
+rows without saying so.
+
+Measured over two rows, `a / b` of 7 / 1 and 7 / 0 (and, for NaN, 7 / 1 and 0 / 0), on
+PostgreSQL 16.13, DuckDB 1.5.1, SQLite 3.51 and MySQL 8.4.13:
+
+| Computation | ChalkQL | PostgreSQL | DuckDB | SQLite | MySQL |
+|---|---|---|---|---|---|
+| An integer `a / b` | error | error | NULL | NULL | NULL |
+| `SUM`, `AVG`, `COUNT` of an integer `a / b` | error | error | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
+| `SUM`, `AVG`, `MAX`, `COUNT` of a double `x / y` | inf, inf, inf, 2 | error | inf, inf, inf, 2 | 7, 7, 7, 1 | 7, 7, 7, 1 |
+| `SUM`, `MAX`, `COUNT` of a double `x / y` with 0 / 0 | NaN, NaN, 2 | error | NaN, NaN, 2 | 7, 7, 1 | 7, 7, 1 |
+| `SUM`, `AVG`, `COUNT` of `a / NULLIF(b, 0)` | 7, 7, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 | 7, 7.0, 1 |
+
+In ChalkQL a DECIMAL divided by zero raises an error, as an integer does, and so does `MOD` by
+zero; DuckDB and SQLite answer `MOD` by zero NULL. A division is sent as
+[What each database is sent](#what-each-database-is-sent) says, so a zero divisor is answered
+as that database answers it.
+
+**Asking for NULL.** `a / NULLIF(b, 0)` divides by NULL where `b` is zero, so ChalkQL and
+every database answer NULL alike, and an aggregate over it agrees everywhere, as the last row
+shows. Write it where a zero divisor should mean no value. ChalkQL does not rewrite a division
+so itself: a NULL in place of an error would drop rows from a sum, an average or a count
+without saying so.
 
 ## Floating-point aggregates
 
