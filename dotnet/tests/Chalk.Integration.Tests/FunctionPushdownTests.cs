@@ -146,6 +146,11 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id, CAST(n AS DECIMAL(10, 2)) FROM words", null, null, null),
         new("SELECT id FROM words WHERE CAST(n AS DECIMAL(10, 2)) = 655.92", null, null, null),
         new("SELECT id, CAST(n AS DECIMAL(24, 18)) FROM words", null, null, null),
+
+        // F355: a DECIMAL cast to a narrower scale is sent where it is rounded half away from zero, as in
+        // ChalkQL (-0.125 to -0.13, 0.4999 to 0.50); SQLite does not round it, so it stays here.
+        new("SELECT id, CAST(d AS DECIMAL(10, 2)) FROM words",
+            null, "CAST(\"d\" AS DECIMAL(10, 2))", "CAST(\"d\" AS DECIMAL(10, 2))"),
     ];
 
     [Fact]

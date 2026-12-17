@@ -544,6 +544,19 @@ public final class PushdownGate {
   }
 
   /**
+   * F355: a cast to a DECIMAL that may drop digits — from a DECIMAL of a larger scale, or from text —
+   * stays with Chalk where the dialect does not round into the scale as Chalk does
+   * ({@link SourceDialects#roundsIntoADecimalAsChalkDoes}): SQLite does not round at all, so a value
+   * came back with more digits than its type, and the statement failed. A source that interprets the
+   * pushed plan evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean roundsIntoADecimalOtherwise(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castRoundsIntoADecimal(cast)
+        && !SourceDialects.roundsIntoADecimalAsChalkDoes(dialect());
+  }
+
+  /**
    * F193: a date, a time or a timestamp written as text is Chalk's text, the same whichever source
    * holds the value. A source writes its own: SQLite gives back the text it stored, SQL Server pads
    * the fraction to its precision, PostgreSQL and DuckDB trim it. So the cast stays with Chalk.
@@ -673,7 +686,8 @@ public final class PushdownGate {
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
               && !roundsAFraction(call)
-              && !castsADoubleToDecimal(call);
+              && !castsADoubleToDecimal(call)
+              && !roundsIntoADecimalOtherwise(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
     };

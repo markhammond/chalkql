@@ -2215,7 +2215,9 @@ to a number of digits is truncated by ChalkQL: PostgreSQL has no such `trunc`, a
 multiplies by a power of ten first, so `trunc(0.3, 1)` is `0.3` there. A cast of a double to
 a DECIMAL is computed by ChalkQL for every database: PostgreSQL and DuckDB cast the double's
 decimal digits rather than its value, so `655.925E0` cast to DECIMAL(10, 2) is `655.93`
-there and `655.92` in ChalkQL.
+there and `655.92` in ChalkQL. A cast to a DECIMAL that drops digits, from a DECIMAL of a
+larger scale or from text, is sent to PostgreSQL and DuckDB, which round it half away from zero
+as ChalkQL does, and computed by ChalkQL for SQLite, which does not round it at all.
 
 Through EF Core, C#'s conversions and `Math.Round` are translated only where ChalkQL gives
 C#'s answer, and a double rounded to digits answers as .NET 11 does, on .NET 10 too: see

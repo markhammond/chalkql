@@ -482,6 +482,31 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F355: a cast to a DECIMAL that drops digits is sent only where it is rounded into the scale as
+   * Chalk rounds it, half away from zero: PostgreSQL and DuckDB. SQLite does not round at all, and a
+   * dialect Chalk has not measured may round otherwise; a cast that drops nothing is sent as before.
+   */
+  @Test
+  void a_cast_that_drops_digits_into_a_decimal_is_sent_where_the_dialect_rounds_as_chalk_does() {
+    String narrows = "SELECT CAST(vwap AS DECIMAL(10, 2)) AS v FROM db.bars";
+    String widens = "SELECT CAST(volume AS DECIMAL(12, 2)) AS w FROM db.bars";
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, narrows).getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" AS DECIMAL(10, 2))");
+    }
+    for (DialectProfile profile :
+        List.of(TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(profile, narrows).getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContainPattern("(?i)CAST\\([`\"\\[]?vwap");
+    }
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), widens).getQueryText())
+        .contains("CAST(\"volume\" AS DECIMAL(12, 2))");
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

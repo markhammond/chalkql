@@ -274,6 +274,34 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
+   * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
+   * {@link #castsADoubleToDecimal}'s.
+   */
+  public static boolean castRoundsIntoADecimal(RexCall call) {
+    if (call.getKind() != SqlKind.CAST
+        || call.getOperands().size() != 1
+        || !SqlTypeUtil.isDecimal(call.getType())) {
+      return false;
+    }
+    RelDataType from = call.getOperands().get(0).getType();
+    return (SqlTypeUtil.isDecimal(from) && from.getScale() > call.getType().getScale())
+        || SqlTypeUtil.isCharacter(from);
+  }
+
+  /**
+   * Whether this dialect rounds into a DECIMAL's scale half away from zero, as Chalk does, so a cast
+   * that drops digits may be sent (F355). Measured on 2026-12-17: PostgreSQL 16.13 and DuckDB 1.5.1
+   * (and through DuckDB.NET 1.5.5) round a DECIMAL and text alike — 0.125 to two places is 0.13,
+   * -0.125 is -0.13, 0.4999 is 0.50. SQLite does not round at all: its DECIMAL is a number of
+   * NUMERIC affinity, and a cast leaves 0.4999 as it is. A dialect Chalk has not measured may round
+   * otherwise.
+   */
+  public static boolean roundsIntoADecimalAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether this dialect answers this {@code TRUNCATE} as Chalk does, so it may be sent, written
    * {@code trunc} (D388). Measured on 2026-12-17 against PostgreSQL 16.13 and DuckDB (through
    * DuckDB.NET 1.5.5): both truncate a decimal to any digit count exactly, a negative count and one
