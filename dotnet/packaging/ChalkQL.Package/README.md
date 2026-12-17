@@ -9,7 +9,7 @@ NuGet packages:
 | Package | Licence | |
 | --- | --- | --- |
 | ChalkQL [![NuGet](https://img.shields.io/nuget/v/ChalkQL.svg)](https://www.nuget.org/packages/ChalkQL) | Elastic License 2.0 | engine, planner client, catalogue, execution, entitlements, standing views and an ADO.NET provider |
-| ChalkQL.Sources [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.svg)](https://www.nuget.org/packages/ChalkQL.Sources) | Elastic License 2.0 | POCO, Akade.IndexedSet, ADO.NET (SQLite, PostgreSQL), DuckDB and source conformance implementations |
+| ChalkQL.Sources [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.svg)](https://www.nuget.org/packages/ChalkQL.Sources) | Elastic License 2.0 | POCO, Akade.IndexedSet, ADO.NET (SQLite, PostgreSQL and ANSI SQL presets), DuckDB and source conformance implementations |
 | ChalkQL.EntityFrameworkCore [![NuGet](https://img.shields.io/nuget/v/ChalkQL.EntityFrameworkCore.svg)](https://www.nuget.org/packages/ChalkQL.EntityFrameworkCore) | Elastic License 2.0 | a read-only EF Core provider over an engine |
 
 The public packages use the `ChalkQL` name; assemblies and .NET namespaces retain `Chalk.*`.
@@ -32,6 +32,8 @@ dotnet add package ChalkQL.Sources
 A local planner requires JDK 21 or newer. The matching planner JAR is embedded in `Chalk.Client.dll`.
 
 ```csharp
+using Apache.Arrow;
+using Chalk.Arrow;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Sources.Poco;
@@ -64,11 +66,22 @@ var query = await engine.PrepareAsync(
     "SELECT currency, ts, rate FROM usd_rates WHERE currency = ?");
 
 await using var execution = await engine.ExecuteAsync(query, ["EUR"]);
+
+await foreach (var batch in execution.Batches)
+{
+    using (batch)
+    {
+        var currency = batch.Column("currency");
+        var rate = (DoubleArray)batch.Column("rate");
+        for (var row = 0; row < batch.Length; row++)
+            Console.WriteLine($"{currency.GetUtf8String(row)} {rate.GetValue(row)}"); // EUR 1.17
+    }
+}
 ```
 
 On macOS and Linux the local sidecar uses a Unix domain socket by default, so there is no port to assign or configure.
 
-Results arrive as Apache Arrow record batches. A prepared statement's `OutputSchema` describes their columns before anything runs, and `ToDataTable()` turns it into an empty `DataTable` for code that works with `System.Data`.
+Results arrive as Apache Arrow record batches, each yours to dispose when done. A prepared statement's `OutputSchema` describes their columns before anything runs, and `ToDataTable()` turns it into an empty `DataTable` for code that works with `System.Data`.
 
 ## ADO.NET, Dapper and EF Core
 
@@ -179,9 +192,9 @@ Composite types are deliberately flat: fields are scalar, and recursive or neste
 
 They also provide a foundation for future async functions, allowing a remote invocation to return a structured result in a single call.
 
-## Zero-cost abstractions, rules
+## Zero-copy Arrow access
 
-ChalkQL favours abstractions whose cost disappears when they are not used, and which stay close to the metal when they are.
+Zero-cost abstractions, rules. ChalkQL favours abstractions whose cost disappears when they are not used, and which stay close to the metal when they are.
 
 STRING and BINARY values staged in Apache Arrow buffers can be accessed as `ReadOnlySpan<byte>` rather than decoded or copied per row.
 
