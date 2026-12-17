@@ -343,11 +343,12 @@ class PlanningSchedulerTest {
   /**
    * A planning parked past its own budget still plans (D242): the budget is charged only against
    * running time, so however long a search waits behind another one, none of that wait counts
-   * against it. The budget (500 ms) and the occupier's hold (3 s, six times over) are both real,
-   * generous margins — the budget is far more running time than parsing, validating, converting and
-   * optimising this statement needs even on a cold, unwarmed JVM, and the hold is far longer than
-   * that budget — so the queued time genuinely and unmistakably exceeds it; nothing here asserts a
-   * duration, only the outcome: had the wait counted, this would have aborted, and it does not.
+   * against it. The budget (1.5 s) and the occupier's hold (3 s, twice over) are both real margins:
+   * the budget is more running time than parsing, validating, converting and optimising this
+   * statement needs on a cold JVM on a busy CI runner, where 500 ms once ran out after 71 rule
+   * evaluations, and the hold is far longer than that budget, so the queued time genuinely and
+   * unmistakably exceeds it. Nothing here asserts a duration, only the outcome: had the wait counted,
+   * this would have aborted, and it does not.
    */
   @Test
   @Timeout(30)
@@ -387,7 +388,7 @@ class PlanningSchedulerTest {
                             PlannerOptions.newBuilder().setPushdown(PushdownLevel.PUSHDOWN_LEVEL_FULL))
                         .setPlanningOptions(
                             PlanningOptions.newBuilder()
-                                .setTimeBudgetMs(500)
+                                .setTimeBudgetMs(1_500)
                                 .setPriority(PlanningPriority.PLANNING_PRIORITY_NORMAL))
                         .build();
                 return service.planOrThrow(request);
