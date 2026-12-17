@@ -55,13 +55,25 @@ Convert.ToInt32(double)
   projection: agrees
   filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(Math.Round(         d: t.Price,          decimals: 1) * 10) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Round' failed. If this method 
 (long)(Math.Round(double, 1) * 10)
-  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(Math.Round(         value: t.Score,          digits: 1) * 10) == -25)' could not be translated. Additional information: Translation of method 'System.Math.Round' failed. If this met
+  filter:     agrees
   projection: agrees
-  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(Math.Round(         value: t.Score,          digits: 1) * 10) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Round' failed. If this metho
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(TRUNCATE(ROUND("t"."Score", 1) * 10E0) AS BIGINT) = 1
 (long)(Math.Round(double, 1, MidpointRounding.ToZero) * 10)
-  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(Math.Round(         value: t.Score,          digits: 1,          mode: ToZero) * 10) == -25)' could not be translated. Additional information: Translation of method 'System.Math.Rou
+  filter:     agrees
   projection: agrees
-  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(Math.Round(         value: t.Score,          digits: 1,          mode: ToZero) * 10) == 1)' could not be translated. Additional information: Translation of method 'System.Math.Round
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(TRUNCATE(TRUNCATE("t"."Score", 1) * 10E0) AS BIGINT) = 1
+(long)(Math.Round(double, 1, MidpointRounding.AwayFromZero) * 10)
+  filter:     REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(ChalkMath.Round(         value: t.Score,          digits: 1,          mode: AwayFromZero) * 10) == -25)' could not be translated. Additional information: Translation of method 'Chal
+  projection: agrees
+  filter SQL: REFUSED: InvalidOperationException: The LINQ expression 'DbSet<Trade>()     .Where(t => (long)(ChalkMath.Round(         value: t.Score,          digits: 1,          mode: AwayFromZero) * 10) == 1)' could not be translated. Additional information: Translation of method 'Chalk.
+(long)(double.Round(double, 1) * 10)
+  filter:     agrees
+  projection: agrees
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(TRUNCATE(ROUND("t"."Score", 1) * 10E0) AS BIGINT) = 1
+(long)(MathF.Round((float)double, 1) * 10)
+  filter:     agrees
+  projection: agrees
+  filter SQL: SELECT "t"."Id" FROM "trades" AS "t" WHERE CAST(TRUNCATE(ROUND(CAST("t"."Score" AS REAL), 1) * CAST(10E0 AS REAL)) AS BIGINT) = 1
 (long)(Math.Round(decimal, 1, MidpointRounding.ToZero) * 10)
   filter:     agrees
   projection: agrees

@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Linq.Expressions;
+using System.Text;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
@@ -9,7 +11,7 @@ namespace Chalk.EntityFrameworkCore.Query;
 /// and <c>Least</c> as ChalkQL's <c>GREATEST</c> and <c>LEAST</c> (design 83 §3.5), which EF Core asks the
 /// provider for rather than a method translator; one timestamp minus another as the interval between them; and
 /// C#'s conversion of a number with a fraction to an integer, which truncates, as ChalkQL's <c>TRUNCATE</c> under
-/// the cast.
+/// the cast; and an exact rounding of a value that reads no column, which C# computes.
 /// </summary>
 internal sealed class ChalkSqlTranslatingExpressionVisitor(
     RelationalSqlTranslatingExpressionVisitorDependencies dependencies,
@@ -17,6 +19,67 @@ internal sealed class ChalkSqlTranslatingExpressionVisitor(
     QueryableMethodTranslatingExpressionVisitor queryableMethodTranslatingExpressionVisitor)
     : RelationalSqlTranslatingExpressionVisitor(dependencies, queryCompilationContext, queryableMethodTranslatingExpressionVisitor)
 {
+    private readonly QueryCompilationContext _compilation = queryCompilationContext;
+
+    /// <summary>
+    /// <c>ChalkMath.Round</c> of a value that reads no column (<c>UseChalkExactRounding</c>, D388): computed in C#,
+    /// exactly, a constant as the query is read and a parameter as each command runs, so every
+    /// <see cref="MidpointRounding"/> answers, where ChalkQL spells only two. One that reads a column is the method
+    /// translator's, as <c>ROUND</c> or <c>TRUNCATE</c>.
+    /// </summary>
+    protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression) =>
+        ChalkExactRounding.IsChalkRound(methodCallExpression.Method) && RoundedInCSharp(methodCallExpression) is { } rounded
+            ? rounded
+            : base.VisitMethodCall(methodCallExpression);
+
+    private SqlExpression? RoundedInCSharp(MethodCallExpression call)
+    {
+        var operands = new List<SqlExpression>(call.Arguments.Count);
+        foreach (var argument in call.Arguments)
+        {
+            if (Visit(argument) is not SqlExpression operand
+                || operand is not (SqlConstantExpression or SqlParameterExpression)
+                || operand is SqlConstantExpression { Value: int and < 0 })
+            {
+                // A column, or a digit count C# refuses: left to the translator, which leaves the latter to C#.
+                return null;
+            }
+
+            operands.Add(operand);
+        }
+
+        var sql = Dependencies.SqlExpressionFactory;
+        if (operands.TrueForAll(o => o is SqlConstantExpression))
+        {
+            var value = call.Method.Invoke(null, [.. operands.Select(o => ((SqlConstantExpression)o).Value)]);
+            return sql.Constant(value, call.Type, operands[0].TypeMapping);
+        }
+
+        var parameters = Expression.Property(QueryCompilationContext.QueryContextParameter, nameof(QueryContext.Parameters));
+        var types = call.Method.GetParameters();
+        var name = new StringBuilder("chalk_round");
+        var values = new Expression[operands.Count];
+        for (var i = 0; i < operands.Count; i++)
+        {
+            switch (operands[i])
+            {
+                case SqlConstantExpression constant:
+                    values[i] = Expression.Constant(constant.Value, types[i].ParameterType);
+                    name.Append('_').Append(
+                        Convert.ToString(constant.Value, CultureInfo.InvariantCulture)!.Replace('.', 'p').Replace('-', 'm'));
+                    break;
+                case SqlParameterExpression parameter:
+                    values[i] = Expression.Convert(
+                        Expression.Property(parameters, "Item", Expression.Constant(parameter.Name)), types[i].ParameterType);
+                    name.Append('_').Append(parameter.Name);
+                    break;
+            }
+        }
+
+        var extractor = Expression.Lambda(Expression.Call(call.Method, values), QueryCompilationContext.QueryContextParameter);
+        return (SqlExpression)Visit(_compilation.RegisterRuntimeParameter(name.ToString(), extractor));
+    }
+
     /// <summary>
     /// One timestamp minus another, typed as the <c>TimeSpan</c> it is (F313 (f)). EF Core types the difference as
     /// its operands, a <c>DateTime</c>, so it read a <c>TIMESTAMP</c> where it wanted a <c>TimeSpan</c>; the

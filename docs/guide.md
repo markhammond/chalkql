@@ -1662,9 +1662,28 @@ ChalkQL's cast rounds, so `(int)x` and `(long)x` of a decimal or a double are wr
 double, so a double's `Math.Round` is `ROUND`. A decimal's is `ROUND` only with
 `MidpointRounding.AwayFromZero`, which is how ChalkQL rounds a decimal: `Math.Round(price)` and
 `Math.Round(price, 2)` aren't translated, so they're refused in a filter and evaluated in C# in a
-projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`. A double's rounding
-to a number of digits isn't translated either: C# multiplies by a power of ten and rounds the product,
-where ChalkQL rounds the exact value, so `Math.Round(0.15, 1)` is `0.2` in C# and `0.1` in ChalkQL.
+projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`.
+
+**A double rounded to digits answers as .NET 11 does.** .NET 10 and earlier round a double or a float to a
+number of digits by multiplying by a power of ten and rounding the product, which gives the wrong answer for
+a value just off a decimal boundary: `Math.Round(655.925, 2, MidpointRounding.AwayFromZero)` is `655.93`
+there, though the double is really `655.92499999999995…`, and `Math.Round(0.15, 1)` is `0.2`. .NET 11 rounds
+the exact value, as ChalkQL's `ROUND` and `TRUNCATE` do. So, by default, the provider answers such a
+rounding as .NET 11 does on any runtime, with `ChalkMath.Round`, which does the same for your own code:
+
+```csharp
+options.UseChalk(dataSource);                          // exact rounding is on
+options.UseChalk(dataSource).UseChalkExactRounding(false); // the runtime's own Math.Round
+```
+
+With it on, `Math.Round`, `MathF.Round`, `double.Round` and `float.Round` to a number of digits read a
+column as `ROUND` (to even) or `TRUNCATE` (`ToZero`); another mode over a column runs in C# in a projection
+and is refused in a filter. A rounding with no column in it, of a captured variable say, is computed in
+C# as each command runs, in any mode. With it off, on .NET 10, a double's rounding to digits isn't
+translated, and C# computes it with the runtime's `Math.Round`. On .NET 11 and later the option does
+nothing, since `Math.Round` already rounds the exact value, and is translated as it stands. Your own LINQ
+over a list in memory still uses the runtime's `Math.Round`, so on .NET 10 it can differ from the same
+query through ChalkQL.
 
 **Raw ChalkQL.** `FromSql` and `Database.SqlQuery<T>` take ChalkQL, such as an `ASOF JOIN` or `GROUPING SETS`,
 and LINQ composes over it:
