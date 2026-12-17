@@ -2120,12 +2120,12 @@ zone, it is the date of that instant in UTC, as SQLite's own `date()` reads it.
 ### Numbers and rounding
 
 A number gets the same answer wherever it is computed: by ChalkQL, by a database it is sent to,
-or while the statement is planned. In short: a number written with an exponent, such as `1e5`, is
-a double, and one without is a DECIMAL; a DECIMAL rounds a midpoint away from zero and a double
-rounds to even, on its exact value; a cast to an integer rounds, and `TRUNCATE` drops the
-fraction; and `REAL` is 4 bytes and `DOUBLE` 8, whatever a database calls them. How each number
-is typed, rounded and cast, DECIMAL arithmetic's result types, and what each database is sent
-are in [Numbers](numbers.md).
+or, for a computation over literal numbers alone, while the statement is planned. In short: a
+number written with an exponent, such as `1e5`, is a double, and one without is a DECIMAL; a
+DECIMAL rounds a midpoint away from zero and a double rounds to even, on its exact value; a cast
+to an integer rounds, and `TRUNCATE` drops the fraction; and `REAL` is 4 bytes and `DOUBLE` 8,
+whatever a database calls them. How each number is typed, rounded and cast, DECIMAL arithmetic's
+result types, and what each database is sent are in [Numbers](numbers.md).
 
 ### `LEAST` and `GREATEST`
 

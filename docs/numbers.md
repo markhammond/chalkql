@@ -1,16 +1,17 @@
 # Numbers
 
 ChalkQL gives a number the same answer wherever it is computed: by ChalkQL itself, by a
-database it sends SQL to, or while a statement is planned. This page says how a number is
-typed, rounded and cast, and what each database is sent. It sits beside the
-[guide](guide.md), which covers the rest of ChalkQL.
+database it sends SQL to, or, for a computation over literal numbers alone, such as
+`CAST(1.5 AS INTEGER)`, while the statement is planned. This page says how a number is typed,
+rounded and cast, and what each database is sent. It sits beside the [guide](guide.md), which
+covers the rest of ChalkQL.
 
 - [Types](#types)
 - [Literals](#literals)
 - [Rounding](#rounding)
 - [Casts](#casts)
 - [DECIMAL arithmetic](#decimal-arithmetic)
-- [Constants](#constants)
+- [Computations over literal numbers](#computations-over-literal-numbers)
 - [What each database is sent](#what-each-database-is-sent)
 - [Sums of doubles](#sums-of-doubles)
 - [EF Core and .NET](#ef-core-and-net)
@@ -108,12 +109,13 @@ integer digits need them too. So `qty * usd_price / usd_rate` over three `DECIMA
 columns is a `DECIMAL(38,6)`. Each result is computed exactly and rounded half away from zero
 to its scale, as every DECIMAL is. A result whose integer part still does not fit is refused.
 
-## Constants
+## Computations over literal numbers
 
-A constant cast, `ROUND` and `TRUNCATE` are rounded by the same rules while the statement is
-planned, so a constant answers as a column holding the same value does:
-`CAST(0.3E0 AS DECIMAL(20, 18))` is `0.299999999999999989` too, and
-`CAST(0.125 AS DECIMAL(10, 2))` is `0.13`.
+A computation over literal numbers alone, such as `ROUND(2.5E0)` or
+`CAST(0.125 AS DECIMAL(10, 2))`, is done while the statement is planned, by the same rules, so
+it answers as a column holding the same value does: those are `2` and `0.13`, and
+`CAST(0.3E0 AS DECIMAL(20, 18))` is `0.299999999999999989`. One that reads a column, such as
+`price * 1.5`, is computed for each row, by ChalkQL or by the database it is sent to.
 
 ## What each database is sent
 
