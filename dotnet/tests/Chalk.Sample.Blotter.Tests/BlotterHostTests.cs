@@ -534,7 +534,7 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
         host.Exchange.Pause();
         session.SetRules(
         [
-            Rule("versions", Tabs.Orders, "qty > 0", new AlertCount(CountKind.AtLeast, Changes, TimeSpan.FromMinutes(1))),
+            Rule("versions", Tabs.Orders, "qty > 0", new AlertCount(CountKind.AtLeast, Changes + 1, TimeSpan.FromMinutes(1))),
             Rule("fills", Tabs.Fills, "qty > 0", new AlertCount(CountKind.AtLeast, 3, TimeSpan.FromMinutes(1))),
             Rule("quiet", Tabs.Fills, "qty > 0", new AlertCount(CountKind.None, 0, TimeSpan.FromSeconds(5))),
             Rule("nobody", Tabs.Orders, "client = 'NOBODY'", new AlertCount(CountKind.AtLeast, 1, TimeSpan.FromMinutes(1))),
@@ -547,11 +547,13 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
         // In the outage, no fill in the last 5 s: the count of none fires, a window after it began.
         await UntilAsync(() => Fired("quiet"), TimeSpan.FromSeconds(20));
 
-        // Two hundred changes at once, each a version of an order, some of the same order: counted by
-        // version, they reach a number that orders entering the view could not.
+        // Two hundred changes at once, each to one order, so to two hundred orders at most; but a new order
+        // filled at once is two versions of it, so counted by version they pass a number the orders could
+        // not reach (F358: whether two changes met the same order was left to chance, and in about one
+        // batch in a hundred none did). All 200 changes would have to be without such an order to fail.
         var (versions, _) = host.Exchange.Send(Changes);
         var orders = versions.Select(v => v.OrderId).Distinct().Count();
-        Assert.True(versions.Length >= Changes && orders < Changes, $"{versions.Length} versions of {orders} orders");
+        Assert.True(versions.Length > Changes && orders <= Changes, $"{versions.Length} versions of {orders} orders");
         await UntilAsync(() => Fired("versions") && Fired("fills"), TimeSpan.FromSeconds(15));
 
         // The fills stop again: the count of none, which left its view as they came, fires again.
