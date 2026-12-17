@@ -59,7 +59,8 @@ public static class DialectProfiles
     /// go, which SQLite has taken since 3.30 (2019) and the engine Microsoft.Data.Sqlite bundles takes;
     /// without it no sort could be pushed (D384). A host on an older SQLite declares
     /// <c>DialectProfiles.Sqlite.With(supportsNullOrderingClause: false)</c>, and its sorts run in Chalk.
-    /// DECIMAL is REAL underneath, so the precision is the double's.
+    /// DECIMAL is REAL underneath, so the precision is the double's, and every floating-point value is
+    /// an 8-byte double, a column declared <c>REAL</c> included (F356).
     /// </summary>
     public static DialectProfileDescriptor Sqlite { get; } = new()
     {
@@ -77,6 +78,7 @@ public static class DialectProfiles
         StringCollation = StringCollation.Binary,
         ParameterPlaceholder = ParameterPlaceholder.NamedDollar,
         DynamicallyTyped = true,
+        FloatsAreDoubles = true,
     };
 
     /// <summary>
@@ -297,5 +299,10 @@ public static class DialectProfiles
         ApproximateTopN = approximateTopN ?? profile.ApproximateTopN,
         ImplicitCoercionMatches = implicitCoercionMatches ?? profile.ImplicitCoercionMatches,
         ParameterPlaceholder = parameterPlaceholder ?? profile.ParameterPlaceholder,
+
+        // What no With asks about is the dialect's own, and stays as it was (F357: DynamicallyTyped
+        // was dropped, so a SQLite profile tuned with With read through the typed getters).
+        DynamicallyTyped = profile.DynamicallyTyped,
+        FloatsAreDoubles = profile.FloatsAreDoubles,
     };
 }

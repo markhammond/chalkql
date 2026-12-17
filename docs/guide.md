@@ -2156,6 +2156,16 @@ INTEGER, or a BIGINT where it needs one. Calcite's
 [SQL reference](https://calcite.apache.org/docs/reference.html#scalar-types) gives the same
 examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`.
 
+**Floating-point types.** Within ChalkQL's own SQL there is no ambiguity: `REAL` is always a
+4-byte float, and `DOUBLE`, `DOUBLE PRECISION` and `FLOAT` are always 8-byte doubles. SQL
+itself leaves their widths to each database, and the databases differ: a `REAL` is 4 bytes in
+PostgreSQL, DuckDB and SQL Server, but 8 in MySQL, and in SQLite, which stores every
+floating-point value as a double. So a column SQLite declares `REAL` is a `DOUBLE` to ChalkQL,
+and keeps all its digits: the SQLite preset says its floats are all doubles
+(`FloatsAreDoubles`), as a profile of your own can. Only `DOUBLE PRECISION` means 8 bytes
+everywhere; nothing means 4 bytes everywhere, since SQLite has no 4-byte float. A cast to
+ChalkQL's `REAL` is not sent to SQLite, which would compute it as a double.
+
 To have a DECIMAL where you would write an exponent, use one of:
 
 - the digits without the exponent: `0.000123`;

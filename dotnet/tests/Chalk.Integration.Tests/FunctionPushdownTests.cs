@@ -448,8 +448,9 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
 
         using (var create = keep.CreateCommand())
         {
-            // DOUBLE, as the others declare it: ChalkQL reads a column declared REAL as a 4-byte float.
-            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n DOUBLE NULL, d DECIMAL(10,4) NULL)";
+            // REAL, as SQLite's own users declare it: every float SQLite stores is a double (F356), so 655.925
+            // reads back as itself, not as the 4-byte float 655.9249877929688.
+            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL, d DECIMAL(10,4) NULL)";
             create.ExecuteNonQuery();
         }
 

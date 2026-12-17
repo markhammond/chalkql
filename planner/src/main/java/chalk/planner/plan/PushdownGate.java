@@ -579,6 +579,11 @@ public final class PushdownGate {
     if (name == SqlTypeName.BOOLEAN) {
       return !profile.getHasBoolean();
     }
+    if (name == SqlTypeName.REAL) {
+      // F356: Chalk's REAL is a 4-byte float, and a source whose floats are all doubles (SQLite) would
+      // cast to it, and compare it, in a double, keeping digits Chalk drops.
+      return profile.getFloatsAreDoubles();
+    }
     return false;
   }
 

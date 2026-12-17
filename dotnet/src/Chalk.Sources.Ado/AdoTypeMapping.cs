@@ -43,8 +43,12 @@ public static class AdoTypeMapping
     /// The same, with a date-time column's fractional-second precision where the source knows it
     /// (F330): 0 to 9, 0 included, which a declared type's <c>(0)</c> cannot say apart from none.
     /// </summary>
+    /// <param name="floatsAreDoubles">
+    /// The source stores every float as a double (<see cref="DialectProfileDescriptor.FloatsAreDoubles"/>,
+    /// SQLite), so <c>REAL</c> and <c>FLOAT4</c> declare a DOUBLE (F356).
+    /// </param>
     internal static ChalkType? FromSqlType(
-        string sqlType, bool nullable, int precision, int scale, int? timePrecision)
+        string sqlType, bool nullable, int precision, int scale, int? timePrecision, bool floatsAreDoubles = false)
     {
         ArgumentNullException.ThrowIfNull(sqlType);
         var (name, declaredPrecision, declaredScale) = Parse(sqlType);
@@ -62,7 +66,7 @@ public static class AdoTypeMapping
             "BIGINT" or "INT8" or "LONG" or "BIGSERIAL" or "HUGEINT" =>
                 ChalkType.Int64(nullable),
 
-            "REAL" or "FLOAT4" => ChalkType.Float32(nullable),
+            "REAL" or "FLOAT4" => floatsAreDoubles ? ChalkType.Float64(nullable) : ChalkType.Float32(nullable),
             "DOUBLE" or "DOUBLE PRECISION" or "FLOAT" or "FLOAT8" =>
                 ChalkType.Float64(nullable),
 

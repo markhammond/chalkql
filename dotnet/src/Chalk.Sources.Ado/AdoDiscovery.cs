@@ -59,7 +59,7 @@ internal static class AdoDiscovery
             return tables;
         }
 
-        return FromSqlitePragmas(connection);
+        return FromSqlitePragmas(connection, profile);
     }
 
     /// <summary>One <c>COUNT(*)</c>. Opt-in, because on a large table it is not free.</summary>
@@ -114,7 +114,8 @@ internal static class AdoDiscovery
                 (int)Number(row, "NUMERIC_PRECISION", "PRECISION", "COLUMN_PRECISION"),
                 (int)Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE"),
                 Differing(differing, tableSchema, table, name),
-                TimePrecision(Reported(row, "DATETIME_PRECISION"), profile)));
+                TimePrecision(Reported(row, "DATETIME_PRECISION"), profile),
+                profile.FloatsAreDoubles));
         }
 
         var tables = new List<TableRegistration>();
@@ -176,7 +177,8 @@ internal static class AdoDiscovery
                     Int(reader, 5),
                     Int(reader, 6),
                     Differing(differing, tableSchema, table, Str(reader, 2)),
-                    TimePrecision(reported: null, profile)));
+                    TimePrecision(reported: null, profile),
+                    profile.FloatsAreDoubles));
             }
         }
         catch (Exception failure) when (failure is DbException or InvalidOperationException or NotSupportedException)
@@ -203,7 +205,7 @@ internal static class AdoDiscovery
     /// <c>information_schema</c>. Unlike the other two routes this one <em>can</em> read indexes and
     /// foreign keys, so a SQLite source arrives with everything the planner can use.
     /// </summary>
-    private static List<TableRegistration> FromSqlitePragmas(DbConnection connection)
+    private static List<TableRegistration> FromSqlitePragmas(DbConnection connection, DialectProfileDescriptor profile)
     {
         List<string> names = [];
         try
@@ -238,7 +240,7 @@ internal static class AdoDiscovery
                     var declared = Str(reader, 2);
                     var notNull = Int(reader, 3) != 0;
                     var pk = Int(reader, 5);
-                    columns.Add(Column(name, column, declared, !notNull, 0, 0));
+                    columns.Add(Column(name, column, declared, !notNull, 0, 0, floatsAreDoubles: profile.FloatsAreDoubles));
                     if (pk > 0)
                     {
                         primaryKey.Add(column);
@@ -341,9 +343,9 @@ internal static class AdoDiscovery
 
     private static ColumnDescriptor Column(
         string table, string name, string declared, bool nullable, int precision, int scale,
-        int? differs = null, int? timePrecision = null)
+        int? differs = null, int? timePrecision = null, bool floatsAreDoubles = false)
     {
-        var type = AdoTypeMapping.FromSqlType(declared, nullable, precision, scale, timePrecision)
+        var type = AdoTypeMapping.FromSqlType(declared, nullable, precision, scale, timePrecision, floatsAreDoubles)
             ?? throw new CatalogValidationException(
                 ChalkErrorCodes.UnsupportedType,
                 $"table '{table}'",

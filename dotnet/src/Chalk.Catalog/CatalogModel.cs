@@ -1017,4 +1017,14 @@ public sealed class DialectProfileDescriptor
     /// check exists to refuse.
     /// </summary>
     public bool DynamicallyTyped { get; init; }
+
+    /// <summary>
+    /// Whether every floating-point value the source stores is an 8-byte double, whatever its declared
+    /// type (F356): SQLite's, whose <c>REAL</c>, <c>FLOAT</c> and <c>DOUBLE</c> alike hold a double. A
+    /// column it declares <c>REAL</c> is discovered as a DOUBLE, not a 4-byte float that would drop its
+    /// digits; and Chalk's own <c>REAL</c> is computed by Chalk rather than sent as a cast or a
+    /// comparison the source would answer in a double. False, the default, is a source whose
+    /// <c>REAL</c> is 4 bytes, as in PostgreSQL, DuckDB and SQL Server.
+    /// </summary>
+    public bool FloatsAreDoubles { get; init; }
 }

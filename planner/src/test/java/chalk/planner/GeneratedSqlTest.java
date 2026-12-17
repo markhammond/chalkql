@@ -464,6 +464,24 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F356: Chalk's REAL is a 4-byte float, and SQLite stores every float as a double, so a cast to REAL,
+   * and a comparison of it, stay with Chalk there; PostgreSQL and DuckDB, whose REAL is 4 bytes, are
+   * sent them.
+   */
+  @Test
+  void a_cast_to_real_stays_with_chalk_where_every_float_is_a_double() {
+    String sql = "SELECT CAST(high AS REAL) AS h FROM db.bars WHERE CAST(high AS REAL) > 1";
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText())
+        .containsIgnoringCase("high")
+        .doesNotContainPattern("(?i)CAST\\(\"high\" AS");
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("(?i)CAST\\(\"high\" AS (REAL|FLOAT)");
+    }
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)
