@@ -3509,6 +3509,9 @@ Three rules of arithmetic hold everywhere a number is rounded:
   `0.2`, because that double is really `0.29999999999999998…`. `n` defaults to 0, and may
   be negative. It is how to drop a fraction, where a cast to an integer rounds.
 
+A number written with an exponent, such as `0.3E0` or `3E-1`, is a double, as in standard
+SQL; one written without, such as `0.3`, is a DECIMAL. So `TRUNCATE(0.3, 1)` is `0.3`.
+
 A constant is rounded by the same rules while the statement is planned. A database is
 sent a cast to an integer only where it gives the same answer: PostgreSQL and DuckDB
 cast a DECIMAL and a double as ChalkQL does, so they are sent it; SQLite truncates, so

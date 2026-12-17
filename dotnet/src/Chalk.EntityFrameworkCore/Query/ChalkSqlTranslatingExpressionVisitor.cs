@@ -25,12 +25,29 @@ internal sealed class ChalkSqlTranslatingExpressionVisitor(
     /// <c>ChalkMath.Round</c> of a value that reads no column (<c>UseChalkExactRounding</c>, D388): computed in C#,
     /// exactly, a constant as the query is read and a parameter as each command runs, so every
     /// <see cref="MidpointRounding"/> answers, where ChalkQL spells only two. One that reads a column is the method
-    /// translator's, as <c>ROUND</c> or <c>TRUNCATE</c>.
+    /// translator's, as <c>ROUND</c> or <c>TRUNCATE</c>; where it is not, the refusal says why, since the query it
+    /// names has <c>ChalkMath.Round</c> where the host wrote <c>Math.Round</c>.
     /// </summary>
-    protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression) =>
-        ChalkExactRounding.IsChalkRound(methodCallExpression.Method) && RoundedInCSharp(methodCallExpression) is { } rounded
-            ? rounded
-            : base.VisitMethodCall(methodCallExpression);
+    protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
+    {
+        if (!ChalkExactRounding.IsChalkRound(methodCallExpression.Method))
+        {
+            return base.VisitMethodCall(methodCallExpression);
+        }
+
+        if (RoundedInCSharp(methodCallExpression) is { } rounded)
+        {
+            return rounded;
+        }
+
+        var translated = base.VisitMethodCall(methodCallExpression);
+        if (translated is not SqlExpression)
+        {
+            AddTranslationErrorDetails(ChalkExactRounding.WhyNotSent(methodCallExpression));
+        }
+
+        return translated;
+    }
 
     private SqlExpression? RoundedInCSharp(MethodCallExpression call)
     {

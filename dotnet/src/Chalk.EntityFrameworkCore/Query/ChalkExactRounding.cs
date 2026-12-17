@@ -59,6 +59,19 @@ internal static class ChalkExactRounding
     public static MethodInfo ExactRound(Type value) =>
         typeof(ChalkMath).GetMethod(nameof(ChalkMath.Round), [value, typeof(int), typeof(MidpointRounding)])!;
 
+    /// <summary>
+    /// Why ChalkQL is not sent <paramref name="call"/>, a <see cref="ChalkMath"/> rounding over a column, for EF
+    /// Core's refusal: the query it prints has <c>ChalkMath.Round</c> where the host wrote <c>Math.Round</c>.
+    /// </summary>
+    public static string WhyNotSent(MethodCallExpression call) =>
+        call.Arguments[1] is ConstantExpression { Value: int and < 0 }
+            ? "ChalkMath.Round stands for the query's Math.Round to a negative number of digits, which Math.Round refuses."
+            : "ChalkMath.Round stands for the query's Math.Round, MathF.Round, double.Round or float.Round of a double or "
+                + "a float to a number of digits, which is answered on its exact value, as .NET 11 answers it "
+                + "(UseChalkExactRounding). ChalkQL rounds such a value read from a column only to even (ROUND) or "
+                + "towards zero (TRUNCATE), with a constant MidpointRounding: use MidpointRounding.ToEven or "
+                + "MidpointRounding.ToZero, or round the value after reading it.";
+
     /// <summary>Each rounding to digits in a query, as <see cref="ChalkMath"/>'s, a midpoint to even where none is said.</summary>
     public static Expression Rewrite(Expression query) => new Rewriter().Visit(query);
 

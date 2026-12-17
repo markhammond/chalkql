@@ -137,6 +137,28 @@ public sealed class EfCoreNumericConversionTests(SharedSidecar sidecar)
             await scaled.Trades.CountAsync(t => Math.Round(price, 2, MidpointRounding.AwayFromZero) == 655.92, Ct));
     }
 
+    /// <summary>
+    /// A rounding ChalkQL cannot be sent, a double's away from zero over a column, is refused in a filter saying
+    /// why: the query EF Core prints has <c>ChalkMath.Round</c> where the code has <c>Math.Round</c>.
+    /// </summary>
+    [Fact]
+    public async Task A_rounding_chalkql_cannot_be_sent_is_refused_saying_why()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        Assert.SkipWhen(ChalkMath.RuntimeRoundsExactly, "Math.Round is not replaced on a runtime that rounds exactly.");
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, Rows);
+        await using var db = EfCoreQueryTests.Context(desk);
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.Trades.Where(t => Math.Round(t.Score, 1, MidpointRounding.AwayFromZero) == 0.2).ToListAsync(Ct));
+        Assert.Contains("ChalkMath.Round stands for the query's Math.Round", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("use MidpointRounding.ToEven or MidpointRounding.ToZero", refused.Message, StringComparison.Ordinal);
+
+        var negative = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.Trades.Where(t => Math.Round(t.Score, -1) == 0).ToListAsync(Ct));
+        Assert.Contains("a negative number of digits, which Math.Round refuses", negative.Message, StringComparison.Ordinal);
+    }
+
     private static TradesContext Context(AdoNetDesk desk, bool exactRounding) =>
         new(new DbContextOptionsBuilder<TradesContext>().UseChalk(desk.DataSource).UseChalkExactRounding(exactRounding).Options);
 
