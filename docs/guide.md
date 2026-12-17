@@ -2143,6 +2143,70 @@ integer digits need them too. So `qty * usd_price / usd_rate` over three `DECIMA
 columns is a `DECIMAL(38,6)`. Each result is computed exactly and rounded half away from zero
 to its scale, as every DECIMAL is. A result whose integer part still does not fit is refused.
 
+### Numbers and rounding
+
+ChalkQL has two kinds of number with a fraction. A DECIMAL holds decimal digits exactly. A
+DOUBLE or a REAL holds a binary fraction, the one nearest the digits it was given. They
+round differently, and which one a number is starts with how it is written.
+
+**Literals.** A number written with an exponent is a DOUBLE, as standard SQL makes it an
+approximate number: `1e5`, `6.023E-23` and `1.23e-4` are doubles. A number written without
+one is exact: `0.000123` is a DECIMAL(7, 6), `123.45` a DECIMAL(5, 2), and a whole number an
+INTEGER, or a BIGINT where it needs one. Calcite's
+[SQL reference](https://calcite.apache.org/docs/reference.html#scalar-types) gives the same
+examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`.
+
+To have a DECIMAL where you would write an exponent, use one of:
+
+- the digits without the exponent: `0.000123`;
+- a typed literal, which is never a double: `DECIMAL '1.23e-4'` is the DECIMAL(7, 6)
+  `0.000123`;
+- a cast from text: `CAST('1.23e-4' AS DECIMAL(10, 6))`.
+
+A cast of a double, such as `CAST(1.23e-4 AS DECIMAL(10, 6))`, rounds the double's exact
+value to the DECIMAL's scale. That gives the digits written when the scale is coarse enough,
+but not always: a DOUBLE column holding `0.3`, cast to DECIMAL(20, 18), is
+`0.299999999999999989`. A DECIMAL cast to a double is the double nearest its value.
+
+**Rounding.** Three rules hold everywhere a number is rounded:
+
+- A DECIMAL rounds a midpoint away from zero: a DECIMAL result, a cast to a DECIMAL, a
+  cast to an integer, and `ROUND`. `CAST(2.5 AS INTEGER)` is `3`, `CAST(-2.5 AS INTEGER)`
+  is `-3`, and `ROUND(0.125, 2)` is `0.13`, as PostgreSQL and MySQL do.
+- A double or a float rounds a midpoint to even, IEEE 754's own rule, in a cast to an
+  integer and in `ROUND`: `CAST(2.5E0 AS INTEGER)` and `ROUND(2.5E0)` are both `2`, and
+  `CAST(1.5E0 AS INTEGER)` is `2`, as PostgreSQL and MySQL do. It rounds the exact
+  value the number holds, not a scaled copy of it. So `ROUND(655.925E0, 2)` is `655.92`,
+  because that double is really `655.92499999999995…`, where the same digits as a DECIMAL
+  round to `655.93`.
+- `TRUNCATE(x, n)` drops the digits past `n` towards zero, on the same exact value, for a
+  DECIMAL and a double alike: `TRUNCATE(-1.57, 1)` is `-1.5`, and `TRUNCATE(0.3E0, 1)` is
+  `0.2`, because that double is really `0.29999999999999998…`. `n` defaults to 0, and may
+  be negative. It is how to drop a fraction, where a cast to an integer rounds.
+
+The same digits as a DECIMAL and as a double:
+
+| As a DECIMAL | Answer | As a double | Answer |
+|---|---|---|---|
+| `CAST(2.5 AS INTEGER)` | `3` | `CAST(2.5E0 AS INTEGER)` | `2` |
+| `ROUND(2.5)` | `3.0` | `ROUND(2.5E0)` | `2` |
+| `ROUND(0.125, 2)` | `0.130` | `ROUND(0.125E0, 2)` | `0.12` |
+| `ROUND(655.925, 2)` | `655.930` | `ROUND(655.925E0, 2)` | `655.92` |
+| `TRUNCATE(0.3, 1)` | `0.3` | `TRUNCATE(0.3E0, 1)` | `0.2` |
+
+**Where it is computed.** A constant cast to an integer, `ROUND` and `TRUNCATE` are
+rounded by the same rules while the statement is planned. A database is sent a cast to an
+integer only where it gives the same answer: PostgreSQL and DuckDB cast a DECIMAL and a
+double as ChalkQL does, so they are sent it; SQLite truncates, so ChalkQL casts the value
+itself there, and for any database it has not measured. PostgreSQL and DuckDB are sent
+`TRUNCATE`, as their `trunc`, over a DECIMAL to any `n` and over a double to none. A double
+to a number of digits is truncated by ChalkQL: PostgreSQL has no such `trunc`, and DuckDB's
+multiplies by a power of ten first, so `trunc(0.3, 1)` is `0.3` there.
+
+Through EF Core, C#'s conversions and `Math.Round` are translated only where ChalkQL gives
+C#'s answer, and a double rounded to digits answers as .NET 11 does, on .NET 10 too: see
+[EF Core: LINQ over ChalkQL](#ef-core-linq-over-chalkql).
+
 ### `LEAST` and `GREATEST`
 
 `LEAST(a, b, …)` and `GREATEST(a, b, …)` take values of any one comparable type: numbers,
@@ -3493,35 +3557,8 @@ a narrower type, use `Parameter(name, type)`, and still implement it with `decim
 `DateTime`. A date or time may also be written as its raw count: `int` days, or `long`
 units.
 
-Three rules of arithmetic hold everywhere a number is rounded:
-
-- A DECIMAL rounds a midpoint away from zero: a DECIMAL result, a cast to a DECIMAL, a
-  cast to an integer, and `ROUND`. `CAST(2.5 AS INTEGER)` is `3`, `CAST(-2.5 AS INTEGER)`
-  is `-3`, and `ROUND(0.125, 2)` is `0.13`, as PostgreSQL and MySQL do.
-- A double or a float rounds a midpoint to even, IEEE 754's own rule, in a cast to an
-  integer and in `ROUND`: `CAST(2.5E0 AS INTEGER)` and `ROUND(2.5E0)` are both `2`, and
-  `CAST(1.5E0 AS INTEGER)` is `2`, as PostgreSQL and MySQL do. It rounds the exact
-  value the number holds, not a scaled copy of it. So `ROUND(655.925E0, 2)` is `655.92`,
-  because that double is really `655.92499999999995…`, where the same digits as a DECIMAL
-  round to `655.93`.
-- `TRUNCATE(x, n)` drops the digits past `n` towards zero, on the same exact value, for a
-  DECIMAL and a double alike: `TRUNCATE(-1.57, 1)` is `-1.5`, and `TRUNCATE(0.3E0, 1)` is
-  `0.2`, because that double is really `0.29999999999999998…`. `n` defaults to 0, and may
-  be negative. It is how to drop a fraction, where a cast to an integer rounds.
-
-A number written with an exponent, such as `0.3E0` or `3E-1`, is a double, as in standard
-SQL; one written without, such as `0.3`, is a DECIMAL. So `TRUNCATE(0.3, 1)` is `0.3`.
-
-A constant is rounded by the same rules while the statement is planned. A database is
-sent a cast to an integer only where it gives the same answer: PostgreSQL and DuckDB
-cast a DECIMAL and a double as ChalkQL does, so they are sent it; SQLite truncates, so
-ChalkQL casts the value itself there, and for any database it has not measured.
-PostgreSQL and DuckDB are sent `TRUNCATE`, as their `trunc`, over a DECIMAL to any `n`
-and over a double to none. A double to a number of digits is truncated by ChalkQL:
-PostgreSQL has no such `trunc`, and DuckDB's multiplies by a power of ten first, so
-`trunc(0.3, 1)` is `0.3` there.
-
-The casts between DECIMAL and floating point are exact in both directions.
+A number is rounded in a Tier 1 function as it is anywhere else, and a value converts
+between DECIMAL and floating point the same way: see [Numbers and rounding](#numbers-and-rounding).
 
 Some values do not fit a Tier 1 type exactly:
 
