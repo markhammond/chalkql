@@ -1,10 +1,10 @@
 # Numbers
 
-ChalkQL gives a number the same answer wherever it is computed: by ChalkQL itself, by a
-database it sends SQL to, or, for a computation over literal numbers alone, such as
-`CAST(1.5 AS INTEGER)`, while the statement is planned. This page says how a number is typed,
-rounded and cast, and what each database is sent. It sits beside the [guide](guide.md), which
-covers the rest of ChalkQL.
+ChalkQL gives scalar numeric expressions the same answer whether it computes them itself,
+sends them to a database, or folds literal-only expressions while planning a statement.
+
+This page defines how numbers are typed, rounded and cast, and which computations ChalkQL
+sends to each database. For everything else, see the [guide](guide.md).
 
 - [Types](#types)
 - [Literals](#literals)
