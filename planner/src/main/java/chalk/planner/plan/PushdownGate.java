@@ -706,7 +706,19 @@ public final class PushdownGate {
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
-    return pushableFunctions.contains(id) && !unsupportedFunctions.contains(id);
+    return pushableFunctions.contains(id)
+        && !unsupportedFunctions.contains(id)
+        && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call));
+  }
+
+  /**
+   * D388: a {@code TRUNCATE} goes to a SQL source only where its dialect was measured to answer it
+   * as Chalk does ({@link SourceDialects#truncatesAsChalkDoes}). A source that interprets the pushed
+   * plan itself evaluates it as the IR says, so declaring it is enough.
+   */
+  private boolean truncatesAsChalkDoes(RexCall call) {
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
+        || SourceDialects.truncatesAsChalkDoes(dialect(), call);
   }
 
   /**

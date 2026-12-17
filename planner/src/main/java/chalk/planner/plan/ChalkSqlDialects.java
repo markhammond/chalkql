@@ -326,6 +326,19 @@ public final class ChalkSqlDialects {
     }
   }
 
+  /**
+   * {@code TRUNCATE(x [, n])} written {@code TRUNC(x [, n])}, as PostgreSQL and DuckDB name it: neither
+   * has a {@code TRUNCATE}. Which calls are sent is {@link SourceDialects#truncatesAsChalkDoes}'s.
+   */
+  private static void unparseTrunc(SqlWriter writer, SqlCall call) {
+    SqlWriter.Frame frame = writer.startFunCall("TRUNC");
+    for (SqlNode operand : call.getOperandList()) {
+      writer.sep(",");
+      operand.unparse(writer, 0, 0);
+    }
+    writer.endFunCall(frame);
+  }
+
   /** DuckDB, with the fetch spelled the way DuckDB documents it. */
   public static final class DuckDb extends DuckDBSqlDialect {
     public DuckDb(Context context) {
@@ -370,6 +383,11 @@ public final class ChalkSqlDialects {
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getOperator() == SqlStdOperatorTable.TRUNCATE) {
+        unparseTrunc(writer, call);
+        return;
+      }
+
       if (call.getOperator() == INTEGER_DIVIDE) {
         SqlWriter.Frame frame = writer.startList("(", ")");
         SqlSyntax.BINARY.unparse(writer, INTEGER_DIVIDE, call, 0, 0);
@@ -424,6 +442,11 @@ public final class ChalkSqlDialects {
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getOperator() == SqlStdOperatorTable.TRUNCATE) {
+        unparseTrunc(writer, call);
+        return;
+      }
+
       if (isAffixTest(call)) {
         SqlCall like =
             SqlStdOperatorTable.LIKE.createCall(

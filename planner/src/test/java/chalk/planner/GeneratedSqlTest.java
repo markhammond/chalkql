@@ -384,6 +384,67 @@ class GeneratedSqlTest {
   }
 
   /**
+   * D388: PostgreSQL and DuckDB are sent TRUNCATE, written TRUNC, over a decimal to any digit count
+   * and over a double to none, as both answer those as Chalk does.
+   */
+  @Test
+  void truncate_is_sent_as_trunc_where_the_dialect_answers_it_as_chalk_does() {
+    SourceCapabilities truncates = truncating();
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      String sql =
+          remoteQuery(
+                  truncates,
+                  profile,
+                  "SELECT TRUNCATE(vwap, 2) AS a, TRUNCATE(vwap) AS b, TRUNCATE(high) AS c FROM db.bars"
+                      + " WHERE TRUNCATE(vwap, -1) = 10")
+              .getQueryText();
+      assertThat(sql)
+          .as(profile.getDialect())
+          .contains("TRUNC(\"vwap\", 2) AS \"a\"")
+          .contains("TRUNC(\"vwap\") AS \"b\"")
+          .contains("TRUNC(\"high\") AS \"c\"")
+          .contains("WHERE TRUNC(\"vwap\", -1) = 10")
+          .doesNotContain("TRUNCATE");
+    }
+  }
+
+  /**
+   * D388: a double to a digit count, which PostgreSQL has no TRUNC for and DuckDB scales first, and an
+   * integer, which PostgreSQL answers as a double, stay with Chalk; so does every TRUNCATE in a dialect
+   * with no TRUNC, or one Chalk has not measured. The source is sent the column.
+   */
+  @Test
+  void truncate_stays_with_chalk_where_the_dialect_would_answer_otherwise() {
+    SourceCapabilities truncates = truncating();
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      for (String sql :
+          List.of(
+              "SELECT TRUNCATE(high, 1) AS h FROM db.bars",
+              "SELECT TRUNCATE(volume) AS v FROM db.bars")) {
+        assertThat(remoteQuery(truncates, profile, sql).getQueryText())
+            .as(profile.getDialect() + ": " + sql)
+            .doesNotContainPattern("(?i)TRUNC");
+      }
+    }
+
+    for (DialectProfile profile :
+        List.of(TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(truncates, profile, "SELECT TRUNCATE(vwap, 2) AS a FROM db.bars").getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContainPattern("(?i)TRUNC");
+    }
+  }
+
+  private static SourceCapabilities truncating() {
+    return TestCatalogs.fullSqlCapabilities()
+        .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)
+        .build();
+  }
+
+  /**
    * F336, D388: any other dialect keeps such a cast, since Chalk has not measured how it rounds,
    * and is sent the column instead. A cast that drops nothing is sent everywhere, as before.
    */

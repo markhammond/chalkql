@@ -1,6 +1,6 @@
 Chalk source conformance: kit
 server: SQLite through Microsoft.Data.Sqlite, in-process
-PASSED — 34 checks, 0 failed, 3 skipped
+PASSED — 35 checks, 0 failed, 4 skipped
 
 SKIP text strategy: VARCHAR: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
 PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
@@ -35,4 +35,5 @@ PASS STARTS_WITH and ENDS_WITH: declared compare case, and read a wildcard in th
 PASS LTRIM and RTRIM: declared remove the space alone, leaving a tab, as Chalk does, observed all 2 answers are Chalk's
 SKIP POWER at its edges: declared FunctionId.Power is not pushable, observed not asked, since nothing would be sent
 PASS EXP on overflow: declared infinity for a result too large for a double, as Chalk gives, observed the answer is Chalk's
+SKIP TRUNCATE towards zero: declared FunctionId.Truncate is not pushable, observed not asked, since nothing would be sent
 PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows

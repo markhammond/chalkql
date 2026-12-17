@@ -1662,7 +1662,9 @@ ChalkQL's cast rounds, so `(int)x` and `(long)x` of a decimal or a double are wr
 double, so a double's `Math.Round` is `ROUND`. A decimal's is `ROUND` only with
 `MidpointRounding.AwayFromZero`, which is how ChalkQL rounds a decimal: `Math.Round(price)` and
 `Math.Round(price, 2)` aren't translated, so they're refused in a filter and evaluated in C# in a
-projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`.
+projection, rather than answered otherwise. `MidpointRounding.ToZero` is `TRUNCATE`. A double's rounding
+to a number of digits isn't translated either: C# multiplies by a power of ten and rounds the product,
+where ChalkQL rounds the exact value, so `Math.Round(0.15, 1)` is `0.2` in C# and `0.1` in ChalkQL.
 
 **Raw ChalkQL.** `FromSql` and `Database.SqlQuery<T>` take ChalkQL, such as an `ASOF JOIN` or `GROUPING SETS`,
 and LINQ composes over it:
@@ -3484,13 +3486,18 @@ Three rules of arithmetic hold everywhere a number is rounded:
   because that double is really `655.92499999999995…`, where the same digits as a DECIMAL
   round to `655.93`.
 - `TRUNCATE(x, n)` drops the digits past `n` towards zero, on the same exact value, for a
-  DECIMAL and a double alike: `TRUNCATE(-1.57, 1)` is `-1.5`. `n` defaults to 0, and may
+  DECIMAL and a double alike: `TRUNCATE(-1.57, 1)` is `-1.5`, and `TRUNCATE(0.3E0, 1)` is
+  `0.2`, because that double is really `0.29999999999999998…`. `n` defaults to 0, and may
   be negative. It is how to drop a fraction, where a cast to an integer rounds.
 
 A constant is rounded by the same rules while the statement is planned. A database is
 sent a cast to an integer only where it gives the same answer: PostgreSQL and DuckDB
 cast a DECIMAL and a double as ChalkQL does, so they are sent it; SQLite truncates, so
 ChalkQL casts the value itself there, and for any database it has not measured.
+PostgreSQL and DuckDB are sent `TRUNCATE`, as their `trunc`, over a DECIMAL to any `n`
+and over a double to none. A double to a number of digits is truncated by ChalkQL:
+PostgreSQL has no such `trunc`, and DuckDB's multiplies by a power of ten first, so
+`trunc(0.3, 1)` is `0.3` there.
 
 The casts between DECIMAL and floating point are exact in both directions.
 

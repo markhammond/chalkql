@@ -26,6 +26,7 @@ import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.dialect.PostgresqlSqlDialect;
 import org.apache.calcite.sql.parser.SqlParserPos;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -255,6 +256,29 @@ public final class SourceDialects {
    */
   public static boolean castsToIntegerAsChalkDoes(SqlDialect dialect, RelDataType from) {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether this dialect answers this {@code TRUNCATE} as Chalk does, so it may be sent, written
+   * {@code trunc} (D388). Measured on 2026-12-17 against PostgreSQL 16.13 and DuckDB (through
+   * DuckDB.NET 1.5.5): both truncate a decimal to any digit count exactly, a negative count and one
+   * past the scale included, and a double to no digits, NaN and the infinities as they are. Not sent:
+   * a double to a digit count, which PostgreSQL has no function for and DuckDB scales by a power of
+   * ten first ({@code trunc(0.3E0, 1)} is 0.3 there, and 0.2 by the exact value, as Chalk has it); a
+   * float or an integer, which PostgreSQL answers as a double, losing a BIGINT's digits past 2^53;
+   * and a digit count that is not an INTEGER, which neither has a function for. SQLite has no
+   * {@code trunc}, and a dialect Chalk has not measured may spell or answer it otherwise.
+   */
+  public static boolean truncatesAsChalkDoes(SqlDialect dialect, RexCall call) {
+    if (!(dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb)) {
+      return false;
+    }
+    RelDataType value = call.getOperands().get(0).getType();
+    if (call.getOperands().size() == 1) {
+      return SqlTypeUtil.isDecimal(value) || value.getSqlTypeName() == SqlTypeName.DOUBLE;
+    }
+    return SqlTypeUtil.isDecimal(value)
+        && call.getOperands().get(1).getType().getSqlTypeName() == SqlTypeName.INTEGER;
   }
 
   // ------------------------------------------------------- can this dialect write an offset (F121)

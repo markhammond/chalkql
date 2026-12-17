@@ -121,8 +121,21 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             null, "CAST(\"n\" AS BIGINT)", "CAST(\"n\" AS BIGINT)"),
         new("SELECT id FROM words WHERE CAST(n AS INTEGER) = 2",
             null, "WHERE CAST(\"n\" AS INTEGER) = 2", "WHERE CAST(\"n\" AS INTEGER) = 2"),
-        // As doubles, so each database's DECIMAL scale prints alike.
-        new("SELECT id, CAST(TRUNCATE(d, 1) AS DOUBLE), TRUNCATE(n), CAST(TRUNCATE(d) AS DOUBLE) FROM words", null, null, null),
+        // TRUNCATE is TRUNC in both, over a decimal to any digit count and a double to none (D388). A
+        // decimal is read as a double, so each database's DECIMAL scale prints alike.
+        new("SELECT id, CAST(TRUNCATE(d, 1) AS DOUBLE) FROM words",
+            null, "TRUNC(\"d\", 1)", "TRUNC(\"d\", 1)"),
+        new("SELECT id, CAST(TRUNCATE(d * 1000, -2) AS DOUBLE) FROM words",
+            null, "TRUNC(\"d\" * 1000, -2)", "TRUNC(\"d\" * 1000, -2)"),
+        new("SELECT id FROM words WHERE TRUNCATE(d) = -1",
+            null, "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000", "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000"),
+        new("SELECT id, TRUNCATE(n) FROM words",
+            null, "TRUNC(\"n\")", "TRUNC(\"n\")"),
+        new("SELECT id, CAST(TRUNCATE(d) AS INTEGER) FROM words",
+            null, "CAST(TRUNC(\"d\") AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)"),
+        // A double to a digit count stays here: PostgreSQL has no TRUNC for it, and DuckDB scales it
+        // by a power of ten first, where ChalkQL truncates the exact value.
+        new("SELECT id, TRUNCATE(n, 1) FROM words", null, null, null),
     ];
 
     [Fact]
@@ -317,6 +330,7 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         return call switch
         {
             "SQRT" => "POWER",
+            "TRUNCATE" => "TRUNC(",
             "CAST" => "CAST(\"",
             _ => call,
         };
