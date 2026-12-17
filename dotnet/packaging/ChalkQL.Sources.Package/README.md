@@ -135,6 +135,17 @@ is written into the query text with the value bound at execution, in the spellin
 escape stated, since PostgreSQL's default escape is a backslash and ChalkQL has none. `ILIKE` is
 evaluated by ChalkQL itself, because databases fold case differently.
 
+**Numbers.** A computation is sent only to a database measured to give ChalkQL's answer; otherwise
+the database is sent the column, and ChalkQL computes the rest. PostgreSQL and DuckDB are sent a
+cast to an integer and `TRUNCATE`, as `trunc`; SQLite is sent neither, since its cast truncates and
+it has no `trunc`. A division or `MOD` whose divisor may be zero is sent where a zero divisor is answered as in ChalkQL, to
+PostgreSQL for an integer or a DECIMAL and to DuckDB for a double, and is computed by ChalkQL
+elsewhere, unless the divisor is a constant or `NULLIF(x, 0)`. SQLite stores every float in 8
+bytes, so its preset reads a `REAL` column as a double. MySQL has no preset yet: it is sent none of
+these, but it is sent an integer division as its `DIV`, since its `/` gives a fraction.
+[Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md) has the table for
+each database.
+
 Queries may span several sources at once, including joins between remote databases and
 application-owned tables.
 
@@ -172,7 +183,9 @@ disagreement in production.
 See the [ChalkQL guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md) for source
 configuration,
 [composite columns](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#composite-columns)
-and extension points, the
+and extension points,
+[Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md) for how numbers are
+rounded and what each database is sent, the
 [tutorial](https://github.com/markhammond/chalkql/blob/main/docs/tutorial.md) for worked federation
 examples, and the
 [Akade source README](https://github.com/markhammond/chalkql/blob/main/dotnet/src/Chalk.Sources.Akade/README.md).
