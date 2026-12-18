@@ -321,10 +321,12 @@ internal sealed class CastFromStringExpr : CastExprBase
                 return;
 
             case TypeKind.Decimal:
+                // A SQL number literal, as for a double (F353): a sign, digits with a point, an exponent;
+                // no group separator and no trailing sign, which NumberStyles.Number would read.
                 NumberLanes.WriteDecimal(
                     Kind,
                     Type,
-                    decimal.Parse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture),
+                    decimal.Parse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture),
                     lane);
                 return;
 
@@ -477,7 +479,9 @@ internal static class NumberLanes
                 Decimals.Write(lane, (decimal)value, type.Precision, type.Scale);
                 return;
             default:
-                WriteInteger(kind, type, checked((long)Math.Truncate(value)), lane);
+                // D388: a double's or a float's cast to an integer rounds half to even, as its ROUND
+                // does, on its exact value.
+                WriteInteger(kind, type, checked((long)Math.Round(value, MidpointRounding.ToEven)), lane);
                 return;
         }
     }
@@ -496,7 +500,9 @@ internal static class NumberLanes
                 System.Runtime.InteropServices.MemoryMarshal.Write(lane, (double)value);
                 return;
             default:
-                WriteInteger(kind, type, checked((long)decimal.Truncate(value)), lane);
+                // D388: a decimal's cast to an integer rounds half away from zero, as its ROUND and a
+                // cast to a DECIMAL do.
+                WriteInteger(kind, type, checked((long)decimal.Round(value, 0, MidpointRounding.AwayFromZero)), lane);
                 return;
         }
     }

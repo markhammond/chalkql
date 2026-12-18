@@ -175,7 +175,15 @@ internal readonly struct CeilOp<T> : IUnaryNumericOp<T>
 internal readonly struct RoundOp<T> : IUnaryNumericOp<T>
     where T : IFloatingPoint<T>
 {
-    public static T Apply(T value) => T.Round(value, 0, MidpointRounding.AwayFromZero);
+    // D388: a double or a float rounds half to even, IEEE 754's own rule, on its exact value.
+    public static T Apply(T value) => T.Round(value, 0, MidpointRounding.ToEven);
+}
+
+/// <summary>TRUNCATE with no digit count: the fraction dropped, towards zero (D388).</summary>
+internal readonly struct TruncateOp<T> : IUnaryNumericOp<T>
+    where T : IFloatingPoint<T>
+{
+    public static T Apply(T value) => T.Truncate(value);
 }
 
 /// <summary>

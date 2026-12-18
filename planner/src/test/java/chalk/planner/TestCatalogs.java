@@ -427,6 +427,7 @@ public final class TestCatalogs {
         .setDefaultNullCollation(chalk.ir.v1.NullCollation.NULL_COLLATION_LOW)
         .setSupportsNullOrderingClause(true)
         .setStringCollation(chalk.ir.v1.StringCollation.STRING_COLLATION_BINARY)
+        .setFloatsAreDoubles(true)
         .build();
   }
 

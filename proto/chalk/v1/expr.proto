@@ -242,7 +242,8 @@ enum FunctionId {
   FUNCTION_ID_ABS = 26;
   FUNCTION_ID_FLOOR = 27;
   FUNCTION_ID_CEIL = 28;
-  // (x) or (x, I32 digits).
+  // (x) or (x, I32 digits). A DECIMAL rounds a midpoint away from zero; FP32 and FP64 to even, on the
+  // exact value (D388).
   FUNCTION_ID_ROUND = 29;
   // POWER, SQRT, LN, LOG10 and EXP answer FP64 whatever numeric kind their operands are, following
   // IEEE 754: LN(0) is -infinity and a negative's NaN. SQRT is planned as POWER(x, 0.5). SIGN answers
@@ -342,6 +343,10 @@ enum FunctionId {
   // evaluates the condition over the batch and, should it raise, over each row alone. A statement
   // cannot write it. It is not a source function in any dialect, so it never pushes.
   FUNCTION_ID_GUARDED = 85;
+  // (x) or (x, I32 digits): x with its digits past the count dropped, towards zero, in x's own type —
+  // TRUNCATE(1.57, 1) is 1.5 and TRUNCATE(-1.5) is -1 — on the exact value of a double, as ROUND (D388).
+  // What a host writes to drop a fraction, where a cast to an integer rounds it as ROUND does.
+  FUNCTION_ID_TRUNCATE = 86;
 }
 
 // Aggregate functions. Argument and result types are on the Measure.

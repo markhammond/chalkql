@@ -1844,3 +1844,9 @@ Chalk.Client.PrepareOptions.ResultKey.get -> System.Collections.Generic.IReadOnl
 Chalk.Client.PrepareOptions.ResultKey.init -> void
 const Chalk.Client.Rpc.PlannerOptions.ResultKeyFieldNumber = 13 -> int
 ~Chalk.Client.Rpc.PlannerOptions.ResultKey.get -> Google.Protobuf.Collections.RepeatedField<string>
+Chalk.Client.ChalkMath
+static Chalk.Client.ChalkMath.Round(double value, int digits) -> double
+static Chalk.Client.ChalkMath.Round(double value, int digits, System.MidpointRounding mode) -> double
+static Chalk.Client.ChalkMath.Round(float value, int digits) -> float
+static Chalk.Client.ChalkMath.Round(float value, int digits, System.MidpointRounding mode) -> float
+static Chalk.Client.ChalkMath.RuntimeRoundsExactly.get -> bool

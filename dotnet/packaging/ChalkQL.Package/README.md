@@ -137,8 +137,9 @@ In-process collections can declare keys, collations, statistics and indexes, whi
 Operations run in the source where possible and in ChalkQL otherwise, with one meaning either way:
 
 * **NULL ordering.** NULLs sort last ascending and first descending. Sorts push down only when the source supports or already matches that order.
-* **Integer arithmetic.** Division, `MOD` and integer sums behave consistently across dialects; ChalkQL emits each source's native operator and casts widened sums back to their declared type.
+* **Integer arithmetic.** Division, `MOD` and integer sums behave consistently across dialects; ChalkQL emits each source's native operator and casts widened sums back to their declared type. A division whose divisor may be zero runs in a database only where it answers a zero divisor as ChalkQL does, and in ChalkQL elsewhere.
 * **String comparisons.** Equality, `IN`, string joins and `LIKE` push down where the source compares code points as ChalkQL does — as PostgreSQL does, even under a locale. Ordering, ranges and a string's `MIN`/`MAX` push down only where the source's collation is ChalkQL's own.
+* **Numbers and rounding.** Within ChalkQL's own SQL there's no ambiguity: `REAL` is always 4 bytes, and `DOUBLE`, `DOUBLE PRECISION` and `FLOAT` are 8, whatever a database calls them. A DECIMAL rounds a midpoint away from zero and a double rounds to even, on its exact value, wherever the rounding is computed. A cast to an integer rounds the same way, and `TRUNCATE` drops the fraction. An average of an integer or a DECIMAL is a DECIMAL with at least six decimal places. A number written with an exponent, such as `1e5`, is a double, as in standard SQL — see [Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md).
 
 SQL leaves some orders unspecified — `LIMIT` without `ORDER BY`, tied sort keys, an unordered first row per group, `STRING_AGG` without `WITHIN GROUP` — and an answer that depends on one can change from one run to the next. The planner knows what each source guarantees, and can report a statement that isn't totally ordered:
 
@@ -334,7 +335,9 @@ The JVM process boundary is intentional. It preserves Apache Calcite's planner e
 
 **Composite types are deliberately limited.** They are flat, have no whole-value ordering or equality, and currently originate only from client functions and in-process table columns. Use their scalar fields for grouping, ordering, comparison, joins and indexes.
 
-**Rounding follows SQL type semantics.** `ROUND` rounds the value represented by its input type. Exact numeric values use decimal rounding semantics; approximate numeric values may produce different results because their represented value need not equal the corresponding decimal value. ChalkQL is consistent with SQL Server and DuckDB; PostgreSQL declines to offer `ROUND(DOUBLE, scale)`.
+**An average is a decimal.** `AVG` of an integer or a `DECIMAL(p, s)` column is a `DECIMAL(38, max(s, 6))`: the average of 1 and 2 is 1.500000, not 1. Read it as a `decimal`. To keep an integer, cast it, and the cast rounds: `CAST(AVG(x) AS BIGINT)`. An average of a double is a double.
+
+**Rounding goes by type.** A DECIMAL rounds a midpoint away from zero, and a double rounds a midpoint to even, on the value it really holds: `ROUND(2.5)` is 3 and `ROUND(2.5E0)` is 2, and `ROUND(655.925E0, 2)` is 655.92, because that double is a little under 655.925. A cast to an integer rounds the same way, and `TRUNCATE` drops the fraction. A number written with an exponent, such as `0.3E0`, is a double, as in standard SQL; `0.3` is a DECIMAL. The answer is the same wherever the work runs. [Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md) gives the rules and what each database is sent.
 
 **ChalkQL is currently read-only.** `SELECT` is supported; DML, DDL and transactions are not.
 
@@ -343,6 +346,8 @@ The JVM process boundary is intentional. It preserves Apache Calcite's planner e
 ## Documentation
 
 The [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md) covers configuration, behaviour and extension points.
+
+[Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md) covers how numbers are typed, rounded and cast, and which computations each database is sent.
 
 The [tutorial](https://github.com/markhammond/chalkql/blob/main/docs/tutorial.md) follows one marketplace from application-owned tables through federation, functions, entitlements, replanning and temporal streaming queries. Its published output is captured from real executions and checked by the repository's tutorial script.
 

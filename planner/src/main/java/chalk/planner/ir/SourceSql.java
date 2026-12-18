@@ -249,11 +249,14 @@ public final class SourceSql {
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
-      return integerDivision == null
-          ? unguarded
-          : substitute(
-              unguarded,
-              rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+      RelNode divided =
+          integerDivision == null
+              ? unguarded
+              : substitute(
+                  unguarded,
+                  rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+
+      return divided;
     }
 
     /** {@code $chalk$guarded(condition)} written as the condition. */

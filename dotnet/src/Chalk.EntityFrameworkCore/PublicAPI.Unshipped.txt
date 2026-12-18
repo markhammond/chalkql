@@ -34,3 +34,10 @@ override Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.TranslateParamet
 override Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder.UseParameterizedCollectionMode(Microsoft.EntityFrameworkCore.ParameterTranslationMode parameterizedCollectionMode) -> Chalk.EntityFrameworkCore.ChalkDbContextOptionsBuilder!
 Chalk.EntityFrameworkCore.ChalkEventId
 static readonly Chalk.EntityFrameworkCore.ChalkEventId.NotTotallyOrderedWarning -> Microsoft.Extensions.Logging.EventId
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalkExactRounding(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalkExactRounding(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder! optionsBuilder, bool enabled) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalkExactRounding<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+static Microsoft.EntityFrameworkCore.ChalkDbContextOptionsBuilderExtensions.UseChalkExactRounding<TContext>(this Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>! optionsBuilder, bool enabled) -> Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<TContext!>!
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.ExactRounding.get -> bool
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.ExactRoundingInEffect.get -> bool
+virtual Chalk.EntityFrameworkCore.ChalkOptionsExtension.WithExactRounding(bool exactRounding) -> Chalk.EntityFrameworkCore.ChalkOptionsExtension!

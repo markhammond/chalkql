@@ -207,6 +207,7 @@ internal sealed class DecimalUnaryExpr : VectorExprBase
                 FunctionId.Floor => decimal.Floor(x),
                 FunctionId.Ceil => decimal.Ceiling(x),
                 FunctionId.Sign => Math.Sign(x),
+                FunctionId.Truncate => Rounding.Round(x, _digits is null ? 0 : d[i], MidpointRounding.ToZero),
                 _ => Rounding.Round(x, _digits is null ? 0 : d[i]),
             };
 
@@ -217,18 +218,24 @@ internal sealed class DecimalUnaryExpr : VectorExprBase
     }
 }
 
-/// <summary>Floating-point ROUND to a number of digits, which SQL rounds half away from zero.</summary>
+/// <summary>Floating-point ROUND or TRUNCATE to a number of digits: ROUND half to even, as IEEE 754 rounds (D388).</summary>
 internal sealed class RoundDigitsExpr<T> : VectorExprBase
     where T : unmanaged, System.Numerics.IFloatingPoint<T>
 {
     private readonly IVectorExpr _operand;
     private readonly IVectorExpr _digits;
+    private readonly MidpointRounding _mode;
 
-    public RoundDigitsExpr(ChalkType type, IVectorExpr operand, IVectorExpr digits)
+    /// <param name="mode">
+    /// <see cref="MidpointRounding.ToEven"/> for a double's or a float's ROUND,
+    /// <see cref="MidpointRounding.ToZero"/> for TRUNCATE (D388).
+    /// </param>
+    public RoundDigitsExpr(ChalkType type, IVectorExpr operand, IVectorExpr digits, MidpointRounding mode)
         : base(type)
     {
         _operand = operand;
         _digits = digits;
+        _mode = mode;
     }
 
     public override Vector Evaluate(EvalContext context)
@@ -250,7 +257,7 @@ internal sealed class RoundDigitsExpr<T> : VectorExprBase
                 continue;
             }
 
-            result[i] = Rounding.Round(a[i], d[i]);
+            result[i] = Rounding.Round(a[i], d[i], _mode);
         }
 
         return Scratch.Finish(length, nulls);
@@ -258,7 +265,8 @@ internal sealed class RoundDigitsExpr<T> : VectorExprBase
 }
 
 /// <summary>
-/// ROUND to a signed number of digits, half away from zero as SQL rounds, on the exact value (F134,
+/// ROUND to a signed number of digits on the exact value (F134; D388: a decimal half away from zero, the
+/// overloads with a mode for a double's half to even and TRUNCATE's towards zero,
 /// <see cref="Numeric.ExactRounding"/>): a negative count rounds to a power of ten, and a count at or
 /// beyond the value's own precision leaves it as it is.
 /// </summary>
@@ -267,20 +275,28 @@ internal static class Rounding
     public static decimal Round(decimal value, int digits) =>
         Numeric.ExactRounding.Round(value, digits, MidpointRounding.AwayFromZero);
 
+    /// <summary>The same under <paramref name="mode"/>: <see cref="MidpointRounding.ToZero"/> is TRUNCATE (D388).</summary>
+    public static decimal Round(decimal value, int digits, MidpointRounding mode) =>
+        Numeric.ExactRounding.Round(value, digits, mode);
+
     public static T Round<T>(T value, int digits)
+        where T : System.Numerics.IFloatingPoint<T> =>
+        Round(value, digits, MidpointRounding.AwayFromZero);
+
+    public static T Round<T>(T value, int digits, MidpointRounding mode)
         where T : System.Numerics.IFloatingPoint<T>
     {
         if (typeof(T) == typeof(double))
         {
             var rounded = Numeric.ExactRounding.Round(
-                System.Runtime.CompilerServices.Unsafe.As<T, double>(ref value), digits, MidpointRounding.AwayFromZero);
+                System.Runtime.CompilerServices.Unsafe.As<T, double>(ref value), digits, mode);
             return System.Runtime.CompilerServices.Unsafe.As<double, T>(ref rounded);
         }
 
         if (typeof(T) == typeof(float))
         {
             var rounded = Numeric.ExactRounding.Round(
-                System.Runtime.CompilerServices.Unsafe.As<T, float>(ref value), digits, MidpointRounding.AwayFromZero);
+                System.Runtime.CompilerServices.Unsafe.As<T, float>(ref value), digits, mode);
             return System.Runtime.CompilerServices.Unsafe.As<float, T>(ref rounded);
         }
 

@@ -1,6 +1,6 @@
 Chalk source conformance: kit
 server: DuckDB through DuckDB.NET, in-process
-PASSED — 36 checks, 0 failed, 2 skipped
+PASSED — 37 checks, 0 failed, 2 skipped
 
 SKIP text strategy: Varchar: declared (undeclared), observed String. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.String }) on this source's builder to skip the measurement.
 PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
@@ -37,4 +37,5 @@ PASS STARTS_WITH and ENDS_WITH: declared compare case, and read a wildcard in th
 PASS LTRIM and RTRIM: declared remove the space alone, leaving a tab, as Chalk does, observed all 2 answers are Chalk's
 PASS POWER at its edges: declared NaN for a negative to a fractional power and infinity for zero to a negative one, as IEEE 754 and Chalk give, observed all 2 answers are Chalk's
 PASS EXP on overflow: declared infinity for a result too large for a double, as Chalk gives, observed the answer is Chalk's
+PASS TRUNCATE towards zero: declared drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does, observed all 5 answers are Chalk's
 PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows

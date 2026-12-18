@@ -1,6 +1,6 @@
 -- u1
 report org_id:Full, a:PerRow, orders:Some
-1|8204810
+1|8204810.333333
 2|<null>
 3|8811119
 

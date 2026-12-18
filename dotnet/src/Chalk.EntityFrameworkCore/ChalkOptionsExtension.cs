@@ -1,6 +1,7 @@
 using System.Globalization;
 using Chalk.Client;
 using Chalk.Data;
+using Chalk.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +33,7 @@ public class ChalkOptionsExtension : RelationalOptionsExtension
         DataSource = copyFrom.DataSource;
         Context = copyFrom.Context;
         PreparedFor = copyFrom.PreparedFor;
+        ExactRounding = copyFrom.ExactRounding;
     }
 
     /// <summary>The data source the connections come from, or null where the host gave a connection.</summary>
@@ -42,6 +44,18 @@ public class ChalkOptionsExtension : RelationalOptionsExtension
 
     /// <summary>What each statement is prepared for (<see cref="ChalkConnection.PreparedFor"/>), or null for the default.</summary>
     public virtual RequestContext? PreparedFor { get; private set; }
+
+    /// <summary>
+    /// Whether a double's or a float's rounding to a number of digits answers as .NET 11's <c>Math.Round</c> does,
+    /// on its exact value (<c>UseChalkExactRounding</c>, D388). On by default.
+    /// </summary>
+    public virtual bool ExactRounding { get; private set; } = true;
+
+    /// <summary>
+    /// Whether <see cref="ExactRounding"/> changes anything: on, on a runtime whose <c>Math.Round</c> scales the
+    /// value by a power of ten (.NET 10 and earlier). On one that rounds exactly it has nothing to do.
+    /// </summary>
+    public virtual bool ExactRoundingInEffect => ExactRounding && !ChalkMath.RuntimeRoundsExactly;
 
     /// <inheritdoc />
     public override DbContextOptionsExtensionInfo Info => _info ??= new ExtensionInfo(this);
@@ -70,8 +84,25 @@ public class ChalkOptionsExtension : RelationalOptionsExtension
         return clone;
     }
 
+    /// <summary>These options, with <see cref="ExactRounding"/> as <paramref name="exactRounding"/> says.</summary>
+    public virtual ChalkOptionsExtension WithExactRounding(bool exactRounding)
+    {
+        var clone = (ChalkOptionsExtension)Clone();
+        clone.ExactRounding = exactRounding;
+        return clone;
+    }
+
     /// <inheritdoc />
-    public override void ApplyServices(IServiceCollection services) => services.AddEntityFrameworkChalk();
+    public override void ApplyServices(IServiceCollection services)
+    {
+        // Ahead of the provider's own, which EF Core's would otherwise take the place of.
+        if (ExactRoundingInEffect)
+        {
+            ChalkExactRounding.AddServices(services);
+        }
+
+        services.AddEntityFrameworkChalk();
+    }
 
     /// <summary>
     /// Refuses, before any query, what cannot work (D379): no data source or connection, and a list sent
@@ -105,11 +136,18 @@ public class ChalkOptionsExtension : RelationalOptionsExtension
                 ? string.Create(CultureInfo.InvariantCulture, $"using ChalkQL data source '{name}' ")
                 : "using ChalkQL ";
 
-        public override int GetServiceProviderHashCode() => 0;
+        // Exact rounding changes how a query is read, so a context with it and one without do not share cached
+        // queries; where it changes nothing, they do.
+        public override int GetServiceProviderHashCode() => Extension.ExactRoundingInEffect ? 1 : 0;
 
-        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other) => other is ExtensionInfo;
+        public override bool ShouldUseSameServiceProvider(DbContextOptionsExtensionInfo other) =>
+            other is ExtensionInfo info && info.Extension.ExactRoundingInEffect == Extension.ExactRoundingInEffect;
 
-        public override void PopulateDebugInfo(IDictionary<string, string> debugInfo) =>
+        public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
+        {
             debugInfo["ChalkQL:" + nameof(ChalkDbContextOptionsBuilderExtensions.UseChalk)] = "1";
+            debugInfo["ChalkQL:" + nameof(ChalkDbContextOptionsBuilderExtensions.UseChalkExactRounding)] =
+                Extension.ExactRoundingInEffect ? "1" : "0";
+        }
     }
 }

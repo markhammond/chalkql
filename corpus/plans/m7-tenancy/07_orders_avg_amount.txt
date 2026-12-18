@@ -1,6 +1,6 @@
 -- u1
 report a:PerRow, orders:Some
-8356387
+8356387.5
 
 -- u2
 report a:PerRow, orders:Some

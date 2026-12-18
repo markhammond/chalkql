@@ -45,7 +45,7 @@ internal static class KernelRegistry
                 Arithmetic(call, result, compile),
 
             FunctionId.Negate or FunctionId.Abs or FunctionId.Floor
-                or FunctionId.Ceil or FunctionId.Round or FunctionId.Sign =>
+                or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Unary(call, result, compile),
 
             // F308: over FP64, whatever numeric kind the operand is, following IEEE 754 as division does.
@@ -395,14 +395,15 @@ internal static class KernelRegistry
     {
         var operand = compile(call.Args[0]);
         var digits = call.Args.Count > 1 ? compile(call.Args[1]) : null;
-        var rounding = call.Function is FunctionId.Floor or FunctionId.Ceil or FunctionId.Round;
+        var rounding = call.Function is FunctionId.Floor or FunctionId.Ceil or FunctionId.Round
+            or FunctionId.Truncate;
 
-        if (digits is not null && call.Function != FunctionId.Round)
+        if (digits is not null && call.Function is not (FunctionId.Round or FunctionId.Truncate))
         {
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
                 $"{call.Function}({operand.Type}, {digits.Type})",
-                "Only ROUND takes a digit count.");
+                "Only ROUND and TRUNCATE take a digit count.");
         }
 
         if (result.Kind == TypeKind.Decimal)
@@ -415,7 +416,7 @@ internal static class KernelRegistry
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
                 $"{call.Function}({operand.Type})",
-                "FLOOR, CEIL and ROUND are defined for FP and DECIMAL.");
+                "FLOOR, CEIL, ROUND and TRUNCATE are defined for FP and DECIMAL.");
         }
 
         // D337: an interval negated, its count negated.
@@ -461,9 +462,13 @@ internal static class KernelRegistry
                 FunctionId.Sign => new UnaryNumericExpr<T, SignOp<T>>(result, operand),
                 FunctionId.Floor => new UnaryNumericExpr<T, FloorOp<T>>(result, operand),
                 FunctionId.Ceil => new UnaryNumericExpr<T, CeilOp<T>>(result, operand),
+                FunctionId.Truncate => digits is null
+                    ? new UnaryNumericExpr<T, TruncateOp<T>>(result, operand)
+                    : new RoundDigitsExpr<T>(result, operand, digits, MidpointRounding.ToZero),
+                // D388: a double or a float rounds half to even; a decimal, above, away from zero.
                 _ => digits is null
                     ? new UnaryNumericExpr<T, RoundOp<T>>(result, operand)
-                    : new RoundDigitsExpr<T>(result, operand, digits),
+                    : new RoundDigitsExpr<T>(result, operand, digits, MidpointRounding.ToEven),
             };
     }
 

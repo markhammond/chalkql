@@ -21,14 +21,15 @@ namespace Chalk.Integration.Tests;
 /// </summary>
 /// <remarks>
 /// DuckDB's <c>reports</c> holds a level written as text: R2's is <c>X</c>, which does not convert.
-/// PostgreSQL's holds a weight: R2's is zero, and PostgreSQL raises on a floating-point division by
-/// zero (SQLSTATE 22012) where ChalkQL answers infinity.
+/// PostgreSQL's holds a score and a weight: R2's product is past the largest double, and PostgreSQL
+/// raises on a floating-point overflow (SQLSTATE 22003) where ChalkQL answers infinity. (A division
+/// whose divisor may be zero, which PostgreSQL raises on too, is not sent it for a double: F348.)
 /// </remarks>
 [Collection(SidecarCollection.Name)]
 public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres postgres)
 {
     private const string Cast = "CAST(Level AS INTEGER) <= 2";
-    private const string Division = "score / weight < 2.0";
+    private const string Overflow = "score * weight < 2.0";
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static string? _duckFile;
@@ -74,7 +75,7 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
     }
 
     /// <summary>
-    /// PostgreSQL raises on R2's division before it returns a row; the read is made again here, the
+    /// PostgreSQL raises on R2's product before it returns a row; the read is made again here, the
     /// predicate evaluated by ChalkQL, and R1 and R3 are the answer, as they are in process. The
     /// observer hears the source's error class and its message.
     /// </summary>
@@ -82,23 +83,23 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
     public async Task A_source_that_raises_has_its_part_evaluated_here()
     {
         var observer = new Decisions();
-        await using var engine = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor { RowPredicate = Division }));
+        await using var engine = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor { RowPredicate = Overflow }));
 
         Assert.Equal(["R1", "R3"], await RowsAsync(engine, "SELECT report_id FROM reports ORDER BY report_id", observer));
 
         var decision = Assert.Single(observer.Seen);
         Assert.Equal(ClosedResolution.EvaluatedHere, decision.Resolution);
         Assert.Equal(IndeterminateAt.Source, decision.At);
-        Assert.Equal("22012", decision.SqlState);
+        Assert.Equal("22003", decision.SqlState);
         Assert.Equal("main.reports", decision.Tables);
-        Assert.Contains("division by zero", decision.Reason, StringComparison.Ordinal);
+        Assert.Contains("out of range", decision.Reason, StringComparison.Ordinal);
     }
 
     /// <summary>The same with no observer: nothing is built for one, and the answer is the same.</summary>
     [Fact]
     public async Task Unobserved_the_answer_is_the_same()
     {
-        await using var engine = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor { RowPredicate = Division }));
+        await using var engine = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor { RowPredicate = Overflow }));
 
         Assert.Equal(["R1"], await RowsAsync(engine, "SELECT report_id FROM reports WHERE note <> 'third'"));
     }
@@ -113,7 +114,7 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
         var observer = new Decisions();
         await using var engine = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor
         {
-            RowPredicate = Division,
+            RowPredicate = Overflow,
             Enforcement = Enforcement.PushdownRequired,
         }));
 
@@ -121,8 +122,8 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
             () => RowsAsync(engine, "SELECT report_id FROM reports", observer));
 
         Assert.Equal("main.reports", withheld.Tables);
-        Assert.Equal("22012", withheld.SqlState);
-        Assert.DoesNotContain("division", withheld.ToString(), StringComparison.Ordinal);
+        Assert.Equal("22003", withheld.SqlState);
+        Assert.DoesNotContain("out of range", withheld.ToString(), StringComparison.Ordinal);
         var decision = Assert.Single(observer.Seen);
         Assert.Equal(ClosedResolution.StatementWithheld, decision.Resolution);
         Assert.Equal(IndeterminateAt.Source, decision.At);
@@ -222,7 +223,7 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
             await using var create = new NpgsqlCommand(
                 "DROP TABLE IF EXISTS reports;"
                 + "CREATE TABLE reports(report_id text PRIMARY KEY, note text NOT NULL, score float8 NOT NULL, weight float8 NOT NULL);"
-                + "INSERT INTO reports VALUES ('R1', 'first', 1.3, 1.0), ('R2', 'second', 2.6, 0.0), ('R3', 'third', 3.9, 2.0);",
+                + "INSERT INTO reports VALUES ('R1', 'first', 1.3, 1.0), ('R2', 'second', 1e308, 10.0), ('R3', 'third', 3.9, 0.5);",
                 db);
             await create.ExecuteNonQueryAsync();
             return _database = connection;

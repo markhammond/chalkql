@@ -30,15 +30,19 @@ namespace Chalk.Integration.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres postgres)
 {
-    private sealed record Word(int Id, string? S, double? N);
+    private sealed record Word(int Id, string? S, double? N, decimal? D);
 
     private static readonly Word[] Rows =
     [
-        new(1, "abc", 4.0), new(2, "xabcx", 2.5), new(3, "", 0.0), new(4, "  pad  ", -1.0),
-        new(5, "üz\U0001D11Eab", 1.0), new(6, "ABC", 100.0), new(7, null, null), new(8, "a_b%c", 0.5),
-        new(9, "\tx\t", 3.0), new(10, "éb", 9.0), new(11, " y ", 7.0),
-        new(12, "a*[b?", 1.5), new(13, "aXb%c", 2.0), new(14, "x!%c", 3.0), new(15, "a!b", 6.0),
-        new(16, "a\U0010FFFF", 5.0), new(17, "a\U0010FFFFb", 8.0), new(18, "a\U0010FFFF\U0010FFFF", 0.25),
+        new(1, "abc", 4.0, 1.5m), new(2, "xabcx", 2.5, -1.5m), new(3, "", 0.0, 2.5m), new(4, "  pad  ", -1.0, 0.5m),
+        new(5, "üz\U0001D11Eab", 1.0, -2.5m), new(6, "ABC", 100.0, 3.0m), new(7, null, null, null), new(8, "a_b%c", 0.5, 0.4999m),
+        new(9, "\tx\t", 3.0, -0.5m), new(10, "éb", 9.0, 1.0m), new(11, " y ", 7.0, 1.75m),
+        new(12, "a*[b?", 1.5, -1.75m), new(13, "aXb%c", 2.0, 0.0m), new(14, "x!%c", 3.0, 9.5m), new(15, "a!b", 6.0, -9.5m),
+        new(16, "a\U0010FFFF", 5.0, 0.25m), new(17, "a\U0010FFFFb", 8.0, 2.0m), new(18, "a\U0010FFFF\U0010FFFF", 0.25, 7.25m),
+
+        // Doubles whose decimal digits round otherwise than their exact value: 655.925 is 655.92499999999995…
+        // and 0.12499999999999999 is 0.12499999999999998612…; and DECIMAL midpoints at two places.
+        new(19, "q", 655.925, 0.125m), new(20, "r", 0.12499999999999999, -0.125m),
     ];
 
     /// <summary>A statement, its parameter values, and what each dialect is sent; null where nothing is.</summary>
@@ -103,6 +107,98 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id, SIGN(n) FROM words", null, null, null),
     ];
 
+    /// <summary>
+    /// F336, D388: a cast to an integer that drops a fraction rounds a decimal half away from zero and
+    /// a double half to even in Chalk, as PostgreSQL and DuckDB cast them, so both are sent it as
+    /// written; SQLite truncates, so it keeps the cast. TRUNCATE is claimed nowhere and stays in Chalk.
+    /// The rows hold halves, quarters and their negatives, where the rules part company.
+    /// </summary>
+    private static readonly Case[] CastCases =
+    [
+        new("SELECT id, CAST(d AS INTEGER) FROM words",
+            null, "CAST(\"d\" AS INTEGER)", "CAST(\"d\" AS INTEGER)"),
+        new("SELECT id FROM words WHERE CAST(d AS INTEGER) = 1",
+            null, "WHERE CAST(\"d\" AS INTEGER) = 1", "WHERE CAST(\"d\" AS INTEGER) = 1"),
+        new("SELECT id FROM words WHERE CAST(d AS BIGINT) < 0",
+            null, "CAST(\"d\" AS BIGINT) < 0", "CAST(\"d\" AS BIGINT) < 0"),
+        new("SELECT id, CAST(n AS BIGINT) FROM words",
+            null, "CAST(\"n\" AS BIGINT)", "CAST(\"n\" AS BIGINT)"),
+        new("SELECT id FROM words WHERE CAST(n AS INTEGER) = 2",
+            null, "WHERE CAST(\"n\" AS INTEGER) = 2", "WHERE CAST(\"n\" AS INTEGER) = 2"),
+        // TRUNCATE is TRUNC in both, over a decimal to any digit count and a double to none (D388). A
+        // decimal is read as a double, so each database's DECIMAL scale prints alike.
+        new("SELECT id, CAST(TRUNCATE(d, 1) AS DOUBLE) FROM words",
+            null, "TRUNC(\"d\", 1)", "TRUNC(\"d\", 1)"),
+        new("SELECT id, CAST(TRUNCATE(d * 1000, -2) AS DOUBLE) FROM words",
+            null, "TRUNC(\"d\" * 1000, -2)", "TRUNC(\"d\" * 1000, -2)"),
+        new("SELECT id FROM words WHERE TRUNCATE(d) = -1",
+            null, "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000", "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000"),
+        new("SELECT id, TRUNCATE(n) FROM words",
+            null, "TRUNC(\"n\")", "TRUNC(\"n\")"),
+        new("SELECT id, CAST(TRUNCATE(d) AS INTEGER) FROM words",
+            null, "CAST(TRUNC(\"d\") AS INTEGER)", "CAST(TRUNC(\"d\") AS INTEGER)"),
+        // A double to a digit count stays here: PostgreSQL has no TRUNC for it, and DuckDB scales it
+        // by a power of ten first, where ChalkQL truncates the exact value.
+        new("SELECT id, TRUNCATE(n, 1) FROM words", null, null, null),
+
+        // F354: a double cast to a DECIMAL stays here: both cast its decimal digits, 655.925 to 655.93 and
+        // 0.12499999999999999 to 0.13, where ChalkQL casts its exact value, to 655.92 and 0.12.
+        new("SELECT id, CAST(n AS DECIMAL(10, 2)) FROM words", null, null, null),
+        new("SELECT id FROM words WHERE CAST(n AS DECIMAL(10, 2)) = 655.92", null, null, null),
+        new("SELECT id, CAST(n AS DECIMAL(24, 18)) FROM words", null, null, null),
+
+        // F355: a DECIMAL cast to a narrower scale is sent where it is rounded half away from zero, as in
+        // ChalkQL (-0.125 to -0.13, 0.4999 to 0.50); SQLite does not round it, so it stays here.
+        new("SELECT id, CAST(d AS DECIMAL(10, 2)) FROM words",
+            null, "CAST(\"d\" AS DECIMAL(10, 2))", "CAST(\"d\" AS DECIMAL(10, 2))"),
+
+        // FLOOR and CEIL are claimed nowhere and stay here. Written with TRUNCATE, as numbers.md suggests,
+        // a select list's FLOOR or CEIL is sent to PostgreSQL and DuckDB, over a decimal and a double;
+        // SQLite has no TRUNC and keeps it. A decimal is read as a double, as above.
+        new("SELECT id, CAST(CASE WHEN d < TRUNCATE(d) THEN TRUNCATE(d) - 1 ELSE TRUNCATE(d) END AS DOUBLE) FROM words",
+            null, "CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1", "CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1"),
+        new("SELECT id, CAST(CASE WHEN d > TRUNCATE(d) THEN TRUNCATE(d) + 1 ELSE TRUNCATE(d) END AS DOUBLE) FROM words",
+            null, "CASE WHEN \"d\" > TRUNC(\"d\") THEN TRUNC(\"d\") + 1", "CASE WHEN \"d\" > TRUNC(\"d\") THEN TRUNC(\"d\") + 1"),
+        new("SELECT id, CASE WHEN n < TRUNCATE(n) THEN TRUNCATE(n) - 1 ELSE TRUNCATE(n) END FROM words",
+            null,
+            "CASE WHEN \"n\" < TRUNC(\"n\") THEN TRUNC(\"n\") - 1 ELSE TRUNC(\"n\") END",
+            "CASE WHEN \"n\" < TRUNC(\"n\") THEN TRUNC(\"n\") - 1 ELSE TRUNC(\"n\") END"),
+        new("SELECT id, CASE WHEN n > TRUNCATE(n) THEN TRUNCATE(n) + 1 ELSE TRUNCATE(n) END FROM words",
+            null,
+            "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END",
+            "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END"),
+        // F361: in a WHERE, the planner makes the comparison a CASE of comparisons, which PostgreSQL
+        // and DuckDB are sent whole; SQLite has no TRUNC and keeps it. A range in its place is sent to
+        // every database.
+        new("SELECT id FROM words WHERE CASE WHEN d < TRUNCATE(d) THEN TRUNCATE(d) - 1 ELSE TRUNCATE(d) END = -2",
+            null,
+            "WHERE CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1",
+            "WHERE CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1"),
+        // F361: a CASE that answers a constant becomes a truth test over a nullable column, true for
+        // the row whose column is NULL, and every database is sent it. A CASE over EXP stays a CASE,
+        // sent whole to SQLite and DuckDB; PostgreSQL is not sent EXP, and keeps it.
+        new("SELECT id FROM words WHERE CASE WHEN d < 1 THEN 1 ELSE 2 END = 2",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE"),
+        new("SELECT id FROM words WHERE CASE WHEN n < 1 THEN 1 ELSE 2 END = 2",
+            "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE"),
+        new("SELECT id FROM words WHERE CASE WHEN n < 3 THEN EXP(n) ELSE n END > 2",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" > 2.0E0 END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" > 2.0E0 END",
+            null),
+        new("SELECT id FROM words WHERE CASE WHEN n < 3 THEN EXP(n) > 2 ELSE n IS NULL END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
+            null),
+        new("SELECT id FROM words WHERE d >= -2 AND d < -1",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000"),
+        new("SELECT id FROM words WHERE n > 0 AND n <= 1",
+            "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0"),
+    ];
+
     [Fact]
     public Task The_string_functions_run_in_each_database_and_answer_as_chalk() =>
         CheckAsync(StringCases, "strings", locale: false);
@@ -119,6 +215,315 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     [Fact]
     public Task Arithmetic_runs_only_where_it_answers_as_chalk() =>
         CheckAsync(ArithmeticCases, "arithmetic", locale: false);
+
+    [Fact]
+    public Task A_cast_to_an_integer_rounds_in_each_database_as_in_chalk() =>
+        CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// FLOOR and CEIL written with TRUNCATE, as numbers.md suggests for sending them to a database,
+    /// answer as FLOOR and CEIL do, over a decimal and over a double, negatives and whole numbers
+    /// among them; and each range it suggests in their place in a WHERE keeps the same rows.
+    /// </summary>
+    [Fact]
+    public async Task Floor_and_ceil_written_with_truncate_or_as_a_range_answer_as_floor_and_ceil()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(
+            "poco-floor", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+
+        static string Floor(string x) => $"CASE WHEN {x} < TRUNCATE({x}) THEN TRUNCATE({x}) - 1 ELSE TRUNCATE({x}) END";
+        static string Ceil(string x) => $"CASE WHEN {x} > TRUNCATE({x}) THEN TRUNCATE({x}) + 1 ELSE TRUNCATE({x}) END";
+
+        (string BuiltIn, string Written)[] pairs =
+        [
+            ("SELECT id, CAST(FLOOR(d) AS DOUBLE), CAST(CEIL(d) AS DOUBLE) FROM words",
+                $"SELECT id, CAST({Floor("d")} AS DOUBLE), CAST({Ceil("d")} AS DOUBLE) FROM words"),
+            ("SELECT id, FLOOR(n - 3), CEIL(n - 3) FROM words",
+                $"SELECT id, {Floor("(n - 3)")}, {Ceil("(n - 3)")} FROM words"),
+            ("SELECT id FROM words WHERE FLOOR(d) = -2", "SELECT id FROM words WHERE d >= -2 AND d < -1"),
+            ("SELECT id FROM words WHERE CEIL(d) = 2", "SELECT id FROM words WHERE d > 1 AND d <= 2"),
+            ("SELECT id FROM words WHERE FLOOR(n) < 1", "SELECT id FROM words WHERE n < 1"),
+            ("SELECT id FROM words WHERE FLOOR(n) >= 5", "SELECT id FROM words WHERE n >= 5"),
+            ("SELECT id FROM words WHERE CEIL(n) > 3", "SELECT id FROM words WHERE n > 3"),
+            ("SELECT id FROM words WHERE CEIL(n) <= 2", "SELECT id FROM words WHERE n <= 2"),
+        ];
+        foreach (var (builtIn, written) in pairs)
+        {
+            var expected = await AnswerAsync(engine, builtIn, [], ct);
+            Assert.NotEqual(string.Empty, expected);
+            Assert.Equal(expected, await AnswerAsync(engine, written, [], ct));
+        }
+    }
+
+    /// <summary>
+    /// D388: what ChalkQL answers itself, over constants as over a column. A cast to an integer and
+    /// ROUND round a decimal half away from zero and a double half to even, on its exact value, folded
+    /// by ChalkQL's rule and not Calcite's (F351); TRUNCATE drops the digits.
+    /// </summary>
+    [Fact]
+    public async Task A_cast_to_an_integer_rounds_half_away_from_zero_and_truncate_drops_the_fraction()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(
+            "poco", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+
+        var answer = await AnswerAsync(
+            engine,
+            "SELECT CAST(1.5 AS INTEGER), CAST(-2.5 AS INTEGER), CAST(2.5E0 AS INTEGER), "
+                + "CAST(0.49999999999999994E0 AS INTEGER), CAST(d AS INTEGER), TRUNCATE(-1.57, 1), TRUNCATE(d), "
+                + "ROUND(655.925E0, 2), ROUND(2.5E0), CAST(n AS INTEGER), ROUND(n) "
+                + "FROM words WHERE id = 12",
+            [],
+            TestContext.Current.CancellationToken);
+
+        // d is -1.75 and n is 1.5 on row 12; each TRUNCATE keeps its operand's scale.
+        Assert.Equal("2:-3:2:0:-2:-1.50:-1.0000000000:655.92:2:2:2", answer);
+    }
+
+    /// <summary>
+    /// F348: a zero divisor is answered as ChalkQL answers it whichever database holds the column: an error
+    /// for an integer, a DECIMAL and a MOD, and an infinity or NaN for a double, and a sum over them as one
+    /// over ChalkQL's. A division whose divisor may be zero is sent only where the database answers so,
+    /// PostgreSQL for an integer or a DECIMAL and DuckDB for a double; SQLite, and DuckDB for an integer,
+    /// would answer NULL, which an aggregate drops without saying so. One over <c>NULLIF(x, 0)</c> cannot
+    /// divide by zero, is sent to every database, and answers NULL alike.
+    /// </summary>
+    [Fact]
+    public async Task A_zero_divisor_is_answered_alike_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var reference = await EngineAsync(
+            "poco-zero", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("sqlite", await EngineAsync("sqlite-zero", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-zero",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-zero", postgres.Fixture.CreateDatabase($"function_pushdown_zero_{Environment.ProcessId}"))));
+        }
+
+        (string Sql, string? Expected, bool SentEverywhere)[] cases =
+        [
+            ("SELECT id, id / (id - id) FROM words", "ERROR", false),
+            ("SELECT id, MOD(id, id - id) FROM words", "ERROR", false),
+            ("SELECT id, d / (d - d) FROM words", "ERROR", false),
+            ("SELECT id, n / (n - n) FROM words", null, false),
+            ("SELECT SUM(n / (n - n)) FROM words", "NaN", false),
+            ("SELECT SUM(id / NULLIF(id - 12, 0)), COUNT(id / NULLIF(id - 12, 0)) FROM words", null, true),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (sql, expected, sentEverywhere) in cases)
+            {
+                var chalk = Normal(await AnswerAsync(reference, sql, [], ct));
+                if (expected is not null && chalk != expected)
+                {
+                    failures.Add($"chalk: {sql} answered {chalk} where {expected} was expected");
+                }
+
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = Normal(await AnswerAsync(engine, sql, [], ct));
+                    if (answer != chalk)
+                    {
+                        failures.Add($"{name}: {sql} answered {answer} where ChalkQL answers {chalk}");
+                    }
+
+                    var prepared = await engine.PrepareAsync(sql, ct: ct);
+                    var sent = string.Join(" | ", PlanWalker.Rels(prepared.Plan.Root)
+                        .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery).Select(r => r.RemoteQuery.QueryText));
+                    if (sentEverywhere && !sent.Contains("CASE WHEN", StringComparison.Ordinal))
+                    {
+                        failures.Add($"{name}: {sql} was not sent its division: {sent}");
+                    }
+                }
+            }
+
+            // Doubles divided by zero are infinities and NaN, not NULL: 4.0 / 0.0, -1.0 / 0.0 and 0.0 / 0.0.
+            var doubles = await AnswerAsync(reference, "SELECT id, n / (n - n) FROM words", [], ct);
+            Assert.Contains("1:Infinity", doubles, StringComparison.Ordinal);
+            Assert.Contains("4:-Infinity", doubles, StringComparison.Ordinal);
+            Assert.Contains("3:NaN", doubles, StringComparison.Ordinal);
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+
+        static string Normal(string answer) => answer.StartsWith("ERROR", StringComparison.Ordinal) ? "ERROR" : answer;
+    }
+
+    /// <summary>
+    /// An average of integers keeps its fraction: it is a DECIMAL(38, 6), as SQL Server types a DECIMAL's
+    /// average, and as PostgreSQL, MySQL, DuckDB and SQLite give it a fraction, where an INTEGER, Calcite's
+    /// default, dropped it (1 and 2 averaged 1). A midpoint at the sixth place rounds half away from zero,
+    /// as every DECIMAL does. The same in process and over each database.
+    /// </summary>
+    [Fact]
+    public async Task An_average_of_integers_keeps_its_fraction_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-avg", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-avg", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-avg",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-avg", postgres.Fixture.CreateDatabase($"function_pushdown_avg_{Environment.ProcessId}"))));
+        }
+
+        (string Sql, string Expected)[] cases =
+        [
+            ("SELECT AVG(id) FROM words WHERE id IN (1, 2)", "1.500000"),
+            ("SELECT AVG(-id) FROM words WHERE id IN (1, 2)", "-1.500000"),
+            ("SELECT AVG(id) FROM words WHERE id IN (1, 2, 4)", "2.333333"),
+            ("SELECT AVG(CAST(CASE WHEN id = 1 THEN 0.000002 ELSE 0.000003 END AS DECIMAL(10, 6))) FROM words WHERE id IN (1, 2)", "0.000003"),
+            ("SELECT AVG(CAST(CASE WHEN id = 1 THEN -0.000002 ELSE -0.000003 END AS DECIMAL(10, 6))) FROM words WHERE id IN (1, 2)", "-0.000003"),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (sql, expected) in cases)
+            {
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = await AnswerAsync(engine, sql, [], ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: {sql} answered {answer} where {expected} was expected");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    private sealed record Number(int Id, double Three, double Eighth, double Half, decimal DecimalEighth, string Text, string Exponent);
+
+    /// <summary>
+    /// F352: a constant cast to a DECIMAL answers as the same cast over a column does: into the DECIMAL's
+    /// scale away from zero, and a double from its exact value. 0.3 as a double is 0.29999999999999998889…,
+    /// and 0.125 and 2.5 are exact midpoints. Planning made a literal of a double's written digits where they
+    /// fit, and rounded the rest, a DECIMAL's and text's too, to even.
+    /// </summary>
+    [Fact]
+    public async Task A_constant_cast_to_a_decimal_answers_as_over_a_column()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(
+            "poco-casts",
+            new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                .AddTable("numbers", new[] { new Number(1, 0.3, 0.125, 2.5, 0.125m, "0.125", "1.23e-4") })
+                .Build());
+
+        (string Constant, string Column, string Expected)[] pairs =
+        [
+            ("CAST(0.3E0 AS DECIMAL(20, 18))", "CAST(three AS DECIMAL(20, 18))", "0.299999999999999989"),
+            ("CAST(0.125E0 AS DECIMAL(10, 2))", "CAST(eighth AS DECIMAL(10, 2))", "0.13"),
+            ("CAST(-0.125E0 AS DECIMAL(10, 2))", "CAST(-eighth AS DECIMAL(10, 2))", "-0.13"),
+            ("CAST(2.5E0 AS DECIMAL(2, 0))", "CAST(half AS DECIMAL(2, 0))", "3"),
+            ("CAST(0.125 AS DECIMAL(10, 2))", "CAST(decimal_eighth AS DECIMAL(10, 2))", "0.13"),
+            ("CAST('0.125' AS DECIMAL(10, 2))", "CAST(text AS DECIMAL(10, 2))", "0.13"),
+
+            // F353: text with an exponent reads as a number from a column, as it does as a constant.
+            ("CAST('1.23e-4' AS DECIMAL(10, 6))", "CAST(exponent AS DECIMAL(10, 6))", "0.000123"),
+        ];
+        foreach (var (constant, column, expected) in pairs)
+        {
+            Assert.Equal(expected, await AnswerAsync(engine, $"SELECT {constant} FROM numbers", [], ct));
+            Assert.Equal(expected, await AnswerAsync(engine, $"SELECT {column} FROM numbers", [], ct));
+        }
+    }
+
+    /// <summary>
+    /// F336: a dialect Chalk has not measured is not sent such a cast, since its cast may round
+    /// (MySQL's does). It is sent the column, and Chalk casts it. Planned only: no database is asked.
+    /// </summary>
+    [Fact]
+    public async Task A_cast_to_an_integer_stays_in_chalk_for_a_dialect_it_has_not_measured()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var dialect in new[] { "mysql", "mssql", "ansi" })
+        {
+            var ansi = DialectProfiles.Ansi;
+            var profile = new DialectProfileDescriptor
+            {
+                Dialect = dialect,
+                Quoting = ansi.Quoting,
+                QuotedCasing = ansi.QuotedCasing,
+                UnquotedCasing = ansi.UnquotedCasing,
+                CaseSensitiveIdentifiers = ansi.CaseSensitiveIdentifiers,
+                MaxNumericPrecision = ansi.MaxNumericPrecision,
+                MaxTimestampPrecision = ansi.MaxTimestampPrecision,
+                HasBoolean = ansi.HasBoolean,
+                DefaultNullCollation = ansi.DefaultNullCollation,
+                SupportsNullOrderingClause = ansi.SupportsNullOrderingClause,
+                StringCollation = ansi.StringCollation,
+                ParameterPlaceholder = ansi.ParameterPlaceholder,
+            };
+            var builder = new AdoSourceBuilder("db", () => throw new InvalidOperationException("planning only"), "db")
+                .Dialect(profile)
+                .Capabilities(AdoCapabilities.For(profile));
+            builder.AddTable(
+                "words",
+                [
+                    new() { Name = "id", Type = ChalkType.Int32() },
+                    new() { Name = "n", Type = ChalkType.Float64(nullable: true) },
+                    new() { Name = "d", Type = ChalkType.Decimal(10, 4, nullable: true) },
+                ]);
+            await using var engine = await EngineAsync("untuned-" + dialect, builder.Build());
+
+            var prepared = await engine.PrepareAsync(
+                "SELECT id, CAST(d AS INTEGER) AS di, CAST(n AS BIGINT) AS ni FROM words", ct: ct);
+            var sent = string.Join(
+                " | ",
+                PlanWalker.Rels(prepared.Plan.Root)
+                    .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                    .Select(r => r.RemoteQuery.QueryText));
+
+            Assert.Contains("\"d\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("CAST(\"d\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("CAST(\"n\"", sent, StringComparison.Ordinal);
+            Assert.DoesNotContain("TRUNC", sent, StringComparison.Ordinal);
+        }
+    }
 
     private async Task CheckAsync(IReadOnlyList<Case> cases, string database, bool locale)
     {
@@ -200,11 +605,22 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
     }
 
-    /// <summary>The function a statement that stays in Chalk is about: its first call but SQRT, which arrives as POWER.</summary>
+    /// <summary>
+    /// The function a statement that stays in Chalk is about: its first call but SQRT, which arrives as
+    /// POWER; or, for a cast, a cast of a column, which a database that would answer it otherwise is not
+    /// sent (F336).
+    /// </summary>
     private static string? Function(string sql)
     {
-        var call = sql.Split(' ', ',', '(').FirstOrDefault(w => w is "SQRT" or "LN" or "LOG10" or "EXP" or "SIGN" or "POWER");
-        return call == "SQRT" ? "POWER" : call;
+        var call = sql.Split(' ', ',', '(').FirstOrDefault(
+            w => w is "SQRT" or "LN" or "LOG10" or "EXP" or "SIGN" or "POWER" or "TRUNCATE" or "CAST");
+        return call switch
+        {
+            "SQRT" => "POWER",
+            "TRUNCATE" => "TRUNC(",
+            "CAST" => "CAST(\"",
+            _ => call,
+        };
     }
 
     private static async Task<string> AnswerAsync(
@@ -274,17 +690,20 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
 
         using (var create = keep.CreateCommand())
         {
-            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL)";
+            // REAL, as SQLite's own users declare it: every float SQLite stores is a double (F356), so 655.925
+            // reads back as itself, not as the 4-byte float 655.9249877929688.
+            create.CommandText = "CREATE TABLE words (id INTEGER NOT NULL, s TEXT NULL, n REAL NULL, d DECIMAL(10,4) NULL)";
             create.ExecuteNonQuery();
         }
 
         foreach (var row in Rows)
         {
             using var insert = keep.CreateCommand();
-            insert.CommandText = "INSERT INTO words VALUES ($id, $s, $n)";
+            insert.CommandText = "INSERT INTO words VALUES ($id, $s, $n, $d)";
             insert.Parameters.AddWithValue("$id", row.Id);
             insert.Parameters.AddWithValue("$s", (object?)row.S ?? DBNull.Value);
             insert.Parameters.AddWithValue("$n", (object?)row.N ?? DBNull.Value);
+            insert.Parameters.AddWithValue("$d", (object?)row.D ?? DBNull.Value);
             insert.ExecuteNonQuery();
         }
 
@@ -302,17 +721,18 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         await connection.OpenAsync();
         await using (var create = connection.CreateCommand())
         {
-            create.CommandText = "CREATE TABLE words(id INTEGER NOT NULL, s VARCHAR, n DOUBLE)";
+            create.CommandText = "CREATE TABLE words(id INTEGER NOT NULL, s VARCHAR, n DOUBLE, d DECIMAL(10,4))";
             await create.ExecuteNonQueryAsync();
         }
 
         foreach (var row in Rows)
         {
             await using var insert = connection.CreateCommand();
-            insert.CommandText = "INSERT INTO words VALUES ($1, $2, $3)";
+            insert.CommandText = "INSERT INTO words VALUES ($1, $2, $3, $4)";
             insert.Parameters.Add(new DuckDBParameter(row.Id));
             insert.Parameters.Add(new DuckDBParameter((object?)row.S ?? DBNull.Value));
             insert.Parameters.Add(new DuckDBParameter((object?)row.N ?? DBNull.Value));
+            insert.Parameters.Add(new DuckDBParameter((object?)row.D ?? DBNull.Value));
             await insert.ExecuteNonQueryAsync();
         }
 
@@ -324,17 +744,18 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         using var db = new NpgsqlConnection(connection);
         db.Open();
         using (var create = new NpgsqlCommand(
-            "DROP TABLE IF EXISTS words; CREATE TABLE words(id integer NOT NULL, s text, n double precision)", db))
+            "DROP TABLE IF EXISTS words; CREATE TABLE words(id integer NOT NULL, s text, n double precision, d numeric(10,4))", db))
         {
             create.ExecuteNonQuery();
         }
 
         foreach (var row in Rows)
         {
-            using var insert = new NpgsqlCommand("INSERT INTO words VALUES (@id, @s, @n)", db);
+            using var insert = new NpgsqlCommand("INSERT INTO words VALUES (@id, @s, @n, @d)", db);
             insert.Parameters.AddWithValue("id", row.Id);
             insert.Parameters.AddWithValue("s", (object?)row.S ?? DBNull.Value);
             insert.Parameters.AddWithValue("n", (object?)row.N ?? DBNull.Value);
+            insert.Parameters.AddWithValue("d", (object?)row.D ?? DBNull.Value);
             insert.ExecuteNonQuery();
         }
     }

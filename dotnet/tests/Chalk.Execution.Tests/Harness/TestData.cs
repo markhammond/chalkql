@@ -191,6 +191,20 @@ internal static class TestData
         ],
     };
 
+    /// <summary>
+    /// Text a cast to a number reads as a SQL number literal (F353), and text it refuses: a group
+    /// separator and a trailing sign, which .NET's NumberStyles.Number would have read.
+    /// </summary>
+    public static TestTable NumberTexts { get; } = new()
+    {
+        Name = "number_texts",
+        Columns = [("t", ChalkType.String(nullable: true))],
+        Rows =
+        [
+            ["1.23e-4"], [" -0.125 "], ["+5"], [".5"], ["1E2"], ["1,000.5"], ["5-"], ["nope"], [null],
+        ],
+    };
+
     /// <summary>One instant either side of the epoch, plus a NULL row, in three temporal kinds.</summary>
     public static TestTable Instants { get; } = new()
     {

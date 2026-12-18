@@ -174,7 +174,11 @@ public sealed class EfCoreQueryTests(SharedSidecar sidecar)
         await Same(db, t => t.Day.AddDays(1) == new DateOnly(2026, 12, 3));
     }
 
-    /// <summary>Math and modulo read through ChalkQL's built-ins as .NET computes them.</summary>
+    /// <summary>
+    /// Math and modulo read through ChalkQL's built-ins as .NET computes them. A decimal's <c>Math.Round</c> to
+    /// even, .NET's default, has no ChalkQL spelling, so it is refused rather than answered otherwise (F350); the
+    /// same with <see cref="MidpointRounding.AwayFromZero"/>, and a double's to even, are ChalkQL's ROUND.
+    /// </summary>
     [Fact]
     public async Task Math_reads_as_dotnet_computes_it()
     {
@@ -184,7 +188,12 @@ public sealed class EfCoreQueryTests(SharedSidecar sidecar)
         await Same(db, t => Math.Abs(t.Score - 2) < 0.6);
         await Same(db, t => Math.Floor(t.Score) == 1);
         await Same(db, t => Math.Ceiling(t.Score) == 2);
-        await Same(db, t => Math.Round(t.Price, 0) == 5m);
+        await Same(db, t => Math.Round(t.Price, 0, MidpointRounding.AwayFromZero) == 5m);
+        await Same(db, t => Math.Round(t.Score) == 2);
+        await Same(db, t => Math.Truncate(t.Price) == 5m);
+        await Same(db, t => (int)t.Price == 5);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => db.Trades.Where(t => Math.Round(t.Price, 0) == 5m).ToListAsync(Ct));
         await Same(db, t => Math.Pow(t.Score, 2) > 4);
         await Same(db, t => Math.Max(t.Score, 1.0) == 1.0);
         await Same(db, t => Math.Min(t.Id, 5) == t.Id);

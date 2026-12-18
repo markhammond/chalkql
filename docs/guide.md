@@ -1645,7 +1645,8 @@ refused as it is configured: ChalkQL binds no array parameter.
 
 - `string`: `ToUpper`, `ToLower`, `Trim`, `TrimStart`, `TrimEnd`, `Substring`, `Replace`, `Contains`,
   `StartsWith`, `EndsWith`, `IndexOf`, `Length`, `string.IsNullOrEmpty` and `+`;
-- `Math`: `Abs`, `Ceiling`, `Floor`, `Round`, `Pow`, `Sqrt`, `Log`, `Log10`, `Exp`, `Sign`, `Max`, `Min`;
+- `Math`: `Abs`, `Ceiling`, `Floor`, `Round`, `Truncate`, `Pow`, `Sqrt`, `Log`, `Log10`, `Exp`, `Sign`, `Max`,
+  `Min`, and `decimal.Truncate`;
 - dates and times: `Year`, `Month`, `Day`, `Hour`, `Minute`, `Second`, `DayOfYear`, `DateTime.Date`, the
   `Add…` methods, and `DateTime.Now` and `Today`, which read the engine's clock, as every query's
   `CURRENT_TIMESTAMP` does;
@@ -1654,6 +1655,19 @@ refused as it is configured: ChalkQL binds no array parameter.
 A method with no built-in is reported by EF Core as untranslatable when the query is compiled, before
 anything runs. A host's own function, registered with the engine, is mapped with EF Core's
 `HasDbFunction`.
+
+**Rounding answers as C# does.** C#'s conversions and `Math.Round` are translated only where ChalkQL
+gives C#'s answer, and are refused in a filter otherwise: `(int)x` is written `CAST(TRUNCATE(x) AS …)`, since
+C# truncates, and a decimal's `Math.Round` to even, .NET's default, isn't translated. A double rounded to
+digits answers as .NET 11 does, on .NET 10 too, unless you turn it off:
+
+```csharp
+options.UseChalk(dataSource);                              // exact rounding is on
+options.UseChalk(dataSource).UseChalkExactRounding(false); // the runtime's own Math.Round
+```
+
+Each conversion and rounding, and `ChalkMath.Round` for your own code, are in
+[Numbers: EF Core and .NET](numbers.md#ef-core-and-net).
 
 **Raw ChalkQL.** `FromSql` and `Database.SqlQuery<T>` take ChalkQL, such as an `ASOF JOIN` or `GROUPING SETS`,
 and LINQ composes over it:
@@ -2103,15 +2117,16 @@ timestamp is never sent to a source either: SQLite has no such types, and would 
 is still sent. Where a SQLite column declared `DATE` holds text that writes a time and a
 zone, it is the date of that instant in UTC, as SQLite's own `date()` reads it.
 
-### DECIMAL arithmetic
+### Numbers and rounding
 
-A DECIMAL sum, difference, product or quotient is typed as SQL Server types it, with up to
-38 digits. A product of `DECIMAL(p1, s1)` and `DECIMAL(p2, s2)` has scale `s1 + s2`, and a
-quotient keeps at least six fractional digits. Where a result would need more than 38 digits,
-its integer digits are kept and its scale gives way, though not below six places unless the
-integer digits need them too. So `qty * usd_price / usd_rate` over three `DECIMAL(28,8)`
-columns is a `DECIMAL(38,6)`. Each result is computed exactly and rounded half away from zero
-to its scale, as every DECIMAL is. A result whose integer part still does not fit is refused.
+A number gets the same answer wherever it is computed: by ChalkQL, by a database it is sent to, or,
+for a computation over literal numbers alone, while the statement is planned. In short: a number
+written with an exponent, such as `1e5`, is a double, and one without is a DECIMAL; a DECIMAL
+rounds a midpoint away from zero and a double rounds to even, on its exact value; a cast to an
+integer rounds, and `TRUNCATE` drops the fraction; an average of an integer or a DECIMAL is a
+DECIMAL with at least six decimal places; and `REAL` is 4 bytes and `DOUBLE` 8, whatever a database
+calls them. How each number is typed, rounded and cast, DECIMAL arithmetic's result types, and what
+each database is sent are in [Numbers](numbers.md).
 
 ### `LEAST` and `GREATEST`
 
@@ -3463,17 +3478,8 @@ a narrower type, use `Parameter(name, type)`, and still implement it with `decim
 `DateTime`. A date or time may also be written as its raw count: `int` days, or `long`
 units.
 
-Two rules of arithmetic hold everywhere a number is rounded:
-
-- A DECIMAL result, and a cast to a DECIMAL, round a midpoint away from zero, as
-  PostgreSQL, DuckDB, SQL Server and SQLite do. So a statement gives the same answer
-  wherever it runs.
-- `ROUND` on a double or a float rounds the exact value the number holds, not a scaled
-  copy of it. So `ROUND(655.925, 2)` is `655.92`, because that double is really
-  `655.92499999999995…`. The same digits as a DECIMAL round to `655.93`, because a
-  decimal is exact.
-
-The casts between DECIMAL and floating point are exact in both directions.
+A number is rounded in a Tier 1 function as it is anywhere else, and a value converts
+between DECIMAL and floating point the same way: see [Numbers](numbers.md).
 
 Some values do not fit a Tier 1 type exactly:
 
@@ -4474,13 +4480,13 @@ policy's decision for that row is *indeterminate* and ChalkQL settles it closed:
 So a part of the policy that can raise, such as that cast, is not sent: the source returns the
 rows and ChalkQL evaluates it. What cannot raise in ChalkQL is sent, floating-point arithmetic
 included, and a database may raise on it all the same: PostgreSQL does on a floating-point
-division by zero, where ChalkQL answers infinity. Then, if the source has not yet returned a row,
-ChalkQL reads the table again with no filter and evaluates the policy itself, and the statement
-answers as it would in process. Your observer is told, with the source's error class (a SQLSTATE
-such as `22012`) and its message. A table marked `PushdownRequired` is never read without its row
-predicate, so there the result is withheld instead; and a row predicate with a part that can raise
-is refused on such a table when the statement is prepared. A source that fails after returning
-rows withholds the result too.
+overflow, such as `1e308 * 10`, where ChalkQL answers infinity. Then, if the source has not yet
+returned a row, ChalkQL reads the table again with no filter and evaluates the policy itself, and
+the statement answers as it would in process. Your observer is told, with the source's error class
+(a SQLSTATE such as `22003`) and its message. A table marked `PushdownRequired` is never read
+without its row predicate, so there the result is withheld instead; and a row predicate with a
+part that can raise is refused on such a table when the statement is prepared. A source that fails
+after returning rows withholds the result too.
 
 **A maintained view** settles what its policy cannot decide at each update as a statement does.
 
@@ -4776,8 +4782,5 @@ NULL. On every path:
 
 - `docs/tutorial.md` — the tutorial: eighteen chapters over one marketplace.
 - `docs/errors.md` — every error code, what it means and what to do.
+- `docs/numbers.md` — how a number is typed, rounded and cast, and what each database is sent.
 - `CONTRIBUTING.md` — how to build, test and record plans.
-
-## Licence
-
-Apache-2.0. See `LICENSE` and `NOTICE`.

@@ -356,6 +356,283 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F336, D388: a cast to an integer that drops a fraction rounds a decimal half away from zero and a
+   * double half to even in Chalk, as PostgreSQL and DuckDB cast them, so both are sent it as written,
+   * in a select list and in a predicate. SQLite truncates, and keeps both.
+   */
+  @Test
+  void a_cast_to_an_integer_that_drops_a_fraction_is_sent_where_it_rounds_as_chalk_does() {
+    String decimals =
+        "SELECT CAST(vwap AS INTEGER) AS v FROM db.bars WHERE CAST(vwap AS INTEGER) = 1";
+    String doubles = "SELECT CAST(high AS BIGINT) AS h, volume FROM db.bars";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(inDialect(profile, decimals))
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" AS INTEGER) AS \"v\"")
+          .contains("WHERE CAST(\"vwap\" AS INTEGER) = 1");
+      assertThat(inDialect(profile, doubles))
+          .as(profile.getDialect())
+          .contains("CAST(\"high\" AS BIGINT) AS \"h\"");
+    }
+
+    for (RemoteQuery query : pushed(TestCatalogs.sqliteProfile(), doubles).queries()) {
+      assertThat(query.getQueryText())
+          .contains("\"high\"")
+          .doesNotContainPattern("(?i)CAST\\(\"high\"");
+    }
+  }
+
+  /**
+   * D388: PostgreSQL and DuckDB are sent TRUNCATE, written TRUNC, over a decimal to any digit count
+   * and over a double to none, as both answer those as Chalk does.
+   */
+  @Test
+  void truncate_is_sent_as_trunc_where_the_dialect_answers_it_as_chalk_does() {
+    SourceCapabilities truncates = truncating();
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      String sql =
+          remoteQuery(
+                  truncates,
+                  profile,
+                  "SELECT TRUNCATE(vwap, 2) AS a, TRUNCATE(vwap) AS b, TRUNCATE(high) AS c FROM db.bars"
+                      + " WHERE TRUNCATE(vwap, -1) = 10")
+              .getQueryText();
+      assertThat(sql)
+          .as(profile.getDialect())
+          .contains("TRUNC(\"vwap\", 2) AS \"a\"")
+          .contains("TRUNC(\"vwap\") AS \"b\"")
+          .contains("TRUNC(\"high\") AS \"c\"")
+          .contains("WHERE TRUNC(\"vwap\", -1) = 10")
+          .doesNotContain("TRUNCATE");
+    }
+  }
+
+  /**
+   * D388: a double to a digit count, which PostgreSQL has no TRUNC for and DuckDB scales first, and an
+   * integer, which PostgreSQL answers as a double, stay with Chalk; so does every TRUNCATE in a dialect
+   * with no TRUNC, or one Chalk has not measured. The source is sent the column.
+   */
+  @Test
+  void truncate_stays_with_chalk_where_the_dialect_would_answer_otherwise() {
+    SourceCapabilities truncates = truncating();
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      for (String sql :
+          List.of(
+              "SELECT TRUNCATE(high, 1) AS h FROM db.bars",
+              "SELECT TRUNCATE(volume) AS v FROM db.bars")) {
+        assertThat(remoteQuery(truncates, profile, sql).getQueryText())
+            .as(profile.getDialect() + ": " + sql)
+            .doesNotContainPattern("(?i)TRUNC");
+      }
+    }
+
+    for (DialectProfile profile :
+        List.of(TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(truncates, profile, "SELECT TRUNCATE(vwap, 2) AS a FROM db.bars").getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContainPattern("(?i)TRUNC");
+    }
+  }
+
+  /**
+   * F354: a double cast to a DECIMAL stays with Chalk in every dialect, since PostgreSQL and DuckDB
+   * cast its decimal digits where Chalk casts its exact value; the source is sent the column. A
+   * decimal's and an integer's cast to a DECIMAL are sent as before.
+   */
+  @Test
+  void a_cast_of_a_double_to_a_decimal_stays_with_chalk() {
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile(), ansiProfile(), mysqlProfile())) {
+      assertThat(
+              remoteQuery(profile, "SELECT CAST(high AS DECIMAL(10, 2)) AS h FROM db.bars WHERE CAST(high AS DECIMAL(10, 2)) > 1")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("high")
+          .doesNotContainPattern("(?i)CAST\\([`\"\\[]?high");
+    }
+
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, "SELECT CAST(vwap AS DECIMAL(20, 2)) AS v, CAST(volume AS DECIMAL(20, 2)) AS w FROM db.bars")
+              .getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" AS DECIMAL(20, 2))")
+          .contains("CAST(\"volume\" AS DECIMAL(20, 2))");
+    }
+  }
+
+  /**
+   * F356: Chalk's REAL is a 4-byte float, and SQLite stores every float as a double, so a cast to REAL,
+   * and a comparison of it, stay with Chalk there; PostgreSQL and DuckDB, whose REAL is 4 bytes, are
+   * sent them.
+   */
+  @Test
+  void a_cast_to_real_stays_with_chalk_where_every_float_is_a_double() {
+    String sql = "SELECT CAST(high AS REAL) AS h FROM db.bars WHERE CAST(high AS REAL) > 1";
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText())
+        .containsIgnoringCase("high")
+        .doesNotContainPattern("(?i)CAST\\(\"high\" AS");
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("(?i)CAST\\(\"high\" AS (REAL|FLOAT)");
+    }
+  }
+
+  /**
+   * F355: a cast to a DECIMAL that drops digits is sent only where it is rounded into the scale as
+   * Chalk rounds it, half away from zero: PostgreSQL and DuckDB. SQLite does not round at all, and a
+   * dialect Chalk has not measured may round otherwise; a cast that drops nothing is sent as before.
+   */
+  @Test
+  void a_cast_that_drops_digits_into_a_decimal_is_sent_where_the_dialect_rounds_as_chalk_does() {
+    String narrows = "SELECT CAST(vwap AS DECIMAL(10, 2)) AS v FROM db.bars";
+    String widens = "SELECT CAST(volume AS DECIMAL(12, 2)) AS w FROM db.bars";
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, narrows).getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" AS DECIMAL(10, 2))");
+    }
+    for (DialectProfile profile :
+        List.of(TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(profile, narrows).getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContainPattern("(?i)CAST\\([`\"\\[]?vwap");
+    }
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), widens).getQueryText())
+        .contains("CAST(\"volume\" AS DECIMAL(12, 2))");
+  }
+
+  /**
+   * F334: MySQL is sent an integer division as {@code DIV}, which truncates towards zero as Chalk
+   * does, where its {@code /} would divide as decimals; a division with a fraction stays {@code /}.
+   */
+  @Test
+  void mysql_is_sent_an_integer_division_as_div() {
+    String sql =
+        remoteQuery(mysqlProfile(), "SELECT volume / 3 AS v, (volume + 1) / 2 * 2 AS w FROM db.bars WHERE volume / 3 = 2")
+            .getQueryText();
+    assertThat(sql)
+        .contains("\"volume\" DIV 3 AS \"v\"")
+        .contains("(\"volume\" + 1) DIV 2 * 2 AS \"w\"")
+        .contains("WHERE \"volume\" DIV 3 = 2")
+        .doesNotContain("/ 3");
+    assertThat(remoteQuery(mysqlProfile(), "SELECT vwap / 3 AS q FROM db.bars").getQueryText())
+        .contains("\"vwap\" / 3")
+        .doesNotContain("DIV");
+  }
+
+  /**
+   * F348: a division or a MOD whose divisor may be zero is sent only where a zero divisor is answered
+   * as in Chalk: PostgreSQL for an integer or a DECIMAL, which it raises on as Chalk does, and DuckDB
+   * for a double, which it answers an infinity or NaN as Chalk does. Elsewhere the source is sent the
+   * column. A divisor that cannot be zero, a constant or {@code NULLIF(x, 0)}, is sent everywhere.
+   */
+  @Test
+  void a_division_whose_divisor_may_be_zero_is_sent_only_where_zero_is_answered_as_in_chalk() {
+    SourceCapabilities mod =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    String integers = "SELECT volume / volume AS q, MOD(volume, volume) AS m FROM db.bars";
+    String doubles = "SELECT high / high AS q FROM db.bars";
+    String decimals = "SELECT vwap / vwap AS q FROM db.bars";
+
+    assertThat(remoteQuery(mod, TestCatalogs.postgresProfile(), integers).getQueryText())
+        .contains("\"volume\" / \"volume\" AS \"q\"")
+        .containsPattern("(?i)MOD\\(\"volume\", \"volume\"\\)|\"volume\" % \"volume\"");
+    assertThat(remoteQuery(TestCatalogs.postgresProfile(), decimals).getQueryText()).contains("\"vwap\" / \"vwap\"");
+    assertThat(remoteQuery(TestCatalogs.postgresProfile(), doubles).getQueryText()).doesNotContain("\"high\" /");
+    assertThat(remoteQuery(TestCatalogs.duckDbProfile(), doubles).getQueryText()).contains("\"high\" / \"high\" AS \"q\"");
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(mod, profile, integers).getQueryText())
+          .as(profile.getDialect())
+          .doesNotContainPattern("\"volume\" (/|//|DIV|%) \"volume\"")
+          .doesNotContainPattern("(?i)MOD\\(");
+      assertThat(remoteQuery(profile, decimals).getQueryText()).as(profile.getDialect()).doesNotContain("\"vwap\" /");
+    }
+    for (DialectProfile profile : List.of(TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, doubles).getQueryText()).as(profile.getDialect()).doesNotContain("\"high\" /");
+    }
+
+    String nullIf = "SELECT volume / NULLIF(volume, 0) AS q, high / NULLIF(high, 0) AS r FROM db.bars";
+    String constants = "SELECT volume / 3 AS q, high / 2.5E0 AS r FROM db.bars";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, nullIf).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("\"volume\" (/|//|DIV) CASE WHEN \"volume\" = 0 THEN NULL ELSE \"volume\" END")
+          .contains("\"high\" / CASE WHEN \"high\" = 0E0 THEN NULL ELSE \"high\" END");
+      assertThat(remoteQuery(profile, constants).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("\"volume\" (/|//|DIV) 3")
+          .contains("\"high\" / 2.5E0");
+    }
+  }
+
+  /**
+   * F361: {@code FLOOR} written with {@code TRUNCATE} and compared in a {@code WHERE} reaches the gate
+   * as a {@code CASE} of comparisons, and PostgreSQL and DuckDB are sent it whole. A {@code CASE} that
+   * answers a constant becomes a truth test, {@code IS NOT TRUE} over a nullable column, and they are
+   * sent that as written. A dialect Chalk has not measured keeps the filter and is sent the column.
+   */
+  @Test
+  void a_filter_on_a_conditional_or_a_truth_test_is_sent_where_the_dialect_is_measured() {
+    String floor = "CASE WHEN vwap < TRUNCATE(vwap) THEN TRUNCATE(vwap) - 1 ELSE TRUNCATE(vwap) END";
+    String constant = "SELECT vwap FROM db.bars WHERE CASE WHEN vwap < 1 THEN 1 ELSE 2 END = 2";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(
+              remoteQuery(truncating(), profile, "SELECT vwap FROM db.bars WHERE " + floor + " = 10")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE CASE WHEN \"vwap\" < TRUNC(\"vwap\") THEN TRUNC(\"vwap\") - 1 = 10.0000000000 ELSE");
+      assertThat(remoteQuery(truncating(), profile, constant).getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"vwap\" < 1.0000000000 IS NOT TRUE");
+    }
+    for (DialectProfile profile : List.of(ansiProfile(), sqlServerProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(truncating(), profile, constant).getQueryText())
+          .as(profile.getDialect())
+          .doesNotContain("WHERE");
+    }
+  }
+
+  private static SourceCapabilities truncating() {
+    return TestCatalogs.fullSqlCapabilities()
+        .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)
+        .build();
+  }
+
+  /**
+   * F336, D388: any other dialect keeps such a cast, since Chalk has not measured how it rounds,
+   * and is sent the column instead. A cast that drops nothing is sent everywhere, as before.
+   */
+  @Test
+  void a_cast_to_an_integer_that_drops_a_fraction_stays_with_chalk_where_the_dialect_may_round() {
+    for (DialectProfile profile : List.of(ansiProfile(), sqlServerProfile(), mysqlProfile())) {
+      Pushed rounding = pushed(profile, "SELECT CAST(high AS INTEGER) AS h, volume FROM db.bars");
+      assertThat(rounding.queries()).as(profile.getDialect()).isNotEmpty();
+      for (RemoteQuery query : rounding.queries()) {
+        assertThat(query.getQueryText())
+            .as(profile.getDialect())
+            .containsIgnoringCase("high")
+            .doesNotContainPattern("(?i)CAST\\([`\"\\[]?high")
+            .doesNotContain("ROUND(");
+      }
+
+      Pushed exact = pushed(profile, "SELECT CAST(volume AS INTEGER) AS v FROM db.bars");
+      assertThat(exact.queries()).as(profile.getDialect()).hasSize(1);
+      assertThat(exact.queries().get(0).getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("(?i)CAST\\([`\"\\[]?volume");
+    }
+  }
+
+  /**
    * F303: a cast of a string compared with a value is written out in every dialect Chalk builds.
    * Calcite's writer dropped it, and {@code l_comment > 2} is a refusal in DuckDB and PostgreSQL and
    * a comparison of text in SQLite, where {@code '10' > '2'} is false.
@@ -740,6 +1017,11 @@ class GeneratedSqlTest {
   /** The SQL Server product {@code SourceDialects.parseProduct} resolves, over a tuned profile. */
   private static DialectProfile sqlServerProfile() {
     return TestCatalogs.duckDbProfile().toBuilder().setDialect("mssql").build();
+  }
+
+  /** MySQL's stock dialect, which Chalk has not tuned, over a tuned profile. */
+  private static DialectProfile mysqlProfile() {
+    return TestCatalogs.duckDbProfile().toBuilder().setDialect("mysql").build();
   }
 
   private static SourceCapabilities ansiCapabilities() {

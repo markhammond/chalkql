@@ -75,6 +75,25 @@ public final class ChalkSqlDialects {
           OperandTypes.NUMERIC_NUMERIC);
 
   /**
+   * MySQL's integer division, {@code a DIV b} (F334). MySQL's {@code /} over two integers answers a
+   * DECIMAL ({@code -7 / 3} is -2.3333), so a pushed predicate matched other rows than Chalk's; its
+   * {@code DIV} truncates towards zero as Chalk does ({@code -7 DIV 3} is -2, {@code 7 DIV -3} -2,
+   * {@code -7 DIV -3} 2) and keeps an INT an INT, measured on MySQL 8.4.13 and 9.7.4. It binds as
+   * {@code *} and {@code /} do, left to right ({@code 2 * 7 DIV 2} is 7, {@code 7 DIV 2 * 2} 6),
+   * which is the precedence it is declared with. The substitution is {@link
+   * SourceDialects#integerDivision}'s, as {@link #INTEGER_DIVIDE}'s is for DuckDB.
+   */
+  public static final SqlBinaryOperator MYSQL_DIV =
+      new SqlBinaryOperator(
+          "DIV",
+          SqlKind.OTHER,
+          60,
+          true,
+          ReturnTypes.ARG0_NULLABLE,
+          InferTypes.FIRST_KNOWN,
+          OperandTypes.NUMERIC_NUMERIC);
+
+  /**
    * A cast to a character type, without the character set.
    *
    * <p>Calcite's default spells one as {@code CAST(x AS VARCHAR CHARACTER SET "UTF-8")}, which is
@@ -326,6 +345,19 @@ public final class ChalkSqlDialects {
     }
   }
 
+  /**
+   * {@code TRUNCATE(x [, n])} written {@code TRUNC(x [, n])}, as PostgreSQL and DuckDB name it: neither
+   * has a {@code TRUNCATE}. Which calls are sent is {@link SourceDialects#truncatesAsChalkDoes}'s.
+   */
+  private static void unparseTrunc(SqlWriter writer, SqlCall call) {
+    SqlWriter.Frame frame = writer.startFunCall("TRUNC");
+    for (SqlNode operand : call.getOperandList()) {
+      writer.sep(",");
+      operand.unparse(writer, 0, 0);
+    }
+    writer.endFunCall(frame);
+  }
+
   /** DuckDB, with the fetch spelled the way DuckDB documents it. */
   public static final class DuckDb extends DuckDBSqlDialect {
     public DuckDb(Context context) {
@@ -370,6 +402,11 @@ public final class ChalkSqlDialects {
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getOperator() == SqlStdOperatorTable.TRUNCATE) {
+        unparseTrunc(writer, call);
+        return;
+      }
+
       if (call.getOperator() == INTEGER_DIVIDE) {
         SqlWriter.Frame frame = writer.startList("(", ")");
         SqlSyntax.BINARY.unparse(writer, INTEGER_DIVIDE, call, 0, 0);
@@ -424,6 +461,11 @@ public final class ChalkSqlDialects {
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getOperator() == SqlStdOperatorTable.TRUNCATE) {
+        unparseTrunc(writer, call);
+        return;
+      }
+
       if (isAffixTest(call)) {
         SqlCall like =
             SqlStdOperatorTable.LIKE.createCall(

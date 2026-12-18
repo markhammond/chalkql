@@ -14,6 +14,7 @@ public sealed class CastKernelTests
         TestData.Numbers,
         TestData.Instants,
         TestData.Casts,
+        TestData.NumberTexts,
         TestData.Extremes,
         TestData.Rounding,
         TestData.Empty);
@@ -51,19 +52,31 @@ public sealed class CastKernelTests
         Assert.Null(values[2]);
     }
 
+    /// <summary>
+    /// D388: a cast to an integer rounds as ROUND does, on either executor: a double's and a float's
+    /// half to even (1.5 is 2, -2.5 is -2 and 2.5 is 2), a decimal's half away from zero (-2.5 is -3
+    /// and 2.5 is 3).
+    /// </summary>
     [Theory]
     [MemberData(nameof(BatchSizes))]
-    public async Task Floating_point_to_integer_truncates_towards_zero(int batchSize)
+    public async Task A_number_with_a_fraction_cast_to_an_integer_rounds_as_round_does(int batchSize)
     {
         var row = TestData.Numbers.RowType();
-        var expr = IrBuilder.Cast(IrBuilder.Ref(row, 2), IrBuilder.I64(true), CastFailure.Null);
+        var doubles = IrBuilder.Cast(IrBuilder.Ref(row, 2), IrBuilder.I64(true), CastFailure.Null);
+        var floats = IrBuilder.Cast(IrBuilder.Ref(row, 3), IrBuilder.I64(true), CastFailure.Null);
+        var decimals = IrBuilder.Cast(IrBuilder.Ref(row, 4), IrBuilder.I32(true), CastFailure.Null);
 
-        var values = await Runner.ProjectAsync(expr, Source, TestData.Numbers, batchSize);
+        foreach (var reference in new[] { false, true })
+        {
+            var fromDouble = await Runner.ProjectAsync(doubles, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -2L, 4L, null, null, 0L, null, 0L, 2L], fromDouble);    // NaN and 1e308 are no integer
 
-        Assert.Equal(1L, values[0]);     // 1.5
-        Assert.Equal(-2L, values[1]);    // -2.5 truncates towards zero, not down
-        Assert.Null(values[3]);          // NaN cannot be an integer
-        Assert.Null(values[6]);          // 1e308 does not fit
+            var fromFloat = await Runner.ProjectAsync(floats, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -2L, 4L, null, null, 0L, null, 0L, 2L], fromFloat);     // 1e38 does not fit either
+
+            var fromDecimal = await Runner.ProjectAsync(decimals, Source, TestData.Numbers, batchSize, reference);
+            Assert.Equal([2L, -3L, 4L, 0L, null, 0L, 12346L, 0L, 3L], fromDecimal);   // -0.0005 is 0
+        }
     }
 
     /// <summary>
@@ -318,6 +331,30 @@ public sealed class CastKernelTests
         Assert.Equal(true, booleans[0]);
         Assert.Equal(false, booleans[1]);
         Assert.Null(booleans[2]);
+    }
+
+    /// <summary>
+    /// F353: text cast to a DECIMAL or a double is read as a SQL number literal, as standard SQL and
+    /// PostgreSQL read it, the same on both engines: spaces either side, a sign, digits with a point, an
+    /// exponent. A group separator and a trailing sign are refused; a DECIMAL read them before, and the
+    /// reference engine's double too.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task Text_reads_as_a_sql_number_literal(int batchSize)
+    {
+        var row = TestData.NumberTexts.RowType();
+        var asDecimal = IrBuilder.Cast(IrBuilder.Ref(row, 0), IrBuilder.Dec(12, 6, true), CastFailure.Null);
+        var asDouble = IrBuilder.Cast(IrBuilder.Ref(row, 0), IrBuilder.Fp64(true), CastFailure.Null);
+
+        foreach (var reference in new[] { false, true })
+        {
+            var decimals = await Runner.ProjectAsync(asDecimal, Source, TestData.NumberTexts, batchSize, reference);
+            Assert.Equal([0.000123m, -0.125m, 5m, 0.5m, 100m, null, null, null, null], decimals);
+
+            var doubles = await Runner.ProjectAsync(asDouble, Source, TestData.NumberTexts, batchSize, reference);
+            Assert.Equal([1.23e-4, -0.125, 5d, 0.5, 100d, null, null, null, null], doubles);
+        }
     }
 
     [Theory]

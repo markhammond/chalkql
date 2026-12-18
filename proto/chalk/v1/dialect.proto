@@ -97,6 +97,13 @@ message DialectProfile {
   // `char(n)`, `citext`, a nondeterministic collation — says so itself (Column.strings_differ_in_source).
   // Contradicts CASE_INSENSITIVE, and the catalog validator refuses the pair.
   bool equality_matches_code_points = 23;
+
+  // Every floating-point value the source stores is an 8-byte double, whatever its declared type
+  // (F356): SQLite's, whose REAL, FLOAT and DOUBLE alike hold a double. So a column it declares REAL
+  // is a DOUBLE to Chalk, and Chalk's own REAL, a 4-byte float, is computed by Chalk rather than
+  // sent as a cast or a comparison the source would answer in a double. False — the default — is a
+  // source whose REAL is a 4-byte float, as in PostgreSQL, DuckDB and SQL Server.
+  bool floats_are_doubles = 24;
 }
 
 // How a driver spells a bound parameter. Distinct from Chalk.Client's own ParameterStyle,

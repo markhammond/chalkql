@@ -124,6 +124,14 @@ public static class AdoCapabilities
     /// answers it in a one-byte integer whatever the argument, and PostgreSQL in a double for an
     /// integer and 0 for a NaN.
     /// </para>
+    /// <para>
+    /// <c>TRUNCATE</c> goes to PostgreSQL and DuckDB, which spell it <c>trunc</c>, where they answer it
+    /// as Chalk does (D388): over a decimal to any digit count, a negative one and one past the scale
+    /// included, and over a double to none. The planner keeps the rest: a double to a digit count,
+    /// which PostgreSQL has no function for and DuckDB scales by a power of ten first, where Chalk
+    /// truncates the exact value; and a float or an integer, which PostgreSQL answers as a double.
+    /// SQLite has no <c>trunc</c>.
+    /// </para>
     /// </remarks>
     private static IEnumerable<FunctionId> MeasuredFunctions(DialectProfileDescriptor profile)
     {
@@ -155,6 +163,11 @@ public static class AdoCapabilities
         if (duckdb || sqlite)
         {
             yield return FunctionId.Exp;
+        }
+
+        if (duckdb || postgres)
+        {
+            yield return FunctionId.Truncate;
         }
     }
 

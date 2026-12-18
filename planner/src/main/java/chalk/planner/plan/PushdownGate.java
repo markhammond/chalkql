@@ -5,6 +5,7 @@ import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.NullCollation;
 import chalk.ir.v1.PredicateShape;
+import chalk.ir.v1.QueryLanguage;
 import chalk.ir.v1.SourceCapabilities;
 import chalk.ir.v1.StringCollation;
 import chalk.planner.ir.FunctionMapping;
@@ -129,6 +130,8 @@ public final class PushdownGate {
           shapes.contains(PredicateShape.PREDICATE_SHAPE_RANGE) && comparison((RexCall) node);
       case IS_NULL, IS_NOT_NULL ->
           shapes.contains(PredicateShape.PREDICATE_SHAPE_IS_NULL) && allPushable(node);
+      case CASE -> conditionalCondition((RexCall) node);
+      case IS_TRUE, IS_NOT_TRUE, IS_FALSE, IS_NOT_FALSE -> truthTest((RexCall) node);
       case IN -> inList(node);
       case SEARCH -> search((RexCall) node);
       case LIKE -> like((RexCall) node);
@@ -136,6 +139,36 @@ public final class PushdownGate {
       case LITERAL -> true;
       default -> ChalkKeySet.is(node) ? keySet(node) : booleanFunction(node);
     };
+  }
+
+  /**
+   * A conditional whose answer is itself the condition (F361). Calcite makes one of a comparison with
+   * a {@code CASE}: {@code CASE WHEN x < TRUNCATE(x) THEN TRUNCATE(x) - 1 ELSE TRUNCATE(x) END = k}
+   * becomes {@code CASE WHEN x < TRUNCATE(x) THEN TRUNCATE(x) - 1 = k ELSE TRUNCATE(x) = k END}.
+   * Every operand is a condition and is judged as one. The conditional is sent where the source
+   * evaluates a {@code CASE} and its dialect is measured to take one as a condition
+   * ({@link SourceDialects#takesAConditionalAsACondition}): SQL Server, for one, has no boolean value
+   * for a {@code CASE} to answer, whatever a profile says, and refuses the statement.
+   */
+  private boolean conditionalCondition(RexCall call) {
+    return supportsCase() && measuredOrNotSql(SourceDialects.takesAConditionalAsACondition(dialect()))
+        && allPredicates(call);
+  }
+
+  /**
+   * {@code IS [NOT] TRUE} and {@code IS [NOT] FALSE} (F361), which Calcite makes of a conditional
+   * that answers a constant: {@code CASE WHEN x < 1 THEN 1 ELSE 2 END = 2} becomes
+   * {@code (x < 1) IS NOT TRUE}, true where {@code x} is NULL. Sent where the dialect is measured to
+   * spell and answer it ({@link SourceDialects#testsTruthAsChalkDoes}), and its operand is a
+   * condition the source takes.
+   */
+  private boolean truthTest(RexCall call) {
+    return measuredOrNotSql(SourceDialects.testsTruthAsChalkDoes(dialect())) && allPredicates(call);
+  }
+
+  /** A dialect's measured answer, asked only of a source that is sent SQL; a plan has no spelling. */
+  private boolean measuredOrNotSql(boolean measured) {
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL || measured;
   }
 
   /**
@@ -519,6 +552,43 @@ public final class PushdownGate {
   }
 
   /**
+   * F336, D388: a cast to an integer that drops a fraction stays with Chalk where this source's
+   * dialect would not answer it as Chalk does, which rounds a decimal half away from zero and a
+   * double half to even. PostgreSQL and DuckDB are sent it ({@link
+   * SourceDialects#castsToIntegerAsChalkDoes}); anything else keeps it here — SQLite truncates, and a
+   * dialect Chalk has not measured may round either way. A source that interprets the pushed plan
+   * itself is not written SQL, and evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean roundsAFraction(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castDropsAFraction(cast)
+        && !SourceDialects.castsToIntegerAsChalkDoes(dialect(), cast.getOperands().get(0).getType());
+  }
+
+  /**
+   * F354: a cast of a double or a float to a DECIMAL stays with Chalk, which casts the exact value,
+   * where a SQL source casts its decimal digits ({@link SourceDialects#castsADoubleToDecimal}). A
+   * source that interprets the pushed plan evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean castsADoubleToDecimal(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castsADoubleToDecimal(cast);
+  }
+
+  /**
+   * F355: a cast to a DECIMAL that may drop digits — from a DECIMAL of a larger scale, or from text —
+   * stays with Chalk where the dialect does not round into the scale as Chalk does
+   * ({@link SourceDialects#roundsIntoADecimalAsChalkDoes}): SQLite does not round at all, so a value
+   * came back with more digits than its type, and the statement failed. A source that interprets the
+   * pushed plan evaluates the cast as the IR says, so it is not asked.
+   */
+  private boolean roundsIntoADecimalOtherwise(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.castRoundsIntoADecimal(cast)
+        && !SourceDialects.roundsIntoADecimalAsChalkDoes(dialect());
+  }
+
+  /**
    * F193: a date, a time or a timestamp written as text is Chalk's text, the same whichever source
    * holds the value. A source writes its own: SQLite gives back the text it stored, SQL Server pads
    * the fraction to its precision, PostgreSQL and DuckDB trim it. So the cast stays with Chalk.
@@ -553,6 +623,11 @@ public final class PushdownGate {
     }
     if (name == SqlTypeName.BOOLEAN) {
       return !profile.getHasBoolean();
+    }
+    if (name == SqlTypeName.REAL) {
+      // F356: Chalk's REAL is a 4-byte float, and a source whose floats are all doubles (SQLite) would
+      // cast to it, and compare it, in a double, keeping digits Chalk drops.
+      return profile.getFloatsAreDoubles();
     }
     return false;
   }
@@ -639,7 +714,12 @@ public final class PushdownGate {
               GREATER_THAN_OR_EQUAL, IS_NULL, IS_NOT_NULL ->
           predicate(call);
       case CAST ->
-          !truncates(call.getType()) && !writesDatetimeAsText(call) && !readsDatetimeFromText(call);
+          !truncates(call.getType())
+              && !writesDatetimeAsText(call)
+              && !readsDatetimeFromText(call)
+              && !roundsAFraction(call)
+              && !castsADoubleToDecimal(call)
+              && !roundsIntoADecimalOtherwise(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
     };
@@ -688,7 +768,34 @@ public final class PushdownGate {
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
-    return pushableFunctions.contains(id) && !unsupportedFunctions.contains(id);
+    return pushableFunctions.contains(id)
+        && !unsupportedFunctions.contains(id)
+        && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
+        && !divisorMayBeZeroThere(call);
+  }
+
+  /**
+   * F348: a division or a {@code MOD} whose divisor may be zero goes to a SQL source only where its
+   * dialect answers a zero divisor as Chalk does ({@link SourceDialects#answersAZeroDivisorAsChalkDoes});
+   * elsewhere Chalk computes it, so a zero divisor raises an error, or gives an infinity, as it would
+   * in process, where the source would answer NULL and an aggregate over it would drop the row. A
+   * divisor that cannot be zero, a constant or {@code NULLIF(x, 0)}, is sent anywhere. A source that
+   * interprets the pushed plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean divisorMayBeZeroThere(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.divisorMayBeZero(call)
+        && !SourceDialects.answersAZeroDivisorAsChalkDoes(dialect(), call);
+  }
+
+  /**
+   * D388: a {@code TRUNCATE} goes to a SQL source only where its dialect was measured to answer it
+   * as Chalk does ({@link SourceDialects#truncatesAsChalkDoes}). A source that interprets the pushed
+   * plan itself evaluates it as the IR says, so declaring it is enough.
+   */
+  private boolean truncatesAsChalkDoes(RexCall call) {
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
+        || SourceDialects.truncatesAsChalkDoes(dialect(), call);
   }
 
   /**

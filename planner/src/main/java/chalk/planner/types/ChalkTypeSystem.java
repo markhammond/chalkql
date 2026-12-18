@@ -121,6 +121,24 @@ public final class ChalkTypeSystem extends RelDataTypeSystemImpl {
     return typeFactory.createSqlType(SqlTypeName.DECIMAL, Math.max(1, precision), scale);
   }
 
+  /**
+   * An average of an integer or a {@code DECIMAL(p, s)} is a {@code DECIMAL(38, max(s, 6))}, as SQL
+   * Server types a DECIMAL's, so it keeps a fraction: {@code AVG} over 1 and 2 is 1.500000, as
+   * PostgreSQL, MySQL, DuckDB and SQLite give it, where an INTEGER, Calcite's default, dropped it
+   * (1). The planner writes an average as {@code SUM} over {@code COUNT} at this type, so the quotient
+   * is computed exactly and rounded half away from zero to its scale, as every DECIMAL is. An
+   * average of a double or a float stays one.
+   */
+  @Override
+  public RelDataType deriveAvgAggType(RelDataTypeFactory typeFactory, RelDataType argumentType) {
+    if (!SqlTypeUtil.isExactNumeric(argumentType)) {
+      return super.deriveAvgAggType(typeFactory, argumentType);
+    }
+    int scale = SqlTypeUtil.isDecimal(argumentType) ? argumentType.getScale() : 0;
+    return typeFactory.createTypeWithNullability(
+        decimal(typeFactory, MAX_DECIMAL_PRECISION, Math.max(scale, 6)), argumentType.isNullable());
+  }
+
   @Override
   public int getMaxPrecision(SqlTypeName typeName) {
     return switch (typeName) {

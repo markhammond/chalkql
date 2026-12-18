@@ -53,6 +53,12 @@ public sealed class AdoCapabilitiesTests
         Assert.DoesNotContain(FunctionId.Power, postgres);
         Assert.DoesNotContain(FunctionId.Exp, postgres);
 
+        // PostgreSQL and DuckDB truncate a decimal and a double as Chalk does, to the digits the planner
+        // sends them; SQLite has no trunc.
+        Assert.Contains(FunctionId.Truncate, duckdb);
+        Assert.Contains(FunctionId.Truncate, postgres);
+        Assert.DoesNotContain(FunctionId.Truncate, sqlite);
+
         foreach (var functions in new[] { sqlite, duckdb, postgres })
         {
             Assert.DoesNotContain(FunctionId.Ln, functions);
