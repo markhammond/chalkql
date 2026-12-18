@@ -66,3 +66,9 @@
 41_orders_in_over_the_lines                folded       remote=11   above=0    pushed=0    sql-case=0    refused=0   failed=0
 42_orders_any_over_the_lines               execute-time remote=160  above=0    pushed=0    sql-case=0    refused=0   failed=0
 42_orders_any_over_the_lines               folded       remote=11   above=0    pushed=0    sql-case=0    refused=0   failed=0
+43_members_row_order_over_visible_columns  execute-time remote=20   above=0    pushed=0    sql-case=0    refused=0   failed=0
+43_members_row_order_over_visible_columns  folded       remote=20   above=0    pushed=0    sql-case=0    refused=0   failed=0
+44_members_row_order_over_a_masked_name    execute-time remote=20   above=20   pushed=0    sql-case=0    refused=0   failed=0
+44_members_row_order_over_a_masked_name    folded       remote=20   above=7    pushed=0    sql-case=0    refused=0   failed=0
+45_members_row_order_over_a_tested_identifier execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
+45_members_row_order_over_a_tested_identifier folded       remote=19   above=0    pushed=0    sql-case=0    refused=1   failed=0

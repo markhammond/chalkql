@@ -601,6 +601,101 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F363, D390: PostgreSQL is sent a comparison of two rows as written, which it answers from an
+   * index on the same columns by seeking straight to the row. Every other dialect is sent the
+   * comparisons of values it stands for, the first pair's bound in front, so a database can still
+   * seek to that; none is sent a row value it might compare otherwise. {@code <>} is any pair
+   * differing everywhere.
+   */
+  @Test
+  void a_comparison_of_rows_is_sent_as_written_to_postgresql_and_as_values_elsewhere() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(capabilities, postgres, "SELECT symbol FROM db.bars WHERE (trade_count, volume) > (5, 7)")
+                .getQueryText())
+        .contains("WHERE (\"trade_count\", \"volume\") > (5, 7)");
+    assertThat(
+            remoteQuery(capabilities, postgres, "SELECT symbol FROM db.bars WHERE (trade_count, volume) <= (?, ?)")
+                .getQueryText())
+        .contains("WHERE (\"trade_count\", \"volume\") <= (?, ?)");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE (open, high, low) >= (1.0E0, 2.0E0, 3.0E0)")
+                .getQueryText())
+        .contains("WHERE (\"open\", \"high\", \"low\") >= (1.0E0, 2.0E0, 3.0E0)");
+
+    for (DialectProfile profile :
+        List.of(
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.sqliteProfile(),
+            ansiProfile(),
+            sqlServerProfile(),
+            mysqlProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (trade_count, volume) > (5, 7)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE \"trade_count\" >= 5 AND (\"trade_count\" > 5 OR \"trade_count\" = 5 AND \"volume\" > 7)")
+          .doesNotContain("(\"trade_count\", \"volume\")");
+    }
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (trade_count, volume) <= (?, ?)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE \"trade_count\" <= ? AND (\"trade_count\" < ? OR \"trade_count\" = ? AND \"volume\" <= ?)");
+    }
+    for (DialectProfile profile :
+        List.of(postgres, TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (open, close) <> (1.0E0, 2.0E0)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"open\" <> 1.0E0 OR \"close\" <> 2.0E0");
+    }
+  }
+
+  /**
+   * F363, D390: where the filter pins a row's first value to the value it is compared with, the
+   * pair is equal in every row it keeps, and PostgreSQL is sent the rest, which it seeks an index to
+   * from the pin. A row pinned in every pair is decided: {@code >} for no row, {@code >=} for all.
+   */
+  @Test
+  void a_row_comparison_drops_the_values_the_filter_pins() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume, open) > (5, 7, 1.0E0)")
+                .getQueryText())
+        .contains("\"trade_count\" = 5")
+        .contains("(\"volume\", \"open\") > (7, 1.0E0)")
+        .doesNotContain("(\"trade_count\", \"volume\"");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume) > (5, 7)")
+                .getQueryText())
+        .contains("\"trade_count\" = 5 AND \"volume\" > 7");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume) > (3, 7)")
+                .getQueryText())
+        .as("a different value is not pinned")
+        .contains("(\"trade_count\", \"volume\") > (3, 7)");
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

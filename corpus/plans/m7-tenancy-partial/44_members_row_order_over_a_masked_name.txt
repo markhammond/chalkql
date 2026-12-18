@@ -1,0 +1,75 @@
+-- u1
+report id:Full, members:Some
+1
+4
+7
+
+-- u2
+report id:Full, members:Some
+1
+
+-- u3
+report id:Full, members:Some
+
+-- u3-in-o1
+report id:Full, members:Some
+
+-- u4
+report id:Full, members:All
+1
+4
+5
+7
+
+-- u5
+report id:Full, members:Some
+
+-- u6
+report id:Full, members:Some
+
+-- u6-two-orgs
+report id:Full, members:Some
+
+-- u7
+report id:Full, members:Some
+
+-- u8
+report id:Full, members:Some
+
+-- u9
+report id:Full, members:Some
+
+-- u10-in-a-region
+report id:Full, members:Some
+
+-- u11-subject-in-a-region
+report id:Full, members:Some
+
+-- u14-a-vendor
+report id:Full, members:Some
+
+-- u15-a-vendor-and-an-org
+report id:Full, members:Some
+1
+
+-- u16-a-manager-in-two-orgs
+report id:Full, members:Some
+1
+4
+7
+
+-- u17-an-agent-in-two-orgs
+report id:Full, members:Some
+1
+4
+7
+
+-- u18-a-keeper
+report id:Full, members:Some
+
+-- u19-a-vendor-in-a-region
+report id:Full, members:Some
+
+-- u20-a-picker
+report id:Full, members:Some
+

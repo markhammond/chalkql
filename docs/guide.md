@@ -2135,6 +2135,41 @@ text, dates or timestamps. A NULL argument is skipped, as PostgreSQL and DuckDB 
 `LEAST(5, NULL)` is 5, and the result is NULL only when every argument is. Text compares by
 code point, as `ORDER BY` does.
 
+### Comparing rows
+
+`(a, b) > (x, y)` compares two rows left to right, as standard SQL does: the first pair
+that differs, or holds a NULL, decides, and a NULL leaves the answer unknown, so the row is
+not returned. `<`, `<=` and `>=` work the same way; `=` holds where every pair is equal,
+and `<>` where any pair differs. The usual use is keyset paging, where each page asks for
+the rows after the one the page before ended on:
+
+```sql
+SELECT id, placed_at, total FROM orders
+WHERE (placed_at, id) > (@last_placed_at, @last_id)
+ORDER BY placed_at, id
+LIMIT 50
+```
+
+ChalkQL evaluates a row comparison as one, comparing each pair only where the pairs before
+it tied. PostgreSQL is sent it as written, and answers it from an index on the same columns
+by seeking straight to the row: a page deep inside one of ten tenants over two million rows
+read 4 buffers, where the comparisons of values it stands for read 732. Every other
+database is sent those comparisons, with the first pair's bound in front: the condition
+above is
+`placed_at >= @last_placed_at AND (placed_at > @last_placed_at OR (placed_at = @last_placed_at AND id > @last_id))`,
+which a database can still seek an index on `placed_at` to, filtering only the rows tied on
+it. An index on an in-process table's first value can seek the same bound.
+
+To page within one tenant, pin the tenant outside the row and compare the rest:
+`WHERE tenant_id = @t AND (placed_at, id) > (@last_placed_at, @last_id)`, which PostgreSQL
+answers from an index on `(tenant_id, placed_at, id)` by seeking straight to the row.
+Written with the tenant in the row as well,
+`tenant_id = @t AND (tenant_id, placed_at, id) > (@t, …)` asks the same, but every
+placeholder is a parameter of its own, a name written twice included, so ChalkQL cannot
+know the first pair is equal. A constant it can:
+`tenant_id = 5 AND (tenant_id, id) > (5, @last_id)` is sent as `tenant_id = 5 AND id > ?`.
+A row is not otherwise a value in ChalkQL: it cannot be selected or passed to a function.
+
 ### Differences between timestamps
 
 `TIMESTAMPDIFF(unit, from, to)` counts the whole units from one `DATE`, `TIMESTAMP` or

@@ -68,6 +68,7 @@ public sealed class TenancyExecuteTimeTests(SharedSidecar sidecar)
             "30_members_test_in_the_where",
             "31_members_test_not_equals",
             "32_members_test_in_list",
+            "45_members_row_order_over_a_tested_identifier",
 
             // F86 was here — `02_orders_by_org_through_the_path`, `07_orders_avg_amount` and
             // `13_orders_avg_by_org`, the corpus's guarded aggregates over `orders.amount`, whose
