@@ -35,8 +35,12 @@ import org.apache.calcite.rex.RexUtil;
  *   <li>Every join type but those a single row answers exactly: an inner join from either side, the
  *       outer join that keeps the other side, and a semi join whose one row is its right side. A
  *       semi join whose one row is its <em>left</em> side keeps that row once however many rows of
- *       the right match, which a filter of the right does not; Calcite's own check lets it through.
+ *       the right match, which a filter of the right does not; Calcite's own check let it through.
  * </ul>
+ *
+ * <p>Calcite's 2026-12-18 snapshot holds its own rules off ASOF joins and semi joins too
+ * (CALCITE-7904). These predicates stay: they say what this planner relies on, whatever the pinned
+ * Calcite does.
  *
  * <p>Each rule reads its operands by position, so each operand tree here is the one Calcite's own
  * instance declares, with these predicates added.

@@ -720,6 +720,206 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         };
     }
 
+    /// <summary>
+    /// An aggregate over a correlated sub-query beside each row, <c>CROSS JOIN LATERAL (SELECT MAX(…) …
+    /// WHERE v.key = w.key)</c>, which Calcite's 2026-12-18 snapshot decorrelates into joins where the
+    /// earlier one could not. An aggregate with no <c>GROUP BY</c> gives one row for every outer row:
+    /// NULL for <c>MAX</c> and 0 for <c>COUNT(*)</c> where nothing matches. The keys repeat, and some
+    /// are NULL, whose rows match nothing, not one another. Each answer is held to the rows SQL's rules
+    /// give, in process and over each database, under <c>CROSS JOIN LATERAL</c> and under <c>LEFT JOIN
+    /// LATERAL … ON TRUE</c>, correlated by equality and by an ordering.
+    /// </summary>
+    [Fact]
+    public async Task An_aggregate_beside_each_row_answers_once_for_every_row_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-lateral", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-lateral", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-lateral",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-lateral", postgres.Fixture.CreateDatabase($"function_pushdown_lateral_{Environment.ProcessId}"))));
+        }
+
+        // FLOOR(n) repeats (3.0 and 3.0, 0.0 and 0.25 and 0.5 …) and is NULL once; s is NULL once.
+        static bool SameFloor(Word v, Word w) => v.N is { } a && w.N is { } b && Math.Floor(a) == Math.Floor(b);
+        static bool SameText(Word v, Word w) => v.S is { } a && w.S is { } b && string.CompareOrdinal(a, b) == 0;
+        (string Inner, Func<Word, string> Expected)[] cases =
+        [
+            ("SELECT MAX(v.id) AS m FROM words v WHERE FLOOR(v.n) = FLOOR(w.n) AND v.id > 10",
+                w => Rows.Where(v => SameFloor(v, w) && v.Id > 10).Select(v => (int?)v.Id).Max()?.ToString(CultureInfo.InvariantCulture) ?? "NULL"),
+            ("SELECT COUNT(*) AS m FROM words v WHERE FLOOR(v.n) = FLOOR(w.n) AND v.id > 10",
+                w => Rows.Count(v => SameFloor(v, w) && v.Id > 10).ToString(CultureInfo.InvariantCulture)),
+            ("SELECT MAX(v.id) AS m FROM words v WHERE v.s = w.s",
+                w => Rows.Where(v => SameText(v, w)).Select(v => (int?)v.Id).Max()?.ToString(CultureInfo.InvariantCulture) ?? "NULL"),
+            ("SELECT COUNT(v.id) AS m FROM words v WHERE v.s = w.s",
+                w => Rows.Count(v => SameText(v, w)).ToString(CultureInfo.InvariantCulture)),
+
+            // Correlated by an ordering, not an equality: refused by the earlier snapshot.
+            ("SELECT MAX(v.id) AS m FROM words v WHERE v.n > w.n",
+                w => Rows.Where(v => v.N is { } a && w.N is { } b && a > b).Select(v => (int?)v.Id).Max()?.ToString(CultureInfo.InvariantCulture) ?? "NULL"),
+            ("SELECT COUNT(*) AS m FROM words v WHERE v.n > w.n",
+                w => Rows.Count(v => v.N is { } a && w.N is { } b && a > b).ToString(CultureInfo.InvariantCulture)),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (inner, expectedFor) in cases)
+            {
+                var expected = string.Join(" ", Rows.Select(w => w.Id.ToString(CultureInfo.InvariantCulture) + ":" + expectedFor(w)).Order(StringComparer.Ordinal));
+                foreach (var form in new[] { $"FROM words w CROSS JOIN LATERAL ({inner}) x", $"FROM words w LEFT JOIN LATERAL ({inner}) x ON TRUE" })
+                {
+                    var sql = "SELECT w.id, x.m " + form;
+                    foreach (var (name, engine) in engines)
+                    {
+                        var answer = await AnswerAsync(engine, sql, [], ct);
+                        if (answer != expected)
+                        {
+                            failures.Add($"{name}: {sql}\n  answered [{answer}]\n  expected [{expected}]");
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// A comparison quantified over a sub-query, <c>n &gt; ANY (…)</c>, <c>n = ALL (…)</c> and the rest,
+    /// each also under <c>NOT</c>, over a sub-query that is empty, holds two values, holds three of
+    /// which one is NULL, and holds only a NULL: 64 statements, each held to the rows SQL's rules give,
+    /// in process and over each database. <c>n &lt;&gt; ANY</c> and <c>NOT (n = ALL)</c> were wrong in
+    /// every engine on Calcite's 2026-09-15 snapshot, which read its own count <c>d</c> as the table's
+    /// column of that name (CALCITE-7943).
+    /// </summary>
+    [Fact]
+    public async Task A_quantified_comparison_answers_as_sql_defines_it_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-quantified", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-quantified", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-quantified",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-quantified", postgres.Fixture.CreateDatabase($"function_pushdown_quantified_{Environment.ProcessId}"))));
+        }
+
+        (string Where, Func<Word, bool> Picks)[] sets =
+        [
+            ("id > 100", _ => false),
+            ("id BETWEEN 2 AND 3", w => w.Id is >= 2 and <= 3),
+            ("id BETWEEN 6 AND 8", w => w.Id is >= 6 and <= 8),
+            ("id = 7", w => w.Id == 7),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (where, picks) in sets)
+            {
+                var set = Rows.Where(picks).Select(w => w.N).ToList();
+                foreach (var op in new[] { ">", "<=", "=", "<>" })
+                {
+                    foreach (var all in new[] { false, true })
+                    {
+                        foreach (var negated in new[] { false, true })
+                        {
+                            var quantified = $"n {op} {(all ? "ALL" : "ANY")} (SELECT n FROM words WHERE {where})";
+                            var sql = "SELECT id FROM words WHERE " + (negated ? $"NOT ({quantified})" : quantified);
+                            var expected = string.Join(
+                                " ",
+                                Rows.Where(r => Quantified(r.N, set, op, all) == !negated)
+                                    .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                                    .Order(StringComparer.Ordinal));
+                            foreach (var (name, engine) in engines)
+                            {
+                                var answer = await AnswerAsync(engine, sql, [], ct);
+                                if (answer != expected)
+                                {
+                                    failures.Add($"{name}: {sql} answered [{answer}] where [{expected}] was expected");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// SQL's quantified comparison: <c>ANY</c> is true if the comparison holds for some value, false
+    /// over no values or where it fails for every one, and unknown otherwise; <c>ALL</c> is false if it
+    /// fails for some value, true over no values or where it holds for every one, and unknown otherwise.
+    /// </summary>
+    private static bool? Quantified(double? x, List<double?> set, string op, bool all)
+    {
+        bool? answer = all;
+        foreach (var value in set)
+        {
+            bool? holds = x is null || value is null ? null : op switch
+            {
+                ">" => x > value,
+                "<=" => x <= value,
+                "=" => x == value,
+                _ => x != value,
+            };
+            if (all && holds == false)
+            {
+                return false;
+            }
+
+            if (!all && holds == true)
+            {
+                return true;
+            }
+
+            if (holds is null)
+            {
+                answer = null;
+            }
+        }
+
+        return answer;
+    }
+
     private static async Task<string> AnswerAsync(
         ChalkEngine engine, string sql, object?[] values, CancellationToken ct)
     {
