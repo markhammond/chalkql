@@ -408,7 +408,10 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
             PlannerPipeline.Front front =
                 leased != null
                     ? leased.front()
-                    : pipeline.front(request.getSql(), request.getParameterTypesList());
+                    : pipeline.front(
+                        request.getSql(),
+                        request.getParameterTypesList(),
+                        request.getParameterSameAsList());
             // What this request expects its parameters to be worth, for the whole of this request
             // and no further (D284). After the front half, because a hint is checked against the
             // type the statement inferred; before the pass, because that is where the estimates
@@ -700,9 +703,10 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
    * may reuse a tree only when every one of these is what it was: the statement, the catalog version
    * it was converted against — shape and statistics both, since statistics decide costs and costs
    * decide plans (D271 (c)) — every request option — dialect, libraries, pushdown, join policy — the
-   * statement's declared parameter types, and the extensions, which is where the entitlement options
-   * the pass reads travel. The context is deliberately absent: being able to plan the same statement
-   * with another binding is the whole point.
+   * statement's declared parameter types and which of its parameters repeat one another, and the
+   * extensions, which is where the entitlement options the pass reads travel. The context is
+   * deliberately absent: being able to plan the same statement with another binding is the whole
+   * point.
    */
   private static String fingerprintOf(
       PlanRequest request, RegisteredCatalog catalog, String statisticsVersion) {
@@ -723,6 +727,8 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
         + options
         + "\u0000"
         + request.getParameterTypesList()
+        + "\u0000"
+        + request.getParameterSameAsList()
         + "\u0000"
         + request.getExtensionsList()
         + "\u0000"

@@ -390,6 +390,11 @@ internal sealed class ReferenceInterpreter
                 return call.Function == FunctionId.IsDistinctFrom ? distinct : !distinct;
             }
 
+            // F363, D390: two rows compared, left to right; a NULL decides only if no pair before it
+            // has, so this is not a function that propagates NULL.
+            case FunctionId.RowLt or FunctionId.RowLe or FunctionId.RowGt or FunctionId.RowGe:
+                return RowComparison(call, row);
+
             case FunctionId.Coalesce:
                 foreach (var argument in call.Args)
                 {
@@ -612,6 +617,41 @@ internal sealed class ReferenceInterpreter
     /// total order would have answered "true" is corrected here (<c>02-ir.md</c> §3).
     /// </summary>
     private static bool Ordered(object?[] operands) => !IsNaN(operands[0]) && !IsNaN(operands[1]);
+
+    /// <summary>
+    /// Two rows compared as SQL compares rows (F363, D390): the values are the left row's then the
+    /// right row's, and left to right the first pair that differs, or holds a NULL, decides. A NULL
+    /// leaves the answer unknown; a NaN is neither before, equal to nor after anything, so a pair
+    /// holding one is false, as the comparisons the row stands for are. Rows equal in every pair are
+    /// not before or after each other, and are at or before or at or after.
+    /// </summary>
+    private object? RowComparison(ScalarCall call, object?[] row)
+    {
+        var width = call.Args.Count / 2;
+        var greater = call.Function is FunctionId.RowGt or FunctionId.RowGe;
+        for (var i = 0; i < width; i++)
+        {
+            var left = Evaluate(call.Args[i], row);
+            var right = Evaluate(call.Args[width + i], row);
+            if (left is null || right is null)
+            {
+                return null;
+            }
+
+            if (IsNaN(left) || IsNaN(right))
+            {
+                return false;
+            }
+
+            var order = ReferenceValues.Compare(left, right);
+            if (order != 0)
+            {
+                return greater ? order > 0 : order < 0;
+            }
+        }
+
+        return call.Function is FunctionId.RowGe or FunctionId.RowLe;
+    }
 
     private static bool IsNaN(object? value) => value switch
     {

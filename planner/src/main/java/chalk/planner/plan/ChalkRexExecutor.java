@@ -45,9 +45,12 @@ public final class ChalkRexExecutor implements RexExecutor {
   public void reduce(RexBuilder rexBuilder, List<RexNode> constExps, List<RexNode> reducedValues) {
     // Chalk's own rounding first (F336, F351, D388), then Calcite's evaluation for the rest. An
     // expression whose rounding Chalk cannot fold here is left as it was, for the executor.
+    // A comparison of rows is folded as the comparisons of values it stands for (F363, D390):
+    // Calcite's evaluation compares a row with a NULL in it as no SQL row comparison does, and
+    // (NULL, 3) > ('M', 0), which is unknown, came out TRUE.
     List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
-      rounded.add(ChalkRounding.fold(rexBuilder, expression));
+      rounded.add(RowComparisons.expandAll(rexBuilder, ChalkRounding.fold(rexBuilder, expression)));
     }
 
     List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());

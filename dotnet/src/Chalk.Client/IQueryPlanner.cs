@@ -207,6 +207,13 @@ public sealed class PlanRequest
     /// <summary>Optional. When empty the planner infers the types and reports them on the plan.</summary>
     public IReadOnlyList<ChalkType> ParameterTypes { get; init; } = [];
 
+    /// <summary>
+    /// For each <c>?</c> in <see cref="Sql"/>, the index of the first <c>?</c> bound to the same value,
+    /// so the planner plans a parameter written more than once as one (F365). Empty where nothing
+    /// repeats.
+    /// </summary>
+    internal IReadOnlyList<int> ParameterSameAs { get; init; } = [];
+
     public PlannerOptions Options { get; init; } = new();
 
     /// <summary>

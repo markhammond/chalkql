@@ -408,6 +408,9 @@ public final class SqlBodyInliner extends SqlShuttle {
               : call.getOperator() == chalk.planner.plan.ChalkOperatorTable.CURRENT_TIME
                       || call.getOperator() == chalk.planner.plan.ChalkOperatorTable.LOCALTIME
                   ? TimeOfDayConvertlet.INSTANCE
+              // F363, D390: a comparison of two rows as the comparisons of their values.
+              : RowComparisonConvertlet.applies(call)
+                  ? RowComparisonConvertlet.INSTANCE
               // D337: TIMESTAMPDIFF stays the call the IR has a function for.
               : call.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF
                       && TimestampDiffConvertlet.unitOf(call) != null

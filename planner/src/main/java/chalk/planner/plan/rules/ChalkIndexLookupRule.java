@@ -74,6 +74,21 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
     RexBuilder rexBuilder = scan.getCluster().getRexBuilder();
     List<Integer> projection = scan.projection();
 
+    // F363, D390: a comparison of rows implies a bound on its first value, a >= x, which an index
+    // on that value can seek to; the row comparison itself stays, and checks the rows the seek
+    // reads. A bound no index consumes is taken back out of what is left over.
+    List<RexNode> bounds =
+        chalk.planner.plan.RowComparisons.leadingBounds(rexBuilder, filter.getCondition());
+    RexNode condition =
+        bounds.isEmpty()
+            ? filter.getCondition()
+            : org.apache.calcite.rex.RexUtil.composeConjunction(
+                rexBuilder,
+                com.google.common.collect.ImmutableList.<RexNode>builder()
+                    .add(filter.getCondition())
+                    .addAll(bounds)
+                    .build());
+
     for (Index index : indexes) {
       // The condition is written against the scan's row, so the key has to be stated in the same
       // terms. A key column the scan does not project truncates the usable key (-1).
@@ -84,7 +99,7 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
 
       IndexMatcher.Result result =
           IndexMatcher.split(
-              filter.getCondition(),
+              condition,
               keyFields,
               scan.getRowType(),
               shape(index.getKind()),
@@ -96,13 +111,16 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
 
       ChalkSelectivity.Estimate selectivity =
           ChalkSelectivity.of(
-              consumed(filter.getCondition(), result.residual(), rexBuilder),
+              consumed(condition, result.residual(), rexBuilder),
               scan.chalkTable(),
               projection,
               scan.getCluster());
 
       ImmutableList<IndexMatcher.Range> ranges = ImmutableList.copyOf(result.ranges());
-      RexNode residual = result.residual();
+      RexNode residual =
+          result.residual() == null || bounds.isEmpty()
+              ? result.residual()
+              : chalk.planner.plan.RowComparisons.without(rexBuilder, result.residual(), bounds);
       // D314: a parameter LIKE the ranges cover only the literal start of, re-checked by the lookup
       // itself rather than by a Filter above it. The selectivity above already counts it: it is
       // consumed, not residual.

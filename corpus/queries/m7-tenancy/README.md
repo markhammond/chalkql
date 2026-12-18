@@ -89,6 +89,16 @@ holds no region and confining a perspective that reaches an order along a `Relat
 rule (D358): it sees what the keeper sees, and the lines of O1's orders too, with the price withheld,
 since a line takes its order's organisation as a marking for it and no rule on the line names it.
 
+**Row comparisons (F363, D390).** Queries 43–45 compare rows, `(a, b) > (x, y)`, as keyset paging
+does. 43 is over columns every principal reads as they are, so each principal's rows are the members
+it sees after (1, 2). 44 is over `last_name`, which some principals see masked and some not at all:
+each principal's rows follow its own view of the name, and where the name is withheld the row
+compares a NULL, which decides nothing, so no row comes back. A row whose other values a policy pins
+is constant once the name is withheld, and the planner folds it as the comparisons it stands for,
+which is how u3's answer is the oracle's. 45 is over `national_id`: an order is not a shape a
+support desk may test, so `u8` compares the placeholder like everybody else, and `u9`, for whom the
+column is population-only, is refused.
+
 **What is not here.** §8's queries 16 and 21 need a real database and live in
 `Chalk.Integration.Tests.EntitlementsAdoTests`; 17, 18 and 23 are about a prepare option or a
 registration refusal rather than about rows, and live in `EntitlementsTests`. The numbering in each

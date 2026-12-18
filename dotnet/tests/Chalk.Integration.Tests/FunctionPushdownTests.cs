@@ -152,6 +152,14 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id, CAST(d AS DECIMAL(10, 2)) FROM words",
             null, "CAST(\"d\" AS DECIMAL(10, 2))", "CAST(\"d\" AS DECIMAL(10, 2))"),
 
+        // F363, D390: PostgreSQL is sent a comparison of rows as written, which it seeks an index to;
+        // SQLite and DuckDB the comparisons of its values, the first pair's bound in front.
+        new("SELECT id FROM words WHERE (n, id) > (2.0, 5)",
+            "WHERE \"n\" >= 2.0E0 AND (\"n\" > 2.0E0 OR \"n\" = 2.0E0 AND \"id\" > 5)",
+            "WHERE \"n\" >= 2.0E0 AND (\"n\" > 2.0E0 OR \"n\" = 2.0E0 AND \"id\" > 5)",
+            "WHERE (\"n\", \"id\") > (2.0E0, 5)"),
+        new("SELECT id FROM words WHERE (id, n) <> (3, 0.0)", "WHERE \"id\" <> 3 OR \"n\" <> 0E0", "WHERE \"id\" <> 3 OR \"n\" <> 0E0", "WHERE \"id\" <> 3 OR \"n\" <> 0E0"),
+
         // FLOOR and CEIL are claimed nowhere and stay here. Written with TRUNCATE, as numbers.md suggests,
         // a select list's FLOOR or CEIL is sent to PostgreSQL and DuckDB, over a decimal and a double;
         // SQLite has no TRUNC and keeps it. A decimal is read as a double, as above.
@@ -224,6 +232,494 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     [Fact]
     public Task A_cast_to_an_integer_rounds_in_each_database_as_in_chalk() =>
         CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// F363, D390: a comparison of rows answers as SQL defines it, in process and over each database:
+    /// left to right, the first pair that differs decides, a NULL in that pair leaves the answer
+    /// unknown, and <c>&lt;&gt;</c> holds where any pair differs. Each statement's rows are held to the
+    /// rows <see cref="RowComparison"/> picks from the same data, NULLs, ties and parameters among them.
+    /// </summary>
+    [Fact]
+    public async Task A_comparison_of_rows_answers_as_sql_defines_it_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("rows");
+
+        (string Where, object?[] Values, Func<Word, IComparable?[]> Row, IComparable?[] Than, string Op)[] cases =
+        [
+            ("(n, id) > (2.0, 5)", [], r => [r.N, r.Id], [2.0, 5], ">"),
+            ("(n, id) >= (2.0, 13)", [], r => [r.N, r.Id], [2.0, 13], ">="),
+            ("(n, id) < (1.0, 5)", [], r => [r.N, r.Id], [1.0, 5], "<"),
+            ("(d, id) <= (0.5, 4)", [], r => [r.D, r.Id], [0.5m, 4], "<="),
+            ("(n, d, id) > (3.0, 9.5, 14)", [], r => [r.N, r.D, r.Id], [3.0, 9.5m, 14], ">"),
+            ("(n, d, id) >= (3.0, -0.5, 9)", [], r => [r.N, r.D, r.Id], [3.0, -0.5m, 9], ">="),
+            ("(id, n) <> (3, 0.0)", [], r => [r.Id, r.N], [3, 0.0], "<>"),
+            ("(n, id) <> (2.0, 13)", [], r => [r.N, r.Id], [2.0, 13], "<>"),
+            ("(n, id) > (?, ?)", [2.0, 5], r => [r.N, r.Id], [2.0, 5], ">"),
+            ("(n, id) <= (?, ?)", [3.0, 9], r => [r.N, r.Id], [3.0, 9], "<="),
+            // Rows of constants are folded while planning, as the comparisons they stand for: a NULL
+            // in the deciding pair leaves the answer unknown, and it is not TRUE.
+            ("(CAST(NULL AS INTEGER), 3) > (0, 0)", [], _ => [null, 3], [0, 0], ">"),
+            ("(1, 2) < (1, 3)", [], _ => [1, 2], [1, 3], "<"),
+            ("(CAST(NULL AS DOUBLE), id) > (2.0, 5)", [], r => [null, r.Id], [2.0, 5], ">"),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (where, values, row, than, op) in cases)
+            {
+                var expected = string.Join(
+                    " ",
+                    Rows.Where(r => RowComparison(row(r), than, op) == true)
+                        .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                        .Order(StringComparer.Ordinal));
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = await AnswerAsync(engine, "SELECT id FROM words WHERE " + where, values, ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: WHERE {where} answered [{answer}] where [{expected}] was expected");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F363, D390: keyset paging, the use a row comparison is for. Each page asks for the rows after
+    /// the last one the page before ended on, <c>(n, id) &gt; (?, ?)</c> in <c>ORDER BY n, id</c>, and
+    /// the pages together are the whole ordered list, ties on <c>n</c> broken by <c>id</c>, with
+    /// nothing skipped and nothing twice, in process and over each database.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_over_a_row_comparison_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("pages");
+        var whole = Rows.Where(r => r.N is not null).OrderBy(r => r.N).ThenBy(r => r.Id).Select(r => r.Id).ToList();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var first = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL ORDER BY n, id LIMIT 4", ct: ct);
+                var next = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL AND (n, id) > (?, ?) ORDER BY n, id LIMIT 4", ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, first, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, next, [n, id], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F363, D390: where the statement pins a row's first value to the constant it is compared with,
+    /// PostgreSQL is sent the rest of the row, which it seeks an index to from the pin; and the rows
+    /// are those SQL's row comparison picks. A parameter is not pinned so: each placeholder, a named
+    /// one written twice included, is a parameter of its own.
+    /// </summary>
+    [Fact]
+    public async Task A_value_the_statement_pins_is_dropped_from_the_row_it_is_compared_in()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await PostgresEngineAsync(
+            "pg-pinned", postgres.Fixture.CreateDatabase($"function_pushdown_pinned_{Environment.ProcessId}"));
+        const string sql = "SELECT id FROM words WHERE n = 3.0 AND (n, id) > (3.0, @i)";
+        var prepared = await engine.PrepareAsync(sql, ct: ct);
+        var sent = string.Join(
+            " | ",
+            PlanWalker.Rels(prepared.Plan.Root)
+                .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                .Select(r => r.RemoteQuery.QueryText));
+        Assert.Contains("\"id\" > ?", sent);
+        Assert.DoesNotContain("(\"n\", \"id\")", sent);
+
+        var ids = new List<int>();
+        await using (var run = await engine.ExecuteAsync(prepared, new { i = 9 }, ct: ct))
+        {
+            await foreach (var batch in run.Batches)
+            {
+                using (batch)
+                {
+                    ids.AddRange(Chalk.Arrow.RecordBatchExtensions.ToRows(batch).Select(r => Convert.ToInt32(r[0], CultureInfo.InvariantCulture)));
+                }
+            }
+        }
+
+        Assert.Equal(
+            Rows.Where(r => r.N == 3.0 && RowComparison([r.N, r.Id], [3.0, 9], ">") == true).Select(r => r.Id).Order(),
+            ids.Order());
+    }
+
+    /// <summary>
+    /// F363, D390: keyset paging backwards, as a Relay <c>last</c>/<c>before</c> page asks: the rows
+    /// before the first one the page after began on, <c>(n, id) &lt; (?, ?)</c> in <c>ORDER BY n DESC,
+    /// id DESC</c>, starting from the end. The pages together are the whole ordered list read from its
+    /// end, nothing skipped and nothing twice, in process, over an index read backwards, and over each
+    /// database.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_backwards_over_a_row_comparison_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("back");
+        var whole = Rows.Where(r => r.N is not null).OrderByDescending(r => r.N).ThenByDescending(r => r.Id).Select(r => r.Id).ToList();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var last = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL ORDER BY n DESC, id DESC LIMIT 4", ct: ct);
+                var before = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL AND (n, id) < (?, ?) ORDER BY n DESC, id DESC LIMIT 4", ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, last, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, before, [n, id], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F364: keyset paging over a nullable key, by <c>COALESCE(n, 0)</c> written the same way in the
+    /// row and in <c>ORDER BY</c>. The pages together are every row in that order, NULLs at zero, in
+    /// process and over each database, and PostgreSQL is sent the <c>COALESCE</c> as written, which an
+    /// index on it matches, and not the <c>CASE</c> it stands for.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_over_a_coalesce_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("coalesce");
+        var whole = Rows.OrderBy(r => r.N ?? 0).ThenBy(r => r.Id).Select(r => r.Id).ToList();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var first = await engine.PrepareAsync(
+                    "SELECT id, COALESCE(n, 0) AS n FROM words ORDER BY COALESCE(n, 0), id LIMIT 4", ct: ct);
+                var next = await engine.PrepareAsync(
+                    "SELECT id, COALESCE(n, 0) AS n FROM words WHERE (COALESCE(n, 0), id) > (@n, @id)"
+                    + " ORDER BY COALESCE(n, 0), id LIMIT 4",
+                    ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, first, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, next, [n, id], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+
+                if (name == "postgresql")
+                {
+                    var text = string.Join(
+                        " | ",
+                        PlanWalker.Rels(next.Plan.Root)
+                            .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                            .Select(r => r.RemoteQuery.QueryText));
+                    if (!text.Contains("(COALESCE(\"n\", ", StringComparison.Ordinal) || text.Contains("CASE", StringComparison.Ordinal))
+                    {
+                        failures.Add($"{name}: the page was sent as {text}");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F365: a row comparison written out as the comparisons of its values, each named value written
+    /// in every place it is compared, as a grid library and HotChocolate's <c>ToPageAsync</c> page by
+    /// keyset: with the first pair's bound in front, flat, including equality last, with a pair
+    /// compared the other way, and HotChocolate's own page as EF Core sent it. Each answers as the row comparison it is, in process and over each
+    /// database, and PostgreSQL is sent the row.
+    /// </summary>
+    [Fact]
+    public async Task A_row_comparison_written_out_answers_as_the_row_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("written");
+        (string Where, Func<int, double?, bool?> Oracle, object?[] Values, string Sent)[] cases =
+        [
+            ("n >= @n AND (n > @n OR (n = @n AND id > @id))",
+                (id, n) => RowComparison([n, id], [3.0, 9], ">"), [3.0, 9], "(\"n\", \"id\") > (?, ?)"),
+            ("n > @n OR (n = @n AND id > @id)",
+                (id, n) => RowComparison([n, id], [3.0, 9], ">"), [3.0, 9], "(\"n\", \"id\") > (?, ?)"),
+            ("n < @n OR (n = @n AND id <= @id)",
+                (id, n) => RowComparison([n, id], [3.0, 9], "<="), [3.0, 9], "(\"n\", \"id\") <= (?, ?)"),
+            ("n > @n OR (n = @n AND id < @id)",
+                (id, n) => RowComparison([n, 9], [3.0, id], ">"), [3.0, 9], "(\"n\", ?) > (?, \"id\")"),
+            // HotChocolate's page for ORDER BY n DESC, id with the key added again, as EF Core sent it.
+            ("n < @value OR (n = @value AND id > @value3) OR (n = @value AND id = @value3 AND id > @value6)",
+                (id, n) => RowComparison([n, 9, 9], [3.0, id, id], "<"), [3.0, 9, 9], "(\"n\", ?, ?) < (?, \"id\", \"id\")"),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                foreach (var (where, oracle, values, sent) in cases)
+                {
+                    var expected = string.Join(
+                        " ",
+                        Rows.Where(r => oracle(r.Id, r.N) == true)
+                            .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                            .Order(StringComparer.Ordinal));
+                    var sql = "SELECT id FROM words WHERE " + where;
+                    var answer = await AnswerAsync(engine, sql, values, ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: {where} answered [{answer}] where [{expected}] was expected");
+                    }
+
+                    if (name == "postgresql")
+                    {
+                        var prepared = await engine.PrepareAsync(sql, ct: ct);
+                        var text = string.Join(
+                            " | ",
+                            PlanWalker.Rels(prepared.Plan.Root)
+                                .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                                .Select(r => r.RemoteQuery.QueryText));
+                        if (!text.Contains(sent, StringComparison.Ordinal) || text.Contains(" OR ", StringComparison.Ordinal))
+                        {
+                            failures.Add($"{name}: {where} was sent as {text}, not as {sent}");
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F363, D390: keyset paging over a mixed order, <c>ORDER BY n, id DESC</c>, written as a row
+    /// comparison with each parameter on the side its column is not, <c>(n, ?) &gt; (?, id)</c>. Each
+    /// parameter takes the type of the value it is paired with, so the statement plans with plain
+    /// parameters; its rows are the ones SQL's rule picks, and the pages together are the whole list in
+    /// that order, in process and over each database.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_over_a_mixed_order_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("mixed");
+        var whole = Rows.Where(r => r.N is not null).OrderBy(r => r.N).ThenByDescending(r => r.Id).Select(r => r.Id).ToList();
+        var expected = string.Join(
+            " ",
+            Rows.Where(r => RowComparison([r.N, 13], [2.0, r.Id], ">") == true)
+                .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                .Order(StringComparer.Ordinal));
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var answer = await AnswerAsync(engine, "SELECT id FROM words WHERE (n, ?) > (?, id)", [13, 2.0], ct);
+                if (answer != expected)
+                {
+                    failures.Add($"{name}: (n, 13) > (2.0, id) answered [{answer}] where [{expected}] was expected");
+                }
+
+                var first = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL ORDER BY n, id DESC LIMIT 4", ct: ct);
+                var next = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL AND (n, ?) > (?, id) ORDER BY n, id DESC LIMIT 4", ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, first, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, next, [id, n], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    private static async Task<List<(int Id, double N)>> PageAsync(
+        ChalkEngine engine, PreparedQuery query, object?[] values, CancellationToken ct)
+    {
+        var rows = new List<(int Id, double N)>();
+        await using var run = await engine.ExecuteAsync(query, values, ct: ct);
+        await foreach (var batch in run.Batches)
+        {
+            using (batch)
+            {
+                foreach (var row in Chalk.Arrow.RecordBatchExtensions.ToRows(batch))
+                {
+                    rows.Add((Convert.ToInt32(row[0], CultureInfo.InvariantCulture), Convert.ToDouble(row[1], CultureInfo.InvariantCulture)));
+                }
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// SQL's comparison of two rows, as PostgreSQL documents it: left to right, the first pair that
+    /// differs or holds a NULL decides, a NULL leaving the answer unknown. <c>&lt;&gt;</c> is any pair
+    /// differing: true if one does, unknown if none does but one holds a NULL.
+    /// </summary>
+    private static bool? RowComparison(IComparable?[] left, IComparable?[] right, string op)
+    {
+        if (op == "<>")
+        {
+            var unknown = false;
+            for (var i = 0; i < left.Length; i++)
+            {
+                if (left[i] is null || right[i] is null)
+                {
+                    unknown = true;
+                }
+                else if (left[i]!.CompareTo(right[i]) != 0)
+                {
+                    return true;
+                }
+            }
+
+            return unknown ? null : false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (left[i] is null || right[i] is null)
+            {
+                return null;
+            }
+
+            var order = left[i]!.CompareTo(right[i]);
+            if (order != 0)
+            {
+                return op is ">" or ">=" ? order > 0 : order < 0;
+            }
+        }
+
+        return op is ">=" or "<=";
+    }
+
+    private async Task<List<(string Name, ChalkEngine Engine)>> RowEnginesAsync(string id)
+    {
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                $"poco-{id}", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            // The same rows under an ordered index on (n, id): a row comparison over them seeks the
+            // index to its leading bound, and the row comparison checks the ties (F363, D390).
+            ("poco indexed", await EngineAsync(
+                $"poco-indexed-{id}",
+                new PocoSourceBuilder("db")
+                    .NamingPolicy(PocoNamingPolicy.SnakeCase)
+                    .AddTable("words", Rows, t => t.Index(r => r.N, r => r.Id))
+                    .Build())),
+            ("sqlite", await EngineAsync($"sqlite-{id}", Sqlite())),
+            ("duckdb", await EngineAsync(
+                $"duckdb-{id}",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                $"pg-{id}", postgres.Fixture.CreateDatabase($"function_pushdown_{id}_{Environment.ProcessId}"))));
+        }
+
+        return engines;
+    }
 
     /// <summary>
     /// F362, D389: a comparison with a constant is planned over the column, not over a cast of it or

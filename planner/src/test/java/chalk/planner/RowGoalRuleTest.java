@@ -57,20 +57,68 @@ class RowGoalRuleTest {
       "SELECT symbol, ts FROM bars WHERE symbol >= ? ORDER BY symbol, ts LIMIT 1";
 
   /**
-   * The same shape with no {@code ORDER BY} at all: both goaled alternatives exist, and the scan
-   * wins, because any matching row is a right answer and at a guessed half the first one is expected
-   * two rows in. The goal at the leaf is {@code ceil(1 / 0.5)}.
+   * A filter on a column the scan is not ordered by, with no {@code ORDER BY}: any matching row is a
+   * right answer, and at a guessed half the first one is expected two rows in. {@code volume}
+   * carries no index, so the scan is the only leaf, and its goal is {@code ceil(1 / 0.5)}.
    */
   @Test
   void a_limit_over_a_filtered_scan_goals_the_scan_by_the_filters_selectivity() {
-    String text = text("SELECT symbol, ts FROM bars WHERE ts >= ? LIMIT 1");
+    String text = text("SELECT symbol, ts FROM bars WHERE volume >= ? LIMIT 1");
 
     assertThat(text).contains("ChalkTableScan");
     assertThat(text).contains("goal=[2]");
-    assertThat(text).doesNotContain("ChalkIndexLookup");
+  }
+
+  /**
+   * F363, D390: the same over the column the table is stored in order of. A scan reads every row
+   * before the bound {@code ts >= ?} first and keeps none of them, half the table at a guessed half,
+   * so the rows a filter keeps are not spread through the read as {@code goal / sel} assumes. The
+   * lookup that seeks the bound finds a matching row at once, and wins, its goal the one row.
+   */
+  @Test
+  void a_limit_over_a_filter_on_the_scans_order_seeks_the_bound() {
+    String text = text("SELECT symbol, ts FROM bars WHERE ts >= ? LIMIT 1");
+
+    assertThat(text).contains("ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_ts_symbol], ranges=[[[[?0], +inf]]]");
+    assertThat(text).contains("goal=[1]");
+    assertThat(text).doesNotContain("ChalkTableScan");
+  }
+
+  /**
+   * F363, D390: keyset paging over a comparison of rows, {@code (symbol, ts) > (?, ?)} in the order
+   * of an index on {@code (symbol, ts)}. A read from the start of the index would get through every
+   * row before the page first; the lookup seeks the row's leading bound, {@code symbol >= ?}, and
+   * the row comparison checks the ties on {@code symbol} above it.
+   */
+  @Test
+  void keyset_paging_over_a_row_comparison_seeks_its_leading_bound() {
+    String text =
+        text("SELECT symbol, ts FROM bars WHERE (symbol, ts) > (?, ?) ORDER BY symbol, ts LIMIT 20");
+
+    assertThat(text).contains("ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts], ranges=[[[[?0], +inf]]]");
+    assertThat(text).contains("ChalkFilter(condition=[>(ROW($0, $1), ROW(?0, ?1))])");
+    assertThat(text).doesNotContain("ranges=[[[-inf, +inf]]]");
   }
 
   /** {@code OFFSET 3 LIMIT 5} wants eight rows of its input, and says so. */
+  /**
+   * F363, D390: a page read backwards, as a Relay {@code last}/{@code before} page asks: the rows below the
+   * cursor in descending order. The index is read backwards from the leading bound, not from its end.
+   */
+  @Test
+  void keyset_paging_backwards_reads_the_index_back_from_its_bound() {
+    String text =
+        text(
+            "SELECT symbol, ts FROM bars WHERE (symbol, ts) < (?, ?)"
+                + " ORDER BY symbol DESC, ts DESC LIMIT 20");
+
+    assertThat(text)
+        .contains(
+            "ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts], ranges=[[[-inf, [?0]]]]");
+    assertThat(text).contains("reverse=[true]");
+    assertThat(text).contains("ChalkFilter(condition=[<(ROW($0, $1), ROW(?0, ?1))])");
+  }
+
   @Test
   void an_offset_and_a_fetch_sum() {
     assertThat(text("SELECT symbol, ts FROM bars LIMIT 5 OFFSET 3")).contains("goal=[8]");

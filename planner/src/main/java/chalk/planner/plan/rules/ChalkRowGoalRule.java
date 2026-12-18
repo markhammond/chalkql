@@ -1,5 +1,6 @@
 package chalk.planner.plan.rules;
 
+import chalk.planner.plan.IndexMatcher;
 import chalk.planner.plan.PushdownPolicy;
 import chalk.planner.plan.RowGoal;
 import chalk.planner.plan.rel.ChalkFilter;
@@ -14,6 +15,8 @@ import org.apache.calcite.plan.RelOptRuleCall;
 import org.apache.calcite.plan.RelRule;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
+import org.apache.calcite.rex.RexNode;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * D276 — the goaled alternative ({@code docs/design/46-row-goals.md} §2.1).
@@ -170,7 +173,16 @@ public final class ChalkRowGoalRule extends RelRule<ChalkRuleConfig> {
         return;
       }
 
-      goal = inflate(goal, selectivity);
+      Double share = boundShare(leaf, filter.getCondition(), mq);
+      Double leafRows = share == null ? null : mq.getRowCount(leaf);
+      if (share == null || leafRows == null) {
+        goal = inflate(goal, selectivity);
+      } else {
+        // The rows before the bound, all read and none kept, then the goal at the rest's selectivity.
+        double skipped = leafRows * (1.0 - share);
+        double read = skipped + Math.ceil(goal / Math.min(1.0, selectivity / share));
+        goal = read >= Long.MAX_VALUE ? Long.MAX_VALUE : (long) Math.ceil(read);
+      }
     }
 
     // The goal is capped at the leaf's own estimate (§2.1). A goal at or above it says nothing the
@@ -191,6 +203,100 @@ public final class ChalkRowGoalRule extends RelRule<ChalkRuleConfig> {
     }
 
     call.transformTo(ChalkLimit.create(goaled, limit.order(), limit.offset(), limit.fetch()));
+  }
+
+  /**
+   * The share of the leaf's rows past a bound the filter puts on the key the leaf is read in, from
+   * the side the read starts on (F363, D390), or null if there is none.
+   *
+   * <p>{@code goal / sel} assumes the rows the filter keeps are spread through the read. They are not
+   * when the filter bounds the leading key from the side the read starts: every row before the bound
+   * comes first, and none of them is kept. An ordered read from the start of an index, for keyset
+   * paging written {@code (a, b) > (?, ?) ORDER BY a, b LIMIT n}, then reads all of them, where a
+   * lookup seeking the bound reads none; costed as spread, the two looked alike. A comparison of the
+   * key with a value that reads no column is such a bound, and so is a row comparison whose first
+   * value is the key ({@code a >= x} for {@code (a, b) > (x, y)}). A leaf read in no order, or a
+   * lookup that already seeks a bound on that side, has none to skip.
+   */
+  private static @Nullable Double boundShare(RelNode leaf, RexNode condition, RelMetadataQuery mq) {
+    com.google.common.collect.ImmutableList<org.apache.calcite.rel.RelCollation> collations =
+        mq.collations(leaf);
+    if (collations == null) {
+      return null;
+    }
+    org.apache.calcite.rel.RelFieldCollation first = null;
+    for (org.apache.calcite.rel.RelCollation collation : collations) {
+      if (!collation.getFieldCollations().isEmpty()) {
+        first = collation.getFieldCollations().get(0);
+        break;
+      }
+    }
+    if (first == null) {
+      return null;
+    }
+    boolean ascending = !first.getDirection().isDescending();
+    if (leaf instanceof ChalkIndexLookup lookup) {
+      for (IndexMatcher.Range range : lookup.ranges()) {
+        if (!(ascending ? range.lower() : range.upper()).isEmpty()) {
+          return null;
+        }
+      }
+    }
+
+    org.apache.calcite.rex.RexBuilder rex = leaf.getCluster().getRexBuilder();
+    Double share = null;
+    for (RexNode conjunct : org.apache.calcite.plan.RelOptUtil.conjunctions(condition)) {
+      RexNode bound = boundOn(conjunct, first.getFieldIndex(), ascending, rex);
+      if (bound == null) {
+        continue;
+      }
+      Double selectivity = mq.getSelectivity(leaf, bound);
+      if (selectivity != null && selectivity > 0 && selectivity < 1 && (share == null || selectivity < share)) {
+        share = selectivity;
+      }
+    }
+    return share;
+  }
+
+  /** The bound this conjunct puts on {@code field} from the side a read in that direction starts. */
+  private static @Nullable RexNode boundOn(
+      RexNode conjunct, int field, boolean ascending, org.apache.calcite.rex.RexBuilder rex) {
+    if (chalk.planner.plan.RowComparisons.is(conjunct)) {
+      org.apache.calcite.rex.RexCall rows = (org.apache.calcite.rex.RexCall) conjunct;
+      RexNode key = chalk.planner.plan.RowComparisons.left(rows).get(0);
+      return key instanceof org.apache.calcite.rex.RexInputRef ref
+              && ref.getIndex() == field
+              && startsAt(rows.getKind(), ascending)
+          ? chalk.planner.plan.RowComparisons.leadingBound(rex, rows)
+          : null;
+    }
+    if (!(conjunct instanceof org.apache.calcite.rex.RexCall call) || call.getOperands().size() != 2) {
+      return null;
+    }
+    RexNode left = call.getOperands().get(0);
+    RexNode right = call.getOperands().get(1);
+    org.apache.calcite.sql.SqlKind kind = call.getKind();
+    if (!(left instanceof org.apache.calcite.rex.RexInputRef)) {
+      RexNode swap = left;
+      left = right;
+      right = swap;
+      kind = kind.reverse();
+    }
+    return left instanceof org.apache.calcite.rex.RexInputRef ref
+            && ref.getIndex() == field
+            && !org.apache.calcite.rex.RexUtil.containsInputRef(right)
+            && startsAt(kind, ascending)
+        ? conjunct
+        : null;
+  }
+
+  /** Whether a comparison of this kind bounds a key from the side a read in this direction starts. */
+  private static boolean startsAt(org.apache.calcite.sql.SqlKind kind, boolean ascending) {
+    return switch (kind) {
+      case GREATER_THAN, GREATER_THAN_OR_EQUAL -> ascending;
+      case LESS_THAN, LESS_THAN_OR_EQUAL -> !ascending;
+      default -> false;
+    };
   }
 
   /** {@code ceil(goal / selectivity)}, saturating: a tiny selectivity must not wrap the goal. */

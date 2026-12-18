@@ -241,6 +241,14 @@ message PlanRequest {
   // it no longer keeps cannot be priced, and the new plan is sent. Absent — every other request —
   // sends the plan the planner came to.
   optional double cheaper_by = 19;
+  // For each `?` in `sql`, in order, the index of the first `?` that takes the same value: an
+  // `@name` or `$n` the statement wrote more than once (D27), which the client renders as one `?`
+  // per occurrence and binds to one value. `x > @k OR (x = @k AND y > @j)` renders as `x > ? OR
+  // (x = ? AND y > ?)` and sends [0, 0, 2]; a `?` that is its name's first is its own index. The
+  // planner plans the occurrences that share a type as one parameter, so it can see the values they
+  // compare are equal (F365). Empty — every statement whose parameters are positional or written
+  // once — sends no bytes, and each `?` is a parameter of its own.
+  repeated uint32 parameter_same_as = 20;
 }
 
 // One parameter's expected value, for estimation.

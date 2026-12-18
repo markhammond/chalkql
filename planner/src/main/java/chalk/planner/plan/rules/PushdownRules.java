@@ -290,23 +290,29 @@ public final class PushdownRules {
       // Design 88, F326: a condition on a column whose source treats its strings otherwise stays.
       org.apache.calcite.rel.metadata.RelMetadataQuery mq = filter.getCluster().getMetadataQuery();
 
+      // F363, D390: a comparison of two rows is sent as written where the dialect compares rows as
+      // ChalkQL does, and as the comparisons of values it stands for everywhere else.
+      RexNode condition =
+          gate.comparesRows()
+              ? filter.getCondition()
+              : chalk.planner.plan.RowComparisons.expandAll(
+                  filter.getCluster().getRexBuilder(), filter.getCondition());
+
       // The whole filter, when the gate takes all of it: byte-identical to what this rule produced
       // before the residual split, condition and row-count estimate included.
-      if (gate.canPushFilter(filter.getCondition())
-          && (withheld == null || withheld.pushable(filter.getCondition(), gate))
-          && !chalk.planner.plan.DifferingStrings.operatedOn(
-              filter.getInput(), filter.getCondition(), mq)) {
+      if (gate.canPushFilter(condition)
+          && (withheld == null || withheld.pushable(condition, gate))
+          && !chalk.planner.plan.DifferingStrings.operatedOn(filter.getInput(), condition, mq)) {
         if (!gate.withinRowCeiling(rowsOf(filter))) {
           return null;
         }
-        return new SourceRels.SourceFilter(
-            filter.getCluster(), traits, input, filter.getCondition());
+        return new SourceRels.SourceFilter(filter.getCluster(), traits, input, condition);
       }
 
       // Otherwise the conjuncts the gate accepts still go, and the rest stays here.
       List<RexNode> pushable = new ArrayList<>();
       List<RexNode> residual = new ArrayList<>();
-      for (RexNode conjunct : RelOptUtil.conjunctions(filter.getCondition())) {
+      for (RexNode conjunct : RelOptUtil.conjunctions(condition)) {
         // A conjunct reading a column this leaf does not disclose plainly is the mask, and it is
         // evaluated here over the rows the pushed row predicate returned (§3.8).
         boolean local =

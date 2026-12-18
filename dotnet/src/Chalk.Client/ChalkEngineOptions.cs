@@ -342,6 +342,13 @@ public sealed record PrepareOptions
     public IReadOnlyList<ChalkType>? ParameterTypes { get; init; }
 
     /// <summary>
+    /// For each rendered <c>?</c>, the index of the first <c>?</c> bound to the same value: an
+    /// <c>@name</c> or <c>$n</c> written more than once (F365). Set by the client for one rendering of
+    /// the statement, never by a host; null where nothing repeats.
+    /// </summary>
+    internal IReadOnlyList<int>? ParameterSameAs { get; init; }
+
+    /// <summary>
     /// What this statement's parameters are expected to be worth, so the planner can estimate a
     /// predicate against one instead of guessing at it.
     /// </summary>
