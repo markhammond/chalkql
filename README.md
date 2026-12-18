@@ -6,7 +6,7 @@ ChalkQL applies **zero-trust principles to SQL**, rewriting queries to enforce n
 
 Targets .NET 10; requires JDK 21+ for the Calcite planner.
 
-**Jump to:** [Why ChalkQL?](#why-chalkql) · [How it works](#how-it-works) · [Getting started](#getting-started-and-net-integration) · [Security](#security-and-governance) · [Federation](#federation-and-query-semantics) · [Standing views](#standing-views-and-incremental-maintenance) · [Performance](#performance-and-memory-model) · [Comparison](#comparison-with-similar-projects) · [Prior art](#prior-art-and-inspiration) · [License](#license)
+**Jump to:** [Why ChalkQL?](#why-chalkql) · [How it works](#how-it-works) · [Getting started](#getting-started-and-net-integration) · [Security](#security-and-governance) · [Federation](#federation-and-query-semantics) · [Standing views](#standing-views-and-incremental-maintenance) · [Performance](#performance-and-memory-model) · [Comparison](#comparison-with-similar-projects) · [Prior art](#prior-art-and-inspiration) · [Licence](#licence)
 
 ---
 
@@ -400,7 +400,7 @@ There’s a lot to consider.
 
 The tenacity required to see such an ambitious integration through is itself a source of motivation, and its evolution may offer ChalkQL a future path towards deeper in-process integration.
 
-## License
+## Licence
 
 ChalkQL is source available under the Elastic License 2.0 (ELv2). Commercial use is permitted, including embedding ChalkQL in proprietary applications and SaaS products. The licence does not permit providing ChalkQL to third parties as a hosted or managed service that gives them access to a substantial set of ChalkQL's features or functionality.
 

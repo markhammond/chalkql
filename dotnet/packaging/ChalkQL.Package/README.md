@@ -8,8 +8,9 @@ NuGet packages:
 
 | Package | Licence | |
 | --- | --- | --- |
-| ChalkQL [![NuGet](https://img.shields.io/nuget/v/ChalkQL.svg)](https://www.nuget.org/packages/ChalkQL) | Elastic License 2.0 | engine, planner client, catalogue, execution, entitlements and standing views |
-| ChalkQL.Sources [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.svg)](https://www.nuget.org/packages/ChalkQL.Sources) | Elastic License 2.0 | POCO, Akade.IndexedSet, ADO.NET, DuckDB and source conformance implementations |
+| ChalkQL [![NuGet](https://img.shields.io/nuget/v/ChalkQL.svg)](https://www.nuget.org/packages/ChalkQL) | Elastic License 2.0 | engine, planner client, catalogue, execution, entitlements, standing views and an ADO.NET provider |
+| ChalkQL.Sources [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.svg)](https://www.nuget.org/packages/ChalkQL.Sources) | Elastic License 2.0 | POCO, Akade.IndexedSet, ADO.NET (SQLite, PostgreSQL and ANSI SQL presets), DuckDB and source conformance implementations |
+| ChalkQL.EntityFrameworkCore [![NuGet](https://img.shields.io/nuget/v/ChalkQL.EntityFrameworkCore.svg)](https://www.nuget.org/packages/ChalkQL.EntityFrameworkCore) | Elastic License 2.0 | a read-only EF Core provider over an engine |
 
 The public packages use the `ChalkQL` name; assemblies and .NET namespaces retain `Chalk.*`.
 
@@ -31,6 +32,8 @@ dotnet add package ChalkQL.Sources
 A local planner requires JDK 21 or newer. The matching planner JAR is embedded in `Chalk.Client.dll`.
 
 ```csharp
+using Apache.Arrow;
+using Chalk.Arrow;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Sources.Poco;
@@ -63,13 +66,46 @@ var query = await engine.PrepareAsync(
     "SELECT currency, ts, rate FROM usd_rates WHERE currency = ?");
 
 await using var execution = await engine.ExecuteAsync(query, ["EUR"]);
+
+await foreach (var batch in execution.Batches)
+{
+    using (batch)
+    {
+        var currency = batch.Column("currency");
+        var rate = (DoubleArray)batch.Column("rate");
+        for (var row = 0; row < batch.Length; row++)
+            Console.WriteLine($"{currency.GetUtf8String(row)} {rate.GetValue(row)}"); // EUR 1.17
+    }
+}
 ```
 
 On macOS and Linux the local sidecar uses a Unix domain socket by default, so there is no port to assign or configure.
 
-Results arrive as Apache Arrow record batches. A prepared statement's `OutputSchema` describes their columns before anything runs, and `ToDataTable()` turns it into an empty `DataTable` for code that works with `System.Data`.
+Results arrive as Apache Arrow record batches, each yours to dispose when done. A prepared statement's `OutputSchema` describes their columns before anything runs, and `ToDataTable()` turns it into an empty `DataTable` for code that works with `System.Data`.
+
+## ADO.NET, Dapper and EF Core
+
+ChalkQL reads from ADO.NET sources and presents itself as one too. `engine.AsDataSource()`, in `Chalk.Data`, exposes a `DbDataSource`, so Dapper, `DataTable`, data adapters and reporting tools can query it like any database:
+
+```csharp
+using Chalk.Data;
+using Dapper;
+
+await using var dataSource = engine.AsDataSource();
+await using var connection = await dataSource.OpenConnectionAsync();
+
+var latest = await connection.QueryAsync<UsdRate>(
+    "SELECT currency, ts, rate FROM usd_rates WHERE currency IN @currencies",
+    new { currencies = new[] { "EUR", "GBP" } });
+```
+
+EF Core reads through the same data source with [ChalkQL.EntityFrameworkCore](https://www.nuget.org/packages/ChalkQL.EntityFrameworkCore), a read-only provider: LINQ queries in, no `SaveChanges`, and one model over every source the engine federates. HotChocolate's filtering, sorting and Relay paging work over it.
+
+Entitlements survive every layer. Open the data source from an entitled engine (`entitled.AsDataSource()`) and set the principal's context on the connection (or with `Database.SetChalkContext` under EF Core), and every command receives the same policy-aware rewriting as a native ChalkQL query. Prepared statements are cached, so repeated SQL text — as ADO.NET clients are fond of sending — avoids repeated planning.
 
 ## Standing views
+
+_Make every last delta count._ Standing queries, on the shoulders of giants, remain active as inputs change. Express live views over changing application and source state in SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
 
 Incremental maintenance is **experimental**: `ViewMaintenance.Incremental` carries the diagnostic `CHALK003`, which a project acknowledges with `<NoWarn>$(NoWarn);CHALK003</NoWarn>` before it can ask for it, and its behaviour and API may change in any release. Check what a maintained view gives against its statement before relying on it. A view that recomputes carries no such mark.
 
@@ -77,7 +113,9 @@ Incremental maintenance is **experimental**: `ViewMaintenance.Incremental` carri
 
 By default each update recomputes the statement in full. With `Maintenance = ViewMaintenance.Incremental`, a view computes only what changed: its statement's plan runs on the changes to its tables, and its joins, as-of joins, aggregates and window functions keep state between updates.
 
-Views and refreshes run side by side: an update a refresh overtakes is published at the version it read, and no refresh waits for a view. Every commit carries a stamp, its version and generation, so a host waits for its own change with `UpdateToAsync`. A view names the parameters it may bind again, and `RebindAsync` moves them without planning the statement anew. A refresh marked `Barrier()` is published by every view, and `ViewVersions.Every` makes a view publish every version in order.
+Views and refreshes run side by side: an update a refresh overtakes is published at the version it read, and no refresh waits for a view. Every commit carries a stamp, its version and generation, so a host waits for its own change with `UpdateToAsync`. A view names the parameters it may bind again, and `RebindAsync` moves them without planning the statement anew. A refresh marked `Barrier()` is published by every view, and `ViewVersions.Every` makes a view publish every version in order. Spend twice the memory budget and enjoy tighter tail latency with the optional low-jitter profile.
+
+**Drinking from the firehose?** For real-time data needs, see the companion [Tapline](https://github.com/markhammond/tapline) library.
 
 ## Federation for (almost) everyone
 
@@ -94,6 +132,27 @@ Operations are pushed down where supported; the remainder executes locally. A si
 
 In-process collections can declare keys, collations, statistics and indexes, while remote sources declare the operations they can perform.
 
+## The element of least surprise
+
+Operations run in the source where possible and in ChalkQL otherwise, with one meaning either way:
+
+* **NULL ordering.** NULLs sort last ascending and first descending. Sorts push down only when the source supports or already matches that order.
+* **Integer arithmetic.** Division, `MOD` and integer sums behave consistently across dialects; ChalkQL emits each source's native operator and casts widened sums back to their declared type. A division whose divisor may be zero runs in a database only where it answers a zero divisor as ChalkQL does, and in ChalkQL elsewhere.
+* **String comparisons.** Equality, `IN`, string joins and `LIKE` push down where the source compares code points as ChalkQL does — as PostgreSQL does, even under a locale. Ordering, ranges and a string's `MIN`/`MAX` push down only where the source's collation is ChalkQL's own.
+* **Numbers and rounding.** Within ChalkQL's own SQL there's no ambiguity: `REAL` is always 4 bytes, and `DOUBLE`, `DOUBLE PRECISION` and `FLOAT` are 8, whatever a database calls them. A DECIMAL rounds a midpoint away from zero and a double rounds to even, on its exact value, wherever the rounding is computed. A cast to an integer rounds the same way, and `TRUNCATE` drops the fraction. An average of an integer or a DECIMAL is a DECIMAL with at least six decimal places. A number written with an exponent, such as `1e5`, is a double, as in standard SQL — see [Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md).
+
+SQL leaves some orders unspecified — `LIMIT` without `ORDER BY`, tied sort keys, an unordered first row per group, `STRING_AGG` without `WITHIN GROUP` — and an answer that depends on one can change from one run to the next. The planner knows what each source guarantees, and can report a statement that isn't totally ordered:
+
+```csharp
+var prepared = await engine.PrepareAsync(sql,
+    new PrepareOptions { TotalOrdering = TotalOrderingPolicy.Report });
+
+foreach (var reason in prepared.TotalOrdering!.Reasons)
+    Console.WriteLine($"{reason.Kind} at {reason.Operator}"); // UnorderedRowLimit at LIMIT
+```
+
+`Require` refuses what remains open with `NotTotallyOrdered`. Under ADO.NET and EF Core, the data source sets the policy.
+
 ## Sovereignty at the seams
 
 Federation creates a subtle trust boundary: a query spanning independently governed data sources may inadvertently disclose information from one source to another simply through the work pushed down during execution.
@@ -101,14 +160,6 @@ Federation creates a subtle trust boundary: a query spanning independently gover
 Where data sources are physically segregated by sovereign zone, ChalkQL favours separate catalogues, with the host selecting the appropriate catalogue for each request. A single query therefore cannot cross a sovereign boundary by construction.
 
 Work that genuinely spans sovereign zones remains deliberate and visible: execute separate statements against the relevant engines and combine their results explicitly in application code.
-
-## Make every last delta count
-
-Standing queries, on the shoulders of giants, remain active as inputs change. With incremental view maintenance (experimental), ChalkQL propagates input changes through a supported query plan, updating the result without recomputing the entire query.
-
-This makes it possible to express live views over changing application and source state using SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
-
-Spend twice the memory budget and enjoy tighter tail latency with the optional low-jitter profile.
 
 ## Bring your own functions
 
@@ -134,7 +185,7 @@ FROM transactions
 WHERE classify_transaction(description, amount).confidence > 0.8
 ```
 
-Repeated immutable or stable expressions within one execution step are computed once per batch, so the classifier above runs once per row rather than once for every field reference. `Volatile()` functions remain evaluated once per occurrence.
+Repeated immutable or stable expressions are computed once rather than once per reference, so the classifier above runs once per row, not once per field. `Volatile()` functions remain evaluated once per occurrence.
 
 The same record may be exposed as a column of an in-process POCO or `AkadeSource` table. Composite results return to the host as Arrow struct columns and can be read into the corresponding record type with `GetComposite<T>`, `TryGetComposite<T>` or `ReadComposites<T>`.
 
@@ -142,9 +193,9 @@ Composite types are deliberately flat: fields are scalar, and recursive or neste
 
 They also provide a foundation for future async functions, allowing a remote invocation to return a structured result in a single call.
 
-## Zero-cost abstractions, rules
+## Zero-copy Arrow access
 
-ChalkQL favours abstractions whose cost disappears when they are not used, and which stay close to the metal when they are.
+Zero-cost abstractions, rules. ChalkQL favours abstractions whose cost disappears when they are not used, and which stay close to the metal when they are.
 
 STRING and BINARY values staged in Apache Arrow buffers can be accessed as `ReadOnlySpan<byte>` rather than decoded or copied per row.
 
@@ -161,6 +212,12 @@ registry.AddScalar<ReadOnlySpan<byte>, long>(
 ```
 
 Decode or copy only when the value needs to outlive the batch.
+
+## Predictable memory
+
+Scratch and intermediate memory come from reusable arenas. Each engine owns a bounded `ArenaPool`, an execution beyond its capacity gets a transient arena released when it finishes, and a host can give a workload a pool of its own to keep its warm memory apart.
+
+An arena keeps its working set between executions, under a ceiling (`ArenaOptions.RetainBytes`, 64 MB by default), and reports it with `WorkingSetBytes` and `LastWorkingSetBytes`, so a host can size an arena for a large statement from what it actually used. `ArenaPool.TrimIdle(olderThan)` releases arenas idle longer than the host chooses; when to call it is the host's decision. The guide's [sizing arenas](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#memory-sizing-arenas) covers the rest.
 
 ## Hints for better planning
 
@@ -219,11 +276,15 @@ Entitlements may draw on application state, relationships, roles, resource scope
 
 Relationship and resource-scope constraints can only restrict what is visible, confining access on a strictly need-to-know basis. The sole exception is an explicit “read what you own” policy, permitting the designated resource owner to retain access as a fail-safe.
 
+`entitled.ExplainAsync(sql, context)` says what a principal's policy comes to for a statement, without running anything: each table's row predicate, and each column's disclosure and mask, written as ChalkQL SQL over the names you know.
+
 ## Security, meet first principles
 
 Treating SQL as a _mathematically closed language_ is foundational to ChalkQL’s security architecture: every permitted derivation of protected data must remain expressible within the relational plan that ChalkQL can inspect and rewrite.
 
 Entitlement policy is embedded into that plan before optimisation and execution. Structural enforcement at the relational level means access controls remain part of the query through joins, subqueries, CTEs and aggregation, rather than depending on each query author to reproduce the right predicates.
+
+What a policy evaluates runs in quarantine. A condition that cannot be decided for a row, such as a cast of a value that does not convert, is settled closed, and an error never quotes a value the policy hides.
 
 ## Choose your own topology
 
@@ -262,7 +323,9 @@ The JVM process boundary is intentional. It preserves Apache Calcite's planner e
 
 **Source capabilities are promises.** Pushdown depends on what a source declares it can evaluate. The source conformance package exists to test those declarations against the database rather than discovering disagreement in production.
 
-**Values bind exactly.** A parameter, or a context value of a known type, binds only when its type holds the value exactly. `3.5` for an `INTEGER`, or the text `"2026-01-03"` for a `DATE`, is refused with a `ParameterBindingException` before anything reaches a source. Register a `BindingConverter` on the engine to bind your own types.
+**Values bind exactly.** A parameter, or a context value of a known type, binds only when its type holds the value exactly. `3.5` for an `INTEGER`, or the text `"2026-01-03"` for a `DATE`, is refused with a `ParameterBindingException` before anything reaches a source. The one tolerance is time finer than a timestamp parameter's precision, which is truncated, as Npgsql truncates it. Register a `BindingConverter` on the engine to bind your own types.
+
+**Some words are functions.** A reserved word that names a table or column, such as `Open`, `Close` or `Value`, is read as that name, so nothing needs renaming. But `USER`, `CURRENT_DATE` and their kin are functions wherever they are written unquoted, and where a column of the same name is in scope the statement is refused as ambiguous. Quote the name to read the column: `WHERE "User" = 'ann'`.
 
 **`LIKE` follows the SQL standard.** There is no escape character unless `ESCAPE` names one, so a backslash is an ordinary character, and a malformed pattern is refused rather than guessed at. The answer is the same wherever the `LIKE` runs. `ILIKE` matches regardless of case.
 

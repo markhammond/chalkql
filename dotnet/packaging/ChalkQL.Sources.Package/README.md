@@ -19,8 +19,8 @@ Included source implementations:
 |-----------------------------|---------------------------------------------------------------------|
 | `Chalk.Sources.Poco`        | application-owned POCO collections exposed as relational tables     |
 | `Chalk.Sources.Akade`       | [Akade.IndexedSet](https://github.com/akade/Akade.IndexedSet) collections exposed as relational tables, their indexes discovered |
-| `Chalk.Sources.Ado`         | ADO.NET sources with capability-aware SQL pushdown                  |
-| `Chalk.Sources.DuckDb`      | DuckDB integration with native data-chunk reading                   |
+| `Chalk.Sources.Ado`         | ADO.NET sources with capability-aware SQL pushdown, and presets for SQLite, PostgreSQL, DuckDB and ANSI SQL |
+| `Chalk.Sources.DuckDb`      | DuckDB with a native reader that copies data chunks straight into ChalkQL's memory |
 | `Chalk.Sources.Conformance` | verifies a source's declared capabilities against the source itself |
 
 ## POCO sources
@@ -123,17 +123,55 @@ is read through the scan while the set's other indexes still serve their lookups
 ## Remote SQL sources
 
 ADO.NET and DuckDB sources declare which relational operations they can evaluate. ChalkQL pushes
-supported work to the source — filters, projections, sorts, limits, aggregates and joins within one
-source — and executes the remainder inside the .NET host. `AdoCapabilities.For(profile)` derives a
-source's capabilities from its dialect profile; a host may narrow the derived set for a source it
-would rather not have sort or truncate on its behalf.
+supported work to the source — filters, projections, sorts, limits, aggregates, functions and joins
+within one source — and executes the remainder inside the .NET host. Nothing is pushed that a
+source has not declared.
+
+```csharp
+var sales = new AdoSourceBuilder("sales", SqliteFactory.Instance, connectionString, "main")
+    .Dialect(DialectProfiles.Sqlite)
+    .Capabilities(AdoCapabilities.For(DialectProfiles.Sqlite))
+    .DiscoverTables()
+    .Build();
+```
+
+Presets ship for SQLite, DuckDB, PostgreSQL and ANSI SQL, each with a conformance-kit run behind
+it. Any other Calcite dialect can be named, such as `oracle` or `mssql`, which picks Calcite's
+stock dialect untuned; running the conformance kit against that database is the host's job.
+`AdoCapabilities.For(profile)` derives a source's capabilities from its dialect profile; a host may
+narrow the derived set for a source it would rather not have sort or truncate on its behalf.
 
 A `LIMIT` travels with a pushed query whether it is a literal or a parameter: a parameterised bound
 is written into the query text with the value bound at execution, in the spelling the dialect uses.
 
-`LIKE` gives the same answer on every source. A pattern pushed to PostgreSQL is written with its
-escape stated, since PostgreSQL's default escape is a backslash and ChalkQL has none. `ILIKE` is
-evaluated by ChalkQL itself, because databases fold case differently.
+**Functions.** Every preset sends the functions SQL engines spell and answer the same way. The
+SQLite, DuckDB and PostgreSQL presets also send string searches and edits (`POSITION`, `REPLACE`,
+`STARTS_WITH`, `ENDS_WITH`, `LTRIM`, `RTRIM`) and, where the database answers as ChalkQL does at
+the edges, `EXP`, `POWER` and `SQRT`. So EF Core's `Contains`, `StartsWith` and `EndsWith` run in
+the database. The guide lists what each preset sends.
+
+**Strings.** `LIKE` gives the same answer on every source. A pattern pushed to PostgreSQL is
+written with its escape stated, since PostgreSQL's default escape is a backslash and ChalkQL has
+none. SQLite is never sent a `LIKE`, because its `LIKE` ignores ASCII case. `ILIKE` is evaluated by
+ChalkQL itself, because databases fold case differently.
+
+Under a locale collation, PostgreSQL still compares strings for equality, and matches `LIKE`, code
+point by code point, as ChalkQL does. So `=`, `IN`, joins on string keys, grouping, `DISTINCT` and
+`LIKE` are pushed to it, while ordering, ranges and a string's `MIN` and `MAX` stay in ChalkQL
+unless the host declares the database `C`-collated. Discovery marks the columns that compare
+otherwise — a `citext`, a column with a nondeterministic collation, a padded `char(n)` — and keeps
+the string operations that would differ in ChalkQL.
+
+**Timestamps.** Discovery reads each timestamp column's precision: PostgreSQL's
+`datetime_precision`, and microseconds in DuckDB. A parameter compared with such a column takes its
+precision, truncated as Npgsql truncates it, so `DateTime.UtcNow`, which carries a seventh digit
+on Linux and Windows, is still compared in the database.
+
+**Time limits and cancellation.** `SourceOptions.QueryTimeout` limits how long one query may wait
+on the database. Time the rows spend with ChalkQL and with you doesn't count, so reading slowly
+isn't reported as a slow database; to limit a whole statement, cancel it. Cancelling calls
+`DbCommand.Cancel` on the driver; DuckDB's native reader interrupts the query itself, even before
+its first rows arrive.
 
 **Numbers.** A computation is sent only to a database measured to give ChalkQL's answer; otherwise
 the database is sent the column, and ChalkQL computes the rest. PostgreSQL and DuckDB are sent a
@@ -149,11 +187,31 @@ each database.
 Queries may span several sources at once, including joins between remote databases and
 application-owned tables.
 
+## DuckDB
+
+`Chalk.Sources.DuckDb` is the ADO.NET source with a native reader underneath. Discovery,
+capabilities, pushdown and the dialect profile are the same; the reader copies DuckDB's data chunks
+straight into the execution's memory arena, so a fetched row costs nothing on the managed heap,
+text included. Measured on a scan of two text columns, a row cost 0.012 bytes, against 3,288
+through the provider's own reader.
+
+```csharp
+var warehouse = DuckDbSources.AddDuckDbSource("warehouse", "DataSource=warehouse.duckdb")
+    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+    .DiscoverTables()
+    .Build();
+```
+
+A result column the native reader does not copy, such as a `LIST`, `STRUCT` or `ENUM`, goes back
+to the `DbDataReader` path before the first chunk arrives, and `Stats.SourcePaths` says which
+reader ran. `.UseArrowReader()` picks DuckDB's own Arrow export instead, which reads every type
+DuckDB exports, in DuckDB's own 2,048-row chunks.
+
 ## Conformance
 
 `Chalk.Sources.Conformance` probes a source's declared capabilities against the source itself —
 which functions, operators and collations it evaluates the way ChalkQL does, `LIKE`'s case and
-escapes included — so that pushdown
+escapes and whether equality compares code points included — so that pushdown
 rests on what was verified rather than on what was hoped. Run it once against each database and
 dialect profile a deployment uses.
 
@@ -165,6 +223,15 @@ in-process source alone: a remote source that declares one is refused at registr
 table and the column, so a remote table declares a record's fields as columns of their own.
 
 ## Things that will bite you
+
+**DuckDB's native library is yours to add.** `Chalk.Sources.DuckDb` references `DuckDB.NET.Data`,
+not `DuckDB.NET.Data.Full`, so it doesn't choose your platform's native code for you. Add
+`DuckDB.NET.Bindings.Full`, or your own build of the same DuckDB release, and keep the versions
+matched, because both packages carry the same `DuckDB.NET.Data.dll`.
+
+**PostgreSQL's locale orders strings its own way.** A sort, a range or a `MIN`/`MAX` over a string
+column is evaluated by ChalkQL, on the rows PostgreSQL returns, unless the host declares the
+database `C`-collated.
 
 **Not all ADO.NET providers support zero-allocation reads.** Whether ChalkQL can avoid intermediate
 allocations depends on the provider and the data-access path it exposes.
@@ -193,7 +260,7 @@ examples, and the
 The full project source and documentation are in the
 [ChalkQL repository](https://github.com/markhammond/chalkql).
 
-## License
+## Licence
 
 ChalkQL.Sources is source available under the Elastic License 2.0 (ELv2). Commercial use is permitted, including embedding ChalkQL in proprietary applications and SaaS products. The licence does not permit providing ChalkQL to third parties as a hosted or managed service that gives them access to a substantial set of ChalkQL's features or functionality.
 
