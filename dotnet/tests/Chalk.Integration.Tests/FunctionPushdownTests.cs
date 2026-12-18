@@ -379,6 +379,115 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             ids.Order());
     }
 
+    /// <summary>
+    /// F363, D390: keyset paging backwards, as a Relay <c>last</c>/<c>before</c> page asks: the rows
+    /// before the first one the page after began on, <c>(n, id) &lt; (?, ?)</c> in <c>ORDER BY n DESC,
+    /// id DESC</c>, starting from the end. The pages together are the whole ordered list read from its
+    /// end, nothing skipped and nothing twice, in process, over an index read backwards, and over each
+    /// database.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_backwards_over_a_row_comparison_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("back");
+        var whole = Rows.Where(r => r.N is not null).OrderByDescending(r => r.N).ThenByDescending(r => r.Id).Select(r => r.Id).ToList();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var last = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL ORDER BY n DESC, id DESC LIMIT 4", ct: ct);
+                var before = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL AND (n, id) < (?, ?) ORDER BY n DESC, id DESC LIMIT 4", ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, last, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, before, [n, id], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// F363, D390: keyset paging over a mixed order, <c>ORDER BY n, id DESC</c>, written as a row
+    /// comparison with each parameter on the side its column is not, <c>(n, ?) &gt; (?, id)</c>. Each
+    /// parameter takes the type of the value it is paired with, so the statement plans with plain
+    /// parameters; its rows are the ones SQL's rule picks, and the pages together are the whole list in
+    /// that order, in process and over each database.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_over_a_mixed_order_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("mixed");
+        var whole = Rows.Where(r => r.N is not null).OrderBy(r => r.N).ThenByDescending(r => r.Id).Select(r => r.Id).ToList();
+        var expected = string.Join(
+            " ",
+            Rows.Where(r => RowComparison([r.N, 13], [2.0, r.Id], ">") == true)
+                .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                .Order(StringComparer.Ordinal));
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var answer = await AnswerAsync(engine, "SELECT id FROM words WHERE (n, ?) > (?, id)", [13, 2.0], ct);
+                if (answer != expected)
+                {
+                    failures.Add($"{name}: (n, 13) > (2.0, id) answered [{answer}] where [{expected}] was expected");
+                }
+
+                var first = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL ORDER BY n, id DESC LIMIT 4", ct: ct);
+                var next = await engine.PrepareAsync(
+                    "SELECT id, n FROM words WHERE n IS NOT NULL AND (n, ?) > (?, id) ORDER BY n, id DESC LIMIT 4", ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, first, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, next, [id, n], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
     private static async Task<List<(int Id, double N)>> PageAsync(
         ChalkEngine engine, PreparedQuery query, object?[] values, CancellationToken ct)
     {

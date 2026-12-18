@@ -543,7 +543,60 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         if (node instanceof org.apache.calcite.sql.fun.SqlCase branches) {
           inferWithinBranches(scope, branches);
         }
+        if (node instanceof org.apache.calcite.sql.SqlCall comparison) {
+          inferAcrossRows(scope, comparison);
+        }
         super.inferUnknownTypes(inferredType, scope, node);
+      }
+
+      /**
+       * A parameter in one row of a row comparison takes the type of the value it is paired with in
+       * the other, as it would compared with that value alone (F363, D390): in {@code (a, ?) > (?,
+       * b)} the first takes {@code b}'s type and the second {@code a}'s. Calcite infers one row's
+       * parameters from the other row whole, so a parameter beside a column in the same row had no
+       * type, and {@code (a, $2) > ($1, b)}, the form keyset paging takes over a mixed order, was
+       * refused as an illegal use of a dynamic parameter. A pair of two parameters is left to
+       * Calcite, which refuses it as before: nothing says what either is.
+       */
+      private void inferAcrossRows(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope,
+          org.apache.calcite.sql.SqlCall comparison) {
+        switch (comparison.getKind()) {
+          case LESS_THAN, LESS_THAN_OR_EQUAL, GREATER_THAN, GREATER_THAN_OR_EQUAL, EQUALS,
+              NOT_EQUALS -> {}
+          default -> {
+            return;
+          }
+        }
+        if (comparison.operandCount() != 2
+            || comparison.operand(0).getKind() != org.apache.calcite.sql.SqlKind.ROW
+            || comparison.operand(1).getKind() != org.apache.calcite.sql.SqlKind.ROW) {
+          return;
+        }
+        List<SqlNode> left = ((org.apache.calcite.sql.SqlCall) comparison.operand(0)).getOperandList();
+        List<SqlNode> right =
+            ((org.apache.calcite.sql.SqlCall) comparison.operand(1)).getOperandList();
+        if (left.size() != right.size()) {
+          return;
+        }
+        for (int i = 0; i < left.size(); i++) {
+          pairedWith(scope, left.get(i), right.get(i));
+          pairedWith(scope, right.get(i), left.get(i));
+        }
+      }
+
+      /** The parameter takes its partner's type, where it has none and its partner has one. */
+      private void pairedWith(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope, SqlNode parameter, SqlNode partner) {
+        if (!(parameter instanceof org.apache.calcite.sql.SqlDynamicParam)
+            || partner instanceof org.apache.calcite.sql.SqlDynamicParam
+            || org.apache.calcite.sql.SqlUtil.isNullLiteral(partner, true)) {
+          return;
+        }
+        RelDataType type = typeOrNull(scope, partner);
+        if (type != null && type.getSqlTypeName() != org.apache.calcite.sql.type.SqlTypeName.UNKNOWN) {
+          inferUnknownTypes(type, scope, parameter);
+        }
       }
 
       /**

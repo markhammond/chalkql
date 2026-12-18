@@ -1,6 +1,7 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
@@ -694,6 +695,43 @@ class GeneratedSqlTest {
                 .getQueryText())
         .as("a different value is not pinned")
         .contains("(\"trade_count\", \"volume\") > (3, 7)");
+  }
+
+  /**
+   * F363, D390: a parameter in a row takes the type of the value it is paired with in the other row,
+   * so {@code (a, ?) > (?, b)}, keyset paging over {@code ORDER BY a, b DESC}, plans with
+   * parameters: the first takes {@code volume}'s BIGINT, the second {@code trade_count}'s INTEGER.
+   * PostgreSQL is sent it as written and SQLite the comparisons of values. A pair of two
+   * parameters says nothing about either, and is still refused.
+   */
+  @Test
+  void a_parameter_in_a_row_takes_the_type_of_the_value_it_is_paired_with() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    String sql =
+        "SELECT symbol FROM db.bars WHERE (trade_count, ?) > (?, volume)"
+            + " ORDER BY trade_count, volume DESC";
+    assertThat(remoteQuery(capabilities, TestCatalogs.postgresProfile(), sql).getQueryText())
+        .contains("WHERE (\"trade_count\", ?) > (?, \"volume\")");
+    assertThat(remoteQuery(capabilities, TestCatalogs.sqliteProfile(), sql).getQueryText())
+        .contains(
+            "WHERE \"trade_count\" >= ? AND (\"trade_count\" > ? OR \"trade_count\" = ? AND ? > \"volume\")");
+
+    RegisteredCatalog catalog =
+        new CatalogRegistry()
+            .register(TestCatalogs.withRemote("db", capabilities, TestCatalogs.postgresProfile()));
+    try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {
+      PlannerPipeline.Result result = pipeline.plan(sql, false);
+      assertThat(result.parameterRowType().getFieldList())
+          .extracting(field -> field.getType().getSqlTypeName().getName())
+          .containsExactly("BIGINT", "INTEGER");
+    } catch (Exception e) {
+      throw new AssertionError(e);
+    }
+    try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {
+      assertThatThrownBy(
+              () -> pipeline.plan("SELECT symbol FROM db.bars WHERE (trade_count, ?) > (?, ?)", false))
+          .hasStackTraceContaining("Illegal use of dynamic parameter");
+    }
   }
 
   private static SourceCapabilities truncating() {

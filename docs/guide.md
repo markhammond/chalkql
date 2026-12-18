@@ -1728,7 +1728,8 @@ HotChocolate's filtering, sorting and projection build an `IQueryable`, and its 
 `ToPageAsync` (`GreenDonut.Data.EntityFramework`), works over any EF Core provider. So a client composes
 its own query through GraphQL, and ChalkQL holds the principal's policy over whatever it composed. Page by
 keyset: a cursor holds the last row's sort keys, so a page carries on from the same row across a refresh
-that adds or removes rows before it, which an offset cursor would skip or repeat.
+that adds or removes rows before it, which an offset cursor would skip or repeat. A page whose SQL you
+write yourself compares rows: see [Keyset paging: comparing rows](#keyset-paging-comparing-rows).
 
 ```csharp
 [UsePaging(IncludeTotalCount = true)]
@@ -2135,30 +2136,64 @@ text, dates or timestamps. A NULL argument is skipped, as PostgreSQL and DuckDB 
 `LEAST(5, NULL)` is 5, and the result is NULL only when every argument is. Text compares by
 code point, as `ORDER BY` does.
 
-### Comparing rows
+### Keyset paging: comparing rows
+
+Frontends page by key: infinite scrolls, data grids and, above all, GraphQL Relay cursor
+pagination, where a cursor holds the sort keys of the row a page ended on. A *row
+comparison* is how SQL asks for the rows after that one, and ChalkQL answers it natively,
+so the next page seeks straight to the cursor rather than reading from the start.
 
 `(a, b) > (x, y)` compares two rows left to right, as standard SQL does: the first pair
 that differs, or holds a NULL, decides, and a NULL leaves the answer unknown, so the row is
 not returned. `<`, `<=` and `>=` work the same way; `=` holds where every pair is equal,
-and `<>` where any pair differs. The usual use is keyset paging, where each page asks for
-the rows after the one the page before ended on:
+and `<>` where any pair differs. A page asks for the rows after the one the page before
+ended on:
 
 ```sql
 SELECT id, placed_at, total FROM orders
 WHERE (placed_at, id) > (@last_placed_at, @last_id)
 ORDER BY placed_at, id
-LIMIT 50
+LIMIT 51
 ```
+
+Relay's two directions are the two forms of it:
+
+- **`first` and `after`:**
+  `(placed_at, id) > (@placed_at, @id) ORDER BY placed_at, id LIMIT n + 1`, as above for 50
+  rows. The extra row, if it comes, says `hasNextPage`, and is not returned.
+- **`last` and `before`:**
+  `(placed_at, id) < (@placed_at, @id) ORDER BY placed_at DESC, id DESC LIMIT n + 1`, the
+  page reversed before it is returned. PostgreSQL, and POCO's own indexes, read backwards
+  from the cursor, not from the end. Akade's indexes cannot be read backwards from a bound,
+  so a `before` page over one does not seek.
+
+Two rules hold for every keyset page, whatever the source:
+
+- **End the order with a unique key,** the table's own, as the last value in both the row
+  and `ORDER BY`, so no two rows tie and no page splits a tie (see
+  [Total ordering](#total-ordering)).
+- **Page by keys that are never NULL.** A pair holding a NULL makes the comparison unknown,
+  so a cursor taken from a row whose sort key is NULL gives an empty next page, and the
+  rows whose key is NULL are reached by no page after the first. This is SQL's rule, and
+  every database answers the same. Page by columns declared `NOT NULL`. Where the sort
+  column can be NULL, `(COALESCE(discount, 0), id) > (@last_discount, @last_id)`, with the
+  same `COALESCE` in `ORDER BY` and the cursor holding its value, is answered correctly
+  everywhere but not sought: ChalkQL sends `COALESCE` as the `CASE` it stands for, which
+  PostgreSQL's index on the `COALESCE` does not match, so a page over two million rows read
+  the whole table, 12,576 buffers. To seek, page by a generated column,
+  `discount_key … GENERATED ALWAYS AS (COALESCE(discount, 0)) STORED`, indexed with the
+  unique key: 4 buffers.
 
 ChalkQL evaluates a row comparison as one, comparing each pair only where the pairs before
 it tied. PostgreSQL is sent it as written, and answers it from an index on the same columns
 by seeking straight to the row: a page deep inside one of ten tenants over two million rows
-read 4 buffers, where the comparisons of values it stands for read 732. Every other
-database is sent those comparisons, with the first pair's bound in front: the condition
-above is
+read 4 buffers, where the comparisons of values it stands for read 732, and a `before` page
+read 4 where its comparisons read 387. Every other database is sent those comparisons, with
+the first pair's bound in front: the example's condition is
 `placed_at >= @last_placed_at AND (placed_at > @last_placed_at OR (placed_at = @last_placed_at AND id > @last_id))`,
 which a database can still seek an index on `placed_at` to, filtering only the rows tied on
-it. An index on an in-process table's first value can seek the same bound.
+it. An in-process table's index on the first value seeks the same bound, keyset paging
+under `LIMIT` included: a page reads from the bound, not from the start of the index.
 
 To page within one tenant, pin the tenant outside the row and compare the rest:
 `WHERE tenant_id = @t AND (placed_at, id) > (@last_placed_at, @last_id)`, which PostgreSQL
@@ -2169,6 +2204,15 @@ placeholder is a parameter of its own, a name written twice included, so ChalkQL
 know the first pair is equal. A constant it can:
 `tenant_id = 5 AND (tenant_id, id) > (5, @last_id)` is sent as `tenant_id = 5 AND id > ?`.
 A row is not otherwise a value in ChalkQL: it cannot be selected or passed to a function.
+
+To page in a mixed order, `ORDER BY a, b DESC`, put each later value on the side its column
+is not: `WHERE (a, @last_b) > (@last_a, b)`. Each parameter takes the type of the value it
+is paired with. Every source answers it as SQL defines it, but PostgreSQL 16 seeks an index
+on `(a, b DESC)` only to `a` for it, then filters the rows tied on `a`, as it does the
+comparisons of values. To have PostgreSQL seek straight to the row, index the reversed
+column, `CREATE INDEX … ON t (a, (-b))`, and write
+`WHERE (a, -b) > (@last_a, @neg_last_b) ORDER BY a, -b` with the last `b` negated: every
+column is then on the left, and PostgreSQL is sent the row comparison as written.
 
 ### Differences between timestamps
 
