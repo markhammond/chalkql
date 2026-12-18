@@ -10,7 +10,7 @@ sends to each database. For everything else, see the [guide](guide.md).
 - [Literals](#literals)
 - [Rounding](#rounding)
 - [Casts](#casts)
-- [DECIMAL arithmetic](#decimal-arithmetic)
+- [Decimal arithmetic](#decimal-arithmetic)
 - [Computations over literal numbers](#computations-over-literal-numbers)
 - [What each database is sent](#what-each-database-is-sent)
 - [Division by zero](#division-by-zero)
@@ -106,7 +106,7 @@ The same digits as a DECIMAL and as a double:
   digits with an optional point, and an optional exponent. A thousands separator or a trailing
   sign is refused, as standard SQL and PostgreSQL refuse them, so `'1,000.5'` is not a number.
 
-## DECIMAL arithmetic
+## Decimal arithmetic
 
 DECIMAL arithmetic follows SQL Server's precision and scale rules, with a maximum precision of
 38 digits.
