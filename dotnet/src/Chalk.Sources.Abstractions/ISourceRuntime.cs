@@ -246,7 +246,9 @@ public sealed class IndexLookupRequest
 /// <remarks>
 /// All but the last bound column are equalities, so <see cref="Lower"/> and <see cref="Upper"/>
 /// agree except possibly in their last element, and at most one of them may be shorter than the
-/// other by one. A source may rely on that (D37).
+/// other by one. A source may rely on that (D37) for every range that is not
+/// <see cref="Lexicographic"/>, which is every range an index that does not declare
+/// <c>LexicographicRanges</c> is ever sent (D393).
 /// </remarks>
 public sealed class IndexKeyRange
 {
@@ -277,6 +279,24 @@ public sealed class IndexKeyRange
     /// half-open range it is before the source sees it.
     /// </remarks>
     public string? Prefix { get; init; }
+
+    /// <summary>
+    /// The two sides are each compared with a key column by column and are independent (D393,
+    /// <c>docs/design/90-seeking-a-keyset-page-to-its-cursor.md</c>): <see cref="Lower"/> and
+    /// <see cref="Upper"/> may differ in length and in every value, and an empty side is unbounded
+    /// over the whole index. Lower <c>(CEDAR, 5)</c> exclusive with no upper is every key after
+    /// <c>(CEDAR, 5)</c> in the index's order, the next client's included. Sent only to an index that
+    /// declares <c>LexicographicRanges</c>, never with <see cref="Prefix"/>.
+    /// </summary>
+    /// <remarks>
+    /// A key is never left out for a NULL, as an ordinary range leaves it out: it is compared where
+    /// the index orders a NULL in that column, and the condition above the lookup decides it by SQL's
+    /// rule. So the rows the range admits hold every row the statement wants — <c>('DELTA', NULL)</c>
+    /// is after <c>('CEDAR', 5)</c>, and a row comparison keeps it, since its first pair decides.
+    /// A side itself never holds a NULL: a cursor value bound to NULL ends its side there, exclusive,
+    /// which is what SQL's rule leaves of it.
+    /// </remarks>
+    public bool Lexicographic { get; init; }
 
     /// <summary>
     /// An equality lookup on the given key prefix.
@@ -311,6 +331,26 @@ public sealed class IndexKeyRange
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(directions);
+
+        if (Lexicographic)
+        {
+            // D393: each side on its own, NULLs where the index orders them, and no NULL rule.
+            if (Lower.Count > 0)
+            {
+                var below = ComparePrefix(key, Lower, directions);
+                if (below < 0 || (below == 0 && !LowerInclusive))
+                    return false;
+            }
+
+            if (Upper.Count > 0)
+            {
+                var above = ComparePrefix(key, Upper, directions);
+                if (above > 0 || (above == 0 && !UpperInclusive))
+                    return false;
+            }
+
+            return true;
+        }
 
         var bounded = Math.Min(BoundedColumns, key.Count);
 
@@ -380,7 +420,8 @@ public sealed class IndexKeyRange
             ? "+inf"
             : "(" + string.Join(", ", Upper.Select(Render)) + ")";
 
-        return $"{(LowerInclusive ? '[' : '(')}{lower}, {upper}{(UpperInclusive ? ']' : ')')}";
+        var text = $"{(LowerInclusive ? '[' : '(')}{lower}, {upper}{(UpperInclusive ? ']' : ')')}";
+        return Lexicographic ? "lexicographic" + text : text;
     }
 
     private static int ComparePrefix(

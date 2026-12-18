@@ -369,6 +369,7 @@ internal static class CatalogProtoMapping
                 Kind = index.Kind,
                 Unique = index.Unique,
                 Reversal = index.Reversal,
+                LexicographicRanges = index.LexicographicRanges,
             };
             indexMessage.Columns.AddRange(index.Columns.Select(c => (uint)c));
             indexMessage.Directions.AddRange(index.Directions);
@@ -559,6 +560,7 @@ internal static class CatalogProtoMapping
                 Directions = i.Directions.ToArray(),
                 Covering = i.Covering.ToArray(),
                 Reversal = i.Reversal,
+                LexicographicRanges = i.LexicographicRanges,
             })
             .ToArray(),
         Partitioning = message.Partitioning is null

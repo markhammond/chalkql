@@ -309,9 +309,16 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
       prefix++;
     }
 
-    // The last shared column is only pinned when both sides include it.
-    if (prefix == shared && prefix > 0 && (!range.lowerInclusive() || !range.upperInclusive())) {
-      prefix--;
+    // The last shared column is pinned when each side holds the key to it. A side exactly that long
+    // does so only when it includes its bound. A longer side does whatever its own inclusiveness:
+    // in a range of D37's kind its earlier columns are equalities, so (t, c) after (?0, ?1) has
+    // t = ?0; in a lexicographic one (D393) a key after (?0, ?1, ?2) is at or after (?0).
+    if (prefix == shared && prefix > 0) {
+      boolean lowerHolds = range.lowerInclusive() || range.lower().size() > shared;
+      boolean upperHolds = range.upperInclusive() || range.upper().size() > shared;
+      if (!lowerHolds || !upperHolds) {
+        prefix--;
+      }
     }
 
     return prefix;

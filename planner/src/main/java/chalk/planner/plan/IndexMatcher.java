@@ -37,7 +37,10 @@ public final class IndexMatcher {
 
   /**
    * One bound range over a prefix of the index's key columns. All but the last bound column are
-   * equalities; only the last may be open, and an empty list on a side means unbounded there.
+   * equalities; only the last may be open, and an empty list on a side means unbounded there (D37)
+   * — unless the range is {@code lexicographic} (D393): then each side is compared with a key
+   * column by column in the index's order, independently, and an empty side is the end of the
+   * index.
    */
   public record Range(
       ImmutableList<RexNode> lower,
@@ -45,7 +48,8 @@ public final class IndexMatcher {
       ImmutableList<RexNode> upper,
       boolean upperInclusive,
       boolean prefix,
-      @Nullable String escape) {
+      @Nullable String escape,
+      boolean lexicographic) {
 
     /** An ordinary bounded range: the four bounds, and no prefix (D37). */
     public Range(
@@ -53,7 +57,27 @@ public final class IndexMatcher {
         boolean lowerInclusive,
         ImmutableList<RexNode> upper,
         boolean upperInclusive) {
-      this(lower, lowerInclusive, upper, upperInclusive, false, null);
+      this(lower, lowerInclusive, upper, upperInclusive, false, null, false);
+    }
+
+    /** A range of equalities and one open column, or a LIKE prefix (D37, D282). */
+    public Range(
+        ImmutableList<RexNode> lower,
+        boolean lowerInclusive,
+        ImmutableList<RexNode> upper,
+        boolean upperInclusive,
+        boolean prefix,
+        @Nullable String escape) {
+      this(lower, lowerInclusive, upper, upperInclusive, prefix, escape, false);
+    }
+
+    /** A lexicographic range (D393): each side a whole key, compared column by column. */
+    public static Range lexicographic(
+        ImmutableList<RexNode> lower,
+        boolean lowerInclusive,
+        ImmutableList<RexNode> upper,
+        boolean upperInclusive) {
+      return new Range(lower, lowerInclusive, upper, upperInclusive, false, null, true);
     }
 
     /** How many leading key columns this range constrains at all. */
@@ -90,7 +114,9 @@ public final class IndexMatcher {
 
       String low = lower.isEmpty() ? "-inf" : render(lower, render);
       String high = upper.isEmpty() ? "+inf" : render(upper, render);
-      return (lowerInclusive ? "[" : "(") + low + ", " + high + (upperInclusive ? "]" : ")");
+      String text = (lowerInclusive ? "[" : "(") + low + ", " + high + (upperInclusive ? "]" : ")");
+      // D393: said in the text, so a plan shows which kind of range it chose.
+      return lexicographic ? "lexicographic" + text : text;
     }
 
     private static String render(
@@ -724,7 +750,7 @@ public final class IndexMatcher {
    * bound, which {@code RelToIr} casts to the column's type. A bare parameter cannot: the client
    * binds it by the type the plan declares for it, and nothing re-scales that.
    */
-  private static boolean isBound(RexNode node, RexInputRef column, RelDataType rowType) {
+  static boolean isBound(RexNode node, RexInputRef column, RelDataType rowType) {
     SqlTypeName wanted = rowType.getFieldList().get(column.getIndex()).getType().getSqlTypeName();
     if (node instanceof RexLiteral || isComputed(node)) {
       return node.getType().getSqlTypeName().getFamily() == wanted.getFamily();

@@ -201,7 +201,8 @@
                 1
               ],
               "unique": true,
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             },
             {
               "name": "ix_bars_ts_symbol",
@@ -210,7 +211,8 @@
                 1,
                 0
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -417,7 +419,8 @@
                 1
               ],
               "unique": true,
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -629,7 +632,8 @@
                 1,
                 5
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -1155,7 +1159,8 @@
               "columns": [
                 0
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             },
             {
               "name": "ix_lineitem_l_shipdate",
@@ -1163,7 +1168,8 @@
               "columns": [
                 10
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -1544,7 +1550,8 @@
               "columns": [
                 3
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -1739,7 +1746,8 @@
               "columns": [
                 1
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -2072,7 +2080,8 @@
               "columns": [
                 3
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT",
@@ -2398,7 +2407,8 @@
               "columns": [
                 1
               ],
-              "reversal": "INDEX_REVERSAL_ANY"
+              "reversal": "INDEX_REVERSAL_ANY",
+              "lexicographicRanges": true
             }
           ],
           "rowCountKind": "ROW_COUNT_KIND_EXACT"

@@ -702,3 +702,5 @@ Chalk.Catalog.ColumnDescriptor.PaddedLength.get -> int
 Chalk.Catalog.ColumnDescriptor.PaddedLength.init -> void
 Chalk.Catalog.DialectProfileDescriptor.FloatsAreDoubles.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.FloatsAreDoubles.init -> void
+Chalk.Catalog.IndexDescriptor.LexicographicRanges.get -> bool
+Chalk.Catalog.IndexDescriptor.LexicographicRanges.init -> void

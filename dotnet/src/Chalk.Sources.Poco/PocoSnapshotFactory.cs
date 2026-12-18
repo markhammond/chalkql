@@ -136,6 +136,19 @@ internal sealed class PocoSnapshotFactory<T>
     }
 
     /// <summary>
+    /// What the catalog states for the index at <paramref name="ordinal"/> of a snapshot this factory
+    /// built: a built-in index's own descriptor, and for a host's, the one its registration resolved.
+    /// <see cref="PocoHostIndex{T}.Make"/> holds every product to that one — the same shape, and the
+    /// interfaces its reversal and lexicographic ranges call for — so it is what the planner may rely
+    /// on. For an instance it is the instance's own descriptor with what the instance implements
+    /// added, which is how implementing <see cref="ILexicographicPocoIndex{T}"/> declares it (D393).
+    /// </summary>
+    public IndexDescriptor DescriptorOf(PocoTableSnapshot<T> snapshot, int ordinal) =>
+        ordinal < _indexes.Length
+            ? snapshot.Indexes[ordinal].Descriptor
+            : _hostIndexes[ordinal - _indexes.Length].Descriptor;
+
+    /// <summary>
     /// A keyed table's next snapshot (D367): <paramref name="rows"/>, which <paramref name="change"/>
     /// made from <paramref name="previous"/>'s, built from <paramref name="previous"/> rather than
     /// whole.
@@ -516,6 +529,19 @@ internal sealed class PocoHostIndex<T>
                     ? $"declares {other.Reversal}."
                     : "cannot be read backwards at all.")
                 + " A plan may already have been made on the strength of the declaration.");
+        }
+
+        // D393: likewise a lexicographic range, which only an index that can be searched from a
+        // whole key on each side may be sent.
+        if (Descriptor.LexicographicRanges && index is not ILexicographicPocoIndex<T>)
+        {
+            throw new CatalogVerificationException(
+                table,
+                $"index '{Descriptor.Name}'",
+                0,
+                "the registration declared lexicographic ranges, but the index the factory returned "
+                + "does not implement ILexicographicPocoIndex. A plan may already have been made on "
+                + "the strength of the declaration.");
         }
 
         return index;

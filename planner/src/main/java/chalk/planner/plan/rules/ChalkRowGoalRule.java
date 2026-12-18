@@ -168,12 +168,17 @@ public final class ChalkRowGoalRule extends RelRule<ChalkRuleConfig> {
     // the node ChalkRelMetadata answers for with the table's own statistics rather than a guess
     // about a subset.
     if (filter != null) {
-      Double selectivity = mq.getSelectivity(leaf, filter.getCondition());
+      // D393: over a lookup that starts at the cursor, the row comparison and its pins are what the
+      // range already applies, so they cost nothing more above it; only the rest of the condition
+      // filters what the lookup reads.
+      RexNode filtering = beyondCursor(leaf, filter.getCondition());
+      Double selectivity =
+          filtering == null ? Double.valueOf(1.0) : mq.getSelectivity(leaf, filtering);
       if (selectivity == null || selectivity <= 0) {
         return;
       }
 
-      Double share = boundShare(leaf, filter.getCondition(), mq);
+      Double share = filtering == null ? null : boundShare(leaf, filter.getCondition(), mq);
       Double leafRows = share == null ? null : mq.getRowCount(leaf);
       if (share == null || leafRows == null) {
         goal = inflate(goal, selectivity);
@@ -203,6 +208,32 @@ public final class ChalkRowGoalRule extends RelRule<ChalkRuleConfig> {
     }
 
     call.transformTo(ChalkLimit.create(goaled, limit.order(), limit.offset(), limit.fetch()));
+  }
+
+  /**
+   * The part of {@code condition} that still filters what {@code leaf} reads: all of it, unless the
+   * leaf is a lookup that starts at a keyset page's cursor (D393), whose lexicographic range applies
+   * the row comparison and the pins before it — then the rest, or null when nothing is left.
+   */
+  private static @Nullable RexNode beyondCursor(RelNode leaf, RexNode condition) {
+    if (!(leaf instanceof ChalkIndexLookup lookup)
+        || lookup.ranges().stream().noneMatch(IndexMatcher.Range::lexicographic)) {
+      return condition;
+    }
+    java.util.List<Integer> keyFields = new java.util.ArrayList<>();
+    for (int column : lookup.index().getColumnsList()) {
+      keyFields.add(lookup.projection().indexOf(column));
+    }
+    chalk.planner.plan.LexicographicRanges.Match match =
+        chalk.planner.plan.LexicographicRanges.match(
+            condition, keyFields, ChalkIndexLookupRule.descending(lookup.index()), lookup.getRowType());
+    if (match == null) {
+      return condition;
+    }
+    java.util.List<RexNode> rest = chalk.planner.plan.LexicographicRanges.remainder(condition, match);
+    return rest.isEmpty()
+        ? null
+        : org.apache.calcite.rex.RexUtil.composeConjunction(lookup.getCluster().getRexBuilder(), rest);
   }
 
   /**

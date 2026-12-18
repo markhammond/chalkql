@@ -17,7 +17,8 @@ namespace Chalk.TestKit;
 /// </para>
 ///
 /// <para>
-/// What it checks: the rows a range matches are exactly the rows a filter would keep; an
+/// What it checks: the rows a range matches are exactly the rows a filter would keep — for an index
+/// that implements <see cref="ILexicographicPocoIndex{T}"/>, lexicographic ranges too (D393); an
 /// <see cref="Chalk.Ir.IndexKind.Ordered"/> index hands them back in key order; a unique index has
 /// no two rows with the same key; a positional index's positions name the same rows as its rows; and
 /// any <c>DistinctCount</c> the structure offers is the truth rather than an estimate.
@@ -371,6 +372,42 @@ public static class PocoIndexConformance
         if (!ordered)
         {
             yield break;
+        }
+
+        // D393: an index that can be searched from a whole key is sent ranges whose sides are
+        // compared with a key column by column — after and before each sampled key, and between
+        // it and the end of its first value's keys. A side stops before its first NULL, as the
+        // executor's do.
+        if (index is ILexicographicPocoIndex<T>)
+        {
+            foreach (var sampled in Sample(rows, keys, keys.Count, directions))
+            {
+                var key = sampled.TakeWhile(value => value is not null).ToArray();
+                if (key.Length == 0)
+                {
+                    continue;
+                }
+
+                foreach (var inclusive in new[] { true, false })
+                {
+                    yield return new IndexKeyRange
+                    {
+                        Lower = key, LowerInclusive = inclusive, Upper = [], Lexicographic = true,
+                    };
+                    yield return new IndexKeyRange
+                    {
+                        Lower = [], Upper = key, UpperInclusive = inclusive, Lexicographic = true,
+                    };
+                    yield return new IndexKeyRange
+                    {
+                        Lower = key,
+                        LowerInclusive = inclusive,
+                        Upper = [key[0]],
+                        UpperInclusive = true,
+                        Lexicographic = true,
+                    };
+                }
+            }
         }
 
         // Closed ranges between consecutive sampled values of the first key column.

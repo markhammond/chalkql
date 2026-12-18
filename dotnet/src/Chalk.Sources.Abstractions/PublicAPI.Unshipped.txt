@@ -579,3 +579,5 @@ Chalk.Sources.PolicyIndeterminateException.CorrelationId.get -> System.Guid
 Chalk.Sources.PolicyIndeterminateException.PolicyIndeterminateException(string! tables, System.Guid correlationId, string? sqlState) -> void
 Chalk.Sources.PolicyIndeterminateException.Tables.get -> string!
 override Chalk.Sources.PolicyIndeterminateException.SqlState.get -> string?
+Chalk.Sources.IndexKeyRange.Lexicographic.get -> bool
+Chalk.Sources.IndexKeyRange.Lexicographic.init -> void

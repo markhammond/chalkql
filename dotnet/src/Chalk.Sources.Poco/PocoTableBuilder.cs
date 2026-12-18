@@ -686,8 +686,8 @@ public sealed class PocoTableBuilder<T>
     {
         ArgumentNullException.ThrowIfNull(index);
 
-        // D283: the instance is here, so it says for itself which ranges it can be read backwards
-        // rather than the host saying so twice.
+        // D283, D393: the instance is here, so it says for itself which ranges it can be read
+        // backwards, and whether from a whole key, rather than the host saying so twice.
         var descriptor = Reversible(index.Descriptor, index);
         _hostIndexDeclarations.Add(new HostIndexDeclaration(
             _ => descriptor,
@@ -696,13 +696,24 @@ public sealed class PocoTableBuilder<T>
     }
 
     /// <summary>
-    /// The descriptor an index instance's own reversal declares (D283). An index that does not
-    /// implement <see cref="IReversiblePocoIndex{T}"/> is read forwards only, so no existing adapter
-    /// changes behaviour.
+    /// The descriptor an index instance's own reversal declares (D283), and whether it can be
+    /// searched from a whole key (D393). An index that implements neither
+    /// <see cref="IReversiblePocoIndex{T}"/> nor <see cref="ILexicographicPocoIndex{T}"/> is read
+    /// forwards with ranges of equalities and one open column, so no existing adapter changes
+    /// behaviour.
     /// </summary>
-    private static IndexDescriptor Reversible(IndexDescriptor descriptor, IPocoIndex<T> index) =>
-        index is IReversiblePocoIndex<T> reversible && reversible.Reversal != descriptor.Reversal
-            ? new IndexDescriptor
+    private static IndexDescriptor Reversible(IndexDescriptor descriptor, IPocoIndex<T> index)
+    {
+        var reversal = index is IReversiblePocoIndex<T> reversible
+            ? reversible.Reversal
+            : descriptor.Reversal;
+        // D393: likewise whether it can be searched from a whole key, an ordered kind only.
+        var lexicographic = descriptor.LexicographicRanges
+            || (index is ILexicographicPocoIndex<T>
+                && descriptor.Kind is IndexKind.Ordered or IndexKind.Clustered);
+        return reversal == descriptor.Reversal && lexicographic == descriptor.LexicographicRanges
+            ? descriptor
+            : new IndexDescriptor
             {
                 Name = descriptor.Name,
                 Kind = descriptor.Kind,
@@ -710,9 +721,10 @@ public sealed class PocoTableBuilder<T>
                 Unique = descriptor.Unique,
                 Directions = descriptor.Directions,
                 Covering = descriptor.Covering,
-                Reversal = reversible.Reversal,
-            }
-            : descriptor;
+                Reversal = reversal,
+                LexicographicRanges = lexicographic,
+            };
+    }
 
     /// <summary>
     /// Registers a host index made once per snapshot (F110): <paramref name="index"/> is called with
@@ -1134,6 +1146,9 @@ public sealed class PocoTableBuilder<T>
                 // with a copy beside it. The window a range resolves to is a contiguous slice, so
                 // walking it from its end costs exactly what walking it from its start does.
                 Reversal = Chalk.Ir.IndexReversal.Any,
+                // D393: the same slice is found from a whole key on each side, so a keyset page
+                // seeks its cursor.
+                LexicographicRanges = declaration.Kind is IndexKind.Ordered or IndexKind.Clustered,
             };
 
             // The backing decision remains exactly the existing semantic test:

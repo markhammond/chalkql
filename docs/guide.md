@@ -515,6 +515,15 @@ An index that can also be walked backwards, from its last matching row to its fi
 implements `IReversiblePocoIndex<T>`. That lets `ORDER BY ts DESC LIMIT 1` be one walk
 and one row, instead of a sort.
 
+An ordered index that can start a read at any key, comparing it column by column, implements
+`ILexicographicPocoIndex<T>`, which has no members of its own. It is then sent the range a
+keyset page asks for, from the cursor's whole key (see
+[Keyset paging: comparing rows](#keyset-paging-comparing-rows)), as POCO's own ordered and
+clustered indexes are. An index that does not implement it is sent ranges of equalities and
+one open column, as before. Registered through a factory, an index declares this with
+`LexicographicRanges = true` on its descriptor, and a snapshot whose index cannot answer such
+ranges is refused. `PocoIndexConformance.Verify` checks these ranges too.
+
 Custom indexes follow the same snapshot rules as the rows they index. If the underlying
 structure can change, do not change it while a published snapshot might still be running
 a query. Instead, publish the new data and indexes through `RefreshAsync`, and reclaim
@@ -2200,8 +2209,11 @@ read 4 where its comparisons read 387. Every other database is sent those compar
 the first pair's bound in front: the example's condition is
 `placed_at >= @last_placed_at AND (placed_at > @last_placed_at OR (placed_at = @last_placed_at AND id > @last_id))`,
 which a database can still seek an index on `placed_at` to, filtering only the rows tied on
-it. An in-process table's index on the first value seeks the same bound, keyset paging
-under `LIMIT` included: a page reads from the bound, not from the start of the index.
+it. An in-process table's own ordered index seeks straight to the row as PostgreSQL does,
+forwards and backwards: a page 4,000 rows into one client of 5,000 reads 200 rows, where
+seeking only the first value read 5,220. A host's own index does the same once it
+implements `ILexicographicPocoIndex<T>`. Any other in-process index, Akade's included, seeks
+the first value's bound and filters the rows tied on it.
 
 A row comparison written out as the comparisons of its values is planned as the row
 comparison it is, so a host that cannot write a row still gets the seek.
@@ -2217,8 +2229,9 @@ it, PostgreSQL reads from the start of the index: a page past 960,000 of two mil
 read 3,683 buffers in 122 ms, and 5 in 0.07 ms as a row.
 
 To page within one tenant, pin the tenant outside the row and compare the rest:
-`WHERE tenant_id = @t AND (placed_at, id) > (@last_placed_at, @last_id)`, which PostgreSQL
-answers from an index on `(tenant_id, placed_at, id)` by seeking straight to the row.
+`WHERE tenant_id = @t AND (placed_at, id) > (@last_placed_at, @last_id)`, which PostgreSQL,
+and an in-process index on `(tenant_id, placed_at, id)`, answer by seeking straight to the
+row and stopping at the tenant's last.
 Written with the tenant in the row as well,
 `tenant_id = @t AND (tenant_id, placed_at, id) > (@t, @last_placed_at, @last_id)` asks the
 same, and ChalkQL drops the pinned pair, since a name written twice is one parameter: it is
@@ -2235,6 +2248,11 @@ comparisons of values. To have PostgreSQL seek straight to the row, index the re
 column, `CREATE INDEX … ON t (a, (-b))`, and write
 `WHERE (a, -b) > (@last_a, @neg_last_b) ORDER BY a, -b` with the last `b` negated: every
 column is then on the left, and PostgreSQL is sent the row comparison as written.
+In process, declare the index in the order's own directions, as
+`Index("ix_t_a_b", IndexKind.Ordered, unique: true, [SortDirection.AscNullsLast, SortDirection.DescNullsFirst], x => x.A, x => x.B)`,
+and the page seeks straight to the row as it is written above. Over an index on `(a, b)`
+ascending, the rows after the cursor are the rest of its `a` read backwards and then every
+later `a` read forwards. That is not one run of the index, so the page seeks only to `a`.
 
 ### Differences between timestamps
 

@@ -871,9 +871,30 @@ public static class PlanValidator
                     }
                 }
 
+                if (range.Lexicographic && range.Prefix)
+                {
+                    throw Invalid(
+                        "I-IR-6",
+                        rangePath,
+                        "an IndexRange is both lexicographic and a LIKE prefix");
+                }
+
                 if (range.Lower.Count == 0 && range.Upper.Count == 0)
                 {
                     continue; // the whole index, in key order
+                }
+
+                if (range.Lexicographic)
+                {
+                    // D393: each side is a key prefix compared column by column, independently of the
+                    // other; neither need be as long as the other or agree with it anywhere. Whether
+                    // the index may be sent one is the catalog's to say, checked where it is known.
+                    foreach (var bound in range.Lower.Concat(range.Upper))
+                    {
+                        Expression(bound, rel.RowType, rangePath);
+                    }
+
+                    continue;
                 }
 
                 if (range.Prefix)

@@ -97,6 +97,10 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
         keyFields.add(projection.indexOf(column));
       }
 
+      // D393: an index searched from a whole key seeks a keyset page's cursor itself. Offered
+      // beside the lookup below, not instead of it; the row comparison stays above, unconsumed.
+      offerLexicographic(call, filter, scan, index, keyFields, rexBuilder);
+
       IndexMatcher.Result result =
           IndexMatcher.split(
               condition,
@@ -128,7 +132,7 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
 
       ChalkIndexLookup lookup =
           ChalkIndexLookup.create(scan, index, ranges, selectivity, false, recheck);
-      call.transformTo(residual == null ? lookup : ChalkFilter.create(lookup, residual));
+      offer(call, residual == null ? lookup : ChalkFilter.create(lookup, residual));
 
       // D283: the same rows in the reverse of the index's key order, offered beside the forward
       // lookup where the index's declared reversal admits these ranges' shape. Same cost; Volcano
@@ -136,8 +140,87 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
       if (ChalkIndexLookup.canReverse(index, ranges)) {
         ChalkIndexLookup backwards =
             ChalkIndexLookup.create(scan, index, ranges, selectivity, true, recheck);
-        call.transformTo(residual == null ? backwards : ChalkFilter.create(backwards, residual));
+        offer(call, residual == null ? backwards : ChalkFilter.create(backwards, residual));
       }
+    }
+  }
+
+  /**
+   * The lookup that starts at a keyset page's cursor (D393, design 90): one lexicographic range from
+   * the filter's row comparison and the pins before it, with the whole condition kept as the filter
+   * above, so the range only has to hold every row the condition wants. Offered where the index
+   * declares it can be searched from a whole key, and read backwards beside it where the index's
+   * reversal admits the range.
+   */
+  private static void offerLexicographic(
+      RelOptRuleCall call,
+      ChalkFilter filter,
+      ChalkTableScan scan,
+      Index index,
+      List<Integer> keyFields,
+      RexBuilder rexBuilder) {
+    if (!index.getLexicographicRanges()
+        || (index.getKind() != IndexKind.INDEX_KIND_ORDERED
+            && index.getKind() != IndexKind.INDEX_KIND_CLUSTERED)) {
+      return;
+    }
+    chalk.planner.plan.LexicographicRanges.Match match =
+        chalk.planner.plan.LexicographicRanges.match(
+            filter.getCondition(), keyFields, descending(index), scan.getRowType());
+    if (match == null) {
+      return;
+    }
+
+    ChalkSelectivity.Estimate selectivity =
+        ChalkSelectivity.of(
+            org.apache.calcite.rex.RexUtil.composeConjunction(rexBuilder, match.used()),
+            scan.chalkTable(),
+            scan.projection(),
+            scan.getCluster());
+    ImmutableList<IndexMatcher.Range> ranges = ImmutableList.of(match.range());
+    offer(
+        call,
+        ChalkFilter.create(
+            ChalkIndexLookup.create(scan, index, ranges, selectivity, false, null),
+            filter.getCondition()));
+    if (ChalkIndexLookup.canReverse(index, ranges)) {
+      offer(
+          call,
+          ChalkFilter.create(
+              ChalkIndexLookup.create(scan, index, ranges, selectivity, true, null),
+              filter.getCondition()));
+    }
+  }
+
+  /**
+   * Registers {@code rel}, and a filter once more under each ordering it claims when it claims
+   * several.
+   *
+   * <p>Volcano files a rel whose trait set holds several orderings under the subset that requires
+   * none ({@code RelTraitSet.simplify}), and a rule climbing from a rel to its parents finds only
+   * the parents that subset satisfies. A limit asking for one of those orderings, registered before
+   * the filter — as it is, because the sort rule fires before this one — is then never matched above
+   * it, and {@link ChalkRowGoalRule} never offers the lookup below it a goal: a lookup that pins a
+   * leading key column, with a filter left above, was costed as if it read its whole range. A copy
+   * per ordering is filed under that ordering's subset, where the limit is its parent.
+   *
+   * <p>Only a filter is copied. The copies cost the same, and the IR states a filter's orderings
+   * from its input as well as from its trait set, so whichever copy is chosen the plan is the same.
+   * A lookup's metadata reads its orderings from its trait set alone, so a lookup with no filter
+   * above is registered once, as before.
+   */
+  private static void offer(RelOptRuleCall call, RelNode rel) {
+    call.transformTo(rel);
+    if (!(rel instanceof ChalkFilter)) {
+      return;
+    }
+    List<org.apache.calcite.rel.RelCollation> collations =
+        rel.getTraitSet().getTraits(org.apache.calcite.rel.RelCollationTraitDef.INSTANCE);
+    if (collations == null || collations.size() < 2) {
+      return;
+    }
+    for (org.apache.calcite.rel.RelCollation collation : collations) {
+      call.transformTo(rel.copy(rel.getTraitSet().replace(collation), rel.getInputs()));
     }
   }
 
@@ -158,7 +241,7 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
    * stated in the index's own key order, so a descending column swaps which comparison opens the
    * range; an index that declares no directions is ascending throughout.
    */
-  private static List<Boolean> descending(Index index) {
+  static List<Boolean> descending(Index index) {
     if (index.getDirectionsCount() == 0) {
       return List.of();
     }

@@ -1023,6 +1023,52 @@ public sealed class PlanValidatorTests
                     RemoteQuery("far", "SELECT \"id\" FROM \"ids\"", ids))));
     }
 
+    // ---- lexicographic index ranges (D393) ----
+
+    private static Rel Lookup(IndexRange range) =>
+        IrBuilder.IndexLookup("bars", "ix_bars_symbol_ts", Bars, [range]);
+
+    private static IndexRange Range(int lower, int upper)
+    {
+        var range = new IndexRange { LowerInclusive = false, UpperInclusive = true };
+        range.Lower.AddRange(Enumerable.Range(0, lower).Select(i => Lit($"l{i}")));
+        range.Upper.AddRange(Enumerable.Range(0, upper).Select(i => Lit($"u{i}")));
+        return range;
+    }
+
+    /// <summary>
+    /// Each side is a key compared column by column, on its own: three columns after the cursor and
+    /// one above it, and the two need not agree anywhere.
+    /// </summary>
+    [Fact]
+    public void A_lexicographic_range_s_sides_need_not_match()
+    {
+        var range = Range(3, 1);
+        range.Lexicographic = true;
+
+        PlanValidator.Validate(Restamp(IrBuilder.Plan(Lookup(range))));
+    }
+
+    /// <summary>The same sides without the flag are a range of D37's kind, which they cannot be.</summary>
+    [Fact]
+    public void The_same_sides_unmarked_are_rejected()
+    {
+        Assert.Equal("I-IR-6", AssertInvalid(Restamp(IrBuilder.Plan(Lookup(Range(3, 1))))).Invariant);
+    }
+
+    [Fact]
+    public void A_lexicographic_prefix_is_rejected()
+    {
+        var range = Range(1, 0);
+        range.Lexicographic = true;
+        range.Prefix = true;
+
+        var ex = AssertInvalid(Restamp(IrBuilder.Plan(Lookup(range))));
+
+        Assert.Equal("I-IR-6", ex.Invariant);
+        Assert.Contains("both lexicographic and a LIKE prefix", ex.Message, StringComparison.Ordinal);
+    }
+
     // ---- error message quality ----
 
     [Fact]

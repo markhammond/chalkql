@@ -1173,6 +1173,11 @@ public final class RelToIr {
         bounds.setEscape(range.escape());
       }
 
+      // D393: written only when set, so every other range is byte-identical to one from before.
+      if (range.lexicographic()) {
+        bounds.setLexicographic(true);
+      }
+
       for (int i = 0; i < range.lower().size(); i++) {
         bounds.addLower(bound(range.lower().get(i), lookup, i));
       }

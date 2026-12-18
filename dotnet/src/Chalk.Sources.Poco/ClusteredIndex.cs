@@ -27,7 +27,7 @@ namespace Chalk.Sources.Poco;
 /// <c>Func</c> registration is refused by the same staleness check that has always refused it.
 /// </para>
 /// </remarks>
-public sealed class ClusteredIndex<T> : IPositionalPocoIndex<T>, IReversiblePocoIndex<T>
+public sealed class ClusteredIndex<T> : IPositionalPocoIndex<T>, IReversiblePocoIndex<T>, ILexicographicPocoIndex<T>
 {
     private readonly PermutationIndex<T> _keys;
     private readonly ClusteredColumnCopy _copy;
