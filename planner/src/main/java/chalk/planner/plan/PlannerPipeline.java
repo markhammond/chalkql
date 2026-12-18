@@ -703,7 +703,10 @@ public final class PlannerPipeline implements AutoCloseable {
     // SQL bodies are inlined before validation, so a call to one disappears into ordinary algebra
     // and everything downstream — the validator, the optimiser, pushdown — sees only what the body
     // is made of (D78, docs/design/17-user-defined-functions.md §2).
-    SqlNode inlined = chalk.planner.ir.SqlBodyInliner.inline(parsed, catalog.functions());
+    // A comparison with a VALUES list is the list (F367), so its parameters take a type and it is
+    // sent as an IN list is, rather than planned as a join with the rows.
+    SqlNode inlined =
+        chalk.planner.ir.SqlBodyInliner.inline(ValuesLists.rewrite(parsed), catalog.functions());
     SqlNode validated;
     try {
       validated = planner.validate(inlined);

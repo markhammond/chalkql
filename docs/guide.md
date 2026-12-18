@@ -1285,6 +1285,13 @@ Say a parameter always comes after `IN` or `NOT IN`, and you bind a non-string
 enumerable to it. It then expands into an `IN (?, ?, …)` list, as in Dapper. An empty
 list gives no rows for `IN`, and all rows for `NOT IN`.
 
+A list written out as a `VALUES` table is the same list: `x = ANY (VALUES (@a), (@b))` and
+`x IN (VALUES (@a), (@b))` are planned as `x IN (@a, @b)`, and `x <> ALL (VALUES …)` as
+`x NOT IN (…)`. Any other comparison over such a list is the comparison with each value,
+`OR`ed under `ANY` and `AND`ed under `ALL`, where the value compared is a column, a literal
+or a parameter. Each parameter then takes the type of the value it is compared with, and
+the comparison is sent to a database as an `IN` list is.
+
 ### What a value binds to
 
 A parameter's type comes from the statement: the column it is compared with, or the

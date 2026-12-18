@@ -720,6 +720,124 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         };
     }
 
+    /// <summary>
+    /// F367: a comparison with a <c>VALUES</c> list of parameters, <c>n = ANY (VALUES (@a), (@b))</c> and
+    /// its kin, plans, each parameter taking <c>n</c>'s type, and answers as SQL defines it, a NULL
+    /// among the values included, in process and over each database. PostgreSQL is sent the comparison,
+    /// not the whole table.
+    /// </summary>
+    [Fact]
+    public async Task A_comparison_with_a_values_list_of_parameters_answers_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-values", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-values", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-values",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-values", postgres.Fixture.CreateDatabase($"function_pushdown_values_{Environment.ProcessId}"))));
+        }
+
+        // Each comparison and SQL's answer for one value: true, false or unknown.
+        (string Where, Func<double, double, bool> Holds, bool All)[] comparisons =
+        [
+            ("n = ANY (VALUES (@a), (@b))", (x, v) => x == v, false),
+            ("n IN (VALUES (@a), (@b))", (x, v) => x == v, false),
+            ("n > ALL (VALUES (@a), (@b))", (x, v) => x > v, true),
+            ("n < ANY (VALUES (@a), (@b))", (x, v) => x < v, false),
+            ("n <> ALL (VALUES (@a), (@b))", (x, v) => x != v, true),
+        ];
+        object?[][] bindings = [[3.0, 2.5], [3.0, null], [1.0, null]];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (where, holds, all) in comparisons)
+            {
+                foreach (var values in bindings)
+                {
+                    var expected = string.Join(
+                        " ",
+                        Rows.Where(r => Quantified(r.N, values.Select(v => (double?)v).ToList(), holds, all) == true)
+                            .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                            .Order(StringComparer.Ordinal));
+                    var sql = "SELECT id FROM words WHERE " + where;
+                    foreach (var (name, engine) in engines)
+                    {
+                        var answer = await AnswerAsync(engine, sql, values, ct);
+                        if (answer != expected)
+                        {
+                            failures.Add($"{name}: {where} with [{string.Join(", ", values)}] answered [{answer}] where [{expected}] was expected");
+                        }
+
+                        if (name == "postgresql")
+                        {
+                            var prepared = await engine.PrepareAsync(sql, ct: ct);
+                            var sent = string.Join(
+                                " | ",
+                                PlanWalker.Rels(prepared.Plan.Root)
+                                    .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                                    .Select(r => r.RemoteQuery.QueryText));
+                            if (!sent.Contains("WHERE", StringComparison.Ordinal))
+                            {
+                                failures.Add($"{name}: {where} was sent as {sent}, the whole table");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// A comparison quantified over values, as SQL defines it: <c>ANY</c> true if it holds for some value,
+    /// unknown if it holds for none but one is NULL, false otherwise; <c>ALL</c> false if it fails for some
+    /// value, unknown if it fails for none but one is NULL, true otherwise.
+    /// </summary>
+    private static bool? Quantified(double? x, List<double?> values, Func<double, double, bool> holds, bool all)
+    {
+        bool? answer = all;
+        foreach (var value in values)
+        {
+            bool? one = x is null || value is null ? null : holds(x.Value, value.Value);
+            if (all && one == false)
+            {
+                return false;
+            }
+
+            if (!all && one == true)
+            {
+                return true;
+            }
+
+            if (one is null)
+            {
+                answer = null;
+            }
+        }
+
+        return answer;
+    }
+
     private static async Task<string> AnswerAsync(
         ChalkEngine engine, string sql, object?[] values, CancellationToken ct)
     {
