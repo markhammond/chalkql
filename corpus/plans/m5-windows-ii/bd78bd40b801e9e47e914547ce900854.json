@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "2084338835476430750",
+  "planDigest": "9962148215747918972",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -66,7 +66,7 @@
         ]
       }
     ],
-    "sort": {
+    "project": {
       "input": {
         "rowType": {
           "fields": [
@@ -77,7 +77,7 @@
               }
             },
             {
-              "name": "tag",
+              "name": "tags",
               "type": {
                 "kind": "TYPE_KIND_STRING",
                 "nullable": true
@@ -86,7 +86,34 @@
           ]
         },
         "estRowCount": 20,
-        "project": {
+        "collations": [
+          {
+            "fields": [
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  },
+                  "fieldRef": {}
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              },
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING",
+                    "nullable": true
+                  },
+                  "fieldRef": {
+                    "index": 1
+                  }
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              }
+            ]
+          }
+        ],
+        "sort": {
           "input": {
             "rowType": {
               "fields": [
@@ -99,17 +126,6 @@
                 {
                   "name": "tags",
                   "type": {
-                    "kind": "TYPE_KIND_LIST",
-                    "nullable": true,
-                    "element": {
-                      "kind": "TYPE_KIND_STRING",
-                      "nullable": true
-                    }
-                  }
-                },
-                {
-                  "name": "tags0",
-                  "type": {
                     "kind": "TYPE_KIND_STRING",
                     "nullable": true
                   }
@@ -117,7 +133,7 @@
               ]
             },
             "estRowCount": 20,
-            "unnest": {
+            "project": {
               "input": {
                 "rowType": {
                   "fields": [
@@ -125,6 +141,26 @@
                       "name": "symbol",
                       "type": {
                         "kind": "TYPE_KIND_STRING"
+                      }
+                    },
+                    {
+                      "name": "base",
+                      "type": {
+                        "kind": "TYPE_KIND_STRING"
+                      }
+                    },
+                    {
+                      "name": "quote",
+                      "type": {
+                        "kind": "TYPE_KIND_STRING"
+                      }
+                    },
+                    {
+                      "name": "tick_size",
+                      "type": {
+                        "kind": "TYPE_KIND_DECIMAL",
+                        "precision": 28,
+                        "scale": 10
                       }
                     },
                     {
@@ -137,80 +173,153 @@
                           "nullable": true
                         }
                       }
+                    },
+                    {
+                      "name": "tags",
+                      "type": {
+                        "kind": "TYPE_KIND_STRING",
+                        "nullable": true
+                      }
                     }
                   ]
                 },
-                "estRowCount": 5,
-                "collations": [
-                  {
-                    "fields": [
-                      {
-                        "expr": {
+                "estRowCount": 20,
+                "unnest": {
+                  "input": {
+                    "rowType": {
+                      "fields": [
+                        {
+                          "name": "symbol",
                           "type": {
                             "kind": "TYPE_KIND_STRING"
-                          },
-                          "fieldRef": {}
+                          }
                         },
-                        "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                        {
+                          "name": "base",
+                          "type": {
+                            "kind": "TYPE_KIND_STRING"
+                          }
+                        },
+                        {
+                          "name": "quote",
+                          "type": {
+                            "kind": "TYPE_KIND_STRING"
+                          }
+                        },
+                        {
+                          "name": "tick_size",
+                          "type": {
+                            "kind": "TYPE_KIND_DECIMAL",
+                            "precision": 28,
+                            "scale": 10
+                          }
+                        },
+                        {
+                          "name": "tags",
+                          "type": {
+                            "kind": "TYPE_KIND_LIST",
+                            "nullable": true,
+                            "element": {
+                              "kind": "TYPE_KIND_STRING",
+                              "nullable": true
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "estRowCount": 5,
+                    "collations": [
+                      {
+                        "fields": [
+                          {
+                            "expr": {
+                              "type": {
+                                "kind": "TYPE_KIND_STRING"
+                              },
+                              "fieldRef": {}
+                            },
+                            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                          }
+                        ]
                       }
-                    ]
-                  }
-                ],
-                "read": {
-                  "table": {
-                    "sourceId": "mem",
-                    "schema": "main",
-                    "table": "symbols"
+                    ],
+                    "read": {
+                      "table": {
+                        "sourceId": "mem",
+                        "schema": "main",
+                        "table": "symbols"
+                      },
+                      "projection": [
+                        0,
+                        1,
+                        2,
+                        3,
+                        4
+                      ]
+                    }
                   },
-                  "projection": [
-                    0,
-                    4
-                  ]
+                  "listColumn": 4
                 }
               },
-              "listColumn": 1
+              "exprs": [
+                {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  },
+                  "fieldRef": {}
+                },
+                {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING",
+                    "nullable": true
+                  },
+                  "fieldRef": {
+                    "index": 5
+                  }
+                }
+              ]
             }
           },
-          "exprs": [
+          "fields": [
             {
-              "type": {
-                "kind": "TYPE_KIND_STRING"
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_STRING"
+                },
+                "fieldRef": {}
               },
-              "fieldRef": {}
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             },
             {
-              "type": {
-                "kind": "TYPE_KIND_STRING",
-                "nullable": true
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_STRING",
+                  "nullable": true
+                },
+                "fieldRef": {
+                  "index": 1
+                }
               },
-              "fieldRef": {
-                "index": 2
-              }
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             }
           ]
         }
       },
-      "fields": [
+      "exprs": [
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_STRING"
-            },
-            "fieldRef": {}
+          "type": {
+            "kind": "TYPE_KIND_STRING"
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {}
         },
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_STRING",
-              "nullable": true
-            },
-            "fieldRef": {
-              "index": 1
-            }
+          "type": {
+            "kind": "TYPE_KIND_STRING",
+            "nullable": true
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {
+            "index": 1
+          }
         }
       ]
     }

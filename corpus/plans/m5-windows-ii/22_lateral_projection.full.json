@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "11016179594698041442",
+  "planDigest": "9884675111037551967",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -108,33 +108,33 @@
                   }
                 },
                 {
-                  "name": "high",
+                  "name": "$f9",
                   "type": {
                     "kind": "TYPE_KIND_FP64"
                   }
                 },
                 {
-                  "name": "low",
+                  "name": "$f10",
+                  "type": {
+                    "kind": "TYPE_KIND_BOOL"
+                  }
+                },
+                {
+                  "name": "$f90",
                   "type": {
                     "kind": "TYPE_KIND_FP64"
                   }
                 },
                 {
-                  "name": "$f0",
+                  "name": "$f900",
                   "type": {
                     "kind": "TYPE_KIND_FP64"
                   }
                 },
                 {
-                  "name": "high0",
+                  "name": "$f100",
                   "type": {
-                    "kind": "TYPE_KIND_FP64"
-                  }
-                },
-                {
-                  "name": "low0",
-                  "type": {
-                    "kind": "TYPE_KIND_FP64"
+                    "kind": "TYPE_KIND_BOOL"
                   }
                 }
               ]
@@ -185,15 +185,15 @@
                       }
                     },
                     {
-                      "name": "high",
+                      "name": "$f9",
                       "type": {
                         "kind": "TYPE_KIND_FP64"
                       }
                     },
                     {
-                      "name": "low",
+                      "name": "$f10",
                       "type": {
-                        "kind": "TYPE_KIND_FP64"
+                        "kind": "TYPE_KIND_BOOL"
                       }
                     }
                   ]
@@ -226,55 +226,23 @@
                     ]
                   }
                 ],
-                "indexLookup": {
-                  "table": {
-                    "sourceId": "mem",
-                    "schema": "main",
-                    "table": "bars_small"
-                  },
-                  "index": "ix_bars_small_symbol_ts",
-                  "ranges": [
-                    {
-                      "lowerInclusive": true,
-                      "upperInclusive": true
-                    }
-                  ],
-                  "projection": [
-                    0,
-                    1,
-                    3,
-                    4
-                  ]
-                }
-              },
-              "right": {
-                "rowType": {
-                  "fields": [
-                    {
-                      "name": "$f0",
-                      "type": {
-                        "kind": "TYPE_KIND_FP64"
-                      }
-                    },
-                    {
-                      "name": "high",
-                      "type": {
-                        "kind": "TYPE_KIND_FP64"
-                      }
-                    },
-                    {
-                      "name": "low",
-                      "type": {
-                        "kind": "TYPE_KIND_FP64"
-                      }
-                    }
-                  ]
-                },
-                "estRowCount": 250,
                 "project": {
                   "input": {
                     "rowType": {
                       "fields": [
+                        {
+                          "name": "symbol",
+                          "type": {
+                            "kind": "TYPE_KIND_STRING"
+                          }
+                        },
+                        {
+                          "name": "ts",
+                          "type": {
+                            "kind": "TYPE_KIND_TIMESTAMP",
+                            "precision": 9
+                          }
+                        },
                         {
                           "name": "high",
                           "type": {
@@ -289,21 +257,201 @@
                         }
                       ]
                     },
+                    "estRowCount": 5000,
+                    "collations": [
+                      {
+                        "fields": [
+                          {
+                            "expr": {
+                              "type": {
+                                "kind": "TYPE_KIND_STRING"
+                              },
+                              "fieldRef": {}
+                            },
+                            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                          },
+                          {
+                            "expr": {
+                              "type": {
+                                "kind": "TYPE_KIND_TIMESTAMP",
+                                "precision": 9
+                              },
+                              "fieldRef": {
+                                "index": 1
+                              }
+                            },
+                            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                          }
+                        ]
+                      }
+                    ],
+                    "indexLookup": {
+                      "table": {
+                        "sourceId": "mem",
+                        "schema": "main",
+                        "table": "bars_small"
+                      },
+                      "index": "ix_bars_small_symbol_ts",
+                      "ranges": [
+                        {
+                          "lowerInclusive": true,
+                          "upperInclusive": true
+                        }
+                      ],
+                      "projection": [
+                        0,
+                        1,
+                        3,
+                        4
+                      ]
+                    }
+                  },
+                  "exprs": [
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_STRING"
+                      },
+                      "fieldRef": {}
+                    },
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_TIMESTAMP",
+                        "precision": 9
+                      },
+                      "fieldRef": {
+                        "index": 1
+                      }
+                    },
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_FP64"
+                      },
+                      "call": {
+                        "function": "FUNCTION_ID_SUBTRACT",
+                        "args": [
+                          {
+                            "type": {
+                              "kind": "TYPE_KIND_FP64"
+                            },
+                            "fieldRef": {
+                              "index": 2
+                            }
+                          },
+                          {
+                            "type": {
+                              "kind": "TYPE_KIND_FP64"
+                            },
+                            "fieldRef": {
+                              "index": 3
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "type": {
+                        "kind": "TYPE_KIND_BOOL"
+                      },
+                      "call": {
+                        "function": "FUNCTION_ID_GT",
+                        "args": [
+                          {
+                            "type": {
+                              "kind": "TYPE_KIND_FP64"
+                            },
+                            "call": {
+                              "function": "FUNCTION_ID_SUBTRACT",
+                              "args": [
+                                {
+                                  "type": {
+                                    "kind": "TYPE_KIND_FP64"
+                                  },
+                                  "fieldRef": {
+                                    "index": 2
+                                  }
+                                },
+                                {
+                                  "type": {
+                                    "kind": "TYPE_KIND_FP64"
+                                  },
+                                  "fieldRef": {
+                                    "index": 3
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "type": {
+                              "kind": "TYPE_KIND_FP64"
+                            },
+                            "literal": {
+                              "fp64Value": 1
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              "right": {
+                "rowType": {
+                  "fields": [
+                    {
+                      "name": "$f9",
+                      "type": {
+                        "kind": "TYPE_KIND_FP64"
+                      }
+                    },
+                    {
+                      "name": "$f90",
+                      "type": {
+                        "kind": "TYPE_KIND_FP64"
+                      }
+                    },
+                    {
+                      "name": "$f10",
+                      "type": {
+                        "kind": "TYPE_KIND_BOOL"
+                      }
+                    }
+                  ]
+                },
+                "estRowCount": 250,
+                "project": {
+                  "input": {
+                    "rowType": {
+                      "fields": [
+                        {
+                          "name": "$f9",
+                          "type": {
+                            "kind": "TYPE_KIND_FP64"
+                          }
+                        },
+                        {
+                          "name": "$f10",
+                          "type": {
+                            "kind": "TYPE_KIND_BOOL"
+                          }
+                        }
+                      ]
+                    },
                     "estRowCount": 250,
                     "filter": {
                       "input": {
                         "rowType": {
                           "fields": [
                             {
-                              "name": "high",
+                              "name": "$f9",
                               "type": {
                                 "kind": "TYPE_KIND_FP64"
                               }
                             },
                             {
-                              "name": "low",
+                              "name": "$f10",
                               "type": {
-                                "kind": "TYPE_KIND_FP64"
+                                "kind": "TYPE_KIND_BOOL"
                               }
                             }
                           ]
@@ -315,29 +463,118 @@
                               "rowType": {
                                 "fields": [
                                   {
-                                    "name": "high",
+                                    "name": "$f9",
                                     "type": {
                                       "kind": "TYPE_KIND_FP64"
                                     }
                                   },
                                   {
-                                    "name": "low",
+                                    "name": "$f10",
                                     "type": {
-                                      "kind": "TYPE_KIND_FP64"
+                                      "kind": "TYPE_KIND_BOOL"
                                     }
                                   }
                                 ]
                               },
                               "estRowCount": 5000,
-                              "read": {
-                                "table": {
-                                  "sourceId": "mem",
-                                  "schema": "main",
-                                  "table": "bars_small"
+                              "project": {
+                                "input": {
+                                  "rowType": {
+                                    "fields": [
+                                      {
+                                        "name": "high",
+                                        "type": {
+                                          "kind": "TYPE_KIND_FP64"
+                                        }
+                                      },
+                                      {
+                                        "name": "low",
+                                        "type": {
+                                          "kind": "TYPE_KIND_FP64"
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "estRowCount": 5000,
+                                  "read": {
+                                    "table": {
+                                      "sourceId": "mem",
+                                      "schema": "main",
+                                      "table": "bars_small"
+                                    },
+                                    "projection": [
+                                      3,
+                                      4
+                                    ]
+                                  }
                                 },
-                                "projection": [
-                                  3,
-                                  4
+                                "exprs": [
+                                  {
+                                    "type": {
+                                      "kind": "TYPE_KIND_FP64"
+                                    },
+                                    "call": {
+                                      "function": "FUNCTION_ID_SUBTRACT",
+                                      "args": [
+                                        {
+                                          "type": {
+                                            "kind": "TYPE_KIND_FP64"
+                                          },
+                                          "fieldRef": {}
+                                        },
+                                        {
+                                          "type": {
+                                            "kind": "TYPE_KIND_FP64"
+                                          },
+                                          "fieldRef": {
+                                            "index": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "type": {
+                                      "kind": "TYPE_KIND_BOOL"
+                                    },
+                                    "call": {
+                                      "function": "FUNCTION_ID_GT",
+                                      "args": [
+                                        {
+                                          "type": {
+                                            "kind": "TYPE_KIND_FP64"
+                                          },
+                                          "call": {
+                                            "function": "FUNCTION_ID_SUBTRACT",
+                                            "args": [
+                                              {
+                                                "type": {
+                                                  "kind": "TYPE_KIND_FP64"
+                                                },
+                                                "fieldRef": {}
+                                              },
+                                              {
+                                                "type": {
+                                                  "kind": "TYPE_KIND_FP64"
+                                                },
+                                                "fieldRef": {
+                                                  "index": 1
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        {
+                                          "type": {
+                                            "kind": "TYPE_KIND_FP64"
+                                          },
+                                          "literal": {
+                                            "fp64Value": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
                                 ]
                               }
                             },
@@ -356,42 +593,8 @@
                         "type": {
                           "kind": "TYPE_KIND_BOOL"
                         },
-                        "call": {
-                          "function": "FUNCTION_ID_GT",
-                          "args": [
-                            {
-                              "type": {
-                                "kind": "TYPE_KIND_FP64"
-                              },
-                              "call": {
-                                "function": "FUNCTION_ID_SUBTRACT",
-                                "args": [
-                                  {
-                                    "type": {
-                                      "kind": "TYPE_KIND_FP64"
-                                    },
-                                    "fieldRef": {}
-                                  },
-                                  {
-                                    "type": {
-                                      "kind": "TYPE_KIND_FP64"
-                                    },
-                                    "fieldRef": {
-                                      "index": 1
-                                    }
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "type": {
-                                "kind": "TYPE_KIND_FP64"
-                              },
-                              "literal": {
-                                "fp64Value": 1
-                              }
-                            }
-                          ]
+                        "fieldRef": {
+                          "index": 1
                         }
                       }
                     }
@@ -401,25 +604,7 @@
                       "type": {
                         "kind": "TYPE_KIND_FP64"
                       },
-                      "call": {
-                        "function": "FUNCTION_ID_SUBTRACT",
-                        "args": [
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_FP64"
-                            },
-                            "fieldRef": {}
-                          },
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_FP64"
-                            },
-                            "fieldRef": {
-                              "index": 1
-                            }
-                          }
-                        ]
-                      }
+                      "fieldRef": {}
                     },
                     {
                       "type": {
@@ -429,7 +614,7 @@
                     },
                     {
                       "type": {
-                        "kind": "TYPE_KIND_FP64"
+                        "kind": "TYPE_KIND_BOOL"
                       },
                       "fieldRef": {
                         "index": 1
