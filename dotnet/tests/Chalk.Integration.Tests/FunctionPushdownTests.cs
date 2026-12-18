@@ -429,6 +429,69 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     }
 
     /// <summary>
+    /// F364: keyset paging over a nullable key, by <c>COALESCE(n, 0)</c> written the same way in the
+    /// row and in <c>ORDER BY</c>. The pages together are every row in that order, NULLs at zero, in
+    /// process and over each database, and PostgreSQL is sent the <c>COALESCE</c> as written, which an
+    /// index on it matches, and not the <c>CASE</c> it stands for.
+    /// </summary>
+    [Fact]
+    public async Task Keyset_pages_over_a_coalesce_join_up_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("coalesce");
+        var whole = Rows.OrderBy(r => r.N ?? 0).ThenBy(r => r.Id).Select(r => r.Id).ToList();
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                var first = await engine.PrepareAsync(
+                    "SELECT id, COALESCE(n, 0) AS n FROM words ORDER BY COALESCE(n, 0), id LIMIT 4", ct: ct);
+                var next = await engine.PrepareAsync(
+                    "SELECT id, COALESCE(n, 0) AS n FROM words WHERE (COALESCE(n, 0), id) > (@n, @id)"
+                    + " ORDER BY COALESCE(n, 0), id LIMIT 4",
+                    ct: ct);
+                var seen = new List<int>();
+                var page = await PageAsync(engine, first, [], ct);
+                while (page.Count > 0 && seen.Count <= Rows.Length)
+                {
+                    seen.AddRange(page.Select(p => p.Id));
+                    var (id, n) = page[^1];
+                    page = await PageAsync(engine, next, [n, id], ct);
+                }
+
+                if (!seen.SequenceEqual(whole))
+                {
+                    failures.Add($"{name}: pages gave [{string.Join(" ", seen)}] where [{string.Join(" ", whole)}] was expected");
+                }
+
+                if (name == "postgresql")
+                {
+                    var text = string.Join(
+                        " | ",
+                        PlanWalker.Rels(next.Plan.Root)
+                            .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                            .Select(r => r.RemoteQuery.QueryText));
+                    if (!text.Contains("(COALESCE(\"n\", ", StringComparison.Ordinal) || text.Contains("CASE", StringComparison.Ordinal))
+                    {
+                        failures.Add($"{name}: the page was sent as {text}");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
     /// F363, D390: keyset paging over a mixed order, <c>ORDER BY n, id DESC</c>, written as a row
     /// comparison with each parameter on the side its column is not, <c>(n, ?) &gt; (?, id)</c>. Each
     /// parameter takes the type of the value it is paired with, so the statement plans with plain

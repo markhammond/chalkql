@@ -734,6 +734,39 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F364: {@code COALESCE} is sent as written, not as the {@code CASE} Calcite converts it to, so a
+   * database's index on the {@code COALESCE} matches it: a keyset page over a nullable key, its order
+   * and the value it returns. A value cast to another type keeps its cast, and a {@code CASE} that
+   * is not a {@code COALESCE} stays a {@code CASE}.
+   */
+  @Test
+  void coalesce_is_sent_as_written() {
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(
+                    postgres,
+                    "SELECT symbol, COALESCE(trade_count, 0) AS n FROM db.bars"
+                        + " WHERE (COALESCE(trade_count, 0), volume) > (?, ?)"
+                        + " ORDER BY COALESCE(trade_count, 0), volume LIMIT 20")
+                .getQueryText())
+        .contains("COALESCE(\"trade_count\", 0) AS \"n\"")
+        .contains("WHERE (COALESCE(\"trade_count\", 0), \"volume\") > (?, ?)")
+        .doesNotContain("CASE");
+    assertThat(remoteQuery(postgres, "SELECT COALESCE(vwap, 0) AS v FROM db.bars").getQueryText())
+        .isEqualTo("SELECT COALESCE(\"vwap\", 0.0000000000) AS \"v\" FROM \"bars\"");
+    assertThat(
+            remoteQuery(postgres, "SELECT COALESCE(CAST(trade_count AS DOUBLE), open) AS v FROM db.bars")
+                .getQueryText())
+        .contains("COALESCE(CAST(\"trade_count\" AS DOUBLE PRECISION), \"open\")");
+    assertThat(
+            remoteQuery(
+                    postgres,
+                    "SELECT CASE WHEN trade_count IS NOT NULL THEN volume ELSE 0 END AS v FROM db.bars")
+                .getQueryText())
+        .contains("CASE WHEN \"trade_count\" IS NOT NULL THEN \"volume\" ELSE 0 END");
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

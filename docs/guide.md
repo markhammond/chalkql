@@ -2175,14 +2175,13 @@ Two rules hold for every keyset page, whatever the source:
 - **Page by keys that are never NULL.** A pair holding a NULL makes the comparison unknown,
   so a cursor taken from a row whose sort key is NULL gives an empty next page, and the
   rows whose key is NULL are reached by no page after the first. This is SQL's rule, and
-  every database answers the same. Page by columns declared `NOT NULL`. Where the sort
-  column can be NULL, `(COALESCE(discount, 0), id) > (@last_discount, @last_id)`, with the
-  same `COALESCE` in `ORDER BY` and the cursor holding its value, is answered correctly
-  everywhere but not sought: ChalkQL sends `COALESCE` as the `CASE` it stands for, which
-  PostgreSQL's index on the `COALESCE` does not match, so a page over two million rows read
-  the whole table, 12,576 buffers. To seek, page by a generated column,
-  `discount_key … GENERATED ALWAYS AS (COALESCE(discount, 0)) STORED`, indexed with the
-  unique key: 4 buffers.
+  every database answers the same. Page by columns declared `NOT NULL`, or by an expression
+  that is never NULL, written the same way in the row and in `ORDER BY`, with the cursor
+  holding its value:
+  `(COALESCE(discount, 0), id) > (@last_discount, @last_id) ORDER BY COALESCE(discount, 0), id`.
+  PostgreSQL is sent the `COALESCE` as written and seeks an index on it,
+  `CREATE INDEX … ON orders ((COALESCE(discount, 0)), id)`: a page over two million rows
+  read 24 buffers.
 
 ChalkQL evaluates a row comparison as one, comparing each pair only where the pairs before
 it tied. PostgreSQL is sent it as written, and answers it from an index on the same columns
