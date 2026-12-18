@@ -94,6 +94,10 @@ public final class RuleSets {
         // 2. Constant folding and the usual filter/project tidying. This is what turns
         //    `date '1998-12-01' - interval '90' day` into a literal (TPC-H Q1).
         CoreRules.FILTER_REDUCE_EXPRESSIONS,
+        // A comparison with a constant over the column, not a cast of it or its FLOOR or CEIL (F362,
+        // D389), so a database's index, and an in-process table's, can answer it.
+        chalk.planner.plan.rules.ColumnTypeComparisonsRule.FILTER,
+        chalk.planner.plan.rules.ColumnTypeComparisonsRule.JOIN,
         // A comparison of rows written out as the comparisons of its values, as the row it is (F365),
         // so PostgreSQL is sent the row and seeks straight to it.
         chalk.planner.plan.rules.WrittenRowComparisonRule.INSTANCE,

@@ -189,17 +189,54 @@ Why each is sent or kept:
 - **A cast to `REAL`.** SQLite computes it as a double, keeping digits a 4-byte float drops.
 - **`ROUND`, `FLOOR` and `CEIL`.** No preset declares them yet, so ChalkQL computes them for
   every database, which is sent the column. `FLOOR` and `CEIL` have no midpoint and are likely
-  to answer alike everywhere, so they are candidates to send once measured. Until then, they
-  can be written so that a database does the work: see
+  to answer alike everywhere, so they are candidates to send once measured. A comparison of
+  either with a constant is sent all the same, as the range it stands for: see
   [Sending FLOOR and CEIL](#sending-floor-and-ceil).
+
+### Comparing a column with a constant
+
+SQL compares two numbers in a type both fit, so an INTEGER column compared with `2.5` would be
+cast to a DECIMAL, and a `DECIMAL(10, 4)` column compared with `0.12345` to a DECIMAL with
+five places. A database cannot use an index for a cast column: PostgreSQL and SQLite read
+every row, and DuckDB casts each one. Where the cast loses nothing, ChalkQL moves the constant
+to the column's type instead, rounding it the way the comparison points, and sends the column
+as it is:
+
+| Written | Sent |
+|---|---|
+| `id >= 2.5`, or `id > 2.5` | `id >= 3` |
+| `id <= 2.5`, or `id < 2.5` | `id <= 2` |
+| `id IN (2.5, 3, 4.0)` | `id IN (3, 4)` |
+| `id BETWEEN 2.5 AND 7.5` | `id >= 3 AND id <= 7` |
+| `id = 2.5` | nothing: no INTEGER is 2.5, so no row matches |
+| `d >= 0.12345`, over a `DECIMAL(10, 4)` | `d >= 0.1235` |
+
+The answer is the same, NULLs included. A cast that may lose something stays: a BIGINT
+compared with a double, which cannot hold its largest values, or a DECIMAL with a fraction
+compared with a double. So does a comparison with a parameter, whose value is not known until
+the statement runs.
 
 ### Sending FLOOR and CEIL
 
-To have a database do the work, as far as each can, write `FLOOR` and `CEIL` in terms of what
-it is sent.
+A comparison of `FLOOR` or `CEIL` with a constant is sent to every database as the range of
+its argument it stands for, so an index can answer it. For a whole number `k`:
 
-In a select list, write them with `TRUNCATE`, which PostgreSQL and DuckDB are sent for a
-DECIMAL and for a double:
+| Written | Sent |
+|---|---|
+| `FLOOR(x) = k` | `x >= k AND x < k + 1` |
+| `CEIL(x) = k` | `x > k - 1 AND x <= k` |
+| `FLOOR(x) < k` | `x < k` |
+| `FLOOR(x) >= k` | `x >= k` |
+| `CEIL(x) > k` | `x > k` |
+| `CEIL(x) <= k` | `x <= k` |
+| `FLOOR(x) IN (1, 5)` | `x >= 1 AND x < 2 OR x >= 5 AND x < 6` |
+
+A constant with a fraction is rounded the way the comparison points: `FLOOR(x) >= 2.5` is
+`x >= 3`. Over a double, `FLOOR(x) <> k` stays in ChalkQL: a NaN's `FLOOR` is not `k`, but no
+range of `x` holds a NaN.
+
+In a select list, where the value itself is wanted, write them with `TRUNCATE`, which
+PostgreSQL and DuckDB are sent for a DECIMAL and for a double:
 
 ```sql
 -- FLOOR(x)
@@ -213,19 +250,6 @@ Each gives the value `FLOOR` or `CEIL` gives, in `TRUNCATE`'s type, so a DECIMAL
 scale: over a `DECIMAL(10, 4)`, `-2.0000` where `FLOOR` gives `-2`. `CEIL(x)` is also
 `-FLOOR(-x)`, but written that way it still holds a `FLOOR`, which no database is sent. SQLite
 has no `trunc`, so ChalkQL computes either form there, as it computes `FLOOR` and `CEIL`.
-
-In a `WHERE`, a comparison with one of the forms is sent where `TRUNCATE` is, to PostgreSQL
-and DuckDB. A range in its place is simpler, and every database is sent it, SQLite included.
-For a whole number `k`:
-
-| Instead of | Write |
-|---|---|
-| `FLOOR(x) = k` | `x >= k AND x < k + 1` |
-| `CEIL(x) = k` | `x > k - 1 AND x <= k` |
-| `FLOOR(x) < k` | `x < k` |
-| `FLOOR(x) >= k` | `x >= k` |
-| `CEIL(x) > k` | `x > k` |
-| `CEIL(x) <= k` | `x <= k` |
 
 ## Division by zero
 
