@@ -226,7 +226,7 @@ class WindowsIiRulesTest {
                 "SELECT * FROM (VALUES (ARRAY[1,2], ARRAY[3,4])) AS t(a, b), "
                     + "UNNEST(t.a, t.b) AS u(x, y)"))
         .isInstanceOf(UnsupportedFeatureException.class)
-        .hasMessageContaining("could not be decorrelated");
+        .hasMessageContaining("UNNEST of more than one list is not supported");
   }
 
   // ---- LATERAL (D67, D68) -----------------------------------------------------------------------
@@ -252,19 +252,19 @@ class WindowsIiRulesTest {
 
   /**
    * V26's residual shape: a non-{@code COUNT} aggregate on the inner side of a
-   * {@code CROSS JOIN LATERAL}. Calcite's general decorrelator widens the measure to nullable over
-   * an inner join that cannot produce a NULL, and the first rule that merges the projection back
-   * together disagrees with it. D67 turns that into {@code UNSUPPORTED} naming the shape.
+   * {@code CROSS JOIN LATERAL}. Calcite's general decorrelator widened the measure to nullable over
+   * an inner join that cannot produce a NULL, and the first rule that merged the projection back
+   * together disagreed with it, so D67 refused it naming the shape. Calcite's 2026-12-18 snapshot
+   * decorrelates it into joins; {@code LateralDecorrelationTest} keeps the refusal's own test.
    */
   @Test
-  void the_one_lateral_shape_that_cannot_be_decorrelated_names_itself() {
-    assertThatThrownBy(
-            () -> planner.plan(
-                "SELECT s.symbol, x.m FROM symbols s, LATERAL "
-                    + "(SELECT MAX(b.\"close\") AS m FROM bars_small b WHERE b.symbol = s.symbol) x"))
-        .isInstanceOf(UnsupportedFeatureException.class)
-        .hasMessageContaining("could not be decorrelated")
-        .hasMessageContaining("LATERAL");
+  void the_lateral_aggregate_shape_decorrelates_since_calcites_2026_12_18_snapshot() {
+    String text =
+        planText(
+            "SELECT s.symbol, x.m FROM symbols s, LATERAL "
+                + "(SELECT MAX(b.\"close\") AS m FROM bars_small b WHERE b.symbol = s.symbol) x");
+
+    assertThat(text).contains("ChalkHashJoin").doesNotContain("Correlate");
   }
 
   /** The same query as {@code LEFT JOIN LATERAL … ON TRUE} decorrelates into a grouped join. */
