@@ -6,7 +6,7 @@ dependencyResolutionManagement {
         // The Calcite 1.43 trial (docs/design/calcite-143-trial.md). 1.43.0 is not released, and a
         // pinned build survives in Apache's snapshot repository for about a week: it keeps the last
         // sixteen deploys of a module and pruned the trial's 2026-09-09 build five days after it was
-        // pinned. So the three jars and their POMs are vendored under planner/libs in Maven's layout
+        // pinned. So the four jars and their POMs are vendored under planner/libs in Maven's layout
         // (a unique snapshot lives in its `1.43.0-SNAPSHOT` directory under its timestamped file
         // name), and this repository comes first so the pin resolves from the tree on a cold cache
         // and in CI. planner/libs/README.md carries the provenance and the SHA-256 of every file.
@@ -18,6 +18,7 @@ dependencyResolutionManagement {
                 includeModule("org.apache.calcite", "calcite-core")
                 includeModule("org.apache.calcite", "calcite-linq4j")
                 includeModule("org.apache.calcite", "calcite-babel")
+                includeModule("org.apache.calcite", "calcite-annotations")
             }
         }
         // Kept for the next pin: the snapshot repository serves only the Calcite modules, by name, so
@@ -31,6 +32,7 @@ dependencyResolutionManagement {
                 includeModule("org.apache.calcite", "calcite-core")
                 includeModule("org.apache.calcite", "calcite-linq4j")
                 includeModule("org.apache.calcite", "calcite-babel")
+                includeModule("org.apache.calcite", "calcite-annotations")
             }
         }
     }
