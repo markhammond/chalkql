@@ -1,0 +1,328 @@
+{
+  "irVersion": 1,
+  "planDigest": "4652160949366743600",
+  "contextId": "corpus",
+  "catalogEpoch": "1",
+  "outputType": {
+    "fields": [
+      {
+        "name": "symbol",
+        "type": {
+          "kind": "TYPE_KIND_STRING"
+        }
+      },
+      {
+        "name": "m",
+        "type": {
+          "kind": "TYPE_KIND_FP64",
+          "nullable": true
+        }
+      }
+    ]
+  },
+  "root": {
+    "rowType": {
+      "fields": [
+        {
+          "name": "symbol",
+          "type": {
+            "kind": "TYPE_KIND_STRING"
+          }
+        },
+        {
+          "name": "m",
+          "type": {
+            "kind": "TYPE_KIND_FP64",
+            "nullable": true
+          }
+        }
+      ]
+    },
+    "estRowCount": 5,
+    "project": {
+      "input": {
+        "rowType": {
+          "fields": [
+            {
+              "name": "symbol",
+              "type": {
+                "kind": "TYPE_KIND_STRING"
+              }
+            },
+            {
+              "name": "m",
+              "type": {
+                "kind": "TYPE_KIND_FP64",
+                "nullable": true
+              }
+            },
+            {
+              "name": "symbol0",
+              "type": {
+                "kind": "TYPE_KIND_STRING"
+              }
+            }
+          ]
+        },
+        "estRowCount": 5,
+        "hashJoin": {
+          "left": {
+            "rowType": {
+              "fields": [
+                {
+                  "name": "symbol",
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  }
+                },
+                {
+                  "name": "m",
+                  "type": {
+                    "kind": "TYPE_KIND_FP64",
+                    "nullable": true
+                  }
+                }
+              ]
+            },
+            "estRowCount": 5,
+            "project": {
+              "input": {
+                "rowType": {
+                  "fields": [
+                    {
+                      "name": "symbol",
+                      "type": {
+                        "kind": "TYPE_KIND_STRING"
+                      }
+                    },
+                    {
+                      "name": "symbol0",
+                      "type": {
+                        "kind": "TYPE_KIND_STRING",
+                        "nullable": true
+                      }
+                    },
+                    {
+                      "name": "m",
+                      "type": {
+                        "kind": "TYPE_KIND_FP64",
+                        "nullable": true
+                      }
+                    }
+                  ]
+                },
+                "estRowCount": 5,
+                "hashJoin": {
+                  "left": {
+                    "rowType": {
+                      "fields": [
+                        {
+                          "name": "symbol",
+                          "type": {
+                            "kind": "TYPE_KIND_STRING"
+                          }
+                        }
+                      ]
+                    },
+                    "estRowCount": 5,
+                    "collations": [
+                      {
+                        "fields": [
+                          {
+                            "expr": {
+                              "type": {
+                                "kind": "TYPE_KIND_STRING"
+                              },
+                              "fieldRef": {}
+                            },
+                            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                          }
+                        ]
+                      }
+                    ],
+                    "read": {
+                      "table": {
+                        "sourceId": "mem",
+                        "schema": "main",
+                        "table": "symbols"
+                      },
+                      "projection": [
+                        0
+                      ]
+                    }
+                  },
+                  "right": {
+                    "rowType": {
+                      "fields": [
+                        {
+                          "name": "symbol",
+                          "type": {
+                            "kind": "TYPE_KIND_STRING"
+                          }
+                        },
+                        {
+                          "name": "m",
+                          "type": {
+                            "kind": "TYPE_KIND_FP64"
+                          }
+                        }
+                      ]
+                    },
+                    "estRowCount": 5,
+                    "hashAggregate": {
+                      "aggregate": {
+                        "input": {
+                          "rowType": {
+                            "fields": [
+                              {
+                                "name": "symbol",
+                                "type": {
+                                  "kind": "TYPE_KIND_STRING"
+                                }
+                              },
+                              {
+                                "name": "close",
+                                "type": {
+                                  "kind": "TYPE_KIND_FP64"
+                                }
+                              }
+                            ]
+                          },
+                          "estRowCount": 5000,
+                          "read": {
+                            "table": {
+                              "sourceId": "mem",
+                              "schema": "main",
+                              "table": "bars_small"
+                            },
+                            "projection": [
+                              0,
+                              5
+                            ]
+                          }
+                        },
+                        "groupings": [
+                          {
+                            "keys": [
+                              0
+                            ]
+                          }
+                        ],
+                        "measures": [
+                          {
+                            "function": "AGGREGATE_FUNCTION_ID_MAX",
+                            "args": [
+                              {
+                                "type": {
+                                  "kind": "TYPE_KIND_FP64"
+                                },
+                                "fieldRef": {
+                                  "index": 1
+                                }
+                              }
+                            ],
+                            "type": {
+                              "kind": "TYPE_KIND_FP64"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "leftKeys": [
+                    0
+                  ],
+                  "rightKeys": [
+                    0
+                  ],
+                  "type": "JOIN_TYPE_LEFT"
+                }
+              },
+              "exprs": [
+                {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  },
+                  "fieldRef": {}
+                },
+                {
+                  "type": {
+                    "kind": "TYPE_KIND_FP64",
+                    "nullable": true
+                  },
+                  "fieldRef": {
+                    "index": 2
+                  }
+                }
+              ]
+            }
+          },
+          "right": {
+            "rowType": {
+              "fields": [
+                {
+                  "name": "symbol",
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  }
+                }
+              ]
+            },
+            "estRowCount": 5,
+            "collations": [
+              {
+                "fields": [
+                  {
+                    "expr": {
+                      "type": {
+                        "kind": "TYPE_KIND_STRING"
+                      },
+                      "fieldRef": {}
+                    },
+                    "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+                  }
+                ]
+              }
+            ],
+            "read": {
+              "table": {
+                "sourceId": "mem",
+                "schema": "main",
+                "table": "symbols"
+              },
+              "projection": [
+                0
+              ]
+            }
+          },
+          "leftKeys": [
+            0
+          ],
+          "rightKeys": [
+            0
+          ],
+          "type": "JOIN_TYPE_INNER"
+        }
+      },
+      "exprs": [
+        {
+          "type": {
+            "kind": "TYPE_KIND_STRING"
+          },
+          "fieldRef": {
+            "index": 2
+          }
+        },
+        {
+          "type": {
+            "kind": "TYPE_KIND_FP64",
+            "nullable": true
+          },
+          "fieldRef": {
+            "index": 1
+          }
+        }
+      ]
+    }
+  }
+}

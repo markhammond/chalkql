@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "4131794580914313899",
+  "planDigest": "10278768024260158062",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -78,7 +78,7 @@
         ]
       }
     ],
-    "sort": {
+    "project": {
       "input": {
         "rowType": {
           "fields": [
@@ -96,6 +96,12 @@
               }
             },
             {
+              "name": "volume",
+              "type": {
+                "kind": "TYPE_KIND_I64"
+              }
+            },
+            {
               "name": "running_volume",
               "type": {
                 "kind": "TYPE_KIND_I64"
@@ -104,7 +110,34 @@
           ]
         },
         "estRowCount": 5000,
-        "project": {
+        "collations": [
+          {
+            "fields": [
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_TIMESTAMP",
+                    "precision": 9
+                  },
+                  "fieldRef": {
+                    "index": 1
+                  }
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              },
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_STRING"
+                  },
+                  "fieldRef": {}
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              }
+            ]
+          }
+        ],
+        "sort": {
           "input": {
             "rowType": {
               "fields": [
@@ -480,54 +513,54 @@
               ]
             }
           },
-          "exprs": [
+          "fields": [
             {
-              "type": {
-                "kind": "TYPE_KIND_STRING"
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_TIMESTAMP",
+                  "precision": 9
+                },
+                "fieldRef": {
+                  "index": 1
+                }
               },
-              "fieldRef": {}
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             },
             {
-              "type": {
-                "kind": "TYPE_KIND_TIMESTAMP",
-                "precision": 9
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_STRING"
+                },
+                "fieldRef": {}
               },
-              "fieldRef": {
-                "index": 1
-              }
-            },
-            {
-              "type": {
-                "kind": "TYPE_KIND_I64"
-              },
-              "fieldRef": {
-                "index": 3
-              }
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             }
           ]
         }
       },
-      "fields": [
+      "exprs": [
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_TIMESTAMP",
-              "precision": 9
-            },
-            "fieldRef": {
-              "index": 1
-            }
+          "type": {
+            "kind": "TYPE_KIND_STRING"
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {}
         },
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_STRING"
-            },
-            "fieldRef": {}
+          "type": {
+            "kind": "TYPE_KIND_TIMESTAMP",
+            "precision": 9
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {
+            "index": 1
+          }
+        },
+        {
+          "type": {
+            "kind": "TYPE_KIND_I64"
+          },
+          "fieldRef": {
+            "index": 3
+          }
         }
       ]
     }

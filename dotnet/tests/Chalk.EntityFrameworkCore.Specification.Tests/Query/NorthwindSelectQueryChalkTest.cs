@@ -36,6 +36,11 @@ public abstract class NorthwindSelectQueryChalkTestBase<TFixture> : NorthwindSel
         => ChalkRefusals.AssertRefused(() => base.Set_operation_in_pending_collection(async), "a LATERAL sub-query that constrains");
 
 
+    // F368: refused since Calcite's 2026-12-18 snapshot, whose decorrelator fails on a correlated
+    // scalar sub-query nested in another with FETCH FIRST inside (accepted with the re-pin).
+    public override Task Select_nested_collection_multi_level4(bool async)
+        => ChalkRefusals.AssertRefused(() => base.Select_nested_collection_multi_level4(async), "correlated subquery could not be decorrelated");
+
     public override Task Select_nested_collection_multi_level5(bool async)
         => ChalkRefusals.AssertRefused(() => base.Select_nested_collection_multi_level5(async), "correlated subquery could not be decorrelated");
 

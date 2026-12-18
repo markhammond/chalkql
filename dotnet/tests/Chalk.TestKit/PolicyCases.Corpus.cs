@@ -3466,15 +3466,6 @@ public static partial class PolicyCases
                 + "would be NULL anyway. The case assumes the guard applies to the "
                 + "decorrelated aggregate per correlation group, which is what §3.6 says "
                 + "for an Aggregate and what the shape becomes after decorrelation.",
-            Disputed = new PolicyAdjudication(
-                "the statement VALIDATION: Unsupported query: correlated subquery "
-                    + "could not be decorrelated: a LATERAL or correlated sub-query whose "
-                    + "decorrelated form Calcite cannot re-type (Cannot add expression of "
-                    + "different type to set:) is not supported by this planner.",
-                "the statement rows",
-                "Neither: the statement is refused by name as the LATERAL shape "
-                    + "Calcite's decorrelator gets wrong (ADR 0026), and the case predates "
-                    + "the refusal."),
         },
         new PolicyBatteryCase
         {

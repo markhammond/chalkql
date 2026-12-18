@@ -1,11 +1,11 @@
 # Vendored Calcite (the 1.43 trial's pin)
 
-These are the three artefacts `planner/build.gradle.kts` pins — `calcite-core
-1.43.0-20260915.055006-238`, `calcite-linq4j 1.43.0-20260915.055006-247` and `calcite-babel
-1.43.0-20260915.055006-247` — with their POMs, in Maven's repository layout (a unique snapshot lives
-in its `1.43.0-SNAPSHOT` directory under its timestamped file name) so `settings.gradle.kts` can serve
-them as the `vendoredCalcite` repository, first, and the pin resolves from the tree on a cold cache
-and in CI.
+These are the four artefacts `planner/build.gradle.kts` pins — `calcite-core
+1.43.0-20261218.054827-449`, `calcite-linq4j 1.43.0-20261218.054827-463`, `calcite-babel
+1.43.0-20261218.054827-463` and `calcite-annotations 1.43.0-20261218.054827-78` — with their POMs, in
+Maven's repository layout (a unique snapshot lives in its `1.43.0-SNAPSHOT` directory under its
+timestamped file name) so `settings.gradle.kts` can serve them as the `vendoredCalcite` repository,
+first, and the pin resolves from the tree on a cold cache and in CI.
 
 ## Why this build, and why vendored
 
@@ -15,41 +15,53 @@ trial's build (`…-20260909.084119-222`/`-231`) on 2026-09-15, five days after 
 arrival. Those two artefacts were vendored the same day from this machine's Gradle cache, the only
 surviving copies.
 
-**`calcite-babel` never existed at the trial's timestamp**, which is what forced the re-pin. D259
-needs the Babel parser, babel deploys in lock-step with `linq4j`'s build number, and every
-2026-09-09 artefact was gone from the repository — so there was no coordinate to pin. The oldest
-timestamp that still served all three on 2026-09-15 was `20260910.104401`; the newest, and the one
-pinned here, is **`20260915.055006`**, chosen because a re-pin against this repository decays within
-about a week either way and the newest build carries the most upstream fixes. `docs/design/calcite-143-trial.md`
-§9 records what moved.
+**`calcite-babel` never existed at the trial's timestamp**, which forced the first re-pin, to
+`20260915.055006`, on 2026-09-15 (`calcite-143-trial.md` §9).
 
-Provenance: downloaded on **2026-09-15** from
+**The second re-pin, to `20261218.054827`, on 2026-12-18**, is for CALCITE-7943: Calcite's rewrite of
+`x <> SOME (…)` and `x = ALL (…)` read its own count `d` by name, and so read an outer column of that
+name, or an earlier sub-query's, in its place, which gave wrong answers. Upstream fixed it on
+2026-11-18. That deploy, the newest the repository served on the day, also brings CALCITE-7608
+(`UNNEST` as an uncorrelated `Uncollect` with pass-through fields), CALCITE-7834 (`LAG` and `LEAD`
+typed nullable where an operand is), CALCITE-7904 (`SingleValuesOptimizationRules` hold off semi and
+ASOF joins) and a general decorrelator that now decorrelates every `LATERAL` shape the planner's
+tests hold. `calcite-143-trial.md` §10 records what it moved.
+
+Its core and linq4j depend on a new module, **`calcite-annotations`**, deployed with them, which is
+the fourth artefact here. The deploy also moved Calcite's own annotations from the Checker Framework
+to JSpecify, so `checker-qual 3.10.0`, which the planner's code annotates with and which Calcite no
+longer brings, is declared directly in `build.gradle.kts`, at the version it brought. Calcite's POMs
+now ask Maven Central for `avatica-core 1.30.0` (was 1.28.0) and `jspecify 1.0.1`.
+
+Provenance: downloaded on **2026-12-18** from
 `https://repository.apache.org/content/groups/snapshots/org/apache/calcite/`, each file at the exact
-path its coordinate names, after a `HEAD` on all six returned `200`. Two of the six are byte-identical
-to the artefacts they replace — `calcite-linq4j`'s jar and POM did not change between the two
-deploys, and neither did `calcite-core`'s POM — so the re-pin moves exactly one jar,
-`calcite-core`'s.
+path its coordinate names, after a `HEAD` on all eight returned `200` with the sizes the files have,
+and each checked against the SHA-1 the repository publishes beside it. All four jars differ from
+the ones they replace, and so do all three earlier POMs.
 
 `shasum -a 256 -c` over this list checks the directory:
 
 ```
-9a68b27608401ff4cd3bc61fe3f4ae275c6a68ac15147e6378d8660f24afa5b1  ./org/apache/calcite/calcite-babel/1.43.0-SNAPSHOT/calcite-babel-1.43.0-20260915.055006-247.jar
-03e83bc16878250a975353cbf3e463edfaf7f825b100ad07750ec62b08c6f0c9  ./org/apache/calcite/calcite-babel/1.43.0-SNAPSHOT/calcite-babel-1.43.0-20260915.055006-247.pom
-11dc2358115bd8039225b5d76367a665198f74c350559db22361b68bb7a21c8c  ./org/apache/calcite/calcite-core/1.43.0-SNAPSHOT/calcite-core-1.43.0-20260915.055006-238.jar
-f91036ce865c36aa2e5236299d29d457d3fc6292a7482824d9f83cb39f54cd20  ./org/apache/calcite/calcite-core/1.43.0-SNAPSHOT/calcite-core-1.43.0-20260915.055006-238.pom
-02df1557a88fda994d0b20dbc3cf315debbec89b1b646922222b6191cfc33fa6  ./org/apache/calcite/calcite-linq4j/1.43.0-SNAPSHOT/calcite-linq4j-1.43.0-20260915.055006-247.jar
-5668d59bd16260bbcc47b300c3b305b868c57184d2c1ed5fb1a1ce354e0f063f  ./org/apache/calcite/calcite-linq4j/1.43.0-SNAPSHOT/calcite-linq4j-1.43.0-20260915.055006-247.pom
+f5e79093c9ad9aae258dde6bbe7bd43bd683b9322af1fa89944662a8de616778  ./org/apache/calcite/calcite-annotations/1.43.0-SNAPSHOT/calcite-annotations-1.43.0-20261218.054827-78.jar
+d3484736b3398b6433c932589ebcdc4ad49e1ad062208a28a25b9508bd34326c  ./org/apache/calcite/calcite-annotations/1.43.0-SNAPSHOT/calcite-annotations-1.43.0-20261218.054827-78.pom
+a53f6e60e2468ede43892af0f355e15ca3bbb61d496beff77c698d041510ff5f  ./org/apache/calcite/calcite-babel/1.43.0-SNAPSHOT/calcite-babel-1.43.0-20261218.054827-463.jar
+7119e56f359cc2ee5e2a4d26b0f77884245873dcdfb2028afc206a6b5dde7727  ./org/apache/calcite/calcite-babel/1.43.0-SNAPSHOT/calcite-babel-1.43.0-20261218.054827-463.pom
+578c9377b524b2b8eaf4c33a69936c3000fc4f6baa2740572047183a3f86ad20  ./org/apache/calcite/calcite-core/1.43.0-SNAPSHOT/calcite-core-1.43.0-20261218.054827-449.jar
+e6bbc390501591ca38a0ad9782418bd02d51a02e67bc3e9ef9f4a85542269616  ./org/apache/calcite/calcite-core/1.43.0-SNAPSHOT/calcite-core-1.43.0-20261218.054827-449.pom
+c479a3f2c1699f9095da023124742252884f10971b64913b95cc58245151b9b0  ./org/apache/calcite/calcite-linq4j/1.43.0-SNAPSHOT/calcite-linq4j-1.43.0-20261218.054827-463.jar
+1acc3a006a3916ecf934164952d78912dd07903883b286d5937bb6231359e209  ./org/apache/calcite/calcite-linq4j/1.43.0-SNAPSHOT/calcite-linq4j-1.43.0-20261218.054827-463.pom
 ```
 
 ## Rules
 
 - Delete this directory with the `vendoredCalcite` block in `settings.gradle.kts` when the trial ends
-  — `1.43.0` released to Central (F37) — and never add a fourth artefact here without its own line
+  — `1.43.0` released to Central (F37) — and never add another artefact here without its own line
   above.
 - Every future pin is vendored **the same day it is pinned**. A timestamped coordinate against this
   repository has a retention half-life of roughly a week, so a pin that is not vendored is a build
   that will stop resolving without anyone touching it.
-- The POMs of all three ask for moving `1.43.0-SNAPSHOT` versions of each other (`calcite-core` for
-  `calcite-linq4j`, `calcite-babel` for `calcite-core`), so `build.gradle.kts` forces all three
-  pinned builds. Vendoring does not remove that need: a forced version is what keeps a resolution
-  from drifting onto whatever the repository serves next.
+- The POMs of all four ask for moving `1.43.0-SNAPSHOT` versions of one another (`calcite-core` for
+  `calcite-linq4j` and `calcite-annotations`, `calcite-linq4j` for `calcite-annotations`,
+  `calcite-babel` for `calcite-core`), so `build.gradle.kts` forces all four pinned builds. Vendoring
+  does not remove that need: a forced version is what keeps a resolution from drifting onto whatever
+  the repository serves next.

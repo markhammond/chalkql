@@ -102,9 +102,6 @@ public static partial class PolicyCases
         new("U15", ["107"], PolicyVerdict.Disputed,
             "the catalog-wide refusal names the table the star stood over, which is the case's own "
             + "guess and the only useful thing to name."),
-        new("U16", ["115"], PolicyVerdict.Disputed,
-            "unanswered: the statement is refused by name, as the LATERAL shape Calcite's "
-            + "decorrelator gets wrong (ADR 0026)."),
         new("U17", ["138"], PolicyVerdict.Disputed,
             "the report does simplify under the statement's own filter: Masked, not PerRow. Same "
             + "mechanism as U5, seen from the report's side."),

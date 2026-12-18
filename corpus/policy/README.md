@@ -286,6 +286,9 @@ refusal is not about the table the star stands over; the case expects that table
 
 **U16 — the guard inside a decorrelated `LATERAL` (case 115).** The corpus assumes the guard
 applies per correlation group after decorrelation, which is what §3.6 says for an `Aggregate`.
+Chalk refused the statement until Calcite's 2026-12-18 snapshot decorrelated it; since then the
+engine answers exactly as the case expects, every per-member sum suppressed, and the case carries no
+adjudication.
 
 **U17 — whether the report simplifies under the statement's own filter (case 138).** `WHERE org_id
 = 2` for a mixed principal returns only masked rows; the corpus still reports `PerRow`, because

@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "13135025020371383140",
+  "planDigest": "9134822053166739693",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -54,7 +54,7 @@
         ]
       }
     ],
-    "sort": {
+    "project": {
       "input": {
         "rowType": {
           "fields": [
@@ -65,16 +65,49 @@
               }
             },
             {
-              "name": "s",
+              "name": "region",
+              "type": {
+                "kind": "TYPE_KIND_STRING"
+              }
+            },
+            {
+              "name": "amount",
               "type": {
                 "kind": "TYPE_KIND_I32",
                 "nullable": true
+              }
+            },
+            {
+              "name": "w0$o0",
+              "type": {
+                "kind": "TYPE_KIND_I64"
+              }
+            },
+            {
+              "name": "w0$o1",
+              "type": {
+                "kind": "TYPE_KIND_I32"
               }
             }
           ]
         },
         "estRowCount": 1,
-        "project": {
+        "collations": [
+          {
+            "fields": [
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_I32"
+                  },
+                  "fieldRef": {}
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              }
+            ]
+          }
+        ],
+        "sort": {
           "input": {
             "rowType": {
               "fields": [
@@ -389,80 +422,80 @@
               ]
             }
           },
-          "exprs": [
+          "fields": [
             {
-              "type": {
-                "kind": "TYPE_KIND_I32"
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_I32"
+                },
+                "fieldRef": {}
               },
-              "fieldRef": {}
-            },
-            {
-              "type": {
-                "kind": "TYPE_KIND_I32",
-                "nullable": true
-              },
-              "ifThen": {
-                "clauses": [
-                  {
-                    "condition": {
-                      "type": {
-                        "kind": "TYPE_KIND_BOOL"
-                      },
-                      "call": {
-                        "function": "FUNCTION_ID_GT",
-                        "args": [
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_I64"
-                            },
-                            "fieldRef": {
-                              "index": 3
-                            }
-                          },
-                          {
-                            "type": {
-                              "kind": "TYPE_KIND_I64"
-                            },
-                            "literal": {
-                              "i64Value": "0"
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    "result": {
-                      "type": {
-                        "kind": "TYPE_KIND_I32"
-                      },
-                      "fieldRef": {
-                        "index": 4
-                      }
-                    }
-                  }
-                ],
-                "elseBranch": {
-                  "type": {
-                    "kind": "TYPE_KIND_I32",
-                    "nullable": true
-                  },
-                  "literal": {
-                    "isNull": true
-                  }
-                }
-              }
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             }
           ]
         }
       },
-      "fields": [
+      "exprs": [
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_I32"
-            },
-            "fieldRef": {}
+          "type": {
+            "kind": "TYPE_KIND_I32"
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {}
+        },
+        {
+          "type": {
+            "kind": "TYPE_KIND_I32",
+            "nullable": true
+          },
+          "ifThen": {
+            "clauses": [
+              {
+                "condition": {
+                  "type": {
+                    "kind": "TYPE_KIND_BOOL"
+                  },
+                  "call": {
+                    "function": "FUNCTION_ID_GT",
+                    "args": [
+                      {
+                        "type": {
+                          "kind": "TYPE_KIND_I64"
+                        },
+                        "fieldRef": {
+                          "index": 3
+                        }
+                      },
+                      {
+                        "type": {
+                          "kind": "TYPE_KIND_I64"
+                        },
+                        "literal": {
+                          "i64Value": "0"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "result": {
+                  "type": {
+                    "kind": "TYPE_KIND_I32"
+                  },
+                  "fieldRef": {
+                    "index": 4
+                  }
+                }
+              }
+            ],
+            "elseBranch": {
+              "type": {
+                "kind": "TYPE_KIND_I32",
+                "nullable": true
+              },
+              "literal": {
+                "isNull": true
+              }
+            }
+          }
         }
       ]
     }

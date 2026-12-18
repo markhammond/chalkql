@@ -289,4 +289,72 @@ public final class ChalkUnnestRule extends RelRule<ChalkRuleConfig> {
       call.transformTo(ChalkProject.create(unnest, projects, uncollect.getRowType()));
     }
   }
+
+  /**
+   * {@code UNNEST} as Calcite writes it since its 2026-12-18 snapshot (CALCITE-7608): no correlate,
+   * an {@code Uncollect} straight over the table that names the fields it passes through and the
+   * list column it flattens. {@code FROM t CROSS JOIN UNNEST(t.xs)} is {@code
+   * Uncollect(passthrough=[t's columns], collectionFields=[xs])} over {@code t}, and {@code LEFT JOIN
+   * LATERAL UNNEST(t.xs) ON TRUE} the same with {@code isOuter}. It becomes the same {@link
+   * ChalkUnnest} the correlated form did, over the whole input, with a {@link ChalkProject} above
+   * that keeps the passed-through fields, then the element and its ordinality, as the {@code
+   * Uncollect}'s row has them. One list column of scalars only: two are {@code UNNEST(a, b)}'s zip,
+   * which {@link chalk.planner.plan.CorrelateSupport} refuses by name, and a list of composites
+   * expands to several columns, which an {@code Unnest} does not.
+   */
+  public static final class PassthroughRule extends RelRule<ChalkRuleConfig> {
+    public static final PassthroughRule INSTANCE =
+        new PassthroughRule(
+            ChalkRuleConfig.of(
+                "ChalkUnnestRule.PassthroughRule",
+                b -> b.operand(Uncollect.class).anyInputs(),
+                PassthroughRule::new));
+
+    private PassthroughRule(ChalkRuleConfig config) {
+      super(config);
+    }
+
+    @Override
+    public void onMatch(RelOptRuleCall call) {
+      Uncollect uncollect = call.rel(0);
+      RelNode input = uncollect.getInput();
+      org.apache.calcite.util.ImmutableBitSet passthrough = uncollect.getPassthroughFieldIndices();
+      org.apache.calcite.util.ImmutableBitSet lists = uncollect.getCollectionFieldIndices();
+      List<RelDataTypeField> inputFields = input.getRowType().getFieldList();
+      boolean passthroughMode = !passthrough.isEmpty() || lists.cardinality() != inputFields.size();
+      if (!passthroughMode || lists.cardinality() != 1) {
+        return;
+      }
+      int listColumn = lists.nth(0);
+      if (inputFields.get(listColumn).getType().getSqlTypeName() != SqlTypeName.ARRAY) {
+        return;
+      }
+      List<RelDataTypeField> produced = uncollect.getRowType().getFieldList();
+      int added = produced.size() - passthrough.cardinality();
+      if (added != (uncollect.withOrdinality ? 2 : 1)) {
+        return;
+      }
+
+      List<RelDataTypeField> unnested = new ArrayList<>(inputFields);
+      unnested.addAll(produced.subList(passthrough.cardinality(), produced.size()));
+      ChalkUnnest unnest =
+          ChalkUnnest.create(
+              ChalkInputs.unordered(input),
+              uncollect.getCluster().getTypeFactory().createStructType(unnested),
+              listColumn,
+              uncollect.withOrdinality,
+              uncollect.isOuter);
+
+      RexBuilder rexBuilder = uncollect.getCluster().getRexBuilder();
+      List<RexNode> projects = new ArrayList<>();
+      for (int field : passthrough) {
+        projects.add(rexBuilder.makeInputRef(unnest, field));
+      }
+      for (int i = inputFields.size(); i < unnested.size(); i++) {
+        projects.add(rexBuilder.makeInputRef(unnest, i));
+      }
+
+      call.transformTo(ChalkProject.create(unnest, projects, uncollect.getRowType()));
+    }
+  }
 }

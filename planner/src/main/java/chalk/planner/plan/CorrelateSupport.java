@@ -36,6 +36,16 @@ public final class CorrelateSupport {
 
   /** Walks the tree and throws for every correlate that is not an {@code UNNEST}. */
   public static void check(RelNode rel) {
+    if (rel instanceof org.apache.calcite.rel.core.Uncollect uncollect
+        && uncollect.getCollectionFieldIndices().cardinality() > 1) {
+      // UNNEST(a, b), PostgreSQL's zip of two lists. Calcite's 2026-12-18 snapshot writes it as one
+      // uncorrelated Uncollect of both columns rather than as a correlate, so it is named here.
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_SQL,
+          "UNNEST of more than one list is not supported",
+          "Chalk unnests one list at a time. Unnest each list in its own UNNEST, numbered WITH "
+              + "ORDINALITY, and join the two on the ordinality.");
+    }
     if (rel instanceof Correlate correlate && ChalkUnnestRule.matchLogical(correlate) == null) {
       throw new UnsupportedFeatureException(
           ErrorCode.UNSUPPORTED_SQL,

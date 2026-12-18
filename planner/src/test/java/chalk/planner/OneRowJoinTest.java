@@ -144,14 +144,17 @@ class OneRowJoinTest {
     assertThat(RelOptUtil.toString(after)).contains("joinType=[semi]");
   }
 
-  /** And it is why: Calcite's own rule makes it a filter of the right side, one row per match. */
+  /**
+   * Calcite's own rule made it a filter of the right side, one row per match, until CALCITE-7904
+   * (2026-10-30), in Calcite's 2026-12-18 snapshot, made it leave a semi join alone as these rules do.
+   */
   @Test
-  void calcites_own_rule_would_answer_it_once_per_match() {
+  void calcites_own_rule_leaves_it_a_semi_join_since_calcite_7904() {
     RelNode after =
         rewritten(
             oneRowBeside(JoinRelType.SEMI), List.of(SingleValuesOptimizationRules.JOIN_LEFT_INSTANCE));
 
-    assertThat(RelOptUtil.toString(after)).doesNotContain("Join");
+    assertThat(RelOptUtil.toString(after)).contains("joinType=[semi]");
   }
 
   /** The same shape as an inner join is rewritten, so the rules are matching in this harness. */

@@ -45,9 +45,6 @@ public abstract class NorthwindMiscellaneousQueryChalkTestBase<TFixture> : North
     public override Task Select_expression_date_add_year(bool async)
         => ChalkRefusals.AssertRefused(() => base.Select_expression_date_add_year(async), "month arithmetic is not implemented");
 
-    public override Task Subquery_with_navigation_inside_inline_collection(bool async)
-        => ChalkRefusals.AssertRefused(() => base.Subquery_with_navigation_inside_inline_collection(async), "correlated subquery could not be decorrelated");
-
 
     public override Task Client_code_using_instance_in_anonymous_type(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Client_code_using_instance_in_anonymous_type(async), "The client projection contains a reference to a constant expression");

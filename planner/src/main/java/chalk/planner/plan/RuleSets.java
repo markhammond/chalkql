@@ -390,6 +390,7 @@ public final class RuleSets {
     rules.add(ChalkUnnestRule.DIRECT);
     rules.add(ChalkUnnestRule.PROJECTED);
     rules.add(ChalkUnnestRule.ChalkUncollectRule.INSTANCE);
+    rules.add(ChalkUnnestRule.PassthroughRule.INSTANCE);
     rules.add(ChalkValuesRule.INSTANCE);
     // A scan of one of the execution context's relations (step 26). The rule declines every
     // other LogicalTableScan, so a catalog without a bound context is unaffected.
