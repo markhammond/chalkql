@@ -446,6 +446,14 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         {
             ("poco", await EngineAsync(
                 $"poco-{id}", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            // The same rows under an ordered index on (n, id): a row comparison over them seeks the
+            // index to its leading bound, and the row comparison checks the ties (F363, D390).
+            ("poco indexed", await EngineAsync(
+                $"poco-indexed-{id}",
+                new PocoSourceBuilder("db")
+                    .NamingPolicy(PocoNamingPolicy.SnakeCase)
+                    .AddTable("words", Rows, t => t.Index(r => r.N, r => r.Id))
+                    .Build())),
             ("sqlite", await EngineAsync($"sqlite-{id}", Sqlite())),
             ("duckdb", await EngineAsync(
                 $"duckdb-{id}",
