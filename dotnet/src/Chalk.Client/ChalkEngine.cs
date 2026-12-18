@@ -2563,6 +2563,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             Context = context,
             NarrowFrom = narrowFrom,
             ParameterTypes = options.ParameterTypes ?? [],
+            ParameterSameAs = options.ParameterSameAs ?? [],
             Planning = planning,
             PlanningRequestId = requestId,
             Redaction = RedactionFor(options),

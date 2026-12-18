@@ -120,6 +120,13 @@ public final class PushdownGate {
   }
 
   private boolean predicate(RexNode node) {
+    if (RowComparisons.is(node)) {
+      // F363, D390: sent as written where the dialect compares rows as ChalkQL does, and only if
+      // the source would take each comparison of values the row comparison stands for.
+      return comparesRows()
+          && shapes.contains(PredicateShape.PREDICATE_SHAPE_RANGE)
+          && predicate(RowComparisons.expandForCheck((RexCall) node));
+    }
     return switch (node.getKind()) {
       case AND -> shapes.contains(PredicateShape.PREDICATE_SHAPE_AND) && allPredicates(node);
       case OR -> shapes.contains(PredicateShape.PREDICATE_SHAPE_OR) && allPredicates(node);
@@ -164,6 +171,18 @@ public final class PushdownGate {
    */
   private boolean truthTest(RexCall call) {
     return measuredOrNotSql(SourceDialects.testsTruthAsChalkDoes(dialect())) && allPredicates(call);
+  }
+
+  /**
+   * Whether this source is sent a comparison of two rows as written, {@code (ts, id) > (?, ?)}
+   * (F363, D390): a SQL source whose dialect is measured to answer it as ChalkQL does
+   * ({@link SourceDialects#comparesRowsAsChalkDoes}). Any other source is sent the comparisons of
+   * values it stands for ({@link RowComparisons#expand}), and a source sent a plan is too: another
+   * executor need not know ChalkQL's row comparison.
+   */
+  public boolean comparesRows() {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.comparesRowsAsChalkDoes(dialect());
   }
 
   /** A dialect's measured answer, asked only of a source that is sent SQL; a plan has no spelling. */
@@ -263,6 +282,9 @@ public final class PushdownGate {
    * an {@code EQ}, several are an {@code IN}, and a range is a {@code RANGE}.
    */
   public PredicateShape shapeOf(RexNode node) {
+    if (RowComparisons.is(node)) {
+      return PredicateShape.PREDICATE_SHAPE_RANGE;
+    }
     return switch (node.getKind()) {
       case AND -> PredicateShape.PREDICATE_SHAPE_AND;
       case OR -> PredicateShape.PREDICATE_SHAPE_OR;

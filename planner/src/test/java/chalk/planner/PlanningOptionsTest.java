@@ -91,8 +91,13 @@ class PlanningOptionsTest {
    */
   @Test
   void a_long_search_converges_and_says_so() throws Exception {
-    Run converged = run(LONG_STATEMENT, governor(3, 5));
+    // Sampled every fourth rule attempt: on Calcite's 2026-12-18 snapshot this search runs out of
+    // work after about 200 attempts, before three steady samples taken every fifth could stop it, and
+    // a search that finishes is reported converged too. The governor itself must end this one.
+    PlanningGovernor governor = governor(3, 4);
+    Run converged = run(LONG_STATEMENT, governor);
 
+    assertThat(governor.termination()).isEqualTo(PlanningGovernor.Termination.CONVERGED);
     assertThat(converged.state().termination()).isEqualTo(PlanningGovernor.Termination.CONVERGED);
     assertThat(converged.state().governed()).isTrue();
     assertThat(converged.state().evaluations()).isPositive();
@@ -100,13 +105,19 @@ class PlanningOptionsTest {
     assertThat(converged.state().bestCost()).isNotNull();
     assertThat(converged.state().samples()).hasSizeGreaterThanOrEqualTo(4);
 
-    // The last `patience` samples are the ones that decided it: each within the threshold of the one
-    // before, by Calcite's own divideBy — the geometric mean over the non-zero finite components.
+    // `patience` consecutive samples decided it: each within the threshold of the one before, by
+    // Calcite's own divideBy — the geometric mean over the non-zero finite components. The search runs
+    // on until it next reads the stop, and every sample it takes is recorded, so they need not be the
+    // last ones: on Calcite's 2026-12-18 snapshot a sample after the decision still found a cheaper
+    // plan, which is the plan the run returns.
     List<RelOptCost> samples = converged.state().samples();
-    for (int i = samples.size() - 3; i < samples.size(); i++) {
-      assertThat(Math.abs(samples.get(i).divideBy(samples.get(i - 1)) - 1.0))
-          .isLessThanOrEqualTo(0.001);
+    int steady = 0;
+    boolean decided = false;
+    for (int i = 1; i < samples.size() && !decided; i++) {
+      steady = Math.abs(samples.get(i).divideBy(samples.get(i - 1)) - 1.0) <= 0.001 ? steady + 1 : 0;
+      decided = steady >= 3;
     }
+    assertThat(decided).as("three steady samples in %s", samples).isTrue();
 
     // The search bought something before it stopped, and what it stopped at is a complete plan the
     // rest of the pipeline accepted.

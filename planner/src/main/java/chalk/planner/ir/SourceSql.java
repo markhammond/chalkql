@@ -39,6 +39,7 @@ import org.apache.calcite.sql.SqlWriterConfig;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.util.SqlString;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Generated SQL for a pushed subtree (§2). Calcite's {@code RelToSqlConverter} does the work; the
@@ -256,7 +257,73 @@ public final class SourceSql {
                   unguarded,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
 
-      return divided;
+      return substitute(divided, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * {@code CASE WHEN a IS NOT NULL THEN a ELSE b END} written as {@code COALESCE(a, b)} (F364).
+     *
+     * <p>Calcite writes every {@code COALESCE} as the {@code CASE} it stands for when it converts the
+     * statement, and a database matches an index expression by its form: PostgreSQL passed over its
+     * index on {@code (COALESCE(discount, 0), id)} for the {@code CASE} and read the whole table,
+     * 12,576 buffers against 24 (measured 2026-12-18). SQL defines {@code COALESCE} as that {@code
+     * CASE}, and every SQL database has it. {@code COALESCE(a, b, c)} is a {@code CASE} with a branch
+     * for each value but the last, and is written back whole. A branch whose value is cast only to say
+     * it is not NULL there is written without the cast, which a database's {@code COALESCE} knows
+     * itself; a cast to another type is kept, as {@code COALESCE(CAST(a AS t), b)}, which is NULL
+     * exactly where {@code a} is.
+     */
+    private static final class Coalesced extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      Coalesced(RexBuilder rexBuilder) {
+        this.rexBuilder = rexBuilder;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!(visited instanceof RexCall branches) || branches.getKind() != SqlKind.CASE) {
+          return visited;
+        }
+        List<RexNode> operands = branches.getOperands();
+        if (operands.size() < 3 || operands.size() % 2 == 0) {
+          return visited;
+        }
+        List<RexNode> values = new ArrayList<>(operands.size() / 2 + 1);
+        for (int i = 0; i + 1 < operands.size(); i += 2) {
+          RexNode value = valueTested(operands.get(i), operands.get(i + 1));
+          if (value == null) {
+            return visited;
+          }
+          values.add(value);
+        }
+        values.add(operands.get(operands.size() - 1));
+        return rexBuilder.makeCall(branches.getType(), SqlStdOperatorTable.COALESCE, values);
+      }
+
+      /**
+       * The value a branch {@code WHEN a IS NOT NULL THEN a} gives, or null where the branch is any
+       * other.
+       */
+      private @Nullable RexNode valueTested(
+          RexNode when, RexNode then) {
+        if (when.getKind() != SqlKind.IS_NOT_NULL) {
+          return null;
+        }
+        RexNode tested = ((RexCall) when).getOperands().get(0);
+        if (then.equals(tested)) {
+          return tested;
+        }
+        if (then.getKind() == SqlKind.CAST
+            && ((RexCall) then).getOperator() == SqlStdOperatorTable.CAST
+            && ((RexCall) then).getOperands().get(0).equals(tested)) {
+          return org.apache.calcite.rex.RexUtil.isNullabilityCast(rexBuilder.getTypeFactory(), then)
+              ? tested
+              : then;
+        }
+        return null;
+      }
     }
 
     /** {@code $chalk$guarded(condition)} written as the condition. */

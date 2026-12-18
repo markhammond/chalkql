@@ -24,6 +24,10 @@ internal static class KernelRegistry
                 or FunctionId.Gt or FunctionId.Ge =>
                 Comparison(call.Function, result, compile(call.Args[0]), compile(call.Args[1])),
 
+            // F363, D390: two rows compared, as each pair's own comparison folded left to right.
+            FunctionId.RowLt or FunctionId.RowLe or FunctionId.RowGt or FunctionId.RowGe =>
+                RowComparison(call, result, compile),
+
             FunctionId.IsDistinctFrom or FunctionId.IsNotDistinctFrom =>
                 DistinctFrom(
                     result,
@@ -122,6 +126,40 @@ internal static class KernelRegistry
         }
 
         return compiled;
+    }
+
+    /// <summary>
+    /// A row comparison's kernel (F363, D390): for each pair but the last, the strict comparison the
+    /// row is ordered by and the equality that passes to the next pair, and for the last the
+    /// comparison as written. Each is the pair's ordinary kernel, NaN and DECIMAL scale included; a
+    /// value is compiled once for each kernel it is read by, as NULLIF compiles its first.
+    /// </summary>
+    private static IVectorExpr RowComparison(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    {
+        var width = call.Args.Count / 2;
+        var greater = call.Function is FunctionId.RowGt or FunctionId.RowGe;
+        var flag = ChalkType.Bool(nullable: true);
+        var before = new IVectorExpr[width - 1];
+        var equal = new IVectorExpr[width - 1];
+        for (var i = 0; i < width - 1; i++)
+        {
+            before[i] = Comparison(
+                greater ? FunctionId.Gt : FunctionId.Lt, flag, compile(call.Args[i]), compile(call.Args[width + i]));
+            equal[i] = Comparison(FunctionId.Eq, flag, compile(call.Args[i]), compile(call.Args[width + i]));
+        }
+
+        var last = Comparison(
+            call.Function switch
+            {
+                FunctionId.RowLt => FunctionId.Lt,
+                FunctionId.RowLe => FunctionId.Le,
+                FunctionId.RowGt => FunctionId.Gt,
+                _ => FunctionId.Ge,
+            },
+            flag,
+            compile(call.Args[width - 1]),
+            compile(call.Args[^1]));
+        return new RowComparisonExpr(result, before, equal, last);
     }
 
     private static IVectorExpr Comparison(

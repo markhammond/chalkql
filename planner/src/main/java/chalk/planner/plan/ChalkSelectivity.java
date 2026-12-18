@@ -304,6 +304,14 @@ public final class ChalkSelectivity {
       return new Estimate(conjunct.getKind() == SqlKind.IS_NULL ? nulls : 1.0 - nulls, false);
     }
 
+    // A comparison of rows (F363, D390) is a range of its first value with ties passed on: the rows
+    // strictly past the first pair, and of the rows equal on it those the rest of the row keeps. Each
+    // part is estimated as the comparison of values it is, from the column's own statistics.
+    if (RowComparisons.is(conjunct)) {
+      return rows(
+          (RexCall) conjunct, table, fields, rows, hints, cluster, cluster.getRexBuilder());
+    }
+
     // A membership over a context list is no comparison, whatever its operand count: its first
     // operand is the list's name, and what the list holds is the execution's (F161). A guess, as the
     // filter over a marker column it replaced was.
@@ -403,6 +411,61 @@ public final class ChalkSelectivity {
           mark(range(statistics, wanted, kind, rows, conjunct), fromHint);
       default -> guess(conjunct);
     };
+  }
+
+  /**
+   * A comparison of rows, {@code (a, b) > (x, y)}: {@code a > x}, and {@code a = x} times what the
+   * rest keeps. Past the last pair a tie is the comparison as written.
+   */
+  private static Estimate rows(
+      RexCall comparison,
+      ChalkTable table,
+      List<Integer> fields,
+      @Nullable Double rows,
+      ParameterHints hints,
+      RelOptCluster cluster,
+      org.apache.calcite.rex.RexBuilder rex) {
+    List<RexNode> left = RowComparisons.left(comparison);
+    List<RexNode> right = RowComparisons.right(comparison);
+    boolean greater =
+        comparison.getKind() == SqlKind.GREATER_THAN
+            || comparison.getKind() == SqlKind.GREATER_THAN_OR_EQUAL;
+    Estimate past =
+        conjunct(
+            rex.makeCall(
+                greater ? SqlStdOperatorTable.GREATER_THAN : SqlStdOperatorTable.LESS_THAN,
+                left.get(0),
+                right.get(0)),
+            table,
+            fields,
+            rows,
+            hints,
+            cluster);
+    Estimate tied =
+        conjunct(
+            rex.makeCall(SqlStdOperatorTable.EQUALS, left.get(0), right.get(0)),
+            table,
+            fields,
+            rows,
+            hints,
+            cluster);
+    Estimate rest =
+        conjunct(
+            RowComparisons.make(
+                rex,
+                comparison.getKind(),
+                left.subList(1, left.size()),
+                right.subList(1, right.size())),
+            table,
+            fields,
+            rows,
+            hints,
+            cluster);
+    Estimate kept = tied.times(rest);
+    return new Estimate(
+        Math.min(1.0, past.value() + kept.value()),
+        past.guessed() || kept.guessed(),
+        past.hinted() || kept.hinted());
   }
 
   /** Whether a computed bound reads a parameter, so its estimate came from a hint. */

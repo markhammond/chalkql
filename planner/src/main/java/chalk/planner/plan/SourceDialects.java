@@ -401,6 +401,21 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect is sent a comparison of two rows as written, {@code ROW(ts, id) >
+   * ROW(?, ?)} (F363, D390). Measured on 2026-12-18 against PostgreSQL 16.13: it compares rows as
+   * SQL defines it and ChalkQL does, left to right with a NULL in the deciding pair leaving the
+   * answer unknown, and answers one from a B-tree index on the same columns by seeking straight to
+   * the row: 4 buffers and 0.05 ms for a page deep inside one of ten tenants over two million rows,
+   * where the comparisons of values it stands for read 732 buffers, 190,001 index entries filtered,
+   * in 17.6 ms. SQLite seeks its index as well either way, and DuckDB filters the row comparison
+   * above its scan where it pushes the first value's bound into it, so both are sent the
+   * comparisons of values; a dialect ChalkQL has not measured is too.
+   */
+  public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres;
+  }
+
+  /**
    * Whether this dialect takes a {@code CASE} whose answers are conditions as a condition itself,
    * {@code WHERE CASE WHEN x < 1 THEN y = 1 ELSE y = 2 END}, and answers it as Chalk does (F361).
    * Measured on 2026-12-18 against PostgreSQL 16.13, DuckDB (through DuckDB.NET 1.5.5) and SQLite

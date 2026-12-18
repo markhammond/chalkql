@@ -10,18 +10,21 @@ plugins {
 // Versions — 01-repo-and-toolchain.md §2, re-verified 2026-09-07 against Maven Central.
 // Calcite is on trial (docs/design/calcite-143-trial.md): one *timestamped* 1.43.0 snapshot build,
 // never the moving `1.43.0-SNAPSHOT`, so the build is reproducible and the jar cannot change under
-// a cached checkout. All three artefacts are vendored under planner/libs (see settings.gradle.kts):
+// a cached checkout. All four artefacts are vendored under planner/libs (see settings.gradle.kts):
 // Apache's snapshot repository keeps sixteen deploys and pruned the trial's build five days after
 // the pin, which is also why the pin moved from 2026-09-09 to 2026-09-15 — `calcite-babel`, which
-// D259 needs, never existed at the trial's timestamp (trial document §9).
+// D259 needs, never existed at the trial's timestamp (trial document §9). It moved again on
+// 2026-12-18, to the deploy of that day, for CALCITE-7943's fix of `<> SOME` and `= ALL` (§10).
 //
-// One deploy, three build numbers: the same 20260915.055006 deploy numbered core 238 and both
-// linq4j and babel 247. Each is therefore pinned to its own timestamped coordinate, and all three
-// are forced below, because every one of these POMs asks for a *moving* `1.43.0-SNAPSHOT` of the
-// others — core for linq4j, babel for core.
-val calciteVersion = "1.43.0-20260915.055006-238"
-val calciteLinq4jVersion = "1.43.0-20260915.055006-247"
-val calciteBabelVersion = "1.43.0-20260915.055006-247"
+// One deploy, four build numbers: the 20261218.054827 deploy numbered core 449, linq4j and babel
+// 463, and calcite-annotations, a module that deploy's core and linq4j now depend on, 78. Each is
+// therefore pinned to its own timestamped coordinate, and all four are forced below, because these
+// POMs ask for a *moving* `1.43.0-SNAPSHOT` of one another — core for linq4j and annotations,
+// linq4j for annotations, babel for core.
+val calciteVersion = "1.43.0-20261218.054827-449"
+val calciteLinq4jVersion = "1.43.0-20261218.054827-463"
+val calciteBabelVersion = "1.43.0-20261218.054827-463"
+val calciteAnnotationsVersion = "1.43.0-20261218.054827-78"
 val grpcVersion = "1.84.0"
 val protobufVersion = "4.36.1"
 val slf4jVersion = "2.0.19"
@@ -46,6 +49,9 @@ dependencies {
     // parser factory on the SqlParser.Config; nothing else in the planner changes, and every other
     // conformance keeps the core parser.
     implementation("org.apache.calcite:calcite-babel:$calciteBabelVersion")
+    // The planner's own nullness annotations. Calcite brought checker-qual until its 2026-12-18
+    // deploy moved to JSpecify; the version is the one it brought, so the classpath does not move.
+    implementation("org.checkerframework:checker-qual:3.10.0")
 
     implementation("com.google.protobuf:protobuf-java:$protobufVersion")
     implementation("com.google.protobuf:protobuf-java-util:$protobufVersion")
@@ -86,6 +92,7 @@ configurations.configureEach {
         "org.apache.calcite:calcite-core:$calciteVersion",
         "org.apache.calcite:calcite-linq4j:$calciteLinq4jVersion",
         "org.apache.calcite:calcite-babel:$calciteBabelVersion",
+        "org.apache.calcite:calcite-annotations:$calciteAnnotationsVersion",
     )
 }
 

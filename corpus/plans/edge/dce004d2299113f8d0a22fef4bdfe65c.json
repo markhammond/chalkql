@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "4327246424635004927",
+  "planDigest": "14888567977759212095",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -52,7 +52,7 @@
         ]
       }
     ],
-    "sort": {
+    "project": {
       "input": {
         "rowType": {
           "fields": [
@@ -60,6 +60,19 @@
               "name": "id",
               "type": {
                 "kind": "TYPE_KIND_I32"
+              }
+            },
+            {
+              "name": "region",
+              "type": {
+                "kind": "TYPE_KIND_STRING"
+              }
+            },
+            {
+              "name": "amount",
+              "type": {
+                "kind": "TYPE_KIND_I32",
+                "nullable": true
               }
             },
             {
@@ -71,7 +84,22 @@
           ]
         },
         "estRowCount": 6,
-        "project": {
+        "collations": [
+          {
+            "fields": [
+              {
+                "expr": {
+                  "type": {
+                    "kind": "TYPE_KIND_I32"
+                  },
+                  "fieldRef": {}
+                },
+                "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+              }
+            ]
+          }
+        ],
+        "sort": {
           "input": {
             "rowType": {
               "fields": [
@@ -277,33 +305,33 @@
               ]
             }
           },
-          "exprs": [
+          "fields": [
             {
-              "type": {
-                "kind": "TYPE_KIND_I32"
+              "expr": {
+                "type": {
+                  "kind": "TYPE_KIND_I32"
+                },
+                "fieldRef": {}
               },
-              "fieldRef": {}
-            },
-            {
-              "type": {
-                "kind": "TYPE_KIND_I64"
-              },
-              "fieldRef": {
-                "index": 3
-              }
+              "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
             }
           ]
         }
       },
-      "fields": [
+      "exprs": [
         {
-          "expr": {
-            "type": {
-              "kind": "TYPE_KIND_I32"
-            },
-            "fieldRef": {}
+          "type": {
+            "kind": "TYPE_KIND_I32"
           },
-          "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          "fieldRef": {}
+        },
+        {
+          "type": {
+            "kind": "TYPE_KIND_I64"
+          },
+          "fieldRef": {
+            "index": 3
+          }
         }
       ]
     }

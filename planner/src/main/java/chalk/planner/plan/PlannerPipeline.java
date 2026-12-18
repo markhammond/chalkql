@@ -649,7 +649,22 @@ public final class PlannerPipeline implements AutoCloseable {
   public Result plan(
       String sql, boolean includePlanText, List<chalk.planner.rpc.v1.ParameterHint> hints)
       throws SqlParseException, ValidationException, RelConversionException {
-    Front front = front(sql);
+    return plan(sql, includePlanText, hints, List.of());
+  }
+
+  /**
+   * The same, planning each parameter the statement wrote more than once as one (F365).
+   *
+   * @param parameterSameAs for each {@code ?}, the index of the first {@code ?} bound to the same
+   *     value; empty where nothing repeats
+   */
+  public Result plan(
+      String sql,
+      boolean includePlanText,
+      List<chalk.planner.rpc.v1.ParameterHint> hints,
+      List<Integer> parameterSameAs)
+      throws SqlParseException, ValidationException, RelConversionException {
+    Front front = front(sql, List.of(), parameterSameAs);
     parameterHints(hints, front);
     return finish(front, context, includePlanText);
   }
@@ -666,6 +681,21 @@ public final class PlannerPipeline implements AutoCloseable {
    * (D337).
    */
   public Front front(String sql, java.util.List<chalk.ir.v1.Type> declaredParameterTypes)
+      throws SqlParseException, ValidationException, RelConversionException {
+    return front(sql, declaredParameterTypes, java.util.List.of());
+  }
+
+  /**
+   * The same, planning each parameter the statement wrote more than once as one parameter where its
+   * places share a type (F365).
+   *
+   * @param parameterSameAs for each {@code ?}, the index of the first {@code ?} bound to the same
+   *     value, as the request carries it; empty where nothing repeats
+   */
+  public Front front(
+      String sql,
+      java.util.List<chalk.ir.v1.Type> declaredParameterTypes,
+      java.util.List<Integer> parameterSameAs)
       throws SqlParseException, ValidationException, RelConversionException {
     long t0 = System.nanoTime();
     SqlNode parsed = planner.parse(sql);
@@ -742,7 +772,9 @@ public final class PlannerPipeline implements AutoCloseable {
     CompositeSupport.check(validated, java.util.Objects.requireNonNull(planner.validator()), text);
 
     long t2 = System.nanoTime();
-    RelRoot root = convert(sql, validated);
+    RelRoot converted = convert(sql, validated);
+    RelRoot root =
+        converted.withRel(SameParameters.unify(converted.rel, parameterRowType, parameterSameAs));
     long t3 = System.nanoTime();
     return new Front(
         validated,

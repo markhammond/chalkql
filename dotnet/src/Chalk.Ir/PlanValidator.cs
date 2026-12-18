@@ -2331,7 +2331,8 @@ public static class PlanValidator
         {
             FunctionId.Eq or FunctionId.Ne or FunctionId.Lt or FunctionId.Le or FunctionId.Gt
                 or FunctionId.Ge or FunctionId.IsDistinctFrom or FunctionId.IsNotDistinctFrom
-                or FunctionId.Nullif => "compared",
+                or FunctionId.Nullif or FunctionId.RowLt or FunctionId.RowLe or FunctionId.RowGt
+                or FunctionId.RowGe => "compared",
             FunctionId.Add or FunctionId.Subtract or FunctionId.Multiply or FunctionId.Divide
                 or FunctionId.Modulus or FunctionId.Negate or FunctionId.Abs or FunctionId.Power
                 => "an arithmetic operand",
@@ -2347,6 +2348,12 @@ public static class PlanValidator
         /// </summary>
         private void CheckHomogeneity(ScalarCall call, string path, Type? declared)
         {
+            if (call.Function is FunctionId.RowLt or FunctionId.RowLe or FunctionId.RowGt or FunctionId.RowGe)
+            {
+                CheckRowComparison(call, path);
+                return;
+            }
+
             if (Array.IndexOf(HomogeneousFunctions, call.Function) < 0 || call.Args.Count < 2)
             {
                 return;
@@ -2365,6 +2372,31 @@ public static class PlanValidator
             }
 
             CheckArithmeticResult(call, path, declared, first.Kind);
+        }
+
+        /// <summary>
+        /// A row comparison (F363, D390): the left row's values then the right row's, the same number
+        /// of each and at least one, and each pair of one kind, as a comparison's two operands are.
+        /// </summary>
+        private void CheckRowComparison(ScalarCall call, string path)
+        {
+            if (call.Args.Count < 2 || call.Args.Count % 2 != 0)
+            {
+                throw Invalid(
+                    "I-IR-2",
+                    path,
+                    $"{call.Function} has {call.Args.Count} operands; a row comparison takes the left row's values then the right row's, the same number of each");
+            }
+
+            var width = call.Args.Count / 2;
+            for (var i = 0; i < width; i++)
+            {
+                RequireSameKind(
+                    call.Args[i].Type!,
+                    call.Args[width + i].Type,
+                    $"{path}.args[{width + i}]",
+                    $"args[{i}]'s type {IrTypes.Describe(call.Args[i].Type!)}, the value it is compared with");
+            }
         }
 
         /// <summary>

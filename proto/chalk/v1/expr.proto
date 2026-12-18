@@ -347,6 +347,16 @@ enum FunctionId {
   // TRUNCATE(1.57, 1) is 1.5 and TRUNCATE(-1.5) is -1 — on the exact value of a double, as ROUND (D388).
   // What a host writes to drop a fraction, where a cast to an integer rounds it as ROUND does.
   FUNCTION_ID_TRUNCATE = 86;
+  // (l1, …, ln, r1, …, rn) → BOOL, n ≥ 1, each pair li and ri of one type: the rows (l1, …, ln) and
+  // (r1, …, rn) compared as SQL compares rows (F363, D390). Left to right, the first pair that differs
+  // or holds a NULL decides, a NULL leaving the answer NULL; rows equal in every pair are not < and are
+  // <=. Each pair compares as LT, LE, GT, GE do, NaN rules and all. The planner writes one where a
+  // statement compares two rows, (ts, id) > (?, ?), so an executor compares each pair only where the
+  // pairs before it tied.
+  FUNCTION_ID_ROW_LT = 87;
+  FUNCTION_ID_ROW_LE = 88;
+  FUNCTION_ID_ROW_GT = 89;
+  FUNCTION_ID_ROW_GE = 90;
 }
 
 // Aggregate functions. Argument and result types are on the Measure.

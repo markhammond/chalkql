@@ -339,4 +339,43 @@ public sealed class ParameterRewriterTests
 
     private static string Normalise(string sql) =>
         string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    // ---- which ? repeats which (F365) ----
+
+    [Fact]
+    public void A_name_written_twice_says_its_second_place_repeats_its_first()
+    {
+        var rewriter = ParameterRewriter.Parse(
+            "SELECT * FROM bars WHERE ts > @ts OR (ts = @ts AND symbol > @symbol)");
+        var rendered = rewriter.Render(rewriter.PrepareShape());
+
+        Assert.Equal([0, 0, 2], ParameterBinder.SameAs(rendered.Slots)!);
+        Assert.Equal([0, 0, 2], ParameterBinder.ForPlaceholders(new PrepareOptions(), rewriter.Parameters, rendered.Slots).ParameterSameAs);
+    }
+
+    [Fact]
+    public void An_ordinal_written_twice_repeats_too()
+    {
+        var rewriter = ParameterRewriter.Parse("SELECT * FROM bars WHERE ts > $2 OR (ts = $2 AND symbol > $1)");
+
+        Assert.Equal([0, 0, 2], ParameterBinder.SameAs(rewriter.Render(rewriter.PrepareShape()).Slots)!);
+    }
+
+    [Fact]
+    public void Parameters_each_written_once_repeat_nothing()
+    {
+        Assert.Null(SameAs("SELECT * FROM bars WHERE ts > ? OR (ts = ? AND symbol > ?)"));
+        Assert.Null(SameAs("SELECT * FROM bars WHERE ts > @ts AND symbol > @symbol"));
+
+        var once = ParameterRewriter.Parse("SELECT * FROM bars WHERE ts > @ts");
+        var options = ParameterBinder.ForPlaceholders(
+            new PrepareOptions(), once.Parameters, once.Render(once.PrepareShape()).Slots);
+        Assert.Null(options.ParameterSameAs);
+    }
+
+    private static int[]? SameAs(string sql)
+    {
+        var rewriter = ParameterRewriter.Parse(sql);
+        return ParameterBinder.SameAs(rewriter.Render(rewriter.PrepareShape()).Slots);
+    }
 }

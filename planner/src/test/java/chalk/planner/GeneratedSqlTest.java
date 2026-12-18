@@ -1,6 +1,7 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
@@ -602,6 +603,101 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F363, D390: PostgreSQL is sent a comparison of two rows as written, which it answers from an
+   * index on the same columns by seeking straight to the row. Every other dialect is sent the
+   * comparisons of values it stands for, the first pair's bound in front, so a database can still
+   * seek to that; none is sent a row value it might compare otherwise. {@code <>} is any pair
+   * differing everywhere.
+   */
+  @Test
+  void a_comparison_of_rows_is_sent_as_written_to_postgresql_and_as_values_elsewhere() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(capabilities, postgres, "SELECT symbol FROM db.bars WHERE (trade_count, volume) > (5, 7)")
+                .getQueryText())
+        .contains("WHERE (\"trade_count\", \"volume\") > (5, 7)");
+    assertThat(
+            remoteQuery(capabilities, postgres, "SELECT symbol FROM db.bars WHERE (trade_count, volume) <= (?, ?)")
+                .getQueryText())
+        .contains("WHERE (\"trade_count\", \"volume\") <= (?, ?)");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE (open, high, low) >= (1.0E0, 2.0E0, 3.0E0)")
+                .getQueryText())
+        .contains("WHERE (\"open\", \"high\", \"low\") >= (1.0E0, 2.0E0, 3.0E0)");
+
+    for (DialectProfile profile :
+        List.of(
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.sqliteProfile(),
+            ansiProfile(),
+            sqlServerProfile(),
+            mysqlProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (trade_count, volume) > (5, 7)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE \"trade_count\" >= 5 AND (\"trade_count\" > 5 OR \"trade_count\" = 5 AND \"volume\" > 7)")
+          .doesNotContain("(\"trade_count\", \"volume\")");
+    }
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (trade_count, volume) <= (?, ?)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE \"trade_count\" <= ? AND (\"trade_count\" < ? OR \"trade_count\" = ? AND \"volume\" <= ?)");
+    }
+    for (DialectProfile profile :
+        List.of(postgres, TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE (open, close) <> (1.0E0, 2.0E0)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"open\" <> 1.0E0 OR \"close\" <> 2.0E0");
+    }
+  }
+
+  /**
+   * F363, D390: where the filter pins a row's first value to the value it is compared with, the
+   * pair is equal in every row it keeps, and PostgreSQL is sent the rest, which it seeks an index to
+   * from the pin. A row pinned in every pair is decided: {@code >} for no row, {@code >=} for all.
+   */
+  @Test
+  void a_row_comparison_drops_the_values_the_filter_pins() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume, open) > (5, 7, 1.0E0)")
+                .getQueryText())
+        .contains("\"trade_count\" = 5")
+        .contains("(\"volume\", \"open\") > (7, 1.0E0)")
+        .doesNotContain("(\"trade_count\", \"volume\"");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume) > (5, 7)")
+                .getQueryText())
+        .contains("\"trade_count\" = 5 AND \"volume\" > 7");
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    postgres,
+                    "SELECT symbol FROM db.bars WHERE trade_count = 5 AND (trade_count, volume) > (3, 7)")
+                .getQueryText())
+        .as("a different value is not pinned")
+        .contains("(\"trade_count\", \"volume\") > (3, 7)");
+  }
+
+  /**
    * F362, D389: a comparison with a constant is sent over the column, the constant moved to the
    * column's type and rounded the way the comparison points, where the cast Calcite wrote loses
    * nothing; and {@code FLOOR} or {@code CEIL} compared with a constant is sent as the range it
@@ -653,6 +749,76 @@ class GeneratedSqlTest {
           .as(profile.getDialect() + ": a longer scale rounds up to the column's")
           .contains("WHERE \"vwap\" >= 10.1234567891");
     }
+  }
+
+  /**
+   * F363, D390: a parameter in a row takes the type of the value it is paired with in the other row,
+   * so {@code (a, ?) > (?, b)}, keyset paging over {@code ORDER BY a, b DESC}, plans with
+   * parameters: the first takes {@code volume}'s BIGINT, the second {@code trade_count}'s INTEGER.
+   * PostgreSQL is sent it as written and SQLite the comparisons of values. A pair of two
+   * parameters says nothing about either, and is still refused.
+   */
+  @Test
+  void a_parameter_in_a_row_takes_the_type_of_the_value_it_is_paired_with() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    String sql =
+        "SELECT symbol FROM db.bars WHERE (trade_count, ?) > (?, volume)"
+            + " ORDER BY trade_count, volume DESC";
+    assertThat(remoteQuery(capabilities, TestCatalogs.postgresProfile(), sql).getQueryText())
+        .contains("WHERE (\"trade_count\", ?) > (?, \"volume\")");
+    assertThat(remoteQuery(capabilities, TestCatalogs.sqliteProfile(), sql).getQueryText())
+        .contains(
+            "WHERE \"trade_count\" >= ? AND (\"trade_count\" > ? OR \"trade_count\" = ? AND ? > \"volume\")");
+
+    RegisteredCatalog catalog =
+        new CatalogRegistry()
+            .register(TestCatalogs.withRemote("db", capabilities, TestCatalogs.postgresProfile()));
+    try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {
+      PlannerPipeline.Result result = pipeline.plan(sql, false);
+      assertThat(result.parameterRowType().getFieldList())
+          .extracting(field -> field.getType().getSqlTypeName().getName())
+          .containsExactly("BIGINT", "INTEGER");
+    } catch (Exception e) {
+      throw new AssertionError(e);
+    }
+    try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {
+      assertThatThrownBy(
+              () -> pipeline.plan("SELECT symbol FROM db.bars WHERE (trade_count, ?) > (?, ?)", false))
+          .hasStackTraceContaining("Illegal use of dynamic parameter");
+    }
+  }
+
+  /**
+   * F364: {@code COALESCE} is sent as written, not as the {@code CASE} Calcite converts it to, so a
+   * database's index on the {@code COALESCE} matches it: a keyset page over a nullable key, its order
+   * and the value it returns. A value cast to another type keeps its cast, and a {@code CASE} that
+   * is not a {@code COALESCE} stays a {@code CASE}.
+   */
+  @Test
+  void coalesce_is_sent_as_written() {
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    assertThat(
+            remoteQuery(
+                    postgres,
+                    "SELECT symbol, COALESCE(trade_count, 0) AS n FROM db.bars"
+                        + " WHERE (COALESCE(trade_count, 0), volume) > (?, ?)"
+                        + " ORDER BY COALESCE(trade_count, 0), volume LIMIT 20")
+                .getQueryText())
+        .contains("COALESCE(\"trade_count\", 0) AS \"n\"")
+        .contains("WHERE (COALESCE(\"trade_count\", 0), \"volume\") > (?, ?)")
+        .doesNotContain("CASE");
+    assertThat(remoteQuery(postgres, "SELECT COALESCE(vwap, 0) AS v FROM db.bars").getQueryText())
+        .isEqualTo("SELECT COALESCE(\"vwap\", 0.0000000000) AS \"v\" FROM \"bars\"");
+    assertThat(
+            remoteQuery(postgres, "SELECT COALESCE(CAST(trade_count AS DOUBLE), open) AS v FROM db.bars")
+                .getQueryText())
+        .contains("COALESCE(CAST(\"trade_count\" AS DOUBLE PRECISION), \"open\")");
+    assertThat(
+            remoteQuery(
+                    postgres,
+                    "SELECT CASE WHEN trade_count IS NOT NULL THEN volume ELSE 0 END AS v FROM db.bars")
+                .getQueryText())
+        .contains("CASE WHEN \"trade_count\" IS NOT NULL THEN \"volume\" ELSE 0 END");
   }
 
   private static SourceCapabilities truncating() {

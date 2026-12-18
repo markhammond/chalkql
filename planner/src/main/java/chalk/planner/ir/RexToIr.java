@@ -122,6 +122,9 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
   @Override
   public Expr visitCall(RexCall call) {
     Type type = types.toIr(call.getType());
+    if (chalk.planner.plan.RowComparisons.is(call)) {
+      return rowComparison(call, type);
+    }
 
     switch (call.getKind()) {
       case CAST, SAFE_CAST -> {
@@ -304,6 +307,36 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
                 .addArgs(unit)
                 .addArgs(convert(difference.getOperands().get(1)))
                 .addArgs(convert(difference.getOperands().get(0))))
+        .build();
+  }
+
+  /**
+   * Two rows compared (F363, D390): one call over the left row's values then the right row's, each
+   * pair harmonised as a comparison's two operands are, so the executors compare each as they
+   * would on its own. The IR has no row type; a row is only ever compared, so it needs none.
+   */
+  private Expr rowComparison(RexCall call, Type type) {
+    List<RexNode> left = chalk.planner.plan.RowComparisons.left(call);
+    List<RexNode> right = chalk.planner.plan.RowComparisons.right(call);
+    List<Expr> lefts = new ArrayList<>(left.size());
+    List<Expr> rights = new ArrayList<>(right.size());
+    for (int i = 0; i < left.size(); i++) {
+      List<Expr> pair =
+          OperandCoercion.harmonise(
+              FunctionId.FUNCTION_ID_LT, List.of(convert(left.get(i)), convert(right.get(i))));
+      lefts.add(pair.get(0));
+      rights.add(pair.get(1));
+    }
+    FunctionId function =
+        switch (call.getKind()) {
+          case LESS_THAN -> FunctionId.FUNCTION_ID_ROW_LT;
+          case LESS_THAN_OR_EQUAL -> FunctionId.FUNCTION_ID_ROW_LE;
+          case GREATER_THAN -> FunctionId.FUNCTION_ID_ROW_GT;
+          default -> FunctionId.FUNCTION_ID_ROW_GE;
+        };
+    return Expr.newBuilder()
+        .setType(type)
+        .setCall(ScalarCall.newBuilder().setFunction(function).addAllArgs(lefts).addAllArgs(rights))
         .build();
   }
 

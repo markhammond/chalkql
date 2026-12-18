@@ -101,7 +101,7 @@ class ServiceTest {
     // The literal is deliberate: it is the one place a change of Calcite has to be *stated*, not
     // inferred. The Calcite 1.43 trial pins a timestamped snapshot build
     // (docs/design/calcite-143-trial.md); this becomes "1.43.0" when the release lands.
-    assertThat(info.getCalciteVersion()).isEqualTo("1.43.0-20260915.055006-238");
+    assertThat(info.getCalciteVersion()).isEqualTo("1.43.0-20261218.054827-449");
     assertThat(info.getPlannerVersion()).isNotBlank();
     assertThat(info.getPlannerConfigHash())
         .isEqualTo(client.getInfo(GetInfoRequest.getDefaultInstance()).getPlannerConfigHash());

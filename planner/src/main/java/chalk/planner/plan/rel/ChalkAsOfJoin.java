@@ -76,7 +76,8 @@ public final class ChalkAsOfJoin extends AsofJoin implements ChalkRel {
   /**
    * Never called: {@code Join.copy(traitSet, condition, left, right, joinType, semiJoinDone)} has
    * nowhere to carry the match condition, so Calcite's own {@code EnumerableAsofJoin} throws here
-   * too. The two-argument {@code copy} below is the one the planner uses.
+   * too. The two-argument {@code copy} below is the one the planner uses, and the five-argument one
+   * the one a rule uses to give the join new conditions.
    */
   @Override
   public Join copy(
@@ -104,6 +105,22 @@ public final class ChalkAsOfJoin extends AsofJoin implements ChalkRel {
         getMatchCondition(),
         variablesSet,
         joinType);
+  }
+
+  /**
+   * The join with new inputs and new conditions, which Calcite's 2026-12-18 snapshot asks every
+   * {@code AsofJoin} for, so a rule or a shuttle can rewrite the match condition as well as the ON
+   * clause.
+   */
+  @Override
+  public AsofJoin copy(
+      RelTraitSet traitSet,
+      RexNode condition,
+      RexNode matchCondition,
+      RelNode left,
+      RelNode right) {
+    return new ChalkAsOfJoin(
+        getCluster(), traitSet, left, right, condition, matchCondition, variablesSet, joinType);
   }
 
   @Override

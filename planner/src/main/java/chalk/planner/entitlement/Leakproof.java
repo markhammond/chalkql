@@ -76,6 +76,8 @@ public final class Leakproof {
           SqlKind.SEARCH,
           SqlKind.COALESCE,
           SqlKind.CASE,
+          // F363, D390: a row is only ever compared, value by value, and builds nothing that raises.
+          SqlKind.ROW,
           SqlKind.LIKE);
 
   /** Functions of the same standing that have no kind of their own. */

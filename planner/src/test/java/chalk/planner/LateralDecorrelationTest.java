@@ -283,11 +283,12 @@ class LateralDecorrelationTest {
 
   /**
    * V26's residual shape: a non-COUNT aggregate on the inner side of a {@code CROSS JOIN LATERAL}.
-   * Calcite's general decorrelator produces a tree its own rules then reject, so the correlate
-   * survives — and D67 turns that into a message a reader of the query can act on.
+   * Calcite's general decorrelator produced a tree its own rules then rejected until its 2026-12-18
+   * snapshot, so the correlate survived and D67 refused it by name. It now decorrelates into joins,
+   * and {@code FunctionPushdownTests} holds its answers to SQL's rules in every engine.
    */
   @Test
-  void the_shape_that_survives_decorrelation_names_itself() {
+  void an_aggregate_beside_each_row_decorrelates_into_joins() {
     String sql =
         """
         SELECT s.symbol, x.m
@@ -295,11 +296,37 @@ class LateralDecorrelationTest {
                                  WHERE b.symbol = s.symbol) x
         """;
 
-    assertThatThrownBy(() -> PLANNER.plan(sql))
+    Plan plan = PLANNER.plan(sql);
+
+    assertThat(chalk.planner.IrNodes.of(plan, Rel.KindCase.HASH_JOIN)).isNotEmpty();
+  }
+
+  /**
+   * A correlate the decorrelator leaves is refused by name, in the words of the query (D67), however
+   * it got there. Built directly, since no statement this planner has seen still leaves one.
+   */
+  @Test
+  void a_correlate_that_survives_decorrelation_names_itself() {
+    org.apache.calcite.tools.RelBuilder builder =
+        org.apache.calcite.tools.RelBuilder.create(
+            org.apache.calcite.tools.Frameworks.newConfigBuilder()
+                .defaultSchema(org.apache.calcite.tools.Frameworks.createRootSchema(true))
+                .build());
+    org.apache.calcite.util.Holder<org.apache.calcite.rex.RexCorrelVariable> outer =
+        org.apache.calcite.util.Holder.empty();
+    RelNode correlate =
+        builder
+            .values(new String[] {"symbol"}, "EUR", "JPY")
+            .variable(outer::set)
+            .values(new String[] {"symbol", "close"}, "EUR", 1.5, "JPY", 2.5)
+            .filter(builder.equals(builder.field(0), builder.field(outer.get(), "symbol")))
+            .aggregate(builder.groupKey(), builder.max("m", builder.field(1)))
+            .correlate(JoinRelType.INNER, outer.get().id, builder.field(2, 0, "symbol"))
+            .build();
+
+    assertThatThrownBy(() -> chalk.planner.plan.CorrelateSupport.check(correlate))
         .isInstanceOf(UnsupportedFeatureException.class)
         .hasMessageContaining("could not be decorrelated")
-        .hasMessageContaining("LATERAL")
-        .hasMessageContaining("CROSS JOIN LATERAL")
-        .hasMessageContaining("LEFT JOIN LATERAL");
+        .hasMessageContaining("INNER correlate on symbol");
   }
 }

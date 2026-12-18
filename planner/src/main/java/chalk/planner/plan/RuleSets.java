@@ -98,6 +98,12 @@ public final class RuleSets {
         // D389), so a database's index, and an in-process table's, can answer it.
         chalk.planner.plan.rules.ColumnTypeComparisonsRule.FILTER,
         chalk.planner.plan.rules.ColumnTypeComparisonsRule.JOIN,
+        // A comparison of rows written out as the comparisons of its values, as the row it is (F365),
+        // so PostgreSQL is sent the row and seeks straight to it.
+        chalk.planner.plan.rules.WrittenRowComparisonRule.INSTANCE,
+        // A comparison of rows whose first values the filter pins, without them (F363, D390), so
+        // PostgreSQL seeks its index from the row and not from the pin.
+        chalk.planner.plan.rules.PinnedRowComparisonRule.INSTANCE,
         CoreRules.PROJECT_REDUCE_EXPRESSIONS,
         CoreRules.FILTER_MERGE,
         CoreRules.FILTER_PROJECT_TRANSPOSE,
@@ -384,6 +390,7 @@ public final class RuleSets {
     rules.add(ChalkUnnestRule.DIRECT);
     rules.add(ChalkUnnestRule.PROJECTED);
     rules.add(ChalkUnnestRule.ChalkUncollectRule.INSTANCE);
+    rules.add(ChalkUnnestRule.PassthroughRule.INSTANCE);
     rules.add(ChalkValuesRule.INSTANCE);
     // A scan of one of the execution context's relations (step 26). The rule declines every
     // other LogicalTableScan, so a catalog without a bound context is unaffected.

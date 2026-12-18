@@ -32,6 +32,28 @@ public sealed class PlanValidatorTests
     private static InvalidPlanException AssertInvalid(Plan plan) =>
         Assert.Throws<InvalidPlanException>(() => PlanValidator.Validate(plan));
 
+    /// <summary>
+    /// F363, D390: a row comparison takes the left row's values then the right row's, the same number
+    /// of each, and each pair is of one kind, as a comparison's two operands are.
+    /// </summary>
+    [Fact]
+    public void A_row_comparison_is_pairs_of_one_kind()
+    {
+        Plan Over(params Expr[] args) =>
+            IrBuilder.Plan(Project(
+                Filter(BarsRead(), Call(FunctionId.RowGt, Bool(), args)),
+                [("symbol", Ref(Bars, 0))]));
+
+        PlanValidator.Validate(Over(Ref(Bars, 0), Ref(Bars, 3), Lit("BTCUSDT"), Lit(7L)));
+
+        var odd = AssertInvalid(Over(Ref(Bars, 0), Ref(Bars, 3), Lit("BTCUSDT")));
+        Assert.Equal("I-IR-2", odd.Invariant);
+
+        var unlike = AssertInvalid(Over(Ref(Bars, 0), Ref(Bars, 3), Lit("BTCUSDT"), Lit(7.0)));
+        Assert.Equal("I-IR-2", unlike.Invariant);
+        Assert.Contains("args[3]", unlike.Message);
+    }
+
     [Fact]
     public void A_well_formed_plan_validates()
     {
