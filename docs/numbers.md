@@ -187,6 +187,45 @@ Why each is sent or kept:
   zero, as ChalkQL does: `0.125` to two places is `0.13`, and `0.4999` is `0.50`. SQLite does
   not round at all, and gives back `0.4999`.
 - **A cast to `REAL`.** SQLite computes it as a double, keeping digits a 4-byte float drops.
+- **`ROUND`, `FLOOR` and `CEIL`.** No preset declares them yet, so ChalkQL computes them for
+  every database, which is sent the column. `FLOOR` and `CEIL` have no midpoint and are likely
+  to answer alike everywhere, so they are candidates to send once measured. Until then, they
+  can be written so that a database does the work: see
+  [Sending FLOOR and CEIL](#sending-floor-and-ceil).
+
+### Sending FLOOR and CEIL
+
+To have a database do the work, as far as each can, write `FLOOR` and `CEIL` in terms of what
+it is sent.
+
+In a select list, write them with `TRUNCATE`, which PostgreSQL and DuckDB are sent for a
+DECIMAL and for a double:
+
+```sql
+-- FLOOR(x)
+CASE WHEN x < TRUNCATE(x) THEN TRUNCATE(x) - 1 ELSE TRUNCATE(x) END
+
+-- CEIL(x)
+CASE WHEN x > TRUNCATE(x) THEN TRUNCATE(x) + 1 ELSE TRUNCATE(x) END
+```
+
+Each gives the value `FLOOR` or `CEIL` gives, in `TRUNCATE`'s type, so a DECIMAL keeps its
+scale: over a `DECIMAL(10, 4)`, `-2.0000` where `FLOOR` gives `-2`. `CEIL(x)` is also
+`-FLOOR(-x)`, but written that way it still holds a `FLOOR`, which no database is sent. SQLite
+has no `trunc`, so ChalkQL computes either form there, as it computes `FLOOR` and `CEIL`.
+
+In a `WHERE`, compare the column with a range instead, which every database is sent. A
+comparison with one of the forms above stays in ChalkQL: the planner turns it into a
+conditional that no database is sent yet. For a whole number `k`:
+
+| Instead of | Write |
+|---|---|
+| `FLOOR(x) = k` | `x >= k AND x < k + 1` |
+| `CEIL(x) = k` | `x > k - 1 AND x <= k` |
+| `FLOOR(x) < k` | `x < k` |
+| `FLOOR(x) >= k` | `x >= k` |
+| `CEIL(x) > k` | `x > k` |
+| `CEIL(x) <= k` | `x <= k` |
 
 ## Division by zero
 

@@ -151,6 +151,32 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         // ChalkQL (-0.125 to -0.13, 0.4999 to 0.50); SQLite does not round it, so it stays here.
         new("SELECT id, CAST(d AS DECIMAL(10, 2)) FROM words",
             null, "CAST(\"d\" AS DECIMAL(10, 2))", "CAST(\"d\" AS DECIMAL(10, 2))"),
+
+        // FLOOR and CEIL are claimed nowhere and stay here. Written with TRUNCATE, as numbers.md suggests,
+        // a select list's FLOOR or CEIL is sent to PostgreSQL and DuckDB, over a decimal and a double;
+        // SQLite has no TRUNC and keeps it. A decimal is read as a double, as above.
+        new("SELECT id, CAST(CASE WHEN d < TRUNCATE(d) THEN TRUNCATE(d) - 1 ELSE TRUNCATE(d) END AS DOUBLE) FROM words",
+            null, "CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1", "CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1"),
+        new("SELECT id, CAST(CASE WHEN d > TRUNCATE(d) THEN TRUNCATE(d) + 1 ELSE TRUNCATE(d) END AS DOUBLE) FROM words",
+            null, "CASE WHEN \"d\" > TRUNC(\"d\") THEN TRUNC(\"d\") + 1", "CASE WHEN \"d\" > TRUNC(\"d\") THEN TRUNC(\"d\") + 1"),
+        new("SELECT id, CASE WHEN n < TRUNCATE(n) THEN TRUNCATE(n) - 1 ELSE TRUNCATE(n) END FROM words",
+            null,
+            "CASE WHEN \"n\" < TRUNC(\"n\") THEN TRUNC(\"n\") - 1 ELSE TRUNC(\"n\") END",
+            "CASE WHEN \"n\" < TRUNC(\"n\") THEN TRUNC(\"n\") - 1 ELSE TRUNC(\"n\") END"),
+        new("SELECT id, CASE WHEN n > TRUNCATE(n) THEN TRUNCATE(n) + 1 ELSE TRUNCATE(n) END FROM words",
+            null,
+            "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END",
+            "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END"),
+        // F361: in a WHERE, the planner makes the comparison a CASE of comparisons, which no source is
+        // sent, so it stays here; a range in its place is sent to every database.
+        new("SELECT id FROM words WHERE CASE WHEN d < TRUNCATE(d) THEN TRUNCATE(d) - 1 ELSE TRUNCATE(d) END = -2",
+            null, null, null),
+        new("SELECT id FROM words WHERE d >= -2 AND d < -1",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000"),
+        new("SELECT id FROM words WHERE n > 0 AND n <= 1",
+            "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0"),
     ];
 
     [Fact]
@@ -173,6 +199,43 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     [Fact]
     public Task A_cast_to_an_integer_rounds_in_each_database_as_in_chalk() =>
         CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// FLOOR and CEIL written with TRUNCATE, as numbers.md suggests for sending them to a database,
+    /// answer as FLOOR and CEIL do, over a decimal and over a double, negatives and whole numbers
+    /// among them; and each range it suggests in their place in a WHERE keeps the same rows.
+    /// </summary>
+    [Fact]
+    public async Task Floor_and_ceil_written_with_truncate_or_as_a_range_answer_as_floor_and_ceil()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(
+            "poco-floor", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build());
+
+        static string Floor(string x) => $"CASE WHEN {x} < TRUNCATE({x}) THEN TRUNCATE({x}) - 1 ELSE TRUNCATE({x}) END";
+        static string Ceil(string x) => $"CASE WHEN {x} > TRUNCATE({x}) THEN TRUNCATE({x}) + 1 ELSE TRUNCATE({x}) END";
+
+        (string BuiltIn, string Written)[] pairs =
+        [
+            ("SELECT id, CAST(FLOOR(d) AS DOUBLE), CAST(CEIL(d) AS DOUBLE) FROM words",
+                $"SELECT id, CAST({Floor("d")} AS DOUBLE), CAST({Ceil("d")} AS DOUBLE) FROM words"),
+            ("SELECT id, FLOOR(n - 3), CEIL(n - 3) FROM words",
+                $"SELECT id, {Floor("(n - 3)")}, {Ceil("(n - 3)")} FROM words"),
+            ("SELECT id FROM words WHERE FLOOR(d) = -2", "SELECT id FROM words WHERE d >= -2 AND d < -1"),
+            ("SELECT id FROM words WHERE CEIL(d) = 2", "SELECT id FROM words WHERE d > 1 AND d <= 2"),
+            ("SELECT id FROM words WHERE FLOOR(n) < 1", "SELECT id FROM words WHERE n < 1"),
+            ("SELECT id FROM words WHERE FLOOR(n) >= 5", "SELECT id FROM words WHERE n >= 5"),
+            ("SELECT id FROM words WHERE CEIL(n) > 3", "SELECT id FROM words WHERE n > 3"),
+            ("SELECT id FROM words WHERE CEIL(n) <= 2", "SELECT id FROM words WHERE n <= 2"),
+        ];
+        foreach (var (builtIn, written) in pairs)
+        {
+            var expected = await AnswerAsync(engine, builtIn, [], ct);
+            Assert.NotEqual(string.Empty, expected);
+            Assert.Equal(expected, await AnswerAsync(engine, written, [], ct));
+        }
+    }
 
     /// <summary>
     /// D388: what ChalkQL answers itself, over constants as over a column. A cast to an integer and
