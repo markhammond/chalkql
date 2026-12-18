@@ -130,6 +130,8 @@ public final class PushdownGate {
           shapes.contains(PredicateShape.PREDICATE_SHAPE_RANGE) && comparison((RexCall) node);
       case IS_NULL, IS_NOT_NULL ->
           shapes.contains(PredicateShape.PREDICATE_SHAPE_IS_NULL) && allPushable(node);
+      case CASE -> conditionalCondition((RexCall) node);
+      case IS_TRUE, IS_NOT_TRUE, IS_FALSE, IS_NOT_FALSE -> truthTest((RexCall) node);
       case IN -> inList(node);
       case SEARCH -> search((RexCall) node);
       case LIKE -> like((RexCall) node);
@@ -137,6 +139,36 @@ public final class PushdownGate {
       case LITERAL -> true;
       default -> ChalkKeySet.is(node) ? keySet(node) : booleanFunction(node);
     };
+  }
+
+  /**
+   * A conditional whose answer is itself the condition (F361). Calcite makes one of a comparison with
+   * a {@code CASE}: {@code CASE WHEN x < TRUNCATE(x) THEN TRUNCATE(x) - 1 ELSE TRUNCATE(x) END = k}
+   * becomes {@code CASE WHEN x < TRUNCATE(x) THEN TRUNCATE(x) - 1 = k ELSE TRUNCATE(x) = k END}.
+   * Every operand is a condition and is judged as one. The conditional is sent where the source
+   * evaluates a {@code CASE} and its dialect is measured to take one as a condition
+   * ({@link SourceDialects#takesAConditionalAsACondition}): SQL Server, for one, has no boolean value
+   * for a {@code CASE} to answer, whatever a profile says, and refuses the statement.
+   */
+  private boolean conditionalCondition(RexCall call) {
+    return supportsCase() && measuredOrNotSql(SourceDialects.takesAConditionalAsACondition(dialect()))
+        && allPredicates(call);
+  }
+
+  /**
+   * {@code IS [NOT] TRUE} and {@code IS [NOT] FALSE} (F361), which Calcite makes of a conditional
+   * that answers a constant: {@code CASE WHEN x < 1 THEN 1 ELSE 2 END = 2} becomes
+   * {@code (x < 1) IS NOT TRUE}, true where {@code x} is NULL. Sent where the dialect is measured to
+   * spell and answer it ({@link SourceDialects#testsTruthAsChalkDoes}), and its operand is a
+   * condition the source takes.
+   */
+  private boolean truthTest(RexCall call) {
+    return measuredOrNotSql(SourceDialects.testsTruthAsChalkDoes(dialect())) && allPredicates(call);
+  }
+
+  /** A dialect's measured answer, asked only of a source that is sent SQL; a plan has no spelling. */
+  private boolean measuredOrNotSql(boolean measured) {
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL || measured;
   }
 
   /**

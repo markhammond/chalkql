@@ -167,10 +167,30 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             null,
             "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END",
             "CASE WHEN \"n\" > TRUNC(\"n\") THEN TRUNC(\"n\") + 1 ELSE TRUNC(\"n\") END"),
-        // F361: in a WHERE, the planner makes the comparison a CASE of comparisons, which no source is
-        // sent, so it stays here; a range in its place is sent to every database.
+        // F361: in a WHERE, the planner makes the comparison a CASE of comparisons, which PostgreSQL
+        // and DuckDB are sent whole; SQLite has no TRUNC and keeps it. A range in its place is sent to
+        // every database.
         new("SELECT id FROM words WHERE CASE WHEN d < TRUNCATE(d) THEN TRUNCATE(d) - 1 ELSE TRUNCATE(d) END = -2",
-            null, null, null),
+            null,
+            "WHERE CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1",
+            "WHERE CASE WHEN \"d\" < TRUNC(\"d\") THEN TRUNC(\"d\") - 1"),
+        // F361: a CASE that answers a constant becomes a truth test over a nullable column, true for
+        // the row whose column is NULL, and every database is sent it. A CASE over EXP stays a CASE,
+        // sent whole to SQLite and DuckDB; PostgreSQL is not sent EXP, and keeps it.
+        new("SELECT id FROM words WHERE CASE WHEN d < 1 THEN 1 ELSE 2 END = 2",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
+            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE"),
+        new("SELECT id FROM words WHERE CASE WHEN n < 1 THEN 1 ELSE 2 END = 2",
+            "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE"),
+        new("SELECT id FROM words WHERE CASE WHEN n < 3 THEN EXP(n) ELSE n END > 2",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" > 2.0E0 END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" > 2.0E0 END",
+            null),
+        new("SELECT id FROM words WHERE CASE WHEN n < 3 THEN EXP(n) > 2 ELSE n IS NULL END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
+            "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
+            null),
         new("SELECT id FROM words WHERE d >= -2 AND d < -1",
             "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
             "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",

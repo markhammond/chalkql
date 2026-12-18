@@ -41,11 +41,11 @@
 29_members_test_in_the_select_list         execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
 29_members_test_in_the_select_list         folded       remote=19   above=1    pushed=0    sql-case=0    refused=1   failed=0
 30_members_test_in_the_where               execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
-30_members_test_in_the_where               folded       remote=1    above=1    pushed=0    sql-case=0    refused=1   failed=0
+30_members_test_in_the_where               folded       remote=1    above=0    pushed=1    sql-case=1    refused=1   failed=0
 31_members_test_not_equals                 execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
-31_members_test_not_equals                 folded       remote=1    above=1    pushed=0    sql-case=0    refused=1   failed=0
+31_members_test_not_equals                 folded       remote=1    above=0    pushed=1    sql-case=1    refused=1   failed=0
 32_members_test_in_list                    execute-time remote=0    above=0    pushed=0    sql-case=0    refused=20  failed=0
-32_members_test_in_list                    folded       remote=1    above=1    pushed=0    sql-case=0    refused=1   failed=0
+32_members_test_in_list                    folded       remote=1    above=0    pushed=1    sql-case=1    refused=1   failed=0
 33_members_count_filtered_by_org           execute-time remote=20   above=40   pushed=0    sql-case=0    refused=0   failed=0
 33_members_count_filtered_by_org           folded       remote=20   above=3    pushed=0    sql-case=0    refused=0   failed=0
 34_members_count_filtered                  execute-time remote=20   above=40   pushed=0    sql-case=0    refused=0   failed=0

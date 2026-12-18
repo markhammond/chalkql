@@ -214,9 +214,9 @@ scale: over a `DECIMAL(10, 4)`, `-2.0000` where `FLOOR` gives `-2`. `CEIL(x)` is
 `-FLOOR(-x)`, but written that way it still holds a `FLOOR`, which no database is sent. SQLite
 has no `trunc`, so ChalkQL computes either form there, as it computes `FLOOR` and `CEIL`.
 
-In a `WHERE`, compare the column with a range instead, which every database is sent. A
-comparison with one of the forms above stays in ChalkQL: the planner turns it into a
-conditional that no database is sent yet. For a whole number `k`:
+In a `WHERE`, a comparison with one of the forms is sent where `TRUNCATE` is, to PostgreSQL
+and DuckDB. A range in its place is simpler, and every database is sent it, SQLite included.
+For a whole number `k`:
 
 | Instead of | Write |
 |---|---|

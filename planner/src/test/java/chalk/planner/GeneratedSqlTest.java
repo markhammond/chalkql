@@ -572,6 +572,35 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F361: {@code FLOOR} written with {@code TRUNCATE} and compared in a {@code WHERE} reaches the gate
+   * as a {@code CASE} of comparisons, and PostgreSQL and DuckDB are sent it whole. A {@code CASE} that
+   * answers a constant becomes a truth test, {@code IS NOT TRUE} over a nullable column, and they are
+   * sent that as written. A dialect Chalk has not measured keeps the filter and is sent the column.
+   */
+  @Test
+  void a_filter_on_a_conditional_or_a_truth_test_is_sent_where_the_dialect_is_measured() {
+    String floor = "CASE WHEN vwap < TRUNCATE(vwap) THEN TRUNCATE(vwap) - 1 ELSE TRUNCATE(vwap) END";
+    String constant = "SELECT vwap FROM db.bars WHERE CASE WHEN vwap < 1 THEN 1 ELSE 2 END = 2";
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(
+              remoteQuery(truncating(), profile, "SELECT vwap FROM db.bars WHERE " + floor + " = 10")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains(
+              "WHERE CASE WHEN \"vwap\" < TRUNC(\"vwap\") THEN TRUNC(\"vwap\") - 1 = 10.0000000000 ELSE");
+      assertThat(remoteQuery(truncating(), profile, constant).getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"vwap\" < 1.0000000000 IS NOT TRUE");
+    }
+    for (DialectProfile profile : List.of(ansiProfile(), sqlServerProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(truncating(), profile, constant).getQueryText())
+          .as(profile.getDialect())
+          .doesNotContain("WHERE");
+    }
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

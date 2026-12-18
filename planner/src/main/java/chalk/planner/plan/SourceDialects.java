@@ -400,6 +400,34 @@ public final class SourceDialects {
         && call.getOperands().get(1).getType().getSqlTypeName() == SqlTypeName.INTEGER;
   }
 
+  /**
+   * Whether this dialect takes a {@code CASE} whose answers are conditions as a condition itself,
+   * {@code WHERE CASE WHEN x < 1 THEN y = 1 ELSE y = 2 END}, and answers it as Chalk does (F361).
+   * Measured on 2026-12-18 against PostgreSQL 16.13, DuckDB (through DuckDB.NET 1.5.5) and SQLite
+   * (through Microsoft.Data.Sqlite, whose conditions are numbers): a NULL condition falls to the
+   * next branch, and a NULL answer keeps no row, in each. SQL Server has no boolean value for a
+   * {@code CASE} to answer and refuses the statement, and a dialect Chalk has not measured may too.
+   */
+  public static boolean takesAConditionalAsACondition(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Sqlite;
+  }
+
+  /**
+   * Whether this dialect spells and answers {@code IS [NOT] TRUE} and {@code IS [NOT] FALSE} as
+   * Chalk does (F361), so a filter that holds one may be sent. Measured on 2026-12-18 against
+   * PostgreSQL 16.13, DuckDB (through DuckDB.NET 1.5.5) and SQLite (through Microsoft.Data.Sqlite):
+   * each takes the four as written, and a NULL operand is neither true nor false, so
+   * {@code (x < 1) IS NOT TRUE} keeps a row whose {@code x} is NULL. SQL Server has no such test, and
+   * a dialect Chalk has not measured may spell it otherwise.
+   */
+  public static boolean testsTruthAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Sqlite;
+  }
+
   // ------------------------------------------------------- can this dialect write an offset (F121)
 
   /** The answer per dialect class, measured once: it is a property of the unparser, not of a profile. */
