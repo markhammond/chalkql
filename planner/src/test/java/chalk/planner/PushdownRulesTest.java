@@ -439,19 +439,29 @@ class PushdownRulesTest {
     assertThat(plan).contains("SourceSort");
   }
 
-  /** A DECIMAL wider than the source's own precision would be compared after truncation. */
+  /**
+   * A DECIMAL wider than the source's own precision would be compared after truncation. A constant
+   * is moved to the column's type first (F362, D389), so a wide constant no longer makes the
+   * comparison wide; a comparison of wide values still is.
+   */
   @Test
   public void a_comparison_the_source_would_truncate_stays_local() {
     // SQLite's decimals are doubles: 15 digits. `l_extendedprice` is DECIMAL(15,2), which fits, but
-    // a comparison against a wider literal does not.
-    String plan =
+    // the product of two is DECIMAL(30, 4), which does not.
+    String wide =
+        plan(
+            full(),
+            TestCatalogs.sqliteProfile(),
+            "SELECT l_orderkey FROM db.lineitem WHERE l_extendedprice * l_extendedprice > 1");
+    assertThat(wide).contains("ChalkFilter");
+
+    String constant =
         plan(
             full(),
             TestCatalogs.sqliteProfile(),
             "SELECT l_orderkey FROM db.lineitem"
                 + " WHERE l_extendedprice > CAST(1 AS DECIMAL(30, 10))");
-
-    assertThat(plan).contains("ChalkFilter");
+    assertThat(constant).doesNotContain("ChalkFilter").contains("SourceFilter(condition=[>($1, 1.00)])");
   }
 
   @Test
