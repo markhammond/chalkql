@@ -601,6 +601,60 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F362, D389: a comparison with a constant is sent over the column, the constant moved to the
+   * column's type and rounded the way the comparison points, where the cast Calcite wrote loses
+   * nothing; and {@code FLOOR} or {@code CEIL} compared with a constant is sent as the range it
+   * stands for. Every dialect takes a plain comparison, so each is sent it. A cast that may lose
+   * something stays, and so does {@code FLOOR} of a double compared with {@code <>}, true for a NaN.
+   */
+  @Test
+  void a_comparison_with_a_constant_is_sent_over_the_column() {
+    SourceCapabilities capabilities = TestCatalogs.fullSqlCapabilities().build();
+    List<DialectProfile> every =
+        List.of(
+            TestCatalogs.postgresProfile(),
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.sqliteProfile(),
+            ansiProfile(),
+            sqlServerProfile(),
+            mysqlProfile());
+    for (DialectProfile profile : every) {
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE trade_count >= 2.5").getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"trade_count\" >= 3")
+          .doesNotContain("CAST");
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE trade_count < 2.5").getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"trade_count\" <= 2");
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE trade_count IN (2.5, 3, 4.0)")
+                  .getQueryText())
+          .as(profile.getDialect())
+          .contains("\"trade_count\" IN (3, 4)");
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE FLOOR(high) = 2").getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"high\" >= 2.0E0 AND \"high\" < 3.0E0")
+          .doesNotContain("FLOOR");
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE volume >= 2.5E0").getQueryText())
+          .as(profile.getDialect() + ": a BIGINT does not fit a double, so its cast stays")
+          .contains("CAST(\"volume\"");
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE FLOOR(high) <> 2").getQueryText())
+          .as(profile.getDialect() + ": a NaN's FLOOR is not 2, and no range of high holds a NaN")
+          .doesNotContain("WHERE");
+    }
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE CEIL(vwap) = 10").getQueryText())
+          .as(profile.getDialect())
+          .contains("WHERE \"vwap\" > 9.0000000000 AND \"vwap\" <= 10.0000000000");
+      assertThat(
+              remoteQuery(capabilities, profile, "SELECT symbol FROM db.bars WHERE vwap >= 10.12345678901")
+                  .getQueryText())
+          .as(profile.getDialect() + ": a longer scale rounds up to the column's")
+          .contains("WHERE \"vwap\" >= 10.1234567891");
+    }
+  }
+
   private static SourceCapabilities truncating() {
     return TestCatalogs.fullSqlCapabilities()
         .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_TRUNCATE)

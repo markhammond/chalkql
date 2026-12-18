@@ -132,7 +132,7 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         new("SELECT id, CAST(TRUNCATE(d * 1000, -2) AS DOUBLE) FROM words",
             null, "TRUNC(\"d\" * 1000, -2)", "TRUNC(\"d\" * 1000, -2)"),
         new("SELECT id FROM words WHERE TRUNCATE(d) = -1",
-            null, "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000", "WHERE CAST(TRUNC(\"d\") AS DECIMAL(14, 4)) = -1.0000"),
+            null, "WHERE TRUNC(\"d\") = -1.0000", "WHERE TRUNC(\"d\") = -1.0000"),
         new("SELECT id, TRUNCATE(n) FROM words",
             null, "TRUNC(\"n\")", "TRUNC(\"n\")"),
         new("SELECT id, CAST(TRUNCATE(d) AS INTEGER) FROM words",
@@ -178,9 +178,9 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
         // the row whose column is NULL, and every database is sent it. A CASE over EXP stays a CASE,
         // sent whole to SQLite and DuckDB; PostgreSQL is not sent EXP, and keeps it.
         new("SELECT id FROM words WHERE CASE WHEN d < 1 THEN 1 ELSE 2 END = 2",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) < 1.0000 IS NOT TRUE"),
+            "WHERE \"d\" < 1.0000 IS NOT TRUE",
+            "WHERE \"d\" < 1.0000 IS NOT TRUE",
+            "WHERE \"d\" < 1.0000 IS NOT TRUE"),
         new("SELECT id FROM words WHERE CASE WHEN n < 1 THEN 1 ELSE 2 END = 2",
             "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE", "WHERE \"n\" < 1.0E0 IS NOT TRUE"),
         new("SELECT id FROM words WHERE CASE WHEN n < 3 THEN EXP(n) ELSE n END > 2",
@@ -191,10 +191,15 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
             "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
             "WHERE CASE WHEN \"n\" < 3.0E0 THEN EXP(\"n\") > 2.0E0 ELSE \"n\" IS NULL END",
             null),
+        // F362, D389: a comparison with a constant is sent over the column, the constant moved to the
+        // column's type, and FLOOR and CEIL compared with one are sent as the range they stand for.
+        new("SELECT id FROM words WHERE id >= 2.5", "WHERE \"id\" >= 3", "WHERE \"id\" >= 3", "WHERE \"id\" >= 3"),
+        new("SELECT id FROM words WHERE FLOOR(d) = -2", "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000", "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000", "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000"),
+        new("SELECT id FROM words WHERE CEIL(n) <= 2", "WHERE \"n\" <= 2.0E0", "WHERE \"n\" <= 2.0E0", "WHERE \"n\" <= 2.0E0"),
         new("SELECT id FROM words WHERE d >= -2 AND d < -1",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000",
-            "WHERE CAST(\"d\" AS DECIMAL(14, 4)) >= -2.0000 AND CAST(\"d\" AS DECIMAL(14, 4)) < -1.0000"),
+            "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000",
+            "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000",
+            "WHERE \"d\" >= -2.0000 AND \"d\" < -1.0000"),
         new("SELECT id FROM words WHERE n > 0 AND n <= 1",
             "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0", "WHERE \"n\" > 0E0 AND \"n\" <= 1.0E0"),
     ];
@@ -219,6 +224,98 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     [Fact]
     public Task A_cast_to_an_integer_rounds_in_each_database_as_in_chalk() =>
         CheckAsync(CastCases, "casts", locale: false);
+
+    /// <summary>
+    /// F362, D389: a comparison with a constant is planned over the column, not over a cast of it or
+    /// its FLOOR or CEIL, and answers exactly as the comparison it replaces. Each statement's rows are
+    /// held to the rows a C# predicate picks from the same data, in process and over each database:
+    /// an INTEGER against fractions, a nullable DECIMAL against a longer scale, and FLOOR and CEIL over
+    /// a DECIMAL, a double and an expression, NULLs and negatives among them.
+    /// </summary>
+    [Fact]
+    public async Task A_comparison_with_a_constant_answers_as_computed_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = new List<(string Name, ChalkEngine Engine)>
+        {
+            ("poco", await EngineAsync(
+                "poco-compare", new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("words", Rows).Build())),
+            ("sqlite", await EngineAsync("sqlite-compare", Sqlite())),
+            ("duckdb", await EngineAsync(
+                "duckdb-compare",
+                DuckDbSources.AddDuckDbSource("db", "DataSource=" + await DuckFileAsync())
+                    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+                    .DiscoverTables()
+                    .Build())),
+        };
+        if (postgres.Fixture.SkipReason is null)
+        {
+            engines.Add(("postgresql", await PostgresEngineAsync(
+                "pg-compare", postgres.Fixture.CreateDatabase($"function_pushdown_compare_{Environment.ProcessId}"))));
+        }
+
+        (string Where, Func<Word, bool> Picks)[] cases =
+        [
+            ("id >= 2.5", r => r.Id >= 2.5m),
+            ("id > 2.5", r => r.Id > 2.5m),
+            ("id <= 2.5", r => r.Id <= 2.5m),
+            ("id < 2.5", r => r.Id < 2.5m),
+            ("id = 2.5", _ => false),
+            ("id <> 2.5", _ => true),
+            ("NOT (id = 2.5)", _ => true),
+            ("id IN (2.5, 3, 4.0)", r => r.Id is 3 or 4),
+            ("id BETWEEN 2.5 AND 7.5", r => r.Id is >= 3 and <= 7),
+            ("id < 1E20", _ => true),
+            ("d >= 0.12345", r => r.D is { } d && d >= 0.12345m),
+            ("d < -0.12345", r => r.D is { } d && d < -0.12345m),
+            ("d = 0.12345", _ => false),
+            ("NOT (d = 0.12345)", r => r.D is not null),
+            ("FLOOR(d) = -2", r => r.D is { } d && Math.Floor(d) == -2m),
+            ("FLOOR(d) <> -2", r => r.D is { } d && Math.Floor(d) != -2m),
+            ("NOT (FLOOR(d) = 1)", r => r.D is { } d && Math.Floor(d) != 1m),
+            ("FLOOR(d) >= 2.5", r => r.D is { } d && Math.Floor(d) >= 2.5m),
+            ("FLOOR(d) < 1", r => r.D is { } d && Math.Floor(d) < 1m),
+            ("CEIL(d) = 2", r => r.D is { } d && Math.Ceiling(d) == 2m),
+            ("CEIL(d) <= -1", r => r.D is { } d && Math.Ceiling(d) <= -1m),
+            ("CEIL(d) > 0.5", r => r.D is { } d && Math.Ceiling(d) > 0.5m),
+            ("FLOOR(d) IN (0, 9)", r => r.D is { } d && Math.Floor(d) is 0m or 9m),
+            ("FLOOR(d) BETWEEN -2 AND 1", r => r.D is { } d && Math.Floor(d) is >= -2m and <= 1m),
+            ("FLOOR(n) = 2", r => r.N is { } n && Math.Floor(n) == 2),
+            ("FLOOR(n) <> 2", r => r.N is { } n && Math.Floor(n) != 2),
+            ("CEIL(n) > 3", r => r.N is { } n && Math.Ceiling(n) > 3),
+            ("CEIL(n) >= 2.5", r => r.N is { } n && Math.Ceiling(n) >= 2.5),
+            ("FLOOR(n) < 1", r => r.N is { } n && Math.Floor(n) < 1),
+            ("FLOOR(n - 3) = -3", r => r.N is { } n && Math.Floor(n - 3) == -3),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (where, picks) in cases)
+            {
+                var expected = string.Join(
+                    " ",
+                    Rows.Where(picks).Select(r => r.Id.ToString(CultureInfo.InvariantCulture)).Order(StringComparer.Ordinal));
+                foreach (var (name, engine) in engines)
+                {
+                    var answer = await AnswerAsync(engine, "SELECT id FROM words WHERE " + where, [], ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: WHERE {where} answered [{answer}] where [{expected}] was expected");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
 
     /// <summary>
     /// FLOOR and CEIL written with TRUNCATE, as numbers.md suggests for sending them to a database,
