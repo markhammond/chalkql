@@ -408,6 +408,10 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
         }
 
         message.ParameterTypes.AddRange(request.ParameterTypes.Select(t => t.ToProto()));
+
+        // Which `?` repeats which (F365). Empty, and no bytes, for a statement whose parameters are
+        // positional or each written once.
+        message.ParameterSameAs.AddRange(request.ParameterSameAs.Select(i => (uint)i));
         if (request.Context?.ToProto() is { } context)
         {
             message.Context = context;

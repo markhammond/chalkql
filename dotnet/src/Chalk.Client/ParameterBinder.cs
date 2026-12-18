@@ -172,6 +172,12 @@ internal static class ParameterBinder
         IReadOnlyList<ParameterDescriptor> parameters,
         IReadOnlyList<PlaceholderSlot> slots)
     {
+        var sameAs = SameAs(slots);
+        if (sameAs is not null)
+        {
+            options = options with { ParameterSameAs = sameAs };
+        }
+
         if (options.ParameterTypes is not { Count: > 0 } declared)
         {
             return options;
@@ -188,6 +194,29 @@ internal static class ParameterBinder
         }
 
         return options with { ParameterTypes = types };
+    }
+
+    /// <summary>
+    /// For each rendered <c>?</c>, the index of the first <c>?</c> that takes the same value — an
+    /// <c>@name</c> or <c>$n</c> written more than once, or the same element of a list written more
+    /// than once — or null where no <c>?</c> repeats another, which is every statement whose
+    /// parameters are positional or written once (F365).
+    /// </summary>
+    internal static int[]? SameAs(IReadOnlyList<PlaceholderSlot> slots)
+    {
+        int[]? sameAs = null;
+        Dictionary<PlaceholderSlot, int>? firsts = null;
+        for (var i = 0; i < slots.Count; i++)
+        {
+            firsts ??= new Dictionary<PlaceholderSlot, int>(slots.Count);
+            if (!firsts.TryAdd(slots[i], i))
+            {
+                sameAs ??= [.. Enumerable.Range(0, slots.Count)];
+                sameAs[i] = firsts[slots[i]];
+            }
+        }
+
+        return sameAs;
     }
 
     /// <summary>

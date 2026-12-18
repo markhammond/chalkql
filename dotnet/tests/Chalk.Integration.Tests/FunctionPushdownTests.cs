@@ -492,6 +492,79 @@ public sealed class FunctionPushdownTests(SharedSidecar sidecar, SharedPostgres 
     }
 
     /// <summary>
+    /// F365: a row comparison written out as the comparisons of its values, each named value written
+    /// in every place it is compared, as a grid library and HotChocolate's <c>ToPageAsync</c> page by
+    /// keyset: with the first pair's bound in front, flat, including equality last, with a pair
+    /// compared the other way, and HotChocolate's own page as EF Core sent it. Each answers as the row comparison it is, in process and over each
+    /// database, and PostgreSQL is sent the row.
+    /// </summary>
+    [Fact]
+    public async Task A_row_comparison_written_out_answers_as_the_row_in_every_database()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var engines = await RowEnginesAsync("written");
+        (string Where, Func<int, double?, bool?> Oracle, object?[] Values, string Sent)[] cases =
+        [
+            ("n >= @n AND (n > @n OR (n = @n AND id > @id))",
+                (id, n) => RowComparison([n, id], [3.0, 9], ">"), [3.0, 9], "(\"n\", \"id\") > (?, ?)"),
+            ("n > @n OR (n = @n AND id > @id)",
+                (id, n) => RowComparison([n, id], [3.0, 9], ">"), [3.0, 9], "(\"n\", \"id\") > (?, ?)"),
+            ("n < @n OR (n = @n AND id <= @id)",
+                (id, n) => RowComparison([n, id], [3.0, 9], "<="), [3.0, 9], "(\"n\", \"id\") <= (?, ?)"),
+            ("n > @n OR (n = @n AND id < @id)",
+                (id, n) => RowComparison([n, 9], [3.0, id], ">"), [3.0, 9], "(\"n\", ?) > (?, \"id\")"),
+            // HotChocolate's page for ORDER BY n DESC, id with the key added again, as EF Core sent it.
+            ("n < @value OR (n = @value AND id > @value3) OR (n = @value AND id = @value3 AND id > @value6)",
+                (id, n) => RowComparison([n, 9, 9], [3.0, id, id], "<"), [3.0, 9, 9], "(\"n\", ?, ?) < (?, \"id\", \"id\")"),
+        ];
+        var failures = new List<string>();
+        try
+        {
+            foreach (var (name, engine) in engines)
+            {
+                foreach (var (where, oracle, values, sent) in cases)
+                {
+                    var expected = string.Join(
+                        " ",
+                        Rows.Where(r => oracle(r.Id, r.N) == true)
+                            .Select(r => r.Id.ToString(CultureInfo.InvariantCulture))
+                            .Order(StringComparer.Ordinal));
+                    var sql = "SELECT id FROM words WHERE " + where;
+                    var answer = await AnswerAsync(engine, sql, values, ct);
+                    if (answer != expected)
+                    {
+                        failures.Add($"{name}: {where} answered [{answer}] where [{expected}] was expected");
+                    }
+
+                    if (name == "postgresql")
+                    {
+                        var prepared = await engine.PrepareAsync(sql, ct: ct);
+                        var text = string.Join(
+                            " | ",
+                            PlanWalker.Rels(prepared.Plan.Root)
+                                .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+                                .Select(r => r.RemoteQuery.QueryText));
+                        if (!text.Contains(sent, StringComparison.Ordinal) || text.Contains(" OR ", StringComparison.Ordinal))
+                        {
+                            failures.Add($"{name}: {where} was sent as {text}, not as {sent}");
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var (_, engine) in engines)
+            {
+                await engine.DisposeAsync();
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
     /// F363, D390: keyset paging over a mixed order, <c>ORDER BY n, id DESC</c>, written as a row
     /// comparison with each parameter on the side its column is not, <c>(n, ?) &gt; (?, id)</c>. Each
     /// parameter takes the type of the value it is paired with, so the statement plans with plain

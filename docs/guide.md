@@ -1724,12 +1724,14 @@ What a context's `LogTo` sees is narrower, since it is that context's own:
 
 ### HotChocolate: GraphQL filtering, sorting and Relay paging
 
-HotChocolate's filtering, sorting and projection build an `IQueryable`, and its keyset paging,
-`ToPageAsync` (`GreenDonut.Data.EntityFramework`), works over any EF Core provider. So a client composes
-its own query through GraphQL, and ChalkQL holds the principal's policy over whatever it composed. Page by
-keyset: a cursor holds the last row's sort keys, so a page carries on from the same row across a refresh
-that adds or removes rows before it, which an offset cursor would skip or repeat. A page whose SQL you
-write yourself compares rows: see [Keyset paging: comparing rows](#keyset-paging-comparing-rows).
+HotChocolate's filtering, sorting and projection build an `IQueryable`, and its keyset paging, `ToPageAsync`
+(`GreenDonut.Data.EntityFramework`), works over any EF Core provider. So a client composes its own query
+through GraphQL, and ChalkQL holds the principal's policy over whatever it composed. Page by keyset: a
+cursor holds the last row's sort keys, so a page carries on from the same row across a refresh that adds or
+removes rows before it, which an offset cursor would skip or repeat. `ToPageAsync` writes each page as the
+comparisons of its sort keys, and ChalkQL plans them as the row comparison they are, so PostgreSQL seeks
+straight to the cursor where every key sorts the same way (see
+[Keyset paging: comparing rows](#keyset-paging-comparing-rows)).
 
 ```csharp
 [UsePaging(IncludeTotalCount = true)]
@@ -2194,15 +2196,29 @@ which a database can still seek an index on `placed_at` to, filtering only the r
 it. An in-process table's index on the first value seeks the same bound, keyset paging
 under `LIMIT` included: a page reads from the bound, not from the start of the index.
 
+A row comparison written out as the comparisons of its values is planned as the row
+comparison it is, so a host that cannot write a row still gets the seek.
+`a > @a OR (a = @a AND id > @id)` is `(a, id) > (@a, @id)`, with or without `a >= @a` in
+front, and so is the flat form HotChocolate's `ToPageAsync` writes through EF Core, where
+each disjunct repeats the equalities before it:
+`a > @a OR (a = @a AND id > @id) OR (a = @a AND id = @id AND …)`. A pair compared the other
+way, as a mixed order is paged, is written with its values swapped. Each place must compare
+the same value: a name written again, or a constant. Written out with the bound, PostgreSQL
+16 seeks only to `a` and filters the rows tied on it: a page halfway through a million
+orders read 11,143 buffers, and 10 as a row. Written out without it, as HotChocolate writes
+it, PostgreSQL reads from the start of the index: a page past 960,000 of two million rows
+read 3,683 buffers in 122 ms, and 5 in 0.07 ms as a row.
+
 To page within one tenant, pin the tenant outside the row and compare the rest:
 `WHERE tenant_id = @t AND (placed_at, id) > (@last_placed_at, @last_id)`, which PostgreSQL
 answers from an index on `(tenant_id, placed_at, id)` by seeking straight to the row.
 Written with the tenant in the row as well,
-`tenant_id = @t AND (tenant_id, placed_at, id) > (@t, …)` asks the same, but every
-placeholder is a parameter of its own, a name written twice included, so ChalkQL cannot
-know the first pair is equal. A constant it can:
-`tenant_id = 5 AND (tenant_id, id) > (5, @last_id)` is sent as `tenant_id = 5 AND id > ?`.
-A row is not otherwise a value in ChalkQL: it cannot be selected or passed to a function.
+`tenant_id = @t AND (tenant_id, placed_at, id) > (@t, @last_placed_at, @last_id)` asks the
+same, and ChalkQL drops the pinned pair, since a name written twice is one parameter: it is
+sent as `tenant_id = ? AND (placed_at, id) > (?, ?)`. A constant pins the same way. A
+positional `?` written twice is two parameters, which may hold different values, so with
+`?` write the pin outside the row. A row is not otherwise a value in ChalkQL: it cannot be
+selected or passed to a function.
 
 To page in a mixed order, `ORDER BY a, b DESC`, put each later value on the side its column
 is not: `WHERE (a, @last_b) > (@last_a, b)`. Each parameter takes the type of the value it

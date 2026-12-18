@@ -28,10 +28,11 @@ import org.apache.calcite.sql.SqlKind;
  * it: PostgreSQL 16 seeks an index on {@code (tenant_id, id)} from {@code tenant_id = ?} where both
  * are written, and reads the whole tenant (measured 2026-12-18: 732 buffers against 4). A pinned
  * value is a literal, or the very same parameter, as the row is compared with; another parameter
- * may hold another value. Each placeholder a statement writes is a parameter of its own, a named one
- * written twice included (D287), so with parameters the pin is best written outside the row:
- * {@code tenant_id = ? AND (placed_at, id) > (?, ?)}, which PostgreSQL seeks an index on {@code
- * (tenant_id, placed_at, id)} to directly. Rows pinned in every pair are equal: {@code >}
+ * may hold another value. A named parameter written twice is one parameter (F365), so {@code
+ * tenant_id = @t AND (tenant_id, id) > (@t, @last)} drops its pair; a positional {@code ?} written
+ * twice is two, and its pin is best written outside the row, {@code tenant_id = ? AND (placed_at,
+ * id) > (?, ?)}, which PostgreSQL seeks an index on {@code (tenant_id, placed_at, id)} to
+ * directly. Rows pinned in every pair are equal: {@code >}
  * and {@code <} hold for none of them, {@code >=} and {@code <=} for all.
  */
 public final class PinnedRowComparisonRule extends RelRule<ChalkRuleConfig> {
