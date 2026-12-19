@@ -56,8 +56,9 @@ public static class Chapter15LivePivot
         Tutorial.Plan("plan as Finance", shown.Plan);
         Console.WriteLine();
         Console.WriteLine("    The PIVOT is gone by the time the IR sees it: it is one aggregate whose");
-        Console.WriteLine("    measures carry FILTER, and a projection that puts NULL back where a");
-        Console.WriteLine("    group had no rows at all. Nothing in the executor knows the word.");
+        Console.WriteLine("    measures carry FILTER, and a SUM over no rows is NULL, which is what a");
+        Console.WriteLine("    warehouse holding none of a supplier's stock shows. Nothing in the");
+        Console.WriteLine("    executor knows the word.");
 
         Tutorial.Step("the same statement, four principals");
         await Live.EachPrincipalAsync(engine, entitled, entitlements, perspectives, Live.Positions);

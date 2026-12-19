@@ -112,18 +112,20 @@ public static class Chapter06Functions
         Console.WriteLine("    The rate is a double and the money is exact, and this function is");
         Console.WriteLine("    where the two meet: the IR harmonises an arithmetic call's operands by");
         Console.WriteLine("    kind, so the decimal price times the double rate is computed in");
-        Console.WriteLine("    double, and the cast brings the product back to money, rounding");
-        Console.WriteLine("    half-even to the scale.");
+        Console.WriteLine("    double, and the cast brings the product back to money, rounding its");
+        Console.WriteLine("    exact value half away from zero to the scale.");
 
         await RunAtAsync(engine, "what every line came to, in dollars", Converted);
 
         Console.WriteLine();
         Console.WriteLine("    Read the generated SQL. There is no `usd_line_total` in it: the body");
         Console.WriteLine("    was inlined before validation, so what the planner had was arithmetic");
-        Console.WriteLine("    over four columns, and arithmetic is something DuckDB can do. The two");
-        Console.WriteLine("    joins went with it — the line to its order for the currency and the");
-        Console.WriteLine("    date, the order to the rate in force that day — and the whole");
-        Console.WriteLine("    statement is one remote query.");
+        Console.WriteLine("    over four columns. The two joins went to DuckDB with the decimal part");
+        Console.WriteLine("    of it — the line to its order for the currency and the date, the");
+        Console.WriteLine("    order to the rate in force that day. The last step, the double rate");
+        Console.WriteLine("    and the cast back to money, runs here: DuckDB casts a double's");
+        Console.WriteLine("    decimal digits rather than its value, so it would round some amounts");
+        Console.WriteLine("    a cent away, and no database is sent that cast.");
 
         await AgreeAsync(engine);
 

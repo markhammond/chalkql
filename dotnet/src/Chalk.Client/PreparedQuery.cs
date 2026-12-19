@@ -1028,7 +1028,7 @@ public sealed class PreparedQuery
             _engine.Log);
         if (_indeterminate is { } heard)
         {
-            execution.HearIndeterminate(records => heard(run, records));
+            execution.HearIndeterminate(Hearing(heard, run));
         }
 
         if (clockParameter >= 0)
@@ -1038,6 +1038,16 @@ public sealed class PreparedQuery
 
         return execution;
     }
+
+    /// <summary>
+    /// What an execution of <paramref name="run"/> hands the policy's observer. A method of its own so
+    /// that the closure is made only where there is an observer: a lambda in
+    /// <see cref="ExecuteCoreAsync"/> captured <c>run</c>, which that method declares for every
+    /// execution, so every execution allocated the closure, observed or not.
+    /// </summary>
+    private static Action<IReadOnlyList<IndeterminateHeard>> Hearing(
+        Action<StatementRun, IReadOnlyList<IndeterminateHeard>> heard, StatementRun run) =>
+        records => heard(run, records);
 
     /// <summary>
     /// This statement's options as the planner takes them for <paramref name="rendered"/>: the types

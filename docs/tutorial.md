@@ -55,7 +55,7 @@ worth in dollars, which is chapter 6. Four more tables — `warehouses`,
 | 3 | [Two sources, one query](#3-two-sources-one-query) | the reference tables in SQLite and the facts in DuckDB; the generated remote SQL; pushdown turned down |
 | 4 | [Strings without allocation](#4-strings-without-allocation) | a `Utf8String` column, measured at zero bytes per row |
 | 5 | [Time series](#5-time-series) | a running total over an aggregate, a moving average, a `TUMBLE` bucket |
-| 6 | [Your functions](#6-your-functions) | a SQL body inlined and pushed with the join that feeds it; a C# body kept local |
+| 6 | [Your functions](#6-your-functions) | a SQL body inlined and pushed with the join that feeds it, bar its cast to money; a C# body kept local |
 | 7 | [One table, many places](#7-one-table-many-places) | a partitioned table across two databases, pruned by a predicate |
 | 8 | [Parameters and prepared statements](#8-parameters-and-prepared-statements) | one plan, three bindings; named parameters and a list |
 | 9 | [When the source cannot](#9-when-the-source-cannot) | a predicate the source cannot evaluate, split at the boundary |
@@ -193,7 +193,7 @@ restarts, which is what makes "did this change alter planning?" a question with 
     ORDER BY o.order_id
 
 planner:
-    -- planning: converged after 33 evaluations
+    -- planning: converged after 47 evaluations
     -- logical
     LogicalSort(sort0=[$1], dir0=[ASC])
       LogicalProject(customer=[$5], order_id=[$0], order_date=[$2], freight=[$3])
@@ -205,12 +205,12 @@ planner:
               LogicalProject(customer_id=[$0], company_name=[$1], country=[$3])
                 ChalkTableScan(table=[[main, customers]], projection=[[0, 1, 2, 3]])
     -- physical
-    ChalkProject(customer=[$5], order_id=[$0], order_date=[$2], freight=[$3]): rowcount = 60.0, cumulative cost = {231.88571428571427 rows, 413.0857142857143 cpu, 0.0 io}, id = 416
-      ChalkHashJoin(condition=[=($4, $1)], joinType=[inner]): rowcount = 60.0, cumulative cost = {171.88571428571427 rows, 173.0857142857143 cpu, 0.0 io}, id = 415
-        ChalkTableScan(table=[[main, orders]], projection=[[0, 1, 4, 5]]): rowcount = 60.0, cumulative cost = {34.285714285714285 rows, 34.285714285714285 cpu, 0.0 io}, id = 349
-        ChalkProject(customer_id=[$0], company_name=[$1]): rowcount = 1.2, cumulative cost = {15.2 rows, 16.4 cpu, 0.0 io}, id = 414
-          ChalkFilter(condition=[=($2, 'GB')], sel=[guess(0.1500)]): rowcount = 1.2, cumulative cost = {14.0 rows, 14.0 cpu, 0.0 io}, id = 413
-            ChalkTableScan(table=[[main, customers]], projection=[[0, 1, 3]]): rowcount = 8.0, cumulative cost = {6.0 rows, 6.0 cpu, 0.0 io}, id = 358
+    ChalkProject(customer=[$5], order_id=[$0], order_date=[$2], freight=[$3]): rowcount = 60.0, cumulative cost = {231.88571428571427 rows, 413.0857142857143 cpu, 0.0 io}, id = 482
+      ChalkHashJoin(condition=[=($4, $1)], joinType=[inner]): rowcount = 60.0, cumulative cost = {171.88571428571427 rows, 173.0857142857143 cpu, 0.0 io}, id = 481
+        ChalkTableScan(table=[[main, orders]], projection=[[0, 1, 4, 5]]): rowcount = 60.0, cumulative cost = {34.285714285714285 rows, 34.285714285714285 cpu, 0.0 io}, id = 431
+        ChalkProject(customer_id=[$0], company_name=[$1]): rowcount = 1.2, cumulative cost = {15.2 rows, 16.4 cpu, 0.0 io}, id = 480
+          ChalkFilter(condition=[=($2, 'GB')], sel=[guess(0.1500)]): rowcount = 1.2, cumulative cost = {14.0 rows, 14.0 cpu, 0.0 io}, id = 479
+            ChalkTableScan(table=[[main, customers]], projection=[[0, 1, 3]]): rowcount = 8.0, cumulative cost = {6.0 rows, 6.0 cpu, 0.0 io}, id = 418
 the IR Chalk executes:
     Plan ir_version=1 digest=b0c82e2d81e20454 context_id=tutorial-02a catalog_epoch=1
       Project [$5, $0, $2, $3] rows=60 out=[customer:STRING, order_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2)] collations=[($1 ASC NULLS LAST)]
@@ -395,11 +395,14 @@ predicate evaluated here. The rows are the same, which is the point of having th
     ORDER BY d.order_id, p.product_id
 
 plan:
-    Plan ir_version=1 digest=2332fd7611b5434e context_id=tutorial-03 catalog_epoch=1
+    Plan ir_version=1 digest=69de6dcb9e96011c context_id=tutorial-03 catalog_epoch=1
       Project [$0, $1, $2, $3] rows=2500 out=[supplier:STRING, product_name:STRING, order_id:I32, quantity:I32]
         Sort [$2 ASC NULLS LAST, $4 ASC NULLS LAST] rows=2500 out=[supplier:STRING, product_name:STRING, order_id:I32, quantity:I32, product_id:I32] collations=[($2 ASC NULLS LAST, $4 ASC NULLS LAST)]
-          Project [$2, $1, $3, $5, $0] rows=2500 out=[supplier:STRING, product_name:STRING, order_id:I32, quantity:I32, product_id:I32]
-            NestedLoopJoin Inner on EQ($4, $0) rows=2500 out=[product_id:I32, product_name:STRING, company_name:STRING, order_id:I32, product_id0:I32, quantity:I32]
+          Project [$5, $4, $0, $2, $3] rows=2500 out=[supplier:STRING, product_name:STRING, order_id:I32, quantity:I32, product_id:I32]
+            NestedLoopJoin Inner on EQ($1, $3) rows=2500 out=[order_id:I32, product_id:I32, quantity:I32, product_id0:I32, product_name:STRING, company_name:STRING]
+              Filter GT($2, 22) rows=5263.158 out=[order_id:I32, product_id:I32, quantity:I32]
+                Project [$0, $1, $3] rows=50000 out=[order_id:I32, product_id:I32, quantity:I32]
+                  Read facts.facts.order_details projection=[0,1,2,3,4] rows=50000 out=[order_id:I32, product_id:I32, unit_price:DECIMAL(28,2), quantity:I32, discount:DECIMAL(28,2)]
               Project [$0, $2, $4] rows=1 out=[product_id:I32, product_name:STRING, company_name:STRING]
                 NestedLoopJoin Inner on EQ($3, $1) rows=1 out=[product_id:I32, supplier_id:STRING, product_name:STRING, supplier_id0:STRING, company_name:STRING]
                   Project [$0, 'A', $2] rows=3.333 out=[product_id:I32, supplier_id:STRING, product_name:STRING]
@@ -409,9 +412,6 @@ plan:
                   Filter EQ($0, 'A') rows=1 out=[supplier_id:STRING, company_name:STRING]
                     Project [$0, $1] rows=6 out=[supplier_id:STRING, company_name:STRING]
                       Read oltp.oltp.suppliers projection=[0,1,2] rows=6 out=[supplier_id:STRING, company_name:STRING, country:STRING]
-              Filter GT($2, 22) rows=5263.158 out=[order_id:I32, product_id:I32, quantity:I32]
-                Project [$0, $1, $3] rows=50000 out=[order_id:I32, product_id:I32, quantity:I32]
-                  Read facts.facts.order_details projection=[0,1,2,3,4] rows=50000 out=[order_id:I32, product_id:I32, unit_price:DECIMAL(28,2), quantity:I32, discount:DECIMAL(28,2)]
 
 what each source was asked to run:
     (no RemoteQuery: nothing was pushed, so the source is scanned)
@@ -471,8 +471,8 @@ threads meanwhile is counted.
 
 ```
 -- what a row costs on the managed heap
-    17000 rows in one batch: 2152 bytes allocated
-    34000 rows in one batch: 2152 bytes allocated
+    17000 rows in one batch: 2176 bytes allocated
+    34000 rows in one batch: 2176 bytes allocated
     slope: 0.0000 bytes per row
     The allocation gates hold a POCO Utf8String column at 0.0000 bytes per row.
     Two sizes read in one batch each, because a slope taken with the batch count
@@ -509,12 +509,12 @@ along that customer's orders in date order.
     ORDER BY c.company_name, o.order_date
 
 plan:
-    Plan ir_version=1 digest=4d81655ba370e199 context_id=tutorial-05 catalog_epoch=1
-      Sort [$0 ASC NULLS LAST, $1 ASC NULLS LAST] rows=3.75 out=[customer:STRING, order_date:TIMESTAMP(9), order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
-        Project [$2, $1, $3, $4] rows=3.75 out=[customer:STRING, order_date:TIMESTAMP(9), order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)]
+    Plan ir_version=1 digest=4b1af2a47ef9e8d0 context_id=tutorial-05 catalog_epoch=1
+      Project [$2, $1, $3, $4] rows=3.75 out=[customer:STRING, order_date:TIMESTAMP(9), order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
+        Sort [$2 ASC NULLS LAST, $1 ASC NULLS LAST] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($2 ASC NULLS LAST, $1 ASC NULLS LAST)]
           Window partition=[$0] order=[$1 ASC NULLS LAST] frame=RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW calls=[SUM($3)->DECIMAL(38,2)] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
             Sort [$0 ASC NULLS LAST, $1 ASC NULLS LAST] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
-              HashAggregate keys=[1,2,3] measures=[SUM0($5)->DECIMAL(38,2)] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2)]
+              HashAggregate keys=[1,2,3] measures=[SUM($5)->DECIMAL(38,2)] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2)]
                 Project [$2, $3, $4, $5, $0, $1] rows=37.5 out=[order_id:I32, customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_id0:I32, $f3:DECIMAL(38,2)]
                   HashJoin Inner left_keys=[0] right_keys=[0] rows=37.5 out=[order_id:I32, $f3:DECIMAL(38,2), order_id0:I32, customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING]
                     Project [$0, MULTIPLY($1, CAST($2 AS DECIMAL(28,2)))] rows=150 out=[order_id:I32, $f3:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST)]
@@ -636,13 +636,15 @@ rather than quietly shadowed.
     The rate is a double and the money is exact, and this function is
     where the two meet: the IR harmonises an arithmetic call's operands by
     kind, so the decimal price times the double rate is computed in
-    double, and the cast brings the product back to money, rounding
-    half-even to the scale.
+    double, and the cast brings the product back to money, rounding its
+    exact value half away from zero to the scale.
 ```
 
 There is no `usd_line_total` in the generated SQL: the body was inlined before validation,
-so what the planner had was arithmetic over four columns — and arithmetic is something DuckDB
-can do. Both joins went with it, and the whole statement is one remote query.
+so what the planner had was arithmetic over four columns. Both joins went to DuckDB with the
+decimal part of it. The last step, the double rate and the cast back to money, runs here:
+DuckDB casts a double's decimal digits rather than its value, and no database is sent that
+cast.
 
 ```
 -- what every line came to, in dollars
@@ -657,11 +659,12 @@ can do. Both joins went with it, and the whole statement is one remote query.
     ORDER BY d.order_id, d.product_id
 
 plan:
-    Plan ir_version=1 digest=70d8555c47fb92ac context_id=tutorial-06 catalog_epoch=1
-      RemoteQuery source=facts dialect=duckdb sql='SELECT "t4"."order_id", "t4"."product_id", "t4"."currency", "t4"."quantity", "usd_rates"."rate", CAST("t4"."EXPR$0" * "usd_rates"."rate" AS DECIMAL(18, 2)) AS "usd" FROM "usd_rates" INNER JOIN (SELECT "t3"."order_id", "t3"."product_id", "t3"."quantity", "t1"."currency", "t1"."order_date0", "t3"."EXPR$0" FROM (SELECT "order_id", "currency", CAST("order_date" AS DATE) AS "order_date0" FROM (SELECT "order_id", "order_date", "currency" FROM "orders") AS "t" WHERE "order_id" <= 8) AS "t1" INNER JOIN (SELECT "order_id", "product_id", "quantity", CAST("unit_price" AS DECIMAL(28, 2)) * "quantity" * (1 - CAST("discount" AS DECIMAL(28, 2))) AS "EXPR$0" FROM "order_details" WHERE "order_id" <= 8) AS "t3" ON "t1"."order_id" = "t3"."order_id") AS "t4" ON "usd_rates"."currency" = "t4"."currency" AND "usd_rates"."ts" = "t4"."order_date0" ORDER BY "t4"."order_id", "t4"."product_id"' pushed_plan=yes rows=25000 out=[order_id:I32, product_id:I32, currency:STRING, quantity:I32, rate:FP64, usd:DECIMAL(18,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
+    Plan ir_version=1 digest=6dc2bcd72ef70e3f context_id=tutorial-06 catalog_epoch=1
+      Project [$0, $1, $3, $2, $8, CAST(MULTIPLY(CAST($5 AS FP64), $8) AS DECIMAL(18,2))] rows=25000 out=[order_id:I32, product_id:I32, currency:STRING, quantity:I32, rate:FP64, usd:DECIMAL(18,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
+        RemoteQuery source=facts dialect=duckdb sql='SELECT "t4"."order_id", "t4"."product_id", "t4"."quantity", "t4"."currency", "t4"."order_date0", "t4"."EXPR$0", "usd_rates"."currency" AS "currency0", "usd_rates"."ts", "usd_rates"."rate" FROM (SELECT "t3"."order_id", "t3"."product_id", "t3"."quantity", "t1"."currency", "t1"."order_date0", "t3"."EXPR$0" FROM (SELECT "order_id", "currency", CAST("order_date" AS DATE) AS "order_date0" FROM (SELECT "order_id", "order_date", "currency" FROM "orders") AS "t" WHERE "order_id" <= 8) AS "t1" INNER JOIN (SELECT "order_id", "product_id", "quantity", CAST("unit_price" AS DECIMAL(28, 2)) * "quantity" * (1 - CAST("discount" AS DECIMAL(28, 2))) AS "EXPR$0" FROM "order_details" WHERE "order_id" <= 8) AS "t3" ON "t1"."order_id" = "t3"."order_id") AS "t4" INNER JOIN "usd_rates" ON "t4"."currency" = "usd_rates"."currency" AND "t4"."order_date0" = "usd_rates"."ts" ORDER BY "t4"."order_id", "t4"."product_id"' pushed_plan=yes rows=25000 out=[order_id:I32, product_id:I32, quantity:I32, currency:STRING, order_date0:DATE, EXPR$0:DECIMAL(38,4), currency0:STRING, ts:DATE, rate:FP64] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
 
 what the database was asked to run:
-    facts (duckdb): SELECT "t4"."order_id", "t4"."product_id", "t4"."currency", "t4"."quantity", "usd_rates"."rate", CAST("t4"."EXPR$0" * "usd_rates"."rate" AS DECIMAL(18, 2)) AS "usd" FROM "usd_rates" INNER JOIN (SELECT "t3"."order_id", "t3"."product_id", "t3"."quantity", "t1"."currency", "t1"."order_date0", "t3"."EXPR$0" FROM (SELECT "order_id", "currency", CAST("order_date" AS DATE) AS "order_date0" FROM (SELECT "order_id", "order_date", "currency" FROM "orders") AS "t" WHERE "order_id" <= 8) AS "t1" INNER JOIN (SELECT "order_id", "product_id", "quantity", CAST("unit_price" AS DECIMAL(28, 2)) * "quantity" * (1 - CAST("discount" AS DECIMAL(28, 2))) AS "EXPR$0" FROM "order_details" WHERE "order_id" <= 8) AS "t3" ON "t1"."order_id" = "t3"."order_id") AS "t4" ON "usd_rates"."currency" = "t4"."currency" AND "usd_rates"."ts" = "t4"."order_date0" ORDER BY "t4"."order_id", "t4"."product_id"
+    facts (duckdb): SELECT "t4"."order_id", "t4"."product_id", "t4"."quantity", "t4"."currency", "t4"."order_date0", "t4"."EXPR$0", "usd_rates"."currency" AS "currency0", "usd_rates"."ts", "usd_rates"."rate" FROM (SELECT "t3"."order_id", "t3"."product_id", "t3"."quantity", "t1"."currency", "t1"."order_date0", "t3"."EXPR$0" FROM (SELECT "order_id", "currency", CAST("order_date" AS DATE) AS "order_date0" FROM (SELECT "order_id", "order_date", "currency" FROM "orders") AS "t" WHERE "order_id" <= 8) AS "t1" INNER JOIN (SELECT "order_id", "product_id", "quantity", CAST("unit_price" AS DECIMAL(28, 2)) * "quantity" * (1 - CAST("discount" AS DECIMAL(28, 2))) AS "EXPR$0" FROM "order_details" WHERE "order_id" <= 8) AS "t3" ON "t1"."order_id" = "t3"."order_id") AS "t4" INNER JOIN "usd_rates" ON "t4"."currency" = "usd_rates"."currency" AND "t4"."order_date0" = "usd_rates"."ts" ORDER BY "t4"."order_id", "t4"."product_id"
 
     order_id  product_id  currency  quantity  rate    usd
     --------  ----------  --------  --------  ------  ------
@@ -681,10 +684,12 @@ what the database was asked to run:
 
     Read the generated SQL. There is no `usd_line_total` in it: the body
     was inlined before validation, so what the planner had was arithmetic
-    over four columns, and arithmetic is something DuckDB can do. The two
-    joins went with it — the line to its order for the currency and the
-    date, the order to the rate in force that day — and the whole
-    statement is one remote query.
+    over four columns. The two joins went to DuckDB with the decimal part
+    of it — the line to its order for the currency and the date, the
+    order to the rate in force that day. The last step, the double rate
+    and the cast back to money, runs here: DuckDB casts a double's
+    decimal digits rather than its value, so it would round some amounts
+    a cent away, and no database is sent that cast.
 ```
 
 The claim that makes that safe is that the two answers agree. The same statement is run
@@ -714,13 +719,12 @@ A C# body is the other case: opaque, and the source has never heard of it.
     ORDER BY d.order_id, d.product_id
 
 plan:
-    Plan ir_version=1 digest=7cf3d53ef64be848 context_id=tutorial-06 catalog_epoch=1
-      Sort [$0 ASC NULLS LAST, $1 ASC NULLS LAST] rows=25000 out=[order_id:I32, product_id:I32, quantity:I32, band:STRING] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
-        Project [$0, $1, $2, facts.size_band($2)] rows=25000 out=[order_id:I32, product_id:I32, quantity:I32, band:STRING]
-          RemoteQuery source=facts dialect=duckdb sql='SELECT "order_id", "product_id", "quantity" FROM (SELECT "order_id", "product_id", "quantity" FROM "order_details") AS "t" WHERE "order_id" <= 4' pushed_plan=yes rows=25000 out=[order_id:I32, product_id:I32, quantity:I32]
+    Plan ir_version=1 digest=9b8196bdb2629d42 context_id=tutorial-06 catalog_epoch=1
+      Project [$0, $1, $2, facts.size_band($2)] rows=25000 out=[order_id:I32, product_id:I32, quantity:I32, band:STRING] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
+        RemoteQuery source=facts dialect=duckdb sql='SELECT "order_id", "product_id", "quantity" FROM (SELECT "order_id", "product_id", "quantity" FROM "order_details") AS "t" WHERE "order_id" <= 4 ORDER BY "order_id", "product_id"' pushed_plan=yes rows=25000 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
 
 what the database was asked to run:
-    facts (duckdb): SELECT "order_id", "product_id", "quantity" FROM (SELECT "order_id", "product_id", "quantity" FROM "order_details") AS "t" WHERE "order_id" <= 4
+    facts (duckdb): SELECT "order_id", "product_id", "quantity" FROM (SELECT "order_id", "product_id", "quantity" FROM "order_details") AS "t" WHERE "order_id" <= 4 ORDER BY "order_id", "product_id"
 
     order_id  product_id  quantity  band
     --------  ----------  --------  ------
@@ -783,9 +787,9 @@ at planning: `partitions=1`, one remote call.
     ORDER BY order_year
 
 plan:
-    Plan ir_version=1 digest=a5ed632af1d35c47 context_id=tutorial-07 catalog_epoch=1
+    Plan ir_version=1 digest=a50d8b68f8f26335 context_id=tutorial-07 catalog_epoch=1
       Sort [$0 ASC NULLS LAST] rows=1 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST)]
-        HashAggregate keys=[0] measures=[COUNT()->I64, SUM0($1)->DECIMAL(38,2)] rows=1 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)]
+        HashAggregate keys=[0] measures=[COUNT()->I64, SUM($1)->DECIMAL(38,2)] rows=1 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)]
           Project [2026, $5] rows=1462.2 out=[order_year:I32, freight:DECIMAL(28,2)]
             Filter EQ($7, 2026) rows=1462.2 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2), currency:STRING, order_year:I32]
               PartitionedScan partitions=1 values=[2026] rows=9748 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2), currency:STRING, order_year:I32]
@@ -816,9 +820,9 @@ asks for one.
     ORDER BY order_year
 
 plan:
-    Plan ir_version=1 digest=1846cb62f5f8cd26 context_id=tutorial-07 catalog_epoch=1
+    Plan ir_version=1 digest=25a0519c6c8a6bf5 context_id=tutorial-07 catalog_epoch=1
       Sort [$0 ASC NULLS LAST] rows=2000 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST)]
-        HashAggregate keys=[7] measures=[COUNT()->I64, SUM0($5)->DECIMAL(38,2)] rows=2000 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)]
+        HashAggregate keys=[7] measures=[COUNT()->I64, SUM($5)->DECIMAL(38,2)] rows=2000 out=[order_year:I32, orders:I64, freight:DECIMAL(38,2)]
           PartitionedScan partitions=2 values=[2026, 2027] rows=20000 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2), currency:STRING, order_year:I32]
             RemoteQuery source=archive dialect=duckdb sql='SELECT "order_id", "customer_id", "employee_id", "region_id", "order_date", "freight", "currency", "order_year" FROM "orders_2026"' pushed_plan=yes rows=9748 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2), currency:STRING, order_year:I32]
             RemoteQuery source=current dialect=duckdb sql='SELECT "order_id", "customer_id", "employee_id", "region_id", "order_date", "freight", "currency", "order_year" FROM "orders_2027"' pushed_plan=yes rows=10252 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2), currency:STRING, order_year:I32]
@@ -856,25 +860,25 @@ Three bindings, one plan digest. The values never reach the SQL.
     GROUP BY c.company_name
     ORDER BY c.company_name
 
-    style Positional, 2 parameters (String, I32), plan b54a3975d1ddd11d
+    style Positional, 2 parameters (String, I32), plan a89acd5fc6fb8010
 
     country = 'GB', region_id = 3
     customer          orders  freight
     ----------------  ------  -------
     Harbour Partners  1       88.5
-    plan b54a3975d1ddd11d — the same plan every time
+    plan a89acd5fc6fb8010 — the same plan every time
 
     country = 'SE', region_id = 1
     customer           orders  freight
     -----------------  ------  -------
     Northwind Trading  1       12
-    plan b54a3975d1ddd11d — the same plan every time
+    plan a89acd5fc6fb8010 — the same plan every time
 
     country = 'JP', region_id = 8
     customer      orders  freight
     ------------  ------  -------
     Kanto Supply  1       59.25
-    plan b54a3975d1ddd11d — the same plan every time
+    plan a89acd5fc6fb8010 — the same plan every time
 ```
 
 The other two styles: Dapper-style named parameters, and a list expanded into the `IN`
@@ -1000,7 +1004,7 @@ A customer's own buyer sees their lines, and every column of them.
 ```
 -- Harbour Partners' own buyer — their lines, every column of them
 plan:
-    Plan ir_version=1 digest=4fb1a574ddd79daa context_id=tutorial-10 catalog_epoch=1
+    Plan ir_version=1 digest=28e27279c3d33740 context_id=tutorial-10 catalog_epoch=1
       Project [$0, $1, $3, $2] rows=150 out=[order_id:I32, product_id:I32, quantity:I32, unit_price:DECIMAL(28,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         HashJoin Semi left_keys=[0] right_keys=[0] rows=150 out=[order_id:I32, product_id:I32, unit_price:DECIMAL(28,2), quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
           Read shop.main.order_details projection=[0,1,2,3] descriptor=add2eaf8e4e15354898f3ee1c559d415 entitled rows=150 out=[order_id:I32, product_id:I32, unit_price:DECIMAL(28,2), quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -1030,7 +1034,7 @@ The same statement, the other perspective.
 ```
 -- Supplier A's representative — the same statement, the other perspective
 plan:
-    Plan ir_version=1 digest=e3b99e109b4642a7 context_id=tutorial-10 catalog_epoch=1
+    Plan ir_version=1 digest=b2db8c18ea834ca5 context_id=tutorial-10 catalog_epoch=1
       Project [$0, $1, $2, NULL:DECIMAL(28,2)?] rows=150 out=[order_id:I32, product_id:I32, quantity:I32, unit_price:DECIMAL(28,2)?] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         HashJoin Semi left_keys=[1] right_keys=[0] rows=150 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
           Read shop.main.order_details projection=[0,1,3] disclosures=[2:REDACTED, 4:AGGREGATE] descriptor=add2eaf8e4e15354898f3ee1c559d415 entitled rows=150 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -1083,10 +1087,10 @@ report:
 
     product_id  average_discount  lines
     ----------  ----------------  -----
-    1           0.08              6
-    7           0.08              7
-    13          0.06              7
-    19          0.08              7
+    1           0.075             6
+    7           0.078571          7
+    13          0.064286          7
+    19          0.078571          7
 
     `discount` is AggregateOnly for a supplier under a group-size floor of
     three: the average over a large enough group is a fact about the market,
@@ -1119,7 +1123,7 @@ handled, whoever bought.
 ```
 -- employee 5, everywhere: the orders they handled, whoever bought
 plan:
-    Plan ir_version=1 digest=ad95f4095ce5571b context_id=tutorial-10 catalog_epoch=1
+    Plan ir_version=1 digest=8591e28e22542e19 context_id=tutorial-10 catalog_epoch=1
       Project [$0, $1, 5, $3, $4] rows=9 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
         Filter EQ($2, 5) rows=9 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
           Read shop.main.orders projection=[0,1,2,3,4] descriptor=ca1fbcf1ae27e535c2b521c9b1f66164 entitled rows=60 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
@@ -1143,7 +1147,7 @@ employee 5 did on their account and nothing of any other customer.
 ```
 -- employee 5, within customer 7: one auditor, one account
 plan:
-    Plan ir_version=1 digest=e1f0dbe7587783e4 context_id=tutorial-10 catalog_epoch=1
+    Plan ir_version=1 digest=aa3eb46d55c391bc context_id=tutorial-10 catalog_epoch=1
       Project [$0, 7, 5, $3, $4] rows=1.35 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
         Filter AND(EQ($2, 5), EQ($1, 7)) rows=1.35 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
           Read shop.main.orders projection=[0,1,2,3,4] descriptor=ca1fbcf1ae27e535c2b521c9b1f66164 entitled rows=60 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
@@ -1167,7 +1171,7 @@ plan:
 ```
 -- And the third axis: a region, on orders and on nothing else
 plan:
-    Plan ir_version=1 digest=6babf06f35814b90 context_id=tutorial-10 catalog_epoch=1
+    Plan ir_version=1 digest=6c9e0e08813acec8 context_id=tutorial-10 catalog_epoch=1
       Project [$0, $1, $2, 7, $4] rows=9 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
         Filter EQ($3, 7) rows=9 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
           Read shop.main.orders projection=[0,1,2,3,4] descriptor=ca1fbcf1ae27e535c2b521c9b1f66164 entitled rows=60 out=[order_id:I32, customer_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST)]
@@ -1215,7 +1219,7 @@ The customer's hop: a line is visible when its order is.
 ```
 -- the customer's hop: a line is visible when its order is
 plan:
-    Plan ir_version=1 digest=bc36fccab6c55393 context_id=tutorial-11 catalog_epoch=1
+    Plan ir_version=1 digest=8147e82ba8d8a3bb context_id=tutorial-11 catalog_epoch=1
       Project [$0, $1, $2, $4] rows=22.5 out=[order_id:I32, product_id:I32, quantity:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         HashJoin Inner left_keys=[0] right_keys=[0] rows=22.5 out=[order_id:I32, product_id:I32, quantity:I32, order_id0:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
           HashJoin Semi left_keys=[0] right_keys=[0] rows=150 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -1255,7 +1259,7 @@ never mentions `products` — the policy brought it.
 ```
 -- the supplier's hop: the same line, visible because of its product
 plan:
-    Plan ir_version=1 digest=ae80c7f61c02bd53 context_id=tutorial-11 catalog_epoch=1
+    Plan ir_version=1 digest=d81091b7ffcd1e4c context_id=tutorial-11 catalog_epoch=1
       Project [$0, $1, $2, $4] rows=137.944 out=[order_id:I32, product_id:I32, quantity:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         HashJoin Inner left_keys=[0] right_keys=[0] rows=137.944 out=[order_id:I32, product_id:I32, quantity:I32, order_id0:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
           HashJoin Semi left_keys=[1] right_keys=[0] rows=150 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -1299,7 +1303,7 @@ And a grant that reaches everywhere, where both joins disappear.
 ```
 -- Finance reaches everywhere — and the joins disappear
 plan:
-    Plan ir_version=1 digest=340bcef2d41f05c7 context_id=tutorial-11 catalog_epoch=1
+    Plan ir_version=1 digest=ef898b09ddc71746 context_id=tutorial-11 catalog_epoch=1
       Project [$0, $1, $2, $4] rows=150 out=[order_id:I32, product_id:I32, quantity:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         HashJoin Inner left_keys=[0] right_keys=[0] rows=150 out=[order_id:I32, product_id:I32, quantity:I32, order_id0:I32, order_date:TIMESTAMP(9)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
           Read shop.main.order_details projection=[0,1,3] descriptor=add2eaf8e4e15354898f3ee1c559d415 entitled rows=150 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -1367,7 +1371,7 @@ which is exactly the layout the schema was arranged for.
 ```
 -- supplier A's representative asks for orders
 plan:
-    Plan ir_version=1 digest=5bf741360a491508 context_id=tutorial-12 catalog_epoch=1
+    Plan ir_version=1 digest=1a770ba4e54ed2a1 context_id=tutorial-12 catalog_epoch=1
       Sort [$0 ASC NULLS LAST] rows=7.5 out=[order_id:I32, order_date:TIMESTAMP(9), employee_id:I32] collations=[($0 ASC NULLS LAST)]
         Project [$0, $2, $1] rows=7.5 out=[order_id:I32, order_date:TIMESTAMP(9), employee_id:I32]
           Project [$1, $2, $3] rows=7.5 out=[order_id:I32, employee_id:I32, order_date:TIMESTAMP(9)]
@@ -1415,7 +1419,7 @@ asked.
 ```
 -- and the customer, who reaches the same table the other way
 plan:
-    Plan ir_version=1 digest=cd64ec27d2d2ba23 context_id=tutorial-12 catalog_epoch=1
+    Plan ir_version=1 digest=25bffa89c2d0f95c context_id=tutorial-12 catalog_epoch=1
       RemoteQuery source=facts dialect=duckdb sql='SELECT "order_id", "order_date", "employee_id" FROM (SELECT "order_id", "customer_id", "employee_id", "order_date" FROM "orders") AS "t" WHERE "customer_id" = 3 AND "order_id" <= 40 ORDER BY "order_id"' pushed_plan=yes rows=4.5 out=[order_id:I32, order_date:TIMESTAMP(9), employee_id:I32] collations=[($0 ASC NULLS LAST)]
 
 what each source was asked to run:
@@ -1478,7 +1482,7 @@ where its own principals differ.
 ```
 -- the base plan: the customer and the caller left open, one plan for everybody
 plan:
-    Plan ir_version=1 digest=0ab4a7b2a8c077c9 context_id=tutorial-13 catalog_epoch=1
+    Plan ir_version=1 digest=1871bae4a5a2dd98 context_id=tutorial-13 catalog_epoch=1
       Sort [$0 ASC NULLS LAST, $1 ASC NULLS LAST] rows=84.375 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         Project [$1, $2, $3] rows=84.375 out=[order_id:I32, product_id:I32, quantity:I32]
           LookupJoin Inner driving_keys=[0] lookup_keys=[0] max_keys_per_call=1000 key_set=in rows=84.375 out=[$chalk$key:I32, order_id:I32, product_id:I32, quantity:I32]
@@ -1542,7 +1546,7 @@ the database can answer, and the lookups that carried it are gone.
 ```
 -- the tenant plan: the customer's grants folded, the person left open
 plan:
-    Plan ir_version=1 digest=e6877ff4e9aab18f context_id=tutorial-13 catalog_epoch=1
+    Plan ir_version=1 digest=38763df5c06e9dbd context_id=tutorial-13 catalog_epoch=1
       RemoteQuery source=facts dialect=duckdb sql='SELECT "order_id", "product_id", "quantity" FROM "order_details" AS "t" WHERE EXISTS (SELECT 1 FROM (SELECT "order_id" AS "$chalk$key" FROM (SELECT "order_id", "customer_id" FROM "orders") AS "t0" WHERE "customer_id" = 3) AS "t2" WHERE "t"."order_id" = "t2"."$chalk$key") ORDER BY "order_id", "product_id"' pushed_plan=yes rows=22.5 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
 
 context:
@@ -1557,7 +1561,7 @@ remote queries:
     facts (duckdb): SELECT "order_id", "product_id", "quantity" FROM "order_details" AS "t" WHERE EXISTS (SELECT 1 FROM (SELECT "order_id" AS "$chalk$key" FROM (SELECT "order_id", "customer_id" FROM "orders") AS "t0" WHERE "customer_id" = 3) AS "t2" WHERE "t"."order_id" = "t2"."$chalk$key") ORDER BY "order_id", "product_id"
 
 stages:
-    narrowed from 0ab4a7b2a8c077c9 -> entitlements -> hep -> volcano -> root-project
+    narrowed from 1871bae4a5a2dd98 -> entitlements -> hep -> volcano -> root-project
 
     as Harbour Partners' buyer:
     order_id  product_id  quantity
@@ -1588,7 +1592,7 @@ rather than by writing the statement out again.
 ```
 -- the person's plan: everything folded, nothing left to bind
 plan:
-    Plan ir_version=1 digest=e6877ff4e9aab18f context_id=tutorial-13 catalog_epoch=1
+    Plan ir_version=1 digest=38763df5c06e9dbd context_id=tutorial-13 catalog_epoch=1
       RemoteQuery source=facts dialect=duckdb sql='SELECT "order_id", "product_id", "quantity" FROM "order_details" AS "t" WHERE EXISTS (SELECT 1 FROM (SELECT "order_id" AS "$chalk$key" FROM (SELECT "order_id", "customer_id" FROM "orders") AS "t0" WHERE "customer_id" = 3) AS "t2" WHERE "t"."order_id" = "t2"."$chalk$key") ORDER BY "order_id", "product_id"' pushed_plan=yes rows=22.5 out=[order_id:I32, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
 
 context:
@@ -1603,7 +1607,7 @@ remote queries:
     facts (duckdb): SELECT "order_id", "product_id", "quantity" FROM "order_details" AS "t" WHERE EXISTS (SELECT 1 FROM (SELECT "order_id" AS "$chalk$key" FROM (SELECT "order_id", "customer_id" FROM "orders") AS "t0" WHERE "customer_id" = 3) AS "t2" WHERE "t"."order_id" = "t2"."$chalk$key") ORDER BY "order_id", "product_id"
 
 stages:
-    narrowed from e6877ff4e9aab18f -> entitlements -> hep -> volcano -> root-project
+    narrowed from 38763df5c06e9dbd -> entitlements -> hep -> volcano -> root-project
 
     as employee 5 of Harbour Partners:
     order_id  product_id  quantity
@@ -1673,9 +1677,9 @@ of the search worth watching.
     Sample the root's best cost every N rule evaluations, and stop when
     three samples in a row show no improvement:
 
-    patience 3, interval 5: Converged after 188 rule matches, cost ratio 0.6971, the plan the full search found
+    patience 3, interval 5: Converged after 180 rule matches, cost ratio 0.8725, a plan the full search improved on
 
-    patience 3, interval 20: Converged after 188 rule matches, cost ratio 0.6971, the plan the full search found
+    patience 3, interval 20: Converged after 189 rule matches, cost ratio 0.9786, the plan the full search found
 
     Sampling sooner stops sooner and settles for the plan it had. The count
     is where an interval comes from: measure the statement once, then pick
@@ -1741,18 +1745,18 @@ aggregates before the IR ever sees it.
     ORDER BY supplier_id
 
 plan as Finance:
-    Plan ir_version=1 digest=decfa215e00c458a context_id=tutorial-15 catalog_epoch=1
+    Plan ir_version=1 digest=36a85ee63aa85e92 context_id=tutorial-15 catalog_epoch=1
       Sort [$0 ASC NULLS LAST] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?] collations=[($0 ASC NULLS LAST)]
-        Project [$0, CASE WHEN EQ($2, CAST(0 AS I64)) THEN NULL:I32? ELSE $1 END, CASE WHEN EQ($4, CAST(0 AS I64)) THEN NULL:I32? ELSE $3 END, CASE WHEN EQ($6, CAST(0 AS I64)) THEN NULL:I32? ELSE $5 END] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?]
-          HashAggregate keys=[6] measures=[SUM0($1) FILTER ISTRUE($2)->I32, COUNT() FILTER ISTRUE($2)->I64, SUM0($1) FILTER ISTRUE($3)->I32, COUNT() FILTER ISTRUE($3)->I64, SUM0($1) FILTER ISTRUE($4)->I32, COUNT() FILTER ISTRUE($4)->I64] rows=5.992 out=[supplier_id:STRING, ams_qty:I32, $f2:I64, sfo_qty:I32, $f4:I64, sin_qty:I32, $f6:I64]
-            HashJoin Inner left_keys=[0] right_keys=[0] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL, product_id0:I32, supplier_id:STRING]
-              Project [$1, $2, EQ($0, 'AMS'), EQ($0, 'SFO'), EQ($0, 'SIN')] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL]
-                Read shop.main.inventory_positions projection=[0,1,3] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=36 out=[warehouse_id:STRING, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
-              Read shop.main.products projection=[0,1] descriptor=a87b3b38d0608c63b89c102be0be5745 entitled rows=20 out=[product_id:I32, supplier_id:STRING] collations=[($0 ASC NULLS LAST)]
+        HashAggregate keys=[6] measures=[SUM($1) FILTER ISTRUE($2)->I32?, SUM($1) FILTER ISTRUE($3)->I32?, SUM($1) FILTER ISTRUE($4)->I32?] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?]
+          HashJoin Inner left_keys=[0] right_keys=[0] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL, product_id0:I32, supplier_id:STRING]
+            Project [$1, $2, EQ($0, 'AMS'), EQ($0, 'SFO'), EQ($0, 'SIN')] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL]
+              Read shop.main.inventory_positions projection=[0,1,3] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=36 out=[warehouse_id:STRING, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
+            Read shop.main.products projection=[0,1] descriptor=a87b3b38d0608c63b89c102be0be5745 entitled rows=20 out=[product_id:I32, supplier_id:STRING] collations=[($0 ASC NULLS LAST)]
 
     The PIVOT is gone by the time the IR sees it: it is one aggregate whose
-    measures carry FILTER, and a projection that puts NULL back where a
-    group had no rows at all. Nothing in the executor knows the word.
+    measures carry FILTER, and a SUM over no rows is NULL, which is what a
+    warehouse holding none of a supplier's stock shows. Nothing in the
+    executor knows the word.
 ```
 
 The entitlement is applied at the leaf, before anything is added up — so the four answers
@@ -2173,14 +2177,13 @@ The pivot clause is chapter 15's, character for character. What changed is under
     product and time, so the plan seeks that index for each movement
     instead of reading every price.
 plan as Finance:
-    Plan ir_version=1 digest=f331a99390d73dad context_id=tutorial-17 catalog_epoch=1
-      Project [$0, CASE WHEN EQ($2, CAST(0 AS I64)) THEN NULL:DECIMAL(38,2)? ELSE $1 END, CASE WHEN EQ($4, CAST(0 AS I64)) THEN NULL:DECIMAL(38,2)? ELSE $3 END, CASE WHEN EQ($6, CAST(0 AS I64)) THEN NULL:DECIMAL(38,2)? ELSE $5 END] rows=5.925 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?] collations=[($0 ASC NULLS LAST)]
-        Sort [$0 ASC NULLS LAST] rows=5.925 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2), $f2:I64, sfo_qty:DECIMAL(38,2), $f4:I64, sin_qty:DECIMAL(38,2), $f6:I64] collations=[($0 ASC NULLS LAST)]
-          HashAggregate keys=[6] measures=[SUM0($1) FILTER ISTRUE($2)->DECIMAL(38,2), COUNT() FILTER ISTRUE($2)->I64, SUM0($1) FILTER ISTRUE($3)->DECIMAL(38,2), COUNT() FILTER ISTRUE($3)->I64, SUM0($1) FILTER ISTRUE($4)->DECIMAL(38,2), COUNT() FILTER ISTRUE($4)->I64] rows=5.925 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2), $f2:I64, sfo_qty:DECIMAL(38,2), $f4:I64, sin_qty:DECIMAL(38,2), $f6:I64]
-            HashJoin Inner left_keys=[0] right_keys=[0] rows=24 out=[product_id:I32, amount:DECIMAL(38,2), $f3:BOOL, $f4:BOOL, $f5:BOOL, product_id0:I32, supplier_id:STRING]
-              Project [$2, MULTIPLY(CAST($3 AS DECIMAL(28,2)), $6), EQ($1, 'AMS'), EQ($1, 'SFO'), EQ($1, 'SIN')] rows=24 out=[product_id:I32, amount:DECIMAL(38,2), $f3:BOOL, $f4:BOOL, $f5:BOOL]
-                AsOfLookupJoin Inner main.market_prices index=ix_market_prices_product_id_ts projection=[1,2,3] left_keys=[2] right_keys=[1] match=$0 >= $0 rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32, ts0:TIMESTAMP(9), product_id0:I32, price:DECIMAL(28,2)]
-                  Read shop.main.inventory_movements projection=[1,2,3,5] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32]
+    Plan ir_version=1 digest=c59874fef84bf146 context_id=tutorial-17 catalog_epoch=1
+      Sort [$0 ASC NULLS LAST] rows=2.4 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?] collations=[($0 ASC NULLS LAST)]
+        HashAggregate keys=[0] measures=[SUM($1) FILTER ISTRUE($2)->DECIMAL(38,2)?, SUM($1) FILTER ISTRUE($3)->DECIMAL(38,2)?, SUM($1) FILTER ISTRUE($4)->DECIMAL(38,2)?] rows=2.4 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?]
+          Project [$8, MULTIPLY(CAST($3 AS DECIMAL(28,2)), $6), EQ($1, 'AMS'), EQ($1, 'SFO'), EQ($1, 'SIN')] rows=24 out=[supplier_id:STRING, amount:DECIMAL(38,2), $f3:BOOL, $f4:BOOL, $f5:BOOL]
+            HashJoin Inner left_keys=[2] right_keys=[0] rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32, ts0:TIMESTAMP(9), product_id0:I32, price:DECIMAL(28,2), product_id1:I32, supplier_id:STRING]
+              AsOfLookupJoin Inner main.market_prices index=ix_market_prices_product_id_ts projection=[1,2,3] left_keys=[2] right_keys=[1] match=$0 >= $0 rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32, ts0:TIMESTAMP(9), product_id0:I32, price:DECIMAL(28,2)]
+                Read shop.main.inventory_movements projection=[1,2,3,5] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32]
               Read shop.main.products projection=[0,1] descriptor=a87b3b38d0608c63b89c102be0be5745 entitled rows=20 out=[product_id:I32, supplier_id:STRING] collations=[($0 ASC NULLS LAST)]
 ```
 
@@ -2349,7 +2352,7 @@ And the result is a policy like any other.
     ORDER BY order_id
 
 plan:
-    Plan ir_version=1 digest=c070b3bdf97ab79c context_id=tutorial-18 catalog_epoch=1
+    Plan ir_version=1 digest=bb457b3822bc6a81 context_id=tutorial-18 catalog_epoch=1
       Project [$0, $2, $1, $3, CAST(CASE WHEN EQ($1, 4) THEN $4 ELSE NULL:DECIMAL(28,2)? END AS DECIMAL(28,2)?)] rows=15 out=[order_id:I32, region_id:I32, employee_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2)?] collations=[($0 ASC NULLS LAST)]
         Filter OR(EQ($2, 4), EQ($1, 4)) rows=15 out=[order_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2)] collations=[($0 ASC NULLS LAST)]
           Read shop.main.orders projection=[0,2,3,4,5] disclosures=[5:PER_ROW] descriptor=39aa86eb278e4561b1de7a9ee000e687 entitled rows=60 out=[order_id:I32, employee_id:I32, region_id:I32, order_date:TIMESTAMP(9), freight:DECIMAL(28,2)] collations=[($0 ASC NULLS LAST)]
