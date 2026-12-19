@@ -537,6 +537,22 @@ public sealed class PocoTableBuilder<T>
         IReadOnlyList<SortDirection> directions,
         Chalk.Ir.IndexReversal reversal,
         Func<IndexDescriptor, IReadOnlyCollection<T>, IPocoIndex<T>> factory,
+        params Expression<Func<T, object?>>[] keys) =>
+        Index(name, kind, unique, directions, reversal, lexicographicRanges: false, factory, keys);
+
+    /// <summary>
+    /// The same, for a host index that can also be searched from any key on each side, column by
+    /// column (D393): a keyset page over it starts at its cursor rather than at its first value. Only
+    /// an ordered or clustered index can say so, and the factory's product must implement
+    /// <see cref="ILexicographicPocoIndex{T}"/>, or the snapshot is refused: a plan may already have
+    /// been made on the strength of the declaration.
+    /// </summary>
+    public PocoTableBuilder<T> Index(
+        string name, IndexKind kind, bool unique,
+        IReadOnlyList<SortDirection> directions,
+        Chalk.Ir.IndexReversal reversal,
+        bool lexicographicRanges,
+        Func<IndexDescriptor, IReadOnlyCollection<T>, IPocoIndex<T>> factory,
         params Expression<Func<T, object?>>[] keys)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -577,6 +593,14 @@ public sealed class PocoTableBuilder<T>
             }
         }
 
+        if (lexicographicRanges && kind is not (IndexKind.Ordered or IndexKind.Clustered))
+        {
+            throw new ArgumentException(
+                $"Table '{_table}': index '{name}' is {kind}, and only an ordered or clustered index "
+                + "can be searched from a whole key; declare lexicographic ranges on an ordered one.",
+                nameof(lexicographicRanges));
+        }
+
         var members = keys
             .Select(k => PocoMembers.Resolve(k, _table, "Index(keys)").Name)
             .ToArray();
@@ -591,6 +615,7 @@ public sealed class PocoTableBuilder<T>
                 Unique = unique,
                 Directions = declaredDirections,
                 Reversal = reversal,
+                LexicographicRanges = lexicographicRanges,
             },
             factory));
 

@@ -20,11 +20,20 @@ namespace Chalk.Sources.Akade;
 /// <em>is</em> 'A'.
 /// </para>
 /// <para>
+/// That fill is also what makes an ordered one answer a lexicographic range (D393) as it stands:
+/// a range over the whole tuple is a range in the tuple's own order, which compares a key column by
+/// column. After <c>(CEDAR, 5)</c> on <c>(client, id, line)</c> is above <c>(CEDAR, 5, max)</c>; up
+/// to the tenant <c>(t)</c> is up to <c>(t, max, max)</c>. Discovery admits no nullable component,
+/// so no NULL has to be placed. A keyset page over it starts at its cursor; one read backwards from
+/// its cursor still does not, since the reversal is open above only.
+/// </para>
+/// <para>
 /// Tuples are structs and the composed comparer is compiled over their fields, so the ordered
 /// guard's one comparison per row allocates nothing.
 /// </para>
 /// </remarks>
-internal sealed class AkadeTupleIndex<T, TKey> : IPocoIndex<T>, IReversiblePocoIndex<T>
+internal sealed class AkadeTupleIndex<T, TKey>
+    : IPocoIndex<T>, IReversiblePocoIndex<T>, ILexicographicPocoIndex<T>
     where TKey : notnull
 {
     private readonly IndexedSet<T> _set;

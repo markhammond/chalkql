@@ -85,6 +85,28 @@ public sealed class AkadeComparerTests
         }
     }
 
+    /// <summary>
+    /// A compound key's comparer is its components' Chalk orders, in key order, for a tuple holding a
+    /// string as much as one that does not — which is what a host builds and declares to make a
+    /// string-keyed compound index ordered. Until now this threw, the factory being called with fewer
+    /// arguments than it had grown.
+    /// </summary>
+    [Fact]
+    public void A_compound_comparer_orders_its_components_in_key_order()
+    {
+        var ascending = ChalkComparers.For<(string, long)>();
+        var descending = ChalkComparers.For<(string, long)>(descending: true);
+
+        Assert.True(ascending.Compare(("a", 9), ("b", 1)) < 0);
+        Assert.True(ascending.Compare(("b", 1), ("b", 2)) < 0);
+        Assert.Equal(0, ascending.Compare(("b", 2), ("b", 2)));
+        // Code point, not culture: "Z" before "a", and a supplementary character after U+FFFD.
+        Assert.True(ascending.Compare(("Z", 1), ("a", 1)) < 0);
+        Assert.True(ascending.Compare(("\uFFFD", 1), ("\U0001F600", 1)) < 0);
+        Assert.True(descending.Compare(("a", 9), ("b", 1)) > 0);
+        Assert.Same(ascending, ChalkComparers.For<(string, long)>());
+    }
+
     private static void AgreesOnText(string[] values)
     {
         var ascending = ChalkComparers.For<string>();

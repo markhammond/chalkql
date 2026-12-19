@@ -294,6 +294,67 @@ public sealed class PocoLexicographicRangeTests
         Assert.Contains("does not declare lexicographic ranges", refusal.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A factory registered by member names declares lexicographic ranges in the call, and its
+    /// product is held to the interface the declaration calls for.
+    /// </summary>
+    [Fact]
+    public void A_member_named_factory_declares_lexicographic_ranges_and_its_product_is_held_to_them()
+    {
+        var declared = Source(t => t.Index(
+            "ix_points_group_rank",
+            IndexKind.Ordered,
+            unique: false,
+            [],
+            Chalk.Ir.IndexReversal.Unspecified,
+            lexicographicRanges: true,
+            (descriptor, rows) => new LexicographicScanIndex(descriptor, rows),
+            p => p.Group,
+            p => p.Rank));
+        Assert.True(Descriptor(declared).LexicographicRanges);
+
+        var plain = Source(t => t.Index(
+            "ix_points_group_rank",
+            IndexKind.Ordered,
+            unique: false,
+            [],
+            Chalk.Ir.IndexReversal.Unspecified,
+            (descriptor, rows) => new ScanIndex(descriptor, rows),
+            p => p.Group,
+            p => p.Rank));
+        Assert.False(Descriptor(plain).LexicographicRanges);
+
+        var refusal = Assert.Throws<CatalogVerificationException>(() => Source(t => t.Index(
+            "ix_points_group_rank",
+            IndexKind.Ordered,
+            unique: false,
+            [],
+            Chalk.Ir.IndexReversal.Unspecified,
+            lexicographicRanges: true,
+            (descriptor, rows) => new ScanIndex(descriptor, rows),
+            p => p.Group,
+            p => p.Rank)));
+        Assert.Contains("ILexicographicPocoIndex", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Only an ordered or clustered index can be searched from a whole key.</summary>
+    [Fact]
+    public void Lexicographic_ranges_on_a_hash_index_are_refused_at_registration()
+    {
+        var refusal = Assert.Throws<ArgumentException>(() => Source(t => t.Index(
+            "ix_points_group_rank",
+            IndexKind.Hash,
+            unique: false,
+            [],
+            Chalk.Ir.IndexReversal.Unspecified,
+            lexicographicRanges: true,
+            (descriptor, rows) => new LexicographicScanIndex(descriptor, rows),
+            p => p.Group,
+            p => p.Rank)));
+
+        Assert.Contains("only an ordered or clustered index", refusal.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>A host structure that answers by scanning, in key order.</summary>
     private class ScanIndex(IndexDescriptor descriptor, IReadOnlyCollection<Point> rows) : IPocoIndex<Point>
     {

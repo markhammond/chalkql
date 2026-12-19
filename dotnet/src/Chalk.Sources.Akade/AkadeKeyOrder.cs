@@ -91,9 +91,11 @@ internal static class AkadeKeyOrder
                 comparers[i] = component;
             }
 
+            // Every parameter, the optional ones included: reflection fills in no defaults, and a
+            // call with the comparers alone stopped matching once Create took more.
             var shape = typeof(AkadeTupleKey<>).MakeGenericType(type);
             var built = shape.GetMethod(nameof(AkadeTupleKey<int>.Create))!
-                .Invoke(null, [comparers]);
+                .Invoke(null, [comparers, false, null]);
             return shape.GetProperty(nameof(AkadeTupleKey<int>.Comparer))!.GetValue(built);
         }
 
