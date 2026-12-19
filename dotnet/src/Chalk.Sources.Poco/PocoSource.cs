@@ -1850,9 +1850,9 @@ internal sealed class PocoTableRuntime<T> : PocoTableRuntime
                 Type = c.Type,
                 Statistics = statistics[i],
             })];
-        var indexes = last is not null && SameIndexes(last.Descriptor.Indexes, snapshot.Indexes)
+        var indexes = last is not null && SameIndexes(last.Descriptor.Indexes, snapshot)
             ? last.Descriptor.Indexes
-            : [.. snapshot.Indexes.Select(i => i.Descriptor)];
+            : [.. snapshot.Indexes.Select((_, i) => _factory.DescriptorOf(snapshot, i))];
         if (last is not null
             && ReferenceEquals(columns, last.Descriptor.Columns)
             && ReferenceEquals(indexes, last.Descriptor.Indexes)
@@ -1876,8 +1876,9 @@ internal sealed class PocoTableRuntime<T> : PocoTableRuntime
     }
 
     /// <summary>Whether a snapshot's indexes are described by the very descriptors a list holds.</summary>
-    private static bool SameIndexes(IReadOnlyList<IndexDescriptor> described, IPocoIndex<T>[] indexes)
+    private bool SameIndexes(IReadOnlyList<IndexDescriptor> described, PocoTableSnapshot<T> snapshot)
     {
+        var indexes = snapshot.Indexes;
         if (described.Count != indexes.Length)
         {
             return false;
@@ -1885,7 +1886,7 @@ internal sealed class PocoTableRuntime<T> : PocoTableRuntime
 
         for (var i = 0; i < indexes.Length; i++)
         {
-            if (!ReferenceEquals(described[i], indexes[i].Descriptor))
+            if (!ReferenceEquals(described[i], _factory.DescriptorOf(snapshot, i)))
             {
                 return false;
             }
@@ -2054,9 +2055,24 @@ internal sealed class PocoTableRuntime<T> : PocoTableRuntime
         }
 
         var index = indexes[ordinal];
+        // What the catalog told the planner about this index, which for a host's is its registration's.
+        var declared = _factory.DescriptorOf(snapshot, ordinal);
 
         foreach (var range in request.Ranges)
         {
+            // D393: a range compared with keys column by column belongs to an index that declared
+            // it can be searched so; every other is sent ranges of equalities and one open column.
+            if (range.Lexicographic
+                && (!declared.LexicographicRanges || index is not ILexicographicPocoIndex<T>))
+            {
+                throw new SourceContractException(
+                    ChalkErrorCodes.SourceContract,
+                    sourceId,
+                    Name,
+                    $"the plan asks index '{declared.Name}' for the lexicographic range {range}, and "
+                    + "the index does not declare lexicographic ranges.");
+            }
+
             if (range.BoundedColumns > index.Descriptor.Columns.Count)
             {
                 throw new SourceContractException(
@@ -2107,15 +2123,15 @@ internal sealed class PocoTableRuntime<T> : PocoTableRuntime
         {
             foreach (var range in request.Ranges)
             {
-                if (!index.Descriptor.CanReverse(range.Upper.Count == 0)
+                if (!declared.CanReverse(range.Upper.Count == 0)
                     || index is not IReversiblePocoIndex<T>)
                 {
                     throw new SourceContractException(
                         ChalkErrorCodes.SourceContract,
                         sourceId,
                         Name,
-                        $"the plan asks index '{index.Descriptor.Name}' for the range {range} read "
-                        + $"backwards, and the index declares reversal {index.Descriptor.Reversal}.");
+                        $"the plan asks index '{declared.Name}' for the range {range} read "
+                        + $"backwards, and the index declares reversal {declared.Reversal}.");
                 }
             }
 

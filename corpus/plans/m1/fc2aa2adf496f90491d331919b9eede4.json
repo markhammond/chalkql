@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "18183634574401592994",
+  "planDigest": "17270968780376870232",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -60,6 +60,47 @@
               "fieldRef": {
                 "index": 1
               }
+            },
+            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          }
+        ]
+      },
+      {
+        "fields": [
+          {
+            "expr": {
+              "type": {
+                "kind": "TYPE_KIND_TIMESTAMP",
+                "precision": 9
+              },
+              "fieldRef": {
+                "index": 1
+              }
+            },
+            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          }
+        ]
+      },
+      {
+        "fields": [
+          {
+            "expr": {
+              "type": {
+                "kind": "TYPE_KIND_TIMESTAMP",
+                "precision": 9
+              },
+              "fieldRef": {
+                "index": 1
+              }
+            },
+            "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
+          },
+          {
+            "expr": {
+              "type": {
+                "kind": "TYPE_KIND_STRING"
+              },
+              "fieldRef": {}
             },
             "direction": "SORT_DIRECTION_ASC_NULLS_LAST"
           }

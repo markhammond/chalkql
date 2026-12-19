@@ -19,7 +19,7 @@ namespace Chalk.Sources.Poco;
 /// appends, places them by a search of the order before, and rewrites only the
 /// leaves they land in.
 /// </summary>
-public sealed class PermutationIndex<T> : IPositionalPocoIndex<T>, IReversiblePocoIndex<T>
+public sealed class PermutationIndex<T> : IPositionalPocoIndex<T>, IReversiblePocoIndex<T>, ILexicographicPocoIndex<T>
 {
     private readonly IReadOnlyList<T> _rows;
     private readonly ISearchKey[] _searchKeys;
@@ -760,6 +760,27 @@ public sealed class PermutationIndex<T> : IPositionalPocoIndex<T>, IReversiblePo
         {
             from = 0;
             to = _rowCount;
+            return;
+        }
+
+        if (range.Lexicographic)
+        {
+            // D393: each side searched as it is written, an empty one the end of the index. The
+            // search compares a key with a bound column by column, NULLs where this index orders
+            // them, so the window is the run of keys between the two — nothing filled in from a
+            // shared prefix, and nothing left out for a NULL.
+            from = range.Lower.Count == 0
+                ? 0
+                : Search(new BoundView(range.Lower), range.LowerInclusive ? 0 : 1);
+            to = range.Upper.Count == 0
+                ? _rowCount
+                : Search(new BoundView(range.Upper), range.UpperInclusive ? 1 : 0);
+            if (from >= to)
+            {
+                from = 0;
+                to = 0;
+            }
+
             return;
         }
 

@@ -91,6 +91,32 @@ public interface IReversiblePocoIndex<T> : IPocoIndex<T>
 }
 
 /// <summary>
+/// An index that can be searched from any key on each side independently, and so answer an
+/// <see cref="IndexKeyRange"/> whose <see cref="IndexKeyRange.Lexicographic"/> is set (D393,
+/// <c>docs/design/90-seeking-a-keyset-page-to-its-cursor.md</c>).
+/// </summary>
+/// <remarks>
+/// <para>
+/// A keyset page, <c>(client, id) &gt; (@k0, @k1) ORDER BY client, id</c>, over an index that does not
+/// implement this reads from the start of <c>@k0</c>'s rows, and the condition above discards those
+/// before the cursor. Over one that does, the lookup starts at the cursor: the range's lower side
+/// <c>(@k0, @k1)</c> and its upper side are each compared with a key column by column in the index's
+/// own directions, independently, and an empty side reaches the end of the index.
+/// </para>
+/// <para>
+/// A claim about the structure, as <see cref="IReversiblePocoIndex{T}.Reversal"/> is: an ordered
+/// structure whose search compares whole keys can make it. Implementing this is the declaration —
+/// the interface adds no member, because a lexicographic range arrives through the same
+/// <see cref="IPocoIndex{T}.Lookup"/> as any other, with the flag set. The built-in permutation and
+/// clustered indexes implement it. <c>Chalk.TestKit.PocoIndexConformance.Verify</c> checks a host's
+/// index against the rows for both kinds of range.
+/// </para>
+/// </remarks>
+public interface ILexicographicPocoIndex<T> : IPocoIndex<T>
+{
+}
+
+/// <summary>
 /// An index that can answer in row <em>positions</em> rather than rows. The built-in index does, and
 /// the scan then gathers straight through the compiled chunk writers instead of materialising rows.
 /// </summary>

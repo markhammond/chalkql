@@ -234,6 +234,12 @@ internal sealed class IndexLookupOperator : OperatorBase
         public bool Prefix { get; init; }
 
         /// <summary>
+        /// Bound as a lexicographic range (D393): each side compared with a key column by column, an
+        /// empty one the end of the index. See <see cref="IndexKeyRange.Lexicographic"/>.
+        /// </summary>
+        public bool Lexicographic { get; init; }
+
+        /// <summary>
         /// The index answers prefixes itself, so it is sent the prefix rather than the half-open
         /// range the prefix stands for.
         /// </summary>
@@ -268,6 +274,11 @@ internal sealed class IndexLookupOperator : OperatorBase
             IReadOnlyList<ScalarValue> parameters, Func<Chalk.Ir.Expr, ScalarValue>? compute, out bool decided)
         {
             decided = true;
+            if (Lexicographic)
+            {
+                return BindLexicographic(parameters, compute);
+            }
+
             var lower = new object?[Lower.Count];
             for (var i = 0; i < lower.Length; i++)
             {
@@ -298,6 +309,54 @@ internal sealed class IndexLookupOperator : OperatorBase
                 Upper = upper,
                 UpperInclusive = UpperInclusive,
             };
+        }
+
+        /// <summary>
+        /// A lexicographic range bound (D393). A NULL does not empty it as it empties an ordinary range:
+        /// the row comparison the range stands for is decided by its first pair that differs, so
+        /// <c>(a, b) &gt; (x, NULL)</c> still holds every row whose <c>a</c> is past <c>x</c>. A side ends
+        /// at its first NULL, exclusive there — the rows tied on every value before it are unknown, and
+        /// wanted by nothing — and a side whose first value is NULL holds no row at all.
+        /// </summary>
+        private IndexKeyRange? BindLexicographic(
+            IReadOnlyList<ScalarValue> parameters, Func<Chalk.Ir.Expr, ScalarValue>? compute)
+        {
+            if (!Side(Lower, LowerInclusive, out var lower, out var lowerInclusive)
+                || !Side(Upper, UpperInclusive, out var upper, out var upperInclusive))
+            {
+                return null;
+            }
+
+            return new IndexKeyRange
+            {
+                Lower = lower,
+                LowerInclusive = lowerInclusive,
+                Upper = upper,
+                UpperInclusive = upperInclusive,
+                Lexicographic = true,
+            };
+
+            bool Side(
+                IReadOnlyList<BoundPlan> bounds, bool inclusive, out object?[] values, out bool bound)
+            {
+                var kept = new object?[bounds.Count];
+                var count = 0;
+                bound = inclusive;
+                foreach (var plan in bounds)
+                {
+                    if (!plan.TryBind(parameters, compute, out var value))
+                    {
+                        bound = false;
+                        break;
+                    }
+
+                    kept[count++] = value;
+                }
+
+                values = count == kept.Length ? kept : kept[..count];
+                // A NULL first value: nothing is past it or before it.
+                return bounds.Count == 0 || count > 0;
+            }
         }
 
         /// <summary>

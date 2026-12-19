@@ -58,6 +58,8 @@ public sealed class CatalogProtoMappingTests
                                 Columns = [0, 1],
                                 Unique = true,
                                 Covering = [0, 1, 2],
+                                // D393: searched from a whole key, so sent lexicographic ranges.
+                                LexicographicRanges = true,
                             },
                         ],
                     },
@@ -118,6 +120,23 @@ public sealed class CatalogProtoMappingTests
         Assert.Equal(28u, bars.Columns[2].Type.Precision);
         Assert.Equal(10u, bars.Columns[2].Type.Scale);
         Assert.True(bars.Columns[2].Type.Nullable);
+    }
+
+    /// <summary>D393: the capability travels both ways, and an index that says nothing reads as false.</summary>
+    [Fact]
+    public void Lexicographic_ranges_travel_on_the_wire()
+    {
+        var message = Sample().ToProto();
+        var bars = message.Schemas[0].Tables[0];
+
+        Assert.False(bars.Indexes[0].LexicographicRanges);
+        Assert.True(bars.Indexes[1].LexicographicRanges);
+
+        var back = CatalogProtoMapping.FromProto(
+            Ir.CatalogContext.Parser.ParseFrom(message.ToByteArray()));
+
+        Assert.False(back.Schemas[0].Tables[0].Indexes[0].LexicographicRanges);
+        Assert.True(back.Schemas[0].Tables[0].Indexes[1].LexicographicRanges);
     }
 
     /// <summary>D257: the kind and the covering ordinals travel, and the ordered index carries none.</summary>

@@ -939,6 +939,17 @@ internal static class PlanCompiler
                         + "an ordered, clustered or prefix index answers one");
                 }
 
+                // D393: a lexicographic range only for an index that declared it can be searched
+                // from a whole key. (One that is also a LIKE prefix the validator has refused.)
+                if (range.Lexicographic && !index.LexicographicRanges)
+                {
+                    throw new InvalidPlanException(
+                        "I-IR-6",
+                        path,
+                        $"the range is lexicographic but index '{index.Name}' does not declare "
+                        + "lexicographic ranges");
+                }
+
                 if (range.Escape.Length > 0 && !range.Prefix)
                 {
                     throw new InvalidPlanException(
@@ -963,6 +974,7 @@ internal static class PlanCompiler
                     // known here rather than on the wire. A prefix index is sent the prefix; every
                     // other kind is sent the plain half-open range it stands for.
                     Prefix = range.Prefix,
+                    Lexicographic = range.Lexicographic,
                     PrefixIndex = index.Kind == IndexKind.Prefix,
                     Escape = range.Escape.Length > 0 ? range.Escape : null,
                     IndexName = index.Name,

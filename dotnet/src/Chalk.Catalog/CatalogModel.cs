@@ -591,6 +591,20 @@ public sealed class IndexDescriptor
     /// </remarks>
     public IndexReversal Reversal { get; init; } = IndexReversal.Unspecified;
 
+    /// <summary>
+    /// Whether this index can be searched from any key on each side independently, and so be sent a
+    /// lexicographic range (D393, <c>docs/design/90-seeking-a-keyset-page-to-its-cursor.md</c>): a
+    /// keyset page then reads from its cursor rather than from the start of its first value. False,
+    /// the default, is every index that says nothing, which is sent ranges of equalities and one
+    /// open column, as always (D37).
+    /// </summary>
+    /// <remarks>
+    /// Like <see cref="Reversal"/>, a claim about the structure. The POCO source's own ordered indexes
+    /// declare it; a host's index instance declares it by implementing
+    /// <c>ILexicographicPocoIndex&lt;T&gt;</c>.
+    /// </remarks>
+    public bool LexicographicRanges { get; init; }
+
     /// <summary>Whether a range of this shape can be read backwards.</summary>
     public bool CanReverse(bool openAbove) => Reversal switch
     {

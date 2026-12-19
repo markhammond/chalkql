@@ -597,6 +597,16 @@ message IndexRange {
   // planning, and so is a malformed literal pattern; a malformed parameter value is refused when
   // the statement is executed.
   string escape = 6;
+  // The two sides are each compared with a key column by column, in the index's own direction and
+  // NULL placement for each column, and are independent: `lower` and `upper` may differ in length
+  // and in every value, and an empty side is unbounded over the whole index, not over a prefix. So
+  // `lower` (CEDAR, 5) exclusive with `upper` empty is every key after (CEDAR, 5) in the index's
+  // order, the next client's included (D393, design 90). A key is never left out for a NULL: it is
+  // wherever the index orders it, and the condition above the lookup decides it, so the rows the
+  // range admits hold every row that condition wants. Set only on a lookup of an index that declares
+  // `lexicographic_ranges`, never with `prefix`. Additive and false by default, so a range that is
+  // not one is byte-identical to a range from before this field, and means what it meant.
+  bool lexicographic = 7;
 }
 
 // Opaque native query executed by an ISourceRuntime. Output row type is Rel.row_type.

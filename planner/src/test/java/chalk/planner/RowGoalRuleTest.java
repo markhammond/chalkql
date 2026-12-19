@@ -87,15 +87,20 @@ class RowGoalRuleTest {
   /**
    * F363, D390: keyset paging over a comparison of rows, {@code (symbol, ts) > (?, ?)} in the order
    * of an index on {@code (symbol, ts)}. A read from the start of the index would get through every
-   * row before the page first; the lookup seeks the row's leading bound, {@code symbol >= ?}, and
-   * the row comparison checks the ties on {@code symbol} above it.
+   * row before the page first. The index can be searched from a whole key (D393), so the lookup
+   * starts at the cursor itself, its goal the page; the row comparison stays above it. An index that
+   * cannot be is sent the row's leading bound instead ({@code LexicographicRangeTest}).
    */
   @Test
-  void keyset_paging_over_a_row_comparison_seeks_its_leading_bound() {
+  void keyset_paging_over_a_row_comparison_seeks_its_cursor() {
     String text =
         text("SELECT symbol, ts FROM bars WHERE (symbol, ts) > (?, ?) ORDER BY symbol, ts LIMIT 20");
 
-    assertThat(text).contains("ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts], ranges=[[[[?0], +inf]]]");
+    assertThat(text)
+        .contains(
+            "ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts],"
+                + " ranges=[[lexicographic([?0, ?1], +inf]]]");
+    assertThat(text).contains("goal=[20]");
     assertThat(text).contains("ChalkFilter(condition=[>(ROW($0, $1), ROW(?0, ?1))])");
     assertThat(text).doesNotContain("ranges=[[[-inf, +inf]]]");
   }
@@ -103,10 +108,10 @@ class RowGoalRuleTest {
   /** {@code OFFSET 3 LIMIT 5} wants eight rows of its input, and says so. */
   /**
    * F363, D390: a page read backwards, as a Relay {@code last}/{@code before} page asks: the rows below the
-   * cursor in descending order. The index is read backwards from the leading bound, not from its end.
+   * cursor in descending order. The index is read backwards from the cursor (D393), not from its end.
    */
   @Test
-  void keyset_paging_backwards_reads_the_index_back_from_its_bound() {
+  void keyset_paging_backwards_reads_the_index_back_from_its_cursor() {
     String text =
         text(
             "SELECT symbol, ts FROM bars WHERE (symbol, ts) < (?, ?)"
@@ -114,7 +119,9 @@ class RowGoalRuleTest {
 
     assertThat(text)
         .contains(
-            "ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts], ranges=[[[-inf, [?0]]]]");
+            "ChalkIndexLookup(table=[[main, bars]], index=[ix_bars_symbol_ts],"
+                + " ranges=[[lexicographic[-inf, [?0, ?1])]]");
+    assertThat(text).contains("goal=[20]");
     assertThat(text).contains("reverse=[true]");
     assertThat(text).contains("ChalkFilter(condition=[<(ROW($0, $1), ROW(?0, ?1))])");
   }
