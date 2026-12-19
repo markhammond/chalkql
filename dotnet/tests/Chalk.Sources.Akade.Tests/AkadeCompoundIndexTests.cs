@@ -210,6 +210,62 @@ public sealed class AkadeCompoundIndexTests
     }
 
     /// <summary>
+    /// D393: three components, the first a string, so the prefix fills — the string maximum among
+    /// them — decide which rows a cursor's range holds. The generated battery sends lexicographic
+    /// ranges after, before and within each sampled key; these are the keyset shapes stated outright:
+    /// after a whole key, after a prefix, from a cursor to the end of its first value, and before.
+    /// </summary>
+    [Fact]
+    public void A_three_part_range_index_answers_lexicographic_ranges_as_a_full_scan_does()
+    {
+        var rows = Rows();
+        var set = rows.ToIndexedSet().WithRangeIndex(x => (x.Symbol, x.Ts, x.Price)).Build();
+        var index = new AkadeTupleIndex<Trade, (string Symbol, long Ts, decimal Price)>(
+            new IndexDescriptor
+            {
+                Name = "ix_trades_symbol_ts_price",
+                Kind = IndexKind.Ordered,
+                Columns = [1, 2, 3],
+                Directions = [SortDirection.AscNullsLast, SortDirection.AscNullsLast, SortDirection.AscNullsLast],
+                Reversal = Chalk.Ir.IndexReversal.OpenAbove,
+                LexicographicRanges = true,
+            },
+            set,
+            x => (x.Symbol, x.Ts, x.Price),
+            AkadeTupleKey<(string Symbol, long Ts, decimal Price)>.Create(
+                [AkadeKeyOrder.Ascending<string>()!, AkadeKeyOrder.Ascending<long>()!, AkadeKeyOrder.Ascending<decimal>()!]),
+            "x => (x.Symbol, x.Ts, x.Price)",
+            "trades",
+            "trades");
+        Assert.IsAssignableFrom<ILexicographicPocoIndex<Trade>>(index);
+
+        IndexKeyRange After(object?[] key, bool inclusive = false) =>
+            new() { Lower = key, LowerInclusive = inclusive, Upper = [], Lexicographic = true };
+
+        var generated = PocoIndexConformance.Verify(index, rows, [x => x.Symbol, x => x.Ts, x => x.Price]);
+        var stated = PocoIndexConformance.Verify(
+            index,
+            rows,
+            [x => x.Symbol, x => x.Ts, x => x.Price],
+            [
+                After(["BTC", 200L, 50m]),
+                After(["BTC", 200L, 50m], inclusive: true),
+                After(["BTC", 200L]),
+                After(["BTC", 200L], inclusive: true),
+                After(["BTC"]),
+                After(["ADA", 999L]),
+                After(["ETH", 300L, 10m]),
+                new() { Lower = ["BTC", 100L], LowerInclusive = false, Upper = ["BTC"], Lexicographic = true },
+                new() { Lower = ["BTC", 100L, 20m], LowerInclusive = false, Upper = ["BTC"], Lexicographic = true },
+                new() { Lower = [], Upper = ["ETH", 200L], UpperInclusive = false, Lexicographic = true },
+                new() { Lower = [], Upper = ["ETH", 200L], Lexicographic = true },
+            ]);
+
+        Assert.True(generated.Ranges >= 40, generated.ToString());
+        Assert.Equal(11, stated.Ranges);
+    }
+
+    /// <summary>
     /// The shape D37 lets an ORDERED index serve: an equality prefix and one range on the last bound
     /// column. The generated battery does not produce it, so it is stated here.
     /// </summary>

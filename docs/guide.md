@@ -2183,7 +2183,7 @@ Relay's two directions are the two forms of it:
   `(placed_at, id) < (@placed_at, @id) ORDER BY placed_at DESC, id DESC LIMIT n + 1`, the
   page reversed before it is returned. PostgreSQL, and POCO's own indexes, read backwards
   from the cursor, not from the end. Akade's indexes cannot be read backwards from a bound,
-  so a `before` page over one does not seek.
+  so a `before` page over one does not seek, though a `first`/`after` page does.
 
 Two rules hold for every keyset page, whatever the source:
 
@@ -2211,9 +2211,11 @@ the first pair's bound in front: the example's condition is
 which a database can still seek an index on `placed_at` to, filtering only the rows tied on
 it. An in-process table's own ordered index seeks straight to the row as PostgreSQL does,
 forwards and backwards: a page 4,000 rows into one client of 5,000 reads 200 rows, where
-seeking only the first value read 5,220. A host's own index does the same once it
-implements `ILexicographicPocoIndex<T>`. Any other in-process index, Akade's included, seeks
-the first value's bound and filters the rows tied on it.
+seeking only the first value read 5,220. An Akade compound range index, such as
+`WithRangeIndex(x => (x.Client, x.Id))`, seeks the row forwards too: a range over its whole
+tuple is a range in key order. A host's own index does the same once it implements
+`ILexicographicPocoIndex<T>`. Any other in-process index seeks the first value's bound and
+filters the rows tied on it.
 
 A row comparison written out as the comparisons of its values is planned as the row
 comparison it is, so a host that cannot write a row still gets the seek.

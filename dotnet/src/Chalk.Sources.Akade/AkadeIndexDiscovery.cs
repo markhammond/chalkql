@@ -830,12 +830,15 @@ internal sealed class AkadeIndexRegistration<T, TKey> : IAkadeIndexRegistration<
             descending,
             [.. _members.Select(AkadeBound.PrecisionOf)]);
 
+        // D393: an ordered compound index answers a range over its whole tuple, which is a range in
+        // key order compared column by column, so a keyset page over it starts at its cursor.
         table.Index(
             _name,
             kind,
             unique,
             directions,
             reversal,
+            lexicographicRanges: kind == IndexKind.Ordered,
             (descriptor, _) => new AkadeTupleIndex<T, TKey>(
                 descriptor,
                 set,

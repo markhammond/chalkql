@@ -92,7 +92,7 @@ One Akade index becomes one ChalkQL index when ChalkQL can describe its semantic
 | `.WithIndex(x => (x.A, x.B))`                                                                                   | compound `HASH`                                                    | equality on every component                            |
 | `.WithRangeIndex(x => x.M)` on an integer, decimal or temporal key                                              | `ORDERED` on `M`                                                   | `=`, `<`, `>`, `BETWEEN`, `ORDER BY`, early `LIMIT`    |
 | `.WithRangeIndex(x => x.M)` on `float`, `double`, `string` or `Utf8String`, with a declared compatible comparer | `ORDERED` on `M`                                                   | the same                                               |
-| `.WithRangeIndex(x => (x.A, x.B))`                                                                              | compound `ORDERED`                                                 | equality on leading components and a range on the next |
+| `.WithRangeIndex(x => (x.A, x.B))`                                                                              | compound `ORDERED`                                                 | equality on leading components and a range on the next; a keyset page from its cursor |
 | `.WithPrefixIndex(x => x.Text)`                                                                                 | `PREFIX`                                                           | `LIKE 'prefix%'`                                       |
 | full-text, spatial, vector or computed-key indexes                                                              | not advertised                                                     | remain available through Akade directly                |
 
@@ -139,6 +139,22 @@ A compound ordered index may constrain only a leading run of its components. For
 ```
 
 can serve equality on `product_id`, optionally followed by a range on `unit_price`.
+
+It also serves a keyset page from its cursor. `(product_id, unit_price) > (@p, @u) ORDER BY product_id, unit_price` is a range over the whole tuple from `(@p, @u)`, so the page reads from the cursor rather than from the start of `@p`'s rows, and a pinned leading component, `store_id = @s AND (product_id, unit_price) > (@p, @u)` over `(store_id, product_id, unit_price)`, stops at the end of that store. A page read backwards from its cursor, Relay's `last`/`before`, does not seek: Akade reads backwards only down to a lower bound.
+
+A compound key holding a string, `float` or `double` is ordered only with ChalkQL's comparer for the whole tuple, built into the index and declared, as for a single key of those types:
+
+```csharp
+var set = rows
+    .ToIndexedSet()
+    .WithRangeIndex(x => (x.Client, x.Id), ChalkComparers.For<(string, long)>())
+    .Build();
+
+var source = AkadeSource
+    .From("orders", set)
+    .Comparer(x => (x.Client, x.Id), ChalkComparers.For<(string, long)>())
+    .Build();
+```
 
 A hash index requires equality on every indexed component.
 
