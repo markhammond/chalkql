@@ -114,13 +114,13 @@ ORDER BY placed_at, id
 LIMIT 51
 ```
 
-Wherever the rows live, the page starts at the cursor, not at the start of the table:
+That's one row more than a page of 50. Though hidden from view, if the 51st is returned then another page follows. Wherever the rows live, the page starts at the cursor, not at the start of the table:
 
 * **PostgreSQL** is sent the row comparison as written, and seeks an index on `(placed_at, id)` straight to the row.
 * **In process,** POCO's ordered and clustered indexes and Akade's compound range indexes start their read at the cursor, so a page costs the same however deep its cursor sits. A host's own ordered index joins in by implementing `ILexicographicPocoIndex<T>`.
 * **Written out,** as HotChocolate's `ToPageAsync` writes it through EF Core (`placed_at > @p OR (placed_at = @p AND id > @i)`), the comparison is planned as the row comparison it is, and seeks the same way.
 
-Relay's `last`/`before` is the same comparison reversed, `(placed_at, id) < (…) ORDER BY placed_at DESC, id DESC`, which PostgreSQL and POCO's indexes read backwards from the cursor. A tenant pinned in front, `tenant_id = @t AND (placed_at, id) > (…)`, keeps every page within that tenant. End the order with a unique key, and page by keys that are never NULL. The [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#keyset-paging-comparing-rows) explains both rules, and how to page in a mixed order.
+Relay's `last`/`before` is the same comparison reversed, `(placed_at, id) < (…) ORDER BY placed_at DESC, id DESC`, which PostgreSQL and POCO's indexes read backwards from the cursor. A tenant pinned in front, `tenant_id = @t AND (placed_at, id) > (…)`, keeps every page within that tenant. A mixed order, `ORDER BY placed_at, id DESC`, is written with the later value swapped, `(placed_at, @last_id) > (@last_placed_at, id)`. In process it seeks the cursor over an index declared in the same mixed order; PostgreSQL seeks only to the first column and filters the rows tied on it. End the order with a unique key, and page by keys that are never NULL. The [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#keyset-paging-comparing-rows) explains both rules, and the mixed order.
 
 ## Standing views
 
