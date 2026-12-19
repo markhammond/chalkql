@@ -80,6 +80,31 @@ class LexicographicRangeTest {
         .contains("index=[ix_tenant_client_id], ranges=[[lexicographic([?0, ?1, ?2], [?0]]]");
   }
 
+  /**
+   * A leading bound written beside the row at the cursor's first value, as a host writing the
+   * comparisons out often keeps it, is applied by the range: the page still starts at its cursor.
+   */
+  @Test
+  void a_leading_bound_beside_the_row_still_starts_at_the_cursor() {
+    String text =
+        plan(
+            "SELECT client, id FROM orders WHERE client >= 'CEDAR' AND (client, id) > ('CEDAR', 5)"
+                + " ORDER BY client, id LIMIT 20");
+
+    assertThat(text).contains("index=[ix_client_id], ranges=[[lexicographic(").contains("goal=[20]");
+  }
+
+  /** The same in a mixed order, the swapped row over the index that descends. */
+  @Test
+  void a_leading_bound_beside_a_swapped_row_still_starts_at_the_cursor() {
+    String text =
+        plan(
+            "SELECT client, id FROM orders WHERE client >= 'CEDAR' AND (client, 5) > ('CEDAR', id)"
+                + " ORDER BY client, id DESC LIMIT 20");
+
+    assertThat(text).contains("index=[ix_client_id_desc], ranges=[[lexicographic(").contains("goal=[20]");
+  }
+
   /** Inclusive on the cursor's side, as {@code >=} asks. */
   @Test
   void at_or_after_the_cursor_includes_it() {

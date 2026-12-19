@@ -69,6 +69,37 @@ public sealed class KeysetSeekTests(SharedSidecar sidecar, ITestOutputHelper out
         Assert.InRange(scanned, Page, 4 * Page);
     }
 
+    /// <summary>
+    /// A leading bound written beside the row at the cursor's first value, <c>client &gt;= @c</c>, as a
+    /// host writing the comparisons out often keeps it: the range already holds it, so the page still
+    /// starts at its cursor, in one direction and in the mixed order.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "SELECT client, id FROM orders WHERE client >= @c AND (client, id) > (@c, @i) ORDER BY client, id LIMIT 200",
+        false)]
+    [InlineData(
+        "SELECT client, id FROM orders_mixed WHERE client >= @c AND (client, @i) > (@c, id) ORDER BY client, id DESC LIMIT 200",
+        true)]
+    public async Task A_leading_bound_beside_the_row_still_starts_at_the_cursor(string sql, bool mixed)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync();
+
+        var next = await engine.PrepareAsync(sql, ct: ct);
+        Assert.True(IsLexicographic(next.Plan), "the page's lookup starts at its cursor");
+
+        // @c, then @i: the parameters in the order they are first written.
+        var (rows, scanned) = await PageAsync(engine, next, ["c2", 4_000L], ct);
+
+        var expected = mixed
+            ? Enumerable.Range(0, Page).Select(i => ("c2", 3_999L - i))
+            : Enumerable.Range(4_001, Page).Select(i => ("c2", (long)i));
+        Assert.Equal(expected, rows);
+        Assert.InRange(scanned, Page, 4 * Page);
+    }
+
     [Fact]
     public async Task Backward_pages_join_up_and_read_back_from_their_cursor()
     {

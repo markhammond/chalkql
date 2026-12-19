@@ -70,7 +70,8 @@ public final class LexicographicRanges {
       if (!RowComparisons.is(conjunct)) {
         continue;
       }
-      Match found = match((RexCall) conjunct, pins, pinConjuncts, keyFields, descending, rowType);
+      Match found =
+          match((RexCall) conjunct, conjuncts, pins, pinConjuncts, keyFields, descending, rowType);
       if (found != null) {
         return found;
       }
@@ -80,6 +81,7 @@ public final class LexicographicRanges {
 
   private static @Nullable Match match(
       RexCall rows,
+      List<RexNode> conjuncts,
       Map<Integer, RexNode> pins,
       Map<Integer, RexNode> pinConjuncts,
       List<Integer> keyFields,
@@ -129,6 +131,24 @@ public final class LexicographicRanges {
     }
     used.add(rows);
 
+    // A bound on the first pair's column at the cursor's own first value, pointing the range's way —
+    // client >= @k0 beside (client, id) > (@k0, @k1) — holds for every key the range admits, so the
+    // range applies it too. Left in the remainder, it would price the lookup as reading every row
+    // before the bound, and the leading-bound lookup would win.
+    int first = prefix.size();
+    boolean firstDown = first < descending.size() && descending.get(first);
+    SqlKind implied =
+        after != firstDown ? SqlKind.GREATER_THAN_OR_EQUAL : SqlKind.LESS_THAN_OR_EQUAL;
+    RexNode cursorFirst = values.build().get(first);
+    for (RexNode conjunct : conjuncts) {
+      if (conjunct != rows
+          && conjunct instanceof RexCall call
+          && call.getOperands().size() == 2
+          && impliedBound(call, keyFields.get(first), cursorFirst, implied)) {
+        used.add(conjunct);
+      }
+    }
+
     boolean inclusive =
         rows.getKind() == SqlKind.GREATER_THAN_OR_EQUAL
             || rows.getKind() == SqlKind.LESS_THAN_OR_EQUAL;
@@ -138,6 +158,43 @@ public final class LexicographicRanges {
             ? IndexMatcher.Range.lexicographic(cursor, inclusive, prefix, true)
             : IndexMatcher.Range.lexicographic(prefix, true, cursor, inclusive);
     return new Match(range, used.build());
+  }
+
+  /** Whether {@code call} is {@code column implied value}, written either way round. */
+  private static boolean impliedBound(RexCall call, int field, RexNode value, SqlKind implied) {
+    RexNode left = call.getOperands().get(0);
+    RexNode right = call.getOperands().get(1);
+    return (call.getKind() == implied && isColumn(left, field) && sameValue(right, value))
+        || (call.getKind().reverse() == implied && isColumn(right, field) && sameValue(left, value));
+  }
+
+  /**
+   * Whether two bounds are the same value: the same parameter, or literals that print the same
+   * once their casts are off — a literal in a row and one in a comparison may differ in charset or
+   * width, never in what they say.
+   */
+  private static boolean sameValue(RexNode a, RexNode b) {
+    RexNode x = uncast(a);
+    RexNode y = uncast(b);
+    if (x instanceof org.apache.calcite.rex.RexDynamicParam p
+        && y instanceof org.apache.calcite.rex.RexDynamicParam q) {
+      return p.getIndex() == q.getIndex();
+    }
+    if (x instanceof org.apache.calcite.rex.RexLiteral p
+        && y instanceof org.apache.calcite.rex.RexLiteral q) {
+      return p.getType().getFamily() == q.getType().getFamily()
+          && java.util.Objects.equals(
+              String.valueOf(p.getValue2()), String.valueOf(q.getValue2()));
+    }
+    return x.equals(y);
+  }
+
+  private static RexNode uncast(RexNode node) {
+    RexNode current = node;
+    while (current.getKind() == SqlKind.CAST) {
+      current = ((RexCall) current).getOperands().get(0);
+    }
+    return current;
   }
 
   /** Whether {@code node} is the bare column at {@code field}: a cast on it is not the key. */
