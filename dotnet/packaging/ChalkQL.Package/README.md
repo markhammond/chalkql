@@ -114,7 +114,7 @@ ORDER BY placed_at, id
 LIMIT 51
 ```
 
-That's one row more than a page of 50: if the 51st comes back, there's a next page, and it isn't shown. Wherever the rows live, the page starts at the cursor, not at the start of the table:
+That's one row more than a page of 50. Though hidden from view, if the 51st is returned then another page follows. Wherever the rows live, the page starts at the cursor, not at the start of the table:
 
 * **PostgreSQL** is sent the row comparison as written, and seeks an index on `(placed_at, id)` straight to the row.
 * **In process,** POCO's ordered and clustered indexes and Akade's compound range indexes start their read at the cursor, so a page costs the same however deep its cursor sits. A host's own ordered index joins in by implementing `ILexicographicPocoIndex<T>`.
