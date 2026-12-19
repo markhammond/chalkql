@@ -139,6 +139,16 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
         residual);
   }
 
+  /**
+   * The orderings this lookup delivers, from its index, ranges, projection and direction — the ones
+   * {@link #create} put in its trait set. Not read from the trait set itself: a copy of the lookup
+   * filed under one of these orderings carries that one alone ({@code ChalkIndexLookupRule.offer}),
+   * and it delivers every one of them all the same.
+   */
+  public List<RelCollation> orderings() {
+    return collations(index, ranges, projection, reverse);
+  }
+
   /** Whether this lookup reads its ranges backwards (D283). */
   public boolean reverse() {
     return reverse;

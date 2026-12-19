@@ -8,7 +8,6 @@ import com.google.common.collect.ImmutableList;
 import java.util.List;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelCollation;
-import org.apache.calcite.rel.RelCollationTraitDef;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.metadata.BuiltInMetadata;
@@ -469,7 +468,13 @@ public final class ChalkRelMetadata {
     }
   }
 
-  /** A lookup delivers the index's key order; the trait set is where that was decided. */
+  /**
+   * A lookup delivers the index's key order, and every ordering its pinned columns imply. Asked of
+   * the lookup, not of its trait set: a copy of it is filed under each ordering it claims with that
+   * ordering alone ({@code ChalkIndexLookupRule.offer}), and the IR states a node's orderings from
+   * its trait set and from here, so every copy states them all and the plan is the same whichever
+   * copy is chosen.
+   */
   public static final class Collation implements MetadataHandler<BuiltInMetadata.Collation> {
     @Override
     public MetadataDef<BuiltInMetadata.Collation> getDef() {
@@ -477,8 +482,7 @@ public final class ChalkRelMetadata {
     }
 
     public ImmutableList<RelCollation> collations(ChalkIndexLookup rel, RelMetadataQuery mq) {
-      List<RelCollation> traits = rel.getTraitSet().getTraits(RelCollationTraitDef.INSTANCE);
-      return traits == null ? ImmutableList.of() : ImmutableList.copyOf(traits);
+      return ImmutableList.copyOf(rel.orderings());
     }
   }
 

@@ -167,21 +167,23 @@ class LexicographicRangeTest {
     return PlannerPipeline.create(catalog, PushdownPolicy.full(), SqlConfigs.DEFAULT_CONFORMANCE);
   }
 
-  private static chalk.ir.v1.IndexRange lookupRange(String sql) {
-    chalk.ir.v1.Plan plan;
+  /** The IR plan for {@code sql}, as the planner sends it. */
+  static chalk.ir.v1.Plan ir(String sql) {
     try (PlannerPipeline pipeline = pipeline()) {
       PlannerPipeline.Result result = pipeline.plan(sql, false);
-      plan =
-          new chalk.planner.ir.RelToIr(
-                  new chalk.planner.types.TypeMapper(
-                      result.physical().getCluster().getTypeFactory()),
-                  result.physical().getCluster().getRexBuilder(),
-                  org.apache.calcite.rel.metadata.RelMetadataQuery.instance(),
-                  chalk.planner.ir.IrVersionGate.current())
-              .toPlan(result.physical(), result.parameterRowType(), "test", 1L);
+      return new chalk.planner.ir.RelToIr(
+              new chalk.planner.types.TypeMapper(result.physical().getCluster().getTypeFactory()),
+              result.physical().getCluster().getRexBuilder(),
+              org.apache.calcite.rel.metadata.RelMetadataQuery.instance(),
+              chalk.planner.ir.IrVersionGate.current())
+          .toPlan(result.physical(), result.parameterRowType(), "test", 1L);
     } catch (Exception e) {
       throw new AssertionError("planning failed for: " + sql, e);
     }
+  }
+
+  private static chalk.ir.v1.IndexRange lookupRange(String sql) {
+    chalk.ir.v1.Plan plan = ir(sql);
     chalk.ir.v1.IndexLookup lookup = find(plan.getRoot());
     if (lookup == null) {
       throw new AssertionError("no index lookup in: " + sql);
