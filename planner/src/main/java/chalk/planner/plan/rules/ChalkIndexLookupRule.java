@@ -193,27 +193,23 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
   }
 
   /**
-   * Registers {@code rel}, and a filter once more under each ordering it claims when it claims
-   * several.
+   * Registers {@code rel}, and once more under each ordering it claims when it claims several.
    *
    * <p>Volcano files a rel whose trait set holds several orderings under the subset that requires
    * none ({@code RelTraitSet.simplify}), and a rule climbing from a rel to its parents finds only
    * the parents that subset satisfies. A limit asking for one of those orderings, registered before
-   * the filter — as it is, because the sort rule fires before this one — is then never matched above
+   * the lookup — as it is, because the sort rule fires before this one — is then never matched above
    * it, and {@link ChalkRowGoalRule} never offers the lookup below it a goal: a lookup that pins a
-   * leading key column, with a filter left above, was costed as if it read its whole range. A copy
-   * per ordering is filed under that ordering's subset, where the limit is its parent.
+   * leading key column, alone or with a filter left above, was costed as if it read its whole
+   * range. A copy per ordering is filed under that ordering's subset, where the limit is its parent.
    *
-   * <p>Only a filter is copied. The copies cost the same, and the IR states a filter's orderings
-   * from its input as well as from its trait set, so whichever copy is chosen the plan is the same.
-   * A lookup's metadata reads its orderings from its trait set alone, so a lookup with no filter
-   * above is registered once, as before.
+   * <p>The copies cost the same, and the plan is the same whichever is chosen: the IR states a
+   * node's orderings from its trait set and from its metadata, a lookup's metadata states every
+   * ordering it delivers whatever its trait set holds ({@link ChalkIndexLookup#orderings}), and a
+   * filter's states its input's.
    */
   private static void offer(RelOptRuleCall call, RelNode rel) {
     call.transformTo(rel);
-    if (!(rel instanceof ChalkFilter)) {
-      return;
-    }
     List<org.apache.calcite.rel.RelCollation> collations =
         rel.getTraitSet().getTraits(org.apache.calcite.rel.RelCollationTraitDef.INSTANCE);
     if (collations == null || collations.size() < 2) {
