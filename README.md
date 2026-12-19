@@ -127,6 +127,8 @@ var latest = await db.UsdRates
 
 With EF Core in place, ChalkQL doubles as a capable GraphQL backend — relax and enjoy [Hot Chocolate ☕️](https://chillicream.com/docs/hotchocolate) with filtering, sorting, projection and Relay cursor paging over the same federated engine.
 
+Keyset pages start at their cursor. ChalkQL compares rows natively, `(placed_at, id) > (@last_placed_at, @last_id)`, and plans a written-out comparison as the same row. PostgreSQL seeks an index straight to it; POCO's ordered and Akade's compound range indexes start their read there. Either way, a page costs the same at any depth. See [Keyset paging](docs/guide.md#keyset-paging-comparing-rows).
+
 Entitlements survive every layer. Open the data source from an entitled engine (`entitled.AsDataSource()`) and set the principal’s context on the connection (or with `Database.SetChalkContext` under EF Core), and every command receives the same policy-aware rewriting as a native ChalkQL query. Prepared statements are cached, so repeated SQL text — as ADO.NET clients are fond of sending — avoids repeated planning.
 
 ## Security and governance
