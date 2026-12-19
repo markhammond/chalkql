@@ -74,9 +74,16 @@ No key, index or declared ordering may name a composite column or a field of one
 `Build()`, naming the member, and the column carries no statistics. Under entitlements a
 composite column is disclosed whole or withheld whole.
 
+Ordered and clustered indexes also start a keyset page at its cursor. Over
+`Index(o => o.Client, o => o.Id)`, `(client, id) > (@c, @i) ORDER BY client, id LIMIT 50` reads from
+`(@c, @i)` rather than from the first of `@c`'s rows, so a page costs the same however deep it is.
+The same holds read backwards for Relay's `last`/`before`, under a pinned leading column, and in a
+mixed order over an index declared in the order's own directions.
+
 POCO indexing is extensible: implement `IPocoIndex<T>` to adapt an index structure the
 application already maintains, and run the test kit's `PocoIndexConformance.Verify` against it to
-assert ChalkQL's range and ordering contract.
+assert ChalkQL's range and ordering contract. An ordered host index that can start a read at any
+key implements `ILexicographicPocoIndex<T>` as well, and is sent the cursor's whole key too.
 
 ## Akade.IndexedSet sources
 
@@ -115,6 +122,24 @@ descending comparer registers a descending index. The
 [Akade source README](https://github.com/markhammond/chalkql/blob/main/dotnet/src/Chalk.Sources.Akade/README.md)
 lists what each Akade index becomes, shows how to modify a published set safely, and carries a
 benchmark of ChalkQL's execution overhead against Akade's own calls.
+
+A compound range index serves keyset pages from their cursor too: over a range index on
+`(Client, Id)`, `(client, id) > (@c, @i)` is one range over the whole tuple, and over one on
+`(Tenant, Client, Id)`, `tenant = @t AND (client, id) > (@c, @i)` reads only that tenant's rows
+from the cursor on. A page read backwards from its cursor does not seek, since Akade reads
+backwards only down to a lower bound. A compound key holding a string, `float` or `double` is
+ordered once it is built and declared with ChalkQL's comparer for the whole tuple:
+
+```csharp
+var orders = rows.ToIndexedSet(x => x.Id)
+    .WithRangeIndex(x => (x.Client, x.Id), ChalkComparers.For<(string, long)>())
+    .Build();
+
+var source = AkadeSource
+    .From("orders", orders)
+    .Comparer(x => (x.Client, x.Id), ChalkComparers.For<(string, long)>())
+    .Build();
+```
 
 A record member is a composite column here, as on a POCO table. An Akade index keyed by the
 record itself is not an access path, since nothing is keyed on a composite value, so that column

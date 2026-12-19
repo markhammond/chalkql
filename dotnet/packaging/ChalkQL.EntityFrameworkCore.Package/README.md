@@ -29,8 +29,10 @@ Under a policy, set each request's principal on its context, pooled or not:
 dbContext.Database.SetChalkContext(principalContext);
 ```
 
-HotChocolate's filtering, sorting and Relay keyset paging work over it; ChalkQL's guide shows how, and
-what to keep in mind under a policy.
+HotChocolate's filtering, sorting and Relay keyset paging work over it. `ToPageAsync` writes each page
+as comparisons of its sort keys, which ChalkQL plans as the row comparison they are, so PostgreSQL and
+in-process indexes seek straight to the page's cursor rather than reading from the start. ChalkQL's
+guide shows how, and what to keep in mind under a policy.
 
 A query through EF Core costs about what it does through Dapper over the same data source; ChalkQL's README
 [weighs the cost of each API](https://github.com/markhammond/chalkql#indicative-benchmarks-api-abstraction-cost).

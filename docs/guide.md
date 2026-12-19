@@ -1745,8 +1745,8 @@ HotChocolate's filtering, sorting and projection build an `IQueryable`, and its 
 through GraphQL, and ChalkQL holds the principal's policy over whatever it composed. Page by keyset: a
 cursor holds the last row's sort keys, so a page carries on from the same row across a refresh that adds or
 removes rows before it, which an offset cursor would skip or repeat. `ToPageAsync` writes each page as the
-comparisons of its sort keys, and ChalkQL plans them as the row comparison they are, so PostgreSQL seeks
-straight to the cursor where every key sorts the same way (see
+comparisons of its sort keys, and ChalkQL plans them as the row comparison they are, so PostgreSQL, and an
+in-process table's ordered index, seek straight to the cursor where every key sorts the same way (see
 [Keyset paging: comparing rows](#keyset-paging-comparing-rows)).
 
 ```csharp

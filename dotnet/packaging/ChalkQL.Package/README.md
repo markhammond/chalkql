@@ -103,6 +103,25 @@ EF Core reads through the same data source with [ChalkQL.EntityFrameworkCore](ht
 
 Entitlements survive every layer. Open the data source from an entitled engine (`entitled.AsDataSource()`) and set the principal's context on the connection (or with `Database.SetChalkContext` under EF Core), and every command receives the same policy-aware rewriting as a native ChalkQL query. Prepared statements are cached, so repeated SQL text — as ADO.NET clients are fond of sending — avoids repeated planning.
 
+## Keyset paging
+
+Infinite scrolls, data grids and GraphQL Relay cursors page by key: the next page is the rows after the last one shown. ChalkQL compares rows natively, as standard SQL does:
+
+```sql
+SELECT id, placed_at, total FROM orders
+WHERE (placed_at, id) > (@last_placed_at, @last_id)
+ORDER BY placed_at, id
+LIMIT 51
+```
+
+Wherever the rows live, the page starts at the cursor, not at the start of the table:
+
+* **PostgreSQL** is sent the row comparison as written, and seeks an index on `(placed_at, id)` straight to the row.
+* **In process,** POCO's ordered and clustered indexes and Akade's compound range indexes start their read at the cursor, so a page costs the same however deep its cursor sits. A host's own ordered index joins in by implementing `ILexicographicPocoIndex<T>`.
+* **Written out,** as HotChocolate's `ToPageAsync` writes it through EF Core (`placed_at > @p OR (placed_at = @p AND id > @i)`), the comparison is planned as the row comparison it is, and seeks the same way.
+
+Relay's `last`/`before` is the same comparison reversed, `(placed_at, id) < (…) ORDER BY placed_at DESC, id DESC`, which PostgreSQL and POCO's indexes read backwards from the cursor. A tenant pinned in front, `tenant_id = @t AND (placed_at, id) > (…)`, keeps every page within that tenant. End the order with a unique key, and page by keys that are never NULL. The [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#keyset-paging-comparing-rows) explains both rules, and how to page in a mixed order.
+
 ## Standing views
 
 _Make every last delta count._ Standing queries, on the shoulders of giants, remain active as inputs change. Express live views over changing application and source state in SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
