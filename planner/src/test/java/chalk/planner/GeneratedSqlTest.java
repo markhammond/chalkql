@@ -945,6 +945,72 @@ class GeneratedSqlTest {
         .doesNotContain("ESCAPE");
   }
 
+  /**
+   * F337: MySQL's LIKE takes a backslash as its escape when no ESCAPE clause names one, as
+   * PostgreSQL's does, and MySQL reads {@code ESCAPE ''} as none. Its string literals double the
+   * backslash, so the pattern is the one Chalk matches.
+   */
+  @Test
+  void a_like_pushed_to_mysql_names_no_escape_character() {
+    assertThat(inDialect(mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name LIKE 'Customer\\_%'"))
+        .contains("LIKE 'Customer\\\\_%' ESCAPE ''");
+    assertThat(inDialect(mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name NOT LIKE '%#0001%'"))
+        .contains("NOT LIKE '%#0001%' ESCAPE ''");
+    assertThat(
+            inDialect(
+                mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name LIKE 'Customer!_%' ESCAPE '!'"))
+        .contains("LIKE 'Customer!_%' ESCAPE '!'")
+        .doesNotContain("ESCAPE ''");
+  }
+
+  /**
+   * F335: MySQL reads {@code ||} as a logical OR unless {@code PIPES_AS_CONCAT} is set, so a
+   * concatenation is written {@code CONCAT}, a chain as one call, in a select list and in a
+   * predicate. Every other dialect keeps {@code ||}.
+   */
+  @Test
+  void a_concatenation_pushed_to_mysql_is_written_concat() {
+    SourceCapabilities concat =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_CONCAT).build();
+    String sql =
+        remoteQuery(
+                concat,
+                mysqlProfile(),
+                "SELECT c_name || '-' || c_name AS pair FROM db.customer WHERE c_name || '!' = 'Customer#1!'")
+            .getQueryText();
+    assertThat(sql)
+        .contains("CONCAT(\"c_name\", '-', \"c_name\") AS \"pair\"")
+        .contains("CONCAT(\"c_name\", '!') = 'Customer#1!'")
+        .doesNotContain("||");
+    assertThat(remoteQuery(concat, TestCatalogs.duckDbProfile(), "SELECT c_name || '-' AS pair FROM db.customer").getQueryText())
+        .contains("\"c_name\" || '-'");
+  }
+
+  /**
+   * F339: Calcite writes a {@code FULL JOIN} for MySQL, whose dialect says it has none, as a
+   * {@code LEFT JOIN} {@code UNION ALL}'d with a {@code RIGHT JOIN} over a derived table that
+   * repeats a column name, which MySQL refuses. The join stays in Chalk, over two pushed reads;
+   * PostgreSQL and DuckDB are sent it, and SQLite is sent what it was before.
+   */
+  @Test
+  void a_full_join_stays_in_chalk_for_a_dialect_without_one() {
+    String sql =
+        "SELECT a.symbol, b.volume AS bv FROM db.bars a "
+            + "FULL JOIN (SELECT symbol, volume FROM db.bars WHERE volume > 5) b ON a.symbol = b.symbol";
+
+    Pushed mysql = pushed(mysqlProfile(), sql);
+    assertThat(mysql.queries()).hasSize(2);
+    assertThat(mysql.queries()).allSatisfy(q -> assertThat(q.getQueryText()).doesNotContain("JOIN"));
+    assertThat(mysql.planText()).contains("joinType=[full]");
+
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText()).contains("FULL JOIN");
+    }
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText())
+        .contains("LEFT JOIN")
+        .contains("UNION ALL");
+  }
+
   /** A dynamic parameter becomes a positional placeholder, and the plan records it. */
   @Test
   void a_parameter_becomes_a_placeholder_and_is_carried_on_the_node() {

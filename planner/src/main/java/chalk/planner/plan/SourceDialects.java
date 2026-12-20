@@ -73,6 +73,8 @@ public final class SourceDialects {
       case "postgresql", "postgres" -> new ChalkSqlDialects.Postgres(context.withDatabaseProduct(
           SqlDialect.DatabaseProduct.POSTGRESQL));
       case "ansi" -> new ChalkSqlDialects.Ansi(context);
+      case "mysql" -> new ChalkSqlDialects.MySql(context.withDatabaseProduct(
+          SqlDialect.DatabaseProduct.MYSQL));
       default -> {
         SqlDialect.DatabaseProduct product = parseProduct(name);
         SqlDialect stock = product == null ? null : stockDialect(product, context);
@@ -198,6 +200,20 @@ public final class SourceDialects {
     } catch (ReflectiveOperationException noPublicContextConstructor) {
       return sample;
     }
+  }
+
+  /**
+   * Whether a {@code FULL JOIN} may be sent to this dialect (F339). For a dialect that says it has
+   * none, Calcite writes one as a {@code LEFT JOIN} {@code UNION ALL}'d with a {@code RIGHT JOIN},
+   * and that derived table repeats the join's column names. MySQL, whose dialect says so, refuses
+   * the repeated names ({@code ERROR 1060}), so the statement failed rather than joining in Chalk;
+   * a stock dialect that has no {@code FULL JOIN} now keeps the join in Chalk. SQLite's dialect
+   * says the same, given no version, and SQLite takes the repeated names, so it is sent what it was
+   * before.
+   */
+  public static boolean writesFullJoin(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect.supportsJoinType(org.apache.calcite.rel.core.JoinRelType.FULL);
   }
 
   /**

@@ -514,6 +514,77 @@ public final class ChalkSqlDialects {
     }
   }
 
+  /**
+   * MySQL: Calcite's stock dialect with the spellings MySQL reads differently from the SQL standard
+   * written its own way (design 89). Everything else is the stock dialect's answer, and the checks
+   * that ask whether a dialect is MySQL's still see it as one.
+   */
+  public static final class MySql extends org.apache.calcite.sql.dialect.MysqlSqlDialect {
+    public MySql(Context context) {
+      super(context);
+    }
+
+    /**
+     * {@code a || b} is written {@code CONCAT(a, b)} (F335), a chain as one call. Without {@code
+     * PIPES_AS_CONCAT} in {@code sql_mode}, which MySQL's default leaves out, {@code ||} is a
+     * logical OR: projected it answered 0 or 1, and {@code a || '-' || b = 'a-b'} parsed as an OR
+     * whose {@code =} binds tighter, matching no row Chalk matches. MySQL's {@code CONCAT} is NULL
+     * when an argument is, as {@code ||} is.
+     *
+     * <p>A two-operand {@code LIKE} is written with {@code ESCAPE ''} (F337), as PostgreSQL's is
+     * (D315). MySQL's LIKE takes a backslash as its escape when no ESCAPE clause names one, and
+     * Chalk's has none, so {@code LIKE 'a\%'} matched {@code a\%b} in Chalk and nothing in MySQL.
+     * MySQL reads {@code ESCAPE ''} as no escape character (measured on 8.4 and 9.7). A call that
+     * names its escape is written as it is.
+     */
+    @Override
+    public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getOperator() == SqlStdOperatorTable.CONCAT) {
+        java.util.List<SqlNode> parts = new java.util.ArrayList<>();
+        concatenated(call, parts);
+        super.unparseCall(
+            writer,
+            SqlLibraryOperators.CONCAT_FUNCTION.createCall(call.getParserPosition(), parts),
+            leftPrec,
+            rightPrec);
+        return;
+      }
+
+      if (call.getOperator() instanceof org.apache.calcite.sql.fun.SqlLikeOperator
+          && call.getKind() == SqlKind.LIKE
+          && call.operandCount() == 2) {
+        SqlCall escaped =
+            call.getOperator()
+                .createCall(
+                    call.getParserPosition(),
+                    call.operand(0),
+                    call.operand(1),
+                    SqlLiteral.createCharString("", SqlParserPos.ZERO));
+        super.unparseCall(writer, escaped, leftPrec, rightPrec);
+        return;
+      }
+
+      super.unparseCall(writer, call, leftPrec, rightPrec);
+    }
+
+    /** The operands of a chain of {@code ||}, in order. */
+    private static void concatenated(SqlNode node, java.util.List<SqlNode> parts) {
+      if (node instanceof SqlCall call && call.getOperator() == SqlStdOperatorTable.CONCAT) {
+        for (SqlNode operand : call.getOperandList()) {
+          concatenated(operand, parts);
+        }
+        return;
+      }
+
+      parts.add(node);
+    }
+
+    @Override
+    public String toString() {
+      return "ChalkMysqlSqlDialect";
+    }
+  }
+
   /** Whether a dialect is one Chalk defined, for diagnostics. */
   /** ANSI, keeping the plan's casts (F303). */
   public static final class Ansi extends org.apache.calcite.sql.dialect.AnsiSqlDialect {
