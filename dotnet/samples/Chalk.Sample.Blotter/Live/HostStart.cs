@@ -99,8 +99,7 @@ internal static class HostStart
             }, ct).ConfigureAwait(false);
             started.Add(engine);
 
-            var queries = new SourceQueries(engine, options.QueryTimeLimit, reads.Estimates,
-                provider.StoppedAtTimeLimit, provider.Name);
+            var queries = new SourceQueries(engine, options.QueryTimeLimit, reads.Estimates, provider.Name);
             return new HostParts(
                 house, seeding, exchange, planner, engine,
                 new LiveTables(tail, versions, fills, new AlertTables(arrivedFills, latestOrders, waits, matchCounts, options.Time)),

@@ -13,17 +13,22 @@ namespace Chalk.Sample.Blotter.Postgres;
 /// <summary>The blotter's database in PostgreSQL, at a connection string, read through plain ADO.NET.</summary>
 /// <remarks>
 ///     Every read goes through a <see cref="DbDataSource" />, ADO.NET's connection factory, whose
-///     connections carry the time limit as PostgreSQL's own <c>statement_timeout</c>: ChalkQL's source
-///     opens its connections from it, and so do the estimates. A read past the limit is stopped by the
-///     server, freeing its workers too, and Npgsql gives up connecting or waiting at the same limit.
-///     Npgsql is named only where a data source is built; the seed, the market's writers and the oracle
-///     connect without the limit, because building an index takes longer.
+///     connections carry a time limit as PostgreSQL's own <c>statement_timeout</c>, one limit per role
+///     (D397). ChalkQL's source opens its connections from one whose limit is a backstop,
+///     <see cref="Backstop" />, and leaves the limit to the connection; the page's deadline is the host's
+///     own token, so the backstop stops only a statement that escapes it, and ChalkQL reports it as the
+///     connection's. The estimates are the provider's own reads, and their data sources carry the page's
+///     limit itself. A read past a limit is stopped by the server, freeing its workers too. Npgsql is
+///     named only where a data source is built; the seed, the market's writers and the oracle connect
+///     without a limit, because building an index takes longer.
 /// </remarks>
 public sealed class PostgresBlotterProvider : IBlotterProvider
 {
-    // PostgreSQL's code for a statement cancelled, at statement_timeout among other reasons; ADO.NET
-    // carries it on every DbException as the SQL standard's SQLSTATE.
-    private const string QueryCanceled = "57014";
+    /// <summary>
+    ///     How long the server lets one of ChalkQL's statements run: a backstop behind the page's own
+    ///     deadline, which the host keeps.
+    /// </summary>
+    public static readonly TimeSpan Backstop = TimeSpan.FromSeconds(30);
 
     /// <summary>An order version's columns as the database holds them: times to the microsecond.</summary>
     private static readonly ColumnDescriptor[] OrderColumns =
@@ -65,12 +70,21 @@ public sealed class PostgresBlotterProvider : IBlotterProvider
     ];
 
     private readonly string _connectionString;
+    private readonly NpgsqlDataSource _backstopped;
     private readonly ConcurrentDictionary<TimeSpan, NpgsqlDataSource> _limited = new();
 
     /// <param name="connectionString">The database, its tables found in the <c>blotter</c> schema.</param>
     public PostgresBlotterProvider(string connectionString)
     {
         _connectionString = connectionString;
+
+        // Only the server's limit is set: Npgsql's own command and connect timeouts stay as the
+        // connection string has them, and ChalkQL sets none.
+        _backstopped = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Options = string.Create(CultureInfo.InvariantCulture,
+                $"-c statement_timeout={(long)Backstop.TotalMilliseconds}")
+        }.ConnectionString);
     }
 
     public string Name => "PostgreSQL";
@@ -82,12 +96,9 @@ public sealed class PostgresBlotterProvider : IBlotterProvider
         // The tables' text is collated "C", so the database sorts and compares strings byte by byte,
         // as the host does; told so, ChalkQL pushes sorts and ranges on text down.
         var profile = DialectProfiles.PostgreSql.With(StringCollation.Binary);
-        var source = new AdoSourceBuilder("db", reading.CreateConnection, "blotter")
+        var source = new AdoSourceBuilder("db", _backstopped.CreateConnection, "blotter")
             .Dialect(profile)
             .Capabilities(AdoCapabilities.For(profile))
-
-            // No statement may run longer than the host's time limit, in the database or in ChalkQL.
-            .Options(new SourceOptions { QueryTimeout = timeLimit })
 
             // Declared rather than discovered, with the indexes and the sizes the planner prices by.
             // ChalkQL's schema is the database's, because a pushed query names a table by its
@@ -109,17 +120,9 @@ public sealed class PostgresBlotterProvider : IBlotterProvider
         return new DatabaseReads(source, new PostgresExplain(reading, Limited));
     }
 
-    public bool StoppedAtTimeLimit(Exception failure)
-    {
-        for (var at = failure; at is not null; at = at.InnerException)
-            if (at is DbException { SqlState: QueryCanceled })
-                return true;
-
-        return false;
-    }
-
     public async ValueTask DisposeAsync()
     {
+        await _backstopped.DisposeAsync().ConfigureAwait(false);
         foreach (var source in _limited.Values) await source.DisposeAsync().ConfigureAwait(false);
 
         _limited.Clear();

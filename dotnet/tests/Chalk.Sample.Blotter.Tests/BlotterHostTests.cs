@@ -657,8 +657,6 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
             return inner.Open(rows, timeLimit);
         }
 
-        public bool StoppedAtTimeLimit(Exception failure) => inner.StoppedAtTimeLimit(failure);
-
         public async ValueTask DisposeAsync()
         {
             Disposed = true;

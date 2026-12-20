@@ -11,9 +11,8 @@ public sealed record DatabaseReads(ISourceRuntime Source, IRowEstimates? Estimat
 /// <summary>
 ///     The database the blotter reads live, wherever it is and whatever it is: the one seam a different
 ///     database plugs into. The host asks of it only what a bolt-on may: a ChalkQL source over
-///     <c>blotter.orders_current</c>, <c>blotter.order_versions</c> and <c>blotter.fills</c>, every statement stopped
-///     at a time limit; and, if the database can give them, estimates and counts off the page's path, and
-///     whether a failure was the database stopping a statement at the limit.
+///     <c>blotter.orders_current</c>, <c>blotter.order_versions</c> and <c>blotter.fills</c>, behind a time
+///     limit of its own; and, if the database can give them, estimates and counts off the page's path.
 /// </summary>
 /// <remarks>
 ///     <para>
@@ -38,16 +37,14 @@ public interface IBlotterProvider : IAsyncDisposable
     string Name { get; }
 
     /// <summary>
-    ///     What the host reads through, every statement stopped at <paramref name="timeLimit" />, by the
-    ///     database itself where it can, so that a read past the limit frees the database's work too.
+    ///     What the host reads through. One limit per role (D397): <paramref name="timeLimit" /> is a page's
+    ///     deadline, which the host keeps with its own token for every statement it sends through ChalkQL,
+    ///     and which bounds the provider's own estimates and counts; the source's statements run under a
+    ///     backstop of the connection's own, longer, which the database enforces where it can, so that a
+    ///     statement that escapes the deadline still frees the database's work, and which ChalkQL reports
+    ///     as the connection's.
     /// </summary>
     DatabaseReads Open(TableRows rows, TimeSpan timeLimit);
-
-    /// <summary>
-    ///     Whether <paramref name="failure" /> is the database stopping a statement at the time limit, however a source
-    ///     wrapped it.
-    /// </summary>
-    bool StoppedAtTimeLimit(Exception failure);
 }
 
 /// <summary>The database's estimate of a page: the rows it expects to read and to sort, and its plan.</summary>

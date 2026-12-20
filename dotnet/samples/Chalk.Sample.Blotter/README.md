@@ -147,9 +147,11 @@ otherwise write by hand:
 - **Prepared statements, bound exactly.** Each page's SQL is prepared once and run with its key and
   filter as parameters, each as its column's own .NET type; ChalkQL checks the type exactly rather than
   converting a value that might then compare differently in the database and the host.
-- **A time limit per source** (`SourceOptions.QueryTimeout`) cancels a statement that overruns. The
-  sample's reading connections come from an ADO.NET `DbDataSource` that sets PostgreSQL's
-  `statement_timeout` on each, so the database stops too.
+- **One time limit per role.** A page's deadline is the host's own: `SourceQueries` cancels each
+  statement past it, and ChalkQL cancels the database's work with it. Behind it, the source's
+  connections come from an ADO.NET `DbDataSource` that sets PostgreSQL's `statement_timeout` to 30 s, a
+  backstop that stops a statement that escapes the deadline. The source leaves `SourceOptions.QueryTimeout`
+  unset, so the connection's limits govern, and ChalkQL reports the backstop as the connection's.
 
 **Not exercised here: entitlements.** ChalkQL's policy layer decides which rows and columns a caller may
 see, applies that to every statement and standing view as it is planned (pushed into the database's
