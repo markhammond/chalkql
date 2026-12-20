@@ -11,25 +11,21 @@ agree        a literal ending in a backslash
   SELECT id FROM my.probe WHERE s = 'x\' OR id = 1
   sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` = 'x\\' OR `id` = 1
 
-a backslash in a LIKE pattern — DIFFER: TrueException: Row counts differ: expected 1, actual 0.
-  ChalkQL: (5)
-  MySQL:   
+agree        a backslash in a LIKE pattern
   SELECT id FROM my.probe WHERE s LIKE 'a\%'
-  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` LIKE 'a\\%'
+  sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` LIKE 'a\\%' ESCAPE ''
 
 agree        LIKE with ESCAPE
   SELECT id FROM my.probe WHERE s LIKE 'a!%%' ESCAPE '!'
   sent: SELECT `id` FROM (SELECT `id`, `s` FROM `probe`) AS `t` WHERE `s` LIKE 'a!%%' ESCAPE '!'
 
-|| in a predicate — DIFFER: TrueException: Row counts differ: expected 1, actual 0.
-  ChalkQL: (1)
-  MySQL:   
+agree        || in a predicate
   SELECT id FROM my.probe WHERE s || '-' || t = 'a-b'
-  sent: SELECT `id` FROM (SELECT `id`, `s`, `t` FROM `probe`) AS `t` WHERE `s` || '-' || `t` = 'a-b'
+  sent: SELECT `id` FROM (SELECT `id`, `s`, `t` FROM `probe`) AS `t` WHERE CONCAT(`s`, '-', `t`) = 'a-b'
 
-|| in the select list — FAILED: SourceContractException: Execution failed at root/RemoteQuery (plan ebaadf8688ee8236): Source 'my' broke the scan contract for table 'SELECT `id`, `s` || `t` AS `st` FROM `probe`': column 'st' is declared STRING? in the catalog, but the provider produced a Int64 (its reported field type is Int64). Correct the declared type, or cast the column in the source. [SourceContract]
+agree        || in the select list
   SELECT id, s || t AS st FROM my.probe
-  sent: SELECT `id`, `s` || `t` AS `st` FROM `probe`
+  sent: SELECT `id`, CONCAT(`s`, `t`) AS `st` FROM `probe`
 
 NOT PLANNED  CONCAT in a predicate: PlanningException: SQL validation error at line 1, column 31 to line 1, column 42: From line 1, column 31 to line 1, column 42: No match found for function signature CONCAT(<CHARACTER>, <CHARACTER>) [SqlValidation]
   SELECT id FROM my.probe WHERE CONCAT(s, t) = 'ab'
@@ -88,13 +84,13 @@ REFERENCE FAILED  division by zero: ExecutionException: Execution failed at root
   SELECT id, i / (i - i) AS z FROM my.probe WHERE id = 1
   sent: SELECT `id`, `i` FROM (SELECT `id`, `i` FROM `probe`) AS `t` WHERE `id` = 1
 
-SUM of an integer — FAILED: SourceContractException: Execution failed at root/RemoteQuery (plan c98f710d2ba4a543): Source 'my' broke the scan contract for table 'SELECT SUM(`i`) AS `s` FROM `probe`': column 's' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+agree        SUM of an integer
   SELECT SUM(i) AS s FROM my.probe
-  sent: SELECT SUM(`i`) AS `s` FROM `probe`
+  sent: SELECT CAST(SUM(`i`) AS SIGNED) + CASE WHEN SUM(`i`) > 9223372036854775807 THEN CAST(9223372036854775807 AS SIGNED) WHEN SUM(`i`) < -9223372036854775808 THEN CAST(-9223372036854775807 AS SIGNED) ELSE 0 END AS `s` FROM `probe`
 
-AVG of an integer — FAILED: SourceContractException: Execution failed at root/Project/RemoteQuery (plan 999190882a16dbea): Source 'my' broke the scan contract for table 'SELECT SUM(`i`) AS `$f0`, COUNT(`i`) AS `$f1` FROM `probe`': column '$f0' is declared I64? in the catalog, but the provider produced a Decimal (its reported field type is Decimal). Correct the declared type, or cast the column in the source. [SourceContract]
+agree        AVG of an integer
   SELECT AVG(i) AS a FROM my.probe
-  sent: SELECT SUM(`i`) AS `$f0`, COUNT(`i`) AS `$f1` FROM `probe`
+  sent: SELECT CAST(SUM(`i`) AS SIGNED) + CASE WHEN SUM(`i`) > 9223372036854775807 THEN CAST(9223372036854775807 AS SIGNED) WHEN SUM(`i`) < -9223372036854775808 THEN CAST(-9223372036854775807 AS SIGNED) ELSE 0 END AS `$f0`, COUNT(`i`) AS `$f1` FROM `probe`
 
 agree        SUM of a decimal
   SELECT SUM(n) AS s FROM my.probe
@@ -178,9 +174,10 @@ agree        LIMIT and OFFSET
   SELECT id FROM my.probe ORDER BY id LIMIT 3 OFFSET 2
   sent: SELECT `id` FROM `probe`
 
-FULL JOIN — FAILED: SourceExecutionException: Execution failed at root/RemoteQuery (plan 9c9a27c5a0c7a244): Source 'my' failed running SELECT `id`, `id0` AS `bid` FROM (SELECT `t`.`id`, `t`.`i`, `t0`.`id`, `t0`.`$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t` LEFT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t0` ON `t`.`i` = `t0`.`$f8` UNION ALL SELECT `t1`.`id` AS `id`, `t1`.`i` AS `i`, `t2`.`id` AS `id0`, `t2`.`$f8` AS `$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t1` RIGHT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t2` ON `t1`.`i` = `t2`.`$f8` WHERE `t1`.`i` = `t2`.`$f8` IS NOT TRUE) AS `t4`: MySqlException: Duplicate column name 'id' [SourceFailed] ← MySqlException: Duplicate column name 'id'
+agree        FULL JOIN
   SELECT a.id, b.id AS bid FROM my.probe a FULL JOIN my.probe b ON a.i = b.i + 100
-  sent: SELECT `id`, `id0` AS `bid` FROM (SELECT `t`.`id`, `t`.`i`, `t0`.`id`, `t0`.`$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t` LEFT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t0` ON `t`.`i` = `t0`.`$f8` UNION ALL SELECT `t1`.`id` AS `id`, `t1`.`i` AS `i`, `t2`.`id` AS `id0`, `t2`.`$f8` AS `$f8` FROM (SELECT `id`, `i` FROM `probe`) AS `t1` RIGHT JOIN (SELECT `id`, `i` + 100 AS `$f8` FROM `probe`) AS `t2` ON `t1`.`i` = `t2`.`$f8` WHERE `t1`.`i` = `t2`.`$f8` IS NOT TRUE) AS `t4`
+  sent: SELECT `id`, `i` FROM `probe`
+  sent: SELECT `id`, `i` + 100 AS `$f8` FROM `probe`
 
 agree        a window
   SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS r FROM my.probe
