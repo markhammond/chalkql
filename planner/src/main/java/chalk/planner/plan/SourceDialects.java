@@ -73,6 +73,8 @@ public final class SourceDialects {
       case "postgresql", "postgres" -> new ChalkSqlDialects.Postgres(context.withDatabaseProduct(
           SqlDialect.DatabaseProduct.POSTGRESQL));
       case "ansi" -> new ChalkSqlDialects.Ansi(context);
+      case "mysql" -> new ChalkSqlDialects.MySql(context.withDatabaseProduct(
+          SqlDialect.DatabaseProduct.MYSQL));
       default -> {
         SqlDialect.DatabaseProduct product = parseProduct(name);
         SqlDialect stock = product == null ? null : stockDialect(product, context);

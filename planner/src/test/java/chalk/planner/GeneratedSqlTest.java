@@ -946,6 +946,29 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F335: MySQL reads {@code ||} as a logical OR unless {@code PIPES_AS_CONCAT} is set, so a
+   * concatenation is written {@code CONCAT}, a chain as one call, in a select list and in a
+   * predicate. Every other dialect keeps {@code ||}.
+   */
+  @Test
+  void a_concatenation_pushed_to_mysql_is_written_concat() {
+    SourceCapabilities concat =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_CONCAT).build();
+    String sql =
+        remoteQuery(
+                concat,
+                mysqlProfile(),
+                "SELECT c_name || '-' || c_name AS pair FROM db.customer WHERE c_name || '!' = 'Customer#1!'")
+            .getQueryText();
+    assertThat(sql)
+        .contains("CONCAT(\"c_name\", '-', \"c_name\") AS \"pair\"")
+        .contains("CONCAT(\"c_name\", '!') = 'Customer#1!'")
+        .doesNotContain("||");
+    assertThat(remoteQuery(concat, TestCatalogs.duckDbProfile(), "SELECT c_name || '-' AS pair FROM db.customer").getQueryText())
+        .contains("\"c_name\" || '-'");
+  }
+
+  /**
    * F339: Calcite writes a {@code FULL JOIN} for MySQL, whose dialect says it has none, as a
    * {@code LEFT JOIN} {@code UNION ALL}'d with a {@code RIGHT JOIN} over a derived table that
    * repeats a column name, which MySQL refuses. The join stays in Chalk, over two pushed reads;
