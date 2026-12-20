@@ -133,6 +133,26 @@ zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB an
 the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
 drops it. An average of a double or a float is a double.
 
+### Precision, and .NET's `decimal`
+
+A type's precision bounds every value its operands allow; the values themselves are usually
+far smaller. A .NET `decimal` places its decimal point per value, so a value of up to 28
+significant digits converts exactly, whatever its type's precision. ChalkQL types up to 38
+digits, the most common ceiling, so it never rounds an ordinary value; a value wider than .NET
+holds fails when read (see [Decimals wider than .NET's](#decimals-wider-than-nets)).
+
+- **Give a column the scale of its smallest unit.** `DECIMAL(38,8)` holds any currency's minor
+  unit with room to spare. A digital asset may need `DECIMAL(38,18)` to hold its smallest unit,
+  such as 1 wei, 10^-18 ether.
+- **Read a `DECIMAL(38,18)` value as a `decimal` only up to about 79 billion units.** Past
+  that, at full precision, it needs more than 28 digits: read it from the Arrow batch, or hold
+  base units as integers.
+- **Keep the smallest unit through arithmetic.** A sum or difference keeps its scale. A product
+  or quotient whose operands' precisions add to 38 or more rounds to fewer places, as few as 6.
+  Cast each operand down to the precision its values need before you multiply, as in
+  `CAST(amount AS DECIMAL(28,18)) * CAST(n AS DECIMAL(9,0))`, which stays exact; a cast of the
+  result comes too late. Or compute in base units, as `DECIMAL(38,0)` wei.
+
 ## Computations over literal numbers
 
 A computation over literal numbers alone, such as `ROUND(2.5E0)` or
@@ -387,7 +407,8 @@ of at most 2^96 − 1, about 7.9 × 10^28, with the decimal point placed in it: 
 significant digits. So a wider value can't be read as a `decimal`, and asking for one fails.
 It never gives a different value.
 
-The usual way to get one is a product. `qty * usd_price` over two `DECIMAL(28,8)` columns is a
+A wide type isn't enough: only a value with more digits fails. The usual way to get one is a
+product of large values. `qty * usd_price` over two `DECIMAL(28,8)` columns is a
 `DECIMAL(38,6)`, with room for 32 whole digits.
 
 - **Reading from a database.** ChalkQL reads a `DECIMAL` column from an ADO.NET source with
