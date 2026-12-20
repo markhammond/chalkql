@@ -218,9 +218,48 @@ public final class SourceSql {
         }
         SqlNode cast =
             SqlStdOperatorTable.CAST.createCall(POS, measure, dialect.getCastSpec(call.getType()));
+        if (SourceDialects.clampsIntegerSumCasts(dialect)) {
+          cast = guarded(cast, measure, dialect, e.getCluster().getTypeFactory());
+        }
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /**
+     * A sum's cast back that fails where the sum is out of {@code BIGINT}'s range, as Chalk's own sum
+     * does, for a dialect whose cast would clamp it (F338): {@code CAST(m AS SIGNED) + CASE WHEN m >
+     * 9223372036854775807 THEN 9223372036854775807 WHEN m < -9223372036854775808 THEN
+     * -9223372036854775807 ELSE 0 END}. In range the added term is 0 and the cast is exact, a bound
+     * included; past either bound the clamped cast plus the term overflows {@code BIGINT}
+     * arithmetic, which MySQL refuses ("BIGINT value is out of range", 1690). No rows, or only NULLs,
+     * stay NULL. Measured on 8.4.13 and 9.7.4, grouped and not. A sum declared narrower than
+     * {@code BIGINT} arrives as one and is narrowed by the reader, checked.
+     */
+    private static SqlNode guarded(
+        SqlNode cast, SqlNode measure, SqlDialect dialect, org.apache.calcite.rel.type.RelDataTypeFactory types) {
+      SqlNode bigint =
+          dialect.getCastSpec(types.createSqlType(org.apache.calcite.sql.type.SqlTypeName.BIGINT));
+      SqlNode max = SqlLiteral.createExactNumeric("9223372036854775807", POS);
+      SqlNode min = SqlLiteral.createExactNumeric("-9223372036854775808", POS);
+      SqlNode term =
+          SqlStdOperatorTable.CASE.createCall(
+              null,
+              POS,
+              null,
+              new SqlNodeList(
+                  List.of(
+                      SqlStdOperatorTable.GREATER_THAN.createCall(POS, measure, max),
+                      SqlStdOperatorTable.LESS_THAN.createCall(POS, measure, min)),
+                  POS),
+              new SqlNodeList(
+                  List.of(
+                      SqlStdOperatorTable.CAST.createCall(POS, max, bigint),
+                      SqlStdOperatorTable.CAST.createCall(
+                          POS, SqlLiteral.createExactNumeric("-9223372036854775807", POS), bigint)),
+                  POS),
+              SqlLiteral.createExactNumeric("0", POS));
+      return SqlStdOperatorTable.PLUS.createCall(POS, cast, term);
     }
 
     @Override
