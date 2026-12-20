@@ -275,7 +275,7 @@ Chalk.Sources.SourceFetchStats.SourceId.init -> void
 Chalk.Sources.SourceOptions
 Chalk.Sources.SourceOptions.MaxConcurrentQueries.get -> int
 Chalk.Sources.SourceOptions.MaxConcurrentQueries.init -> void
-Chalk.Sources.SourceOptions.QueryTimeout.get -> System.TimeSpan
+Chalk.Sources.SourceOptions.QueryTimeout.get -> System.TimeSpan?
 Chalk.Sources.SourceOptions.QueryTimeout.init -> void
 Chalk.Sources.SourceOptions.Retries.get -> int
 Chalk.Sources.SourceOptions.Sharing.get -> Chalk.Sources.SourceSharing
@@ -306,9 +306,9 @@ Chalk.Sources.SourceSharing.Exclusive = 1 -> Chalk.Sources.SourceSharing
 Chalk.Sources.SourceSharing.Shared = 0 -> Chalk.Sources.SourceSharing
 Chalk.Sources.SourceTimeoutException
 Chalk.Sources.SourceTimeoutException.SourceId.get -> string!
-Chalk.Sources.SourceTimeoutException.SourceTimeoutException(string! sourceId, string! subject, System.TimeSpan timeout, System.Exception? innerException = null) -> void
+Chalk.Sources.SourceTimeoutException.SourceTimeoutException(string! sourceId, string! subject, System.TimeSpan timeout, System.Exception? innerException) -> void
 Chalk.Sources.SourceTimeoutException.Subject.get -> string!
-Chalk.Sources.SourceTimeoutException.Timeout.get -> System.TimeSpan
+Chalk.Sources.SourceTimeoutException.Timeout.get -> System.TimeSpan?
 Chalk.Sources.SourceValueOrder
 Chalk.Sources.SourceValueOrder.ISourceValueComparer
 Chalk.Sources.SourceValueOrder.ISourceValueComparer.Compare(object? left, object? right) -> int
@@ -581,3 +581,11 @@ Chalk.Sources.PolicyIndeterminateException.Tables.get -> string!
 override Chalk.Sources.PolicyIndeterminateException.SqlState.get -> string?
 Chalk.Sources.IndexKeyRange.Lexicographic.get -> bool
 Chalk.Sources.IndexKeyRange.Lexicographic.init -> void
+Chalk.Sources.RemoteQueryRequest.TimeoutLeftToConnection.get -> bool
+Chalk.Sources.RemoteQueryRequest.TimeoutLeftToConnection.init -> void
+Chalk.Sources.SourceTimeLimit
+Chalk.Sources.SourceTimeLimit.Connection = 1 -> Chalk.Sources.SourceTimeLimit
+Chalk.Sources.SourceTimeLimit.QueryTimeout = 0 -> Chalk.Sources.SourceTimeLimit
+Chalk.Sources.SourceTimeoutException.Limit.get -> Chalk.Sources.SourceTimeLimit
+Chalk.Sources.SourceTimeoutException.SourceTimeoutException(string! sourceId, string! subject, Chalk.Sources.SourceTimeLimit limit, System.TimeSpan? timeout, bool whileOpening, System.Exception? innerException = null) -> void
+Chalk.Sources.SourceTimeoutException.WhileOpening.get -> bool

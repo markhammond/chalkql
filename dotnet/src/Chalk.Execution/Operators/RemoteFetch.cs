@@ -97,7 +97,12 @@ internal static class RemoteFetch
             catch (SourceTimeoutException failure)
             {
                 throw new SourceTimeoutException(
-                    sourceId, redactedSubject, failure.Timeout, failure.InnerException);
+                    sourceId,
+                    redactedSubject,
+                    failure.Limit,
+                    failure.Timeout,
+                    failure.WhileOpening,
+                    failure.InnerException);
             }
 
             yield return batch;

@@ -114,6 +114,14 @@ internal sealed record ExecutionSettings
             : null;
 
     /// <summary>
+    /// Whether the host's entry for <paramref name="sourceId"/> leaves its time limit to the connection
+    /// (D397): an entry whose <c>QueryTimeout</c> is <see langword="null"/>, which overrides the
+    /// adapter's as any entry does. No entry is not that: it leaves the adapter's own in force.
+    /// </summary>
+    public bool SourceTimeoutLeftToConnection(string sourceId) =>
+        SourceOptions.TryGetValue(sourceId, out var options) && options.QueryTimeout is null;
+
+    /// <summary>
     /// Remote queries this execution may have in flight against <paramref name="sourceId"/>. Zero is
     /// unlimited, which is what a source whose adapter said nothing gets.
     /// </summary>

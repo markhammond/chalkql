@@ -328,7 +328,7 @@ public sealed class AdoSource : ISourceRuntime
             context,
             request.QueryText,
             countAsRemoteRows: true,
-            request.Timeout ?? _options.QueryTimeout,
+            request.TimeoutLeftToConnection ? null : request.Timeout ?? _options.QueryTimeout,
             ct);
     }
 
@@ -348,7 +348,7 @@ public sealed class AdoSource : ISourceRuntime
         ScanContext context,
         string subject,
         bool countAsRemoteRows,
-        TimeSpan timeout,
+        TimeSpan? timeout,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         using var clock = new DatabaseClock(timeout);
@@ -359,7 +359,7 @@ public sealed class AdoSource : ISourceRuntime
         clock.Start();
         try
         {
-            await OpenAsync(connection, subject, token, ct, timeout).ConfigureAwait(false);
+            await OpenAsync(connection, subject, token, ct, timeout, clock).ConfigureAwait(false);
         }
         finally
         {
@@ -403,7 +403,7 @@ public sealed class AdoSource : ISourceRuntime
                 }
                 catch (Exception failure) when (Attributable(failure, ct))
                 {
-                    throw Attribute(failure, subject, timeout, ct);
+                    throw Attribute(failure, subject, timeout, clock, whileOpening: false, ct);
                 }
                 finally
                 {
@@ -439,10 +439,11 @@ public sealed class AdoSource : ISourceRuntime
     /// SQLite answered in a quarter of a second, held for thirty by the host reading them, were
     /// reported as the source not answering.
     /// </summary>
-    private sealed class DatabaseClock(TimeSpan budget) : IDisposable
+    private sealed class DatabaseClock(TimeSpan? budget) : IDisposable
     {
+        // No clock at all for no limit, or for a limit left to the connection (D397).
         private readonly CancellationTokenSource? _timer =
-            budget == Timeout.InfiniteTimeSpan ? null : new CancellationTokenSource();
+            budget is not { } limit || limit == Timeout.InfiniteTimeSpan ? null : new CancellationTokenSource();
 
         private readonly System.Diagnostics.Stopwatch _waited = new();
 
@@ -457,7 +458,7 @@ public sealed class AdoSource : ISourceRuntime
                 return;
             }
 
-            var left = budget - _waited.Elapsed;
+            var left = budget!.Value - _waited.Elapsed;
             if (left <= TimeSpan.Zero)
             {
                 _timer.Cancel();
@@ -485,11 +486,19 @@ public sealed class AdoSource : ISourceRuntime
             }
         }
 
+        /// <summary>The database has had its budget: ChalkQL's own limit fired.</summary>
+        public bool Expired => _timer?.IsCancellationRequested == true;
+
         public void Dispose() => _timer?.Dispose();
     }
 
     private async Task OpenAsync(
-        DbConnection connection, string subject, CancellationToken token, CancellationToken ct, TimeSpan timeout)
+        DbConnection connection,
+        string subject,
+        CancellationToken token,
+        CancellationToken ct,
+        TimeSpan? timeout,
+        DatabaseClock clock)
     {
         try
         {
@@ -497,7 +506,7 @@ public sealed class AdoSource : ISourceRuntime
         }
         catch (Exception failure) when (Attributable(failure, ct))
         {
-            throw Attribute(failure, subject, timeout, ct);
+            throw Attribute(failure, subject, timeout, clock, whileOpening: true, ct);
         }
     }
 
@@ -510,29 +519,70 @@ public sealed class AdoSource : ISourceRuntime
         && !(failure is OperationCanceledException && ct.IsCancellationRequested);
 
     /// <summary>
-    /// The failure, named (§4). A cancellation that the caller did <em>not</em> ask for is the
-    /// timeout firing, which is a different thing from a provider error and gets its own exception.
+    /// The failure, named (§4, D397), in this order. The caller's cancellation is the caller's, whatever
+    /// the provider made of it: a provider whose command was cancelled may report a database error, as
+    /// PostgreSQL's "canceling statement due to user request" (57014) is. Then ChalkQL's own limit, when
+    /// its clock ran out. Then a limit the connection or the database enforced, recognised by code
+    /// (<see cref="IsConnectionTimeLimit"/>). Anything else is the provider failing.
     /// </summary>
-    private Exception Attribute(Exception failure, string subject, TimeSpan timeout, CancellationToken ct)
+    private Exception Attribute(
+        Exception failure,
+        string subject,
+        TimeSpan? timeout,
+        DatabaseClock clock,
+        bool whileOpening,
+        CancellationToken ct)
     {
-        if (!ct.IsCancellationRequested
-            && (failure is OperationCanceledException || IsTimeout(failure)))
+        if (ct.IsCancellationRequested)
         {
-            return new SourceTimeoutException(SourceId, subject, timeout, failure);
+            return failure as OperationCanceledException
+                ?? new OperationCanceledException(failure.Message, failure, ct);
+        }
+
+        if (clock.Expired)
+        {
+            return new SourceTimeoutException(
+                SourceId, subject, SourceTimeLimit.QueryTimeout, timeout, whileOpening, failure);
+        }
+
+        if (IsConnectionTimeLimit(failure))
+        {
+            return new SourceTimeoutException(
+                SourceId, subject, SourceTimeLimit.Connection, timeout, whileOpening, failure);
         }
 
         return new SourceExecutionException(SourceId, subject, failure);
     }
 
     /// <summary>
-    /// Whether a provider exception is its own timeout rather than a cancellation. Providers vary:
-    /// some cancel the command and surface their own exception type, and the only thing they agree
-    /// on is that the message says so.
+    /// Whether a provider's failure is a time limit its connection or database enforced (D397, F384), by
+    /// code rather than message, which a server's language would change: a <see cref="TimeoutException"/>
+    /// in the chain, as Npgsql's command timeout carries; SQLSTATE 57014, PostgreSQL's cancelled
+    /// statement, as its <c>statement_timeout</c> raises and a cancel the caller or ChalkQL sent never
+    /// reaches here; and whatever the host's <see cref="AdoProviderTraits.IsTimeout"/> says, for a
+    /// provider whose limits carry neither, as MySqlConnector's do.
     /// </summary>
-    private static bool IsTimeout(Exception failure) =>
-        failure is TimeoutException
-        || (failure is DbException && failure.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
-        || failure.InnerException is TimeoutException;
+    private bool IsConnectionTimeLimit(Exception failure)
+    {
+        for (var at = failure; at is not null; at = at.InnerException)
+        {
+            if (at is TimeoutException)
+            {
+                return true;
+            }
+
+            if (at is DbException database
+                && (database.SqlState == QueryCanceled || _traits?.IsTimeout?.Invoke(database) == true))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>SQLSTATE 57014, a statement cancelled: PostgreSQL's <c>query_canceled</c>.</summary>
+    private const string QueryCanceled = "57014";
 
     /// <summary>What the batch's Arrow buffers hold, which is what <c>BytesFetched</c> reports.</summary>
     private static long EstimateBytes(RecordBatch batch)

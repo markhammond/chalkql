@@ -47,7 +47,6 @@ public sealed partial class SourceQueries(
     ChalkEngine engine,
     TimeSpan timeLimit,
     IRowEstimates? explain = null,
-    Func<Exception, bool>? stoppedByDatabase = null,
     string database = "the database",
     Func<CancellationTokenSource>? statementLimit = null)
 {
@@ -510,10 +509,10 @@ public sealed partial class SourceQueries(
             // The caller moved on, and the statement was stopped for it, however that reads.
             throw new OperationCanceledException(ct);
         }
-        catch (Exception late) when (late is SourceTimeoutException || stoppedByDatabase?.Invoke(late) == true)
+        catch (SourceTimeoutException late)
         {
-            // The database source keeps the same limit, and so may the database itself: either may
-            // be the one to stop the statement.
+            // A limit behind the statement's own stopped it first: the connection's backstop, which
+            // ChalkQL names (D397), or a QueryTimeout a host set on the source.
             Interlocked.Increment(ref _timedOut);
             throw new QueryTimeLimitException(what, timeLimit, late);
         }
