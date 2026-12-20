@@ -231,11 +231,14 @@ public sealed class MySqlCorpusTests(SharedSidecar sidecar, SharedMySql mysql)
         try
         {
             var prepared = await inProcess.PrepareAsync(query.Sql, query.PrepareOptions(PushdownLevel.None));
-            var (copy, _, plan) = await DifferentialRunner.RunWithPlanAsync(inProcess, prepared, query);
+            var (copy, _, _) = await DifferentialRunner.RunWithPlanAsync(inProcess, prepared, query);
             var rows = AlignTimestamps(copy, overMySql);
             try
             {
-                ResultComparer.AssertEquivalent(rows, overMySql, DifferentialRunner.ComparisonFor(plan, Fixture.Poco.Catalog));
+                // The rows over MySQL are the ones whose order is checked, so the order is the one
+                // their own plan promises. The fixture's tables declare orders the MySQL copies do
+                // not: its plan can promise ties broken by a declared order, which MySQL's need not.
+                ResultComparer.AssertEquivalent(rows, overMySql, DifferentialRunner.ComparisonFor(overMySqlPrepared.Plan, catalog));
                 return "agree";
             }
             catch (Xunit.Sdk.XunitException differ)
