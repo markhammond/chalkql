@@ -35,5 +35,29 @@ public sealed class ExecutionSettingsTests
         var settings = new ExecutionSettings();
 
         Assert.Null(settings.SourceTimeout("warehouse"));
+        Assert.False(settings.SourceTimeoutLeftToConnection("warehouse"));
+    }
+
+    /// <summary>
+    /// D397: an entry whose <c>QueryTimeout</c> is unset leaves the source's limit to the connection,
+    /// over its builder's own, as any entry overrides the builder's. No entry is not that, and an
+    /// entry with a value is not either.
+    /// </summary>
+    [Fact]
+    public void A_source_the_host_left_to_its_connection_says_so()
+    {
+        var settings = new ExecutionSettings
+        {
+            SourceOptions = new Dictionary<string, SourceOptions>(StringComparer.Ordinal)
+            {
+                ["warehouse"] = new(),
+                ["ledger"] = new() { QueryTimeout = TimeSpan.FromSeconds(5) },
+            },
+        };
+
+        Assert.True(settings.SourceTimeoutLeftToConnection("warehouse"));
+        Assert.Null(settings.SourceTimeout("warehouse"));
+        Assert.False(settings.SourceTimeoutLeftToConnection("ledger"));
+        Assert.False(settings.SourceTimeoutLeftToConnection("crm"));
     }
 }

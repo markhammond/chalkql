@@ -936,21 +936,86 @@ is "just scan it". Two settings are worth knowing about:
 - `.RowCounts(RowCountMode.Exact)` runs `COUNT(*)` on each table at build time. It is
   off by default, because it costs time, and the planner's estimates work without it.
 - `.Options(new SourceOptions { QueryTimeout = … })` limits how long one query may wait on the
-  database. Time the rows spend with ChalkQL and with you doesn't count, so reading slowly isn't
-  reported as a slow database; to limit a whole statement, cancel it.
+  database, by ChalkQL's own clock. Time the rows spend with ChalkQL and with you doesn't count, so
+  reading slowly isn't reported as a slow database; to limit a whole statement, cancel it.
   A host can override it per source with `ExecutionOptions.SourceOptions`, without
-  rebuilding a source it did not write.
+  rebuilding a source it did not write. Left unset, the default, ChalkQL sets no time limit of its
+  own and leaves it to the connection: see [Connection pools and time limits](#connection-pools-and-time-limits).
 
 Every failure names where it came from:
 
 - A provider exception becomes a `SourceExecutionException` that names the source and
   the query.
 - A source that runs too long causes a `SourceTimeoutException` that names the time
-  limit.
+  limit, and says which one stopped it: ChalkQL's `QueryTimeout`, or the connection's own.
 - A column whose provider type does not match the catalog causes a
   `SourceContractException` that names both types.
 
 Cancelling a query calls `DbCommand.Cancel` on the driver.
+
+### Connection pools and time limits
+
+Give each time limit one job:
+
+- **The deadline of a request is your own token.** Pass a `CancellationToken` that cancels after,
+  say, 5 s to `ExecuteAsync`, or set `ChalkCommand.CommandTimeout` through ADO.NET or EF Core.
+  ChalkQL cancels the database's work with it, through the driver. You know it fired because your
+  token is cancelled: an `OperationCanceledException`.
+- **The connection's limits are a longer backstop**, set out of band where you configure the
+  connection pool: they stop a statement that escapes the deadline, as when a client dies or a cancel
+  never arrives.
+- **ChalkQL's `QueryTimeout` stays unset** and leaves the limit to the connection. Left unset, ChalkQL
+  sets no `CommandTimeout` on its commands, so the driver's own applies as your connection string sets
+  it, and runs no clock of its own. Set it only to give ChalkQL a limit of its own.
+
+ChalkQL opens a connection for each query it sends and disposes it when the read ends, so your pool
+hands the connection out again, reset. A setting made on an open connection doesn't survive that.
+Measured on Npgsql 10.0.1 and PostgreSQL 16, with a pool of one connection so that a reuse meets the
+same server process:
+
+| How PostgreSQL's `statement_timeout` is set | After the connection is reused |
+|---|---|
+| `SET statement_timeout = '30s'` on an open connection | Gone |
+| `NpgsqlDataSourceBuilder.UsePhysicalConnectionInitializer` | Gone: set on the first open only |
+| `Options=-c statement_timeout=30s` in the connection string | Kept |
+| `ALTER ROLE … SET statement_timeout = '30s'` on the server | Kept: a server default (not measured) |
+
+So, per database:
+
+- **PostgreSQL**: `Options=-c statement_timeout=30s` in the connection string, or a default on the role
+  or the database. Npgsql's `Command Timeout` is the driver's own.
+- **MySQL**: MySqlConnector's `Default Command Timeout` in the connection string, which cancels the
+  statement on the server when it expires, or a server default for `max_execution_time`. MySqlConnector
+  resets a pooled connection by default (`Connection Reset=true`), so a `SET SESSION` shouldn't be
+  expected to last.
+- **DuckDB**: your token, or DuckDB.NET's `CommandTimeout`.
+
+When the connection's limit stops a query, the `SourceTimeoutException`'s `Limit` is
+`SourceTimeLimit.Connection`. ChalkQL recognises it by its code, not its message, which a server's
+language would change: a `TimeoutException` inside it, as Npgsql's command timeout has, or PostgreSQL's
+SQLSTATE 57014. A driver whose timeouts carry neither is told so by the code that references it, as an
+EF Core provider package does; MySqlConnector's carry only its own error codes:
+
+```csharp
+var source = new AdoSourceBuilder("sales", MySqlConnectorFactory.Instance, connectionString, "sales")
+    .Provider(new AdoProviderTraits
+    {
+        IsTimeout = e => e is MySqlException
+        {
+            ErrorCode: MySqlErrorCode.CommandTimeoutExpired or MySqlErrorCode.QueryTimeout,
+        },
+    })
+    // …
+```
+
+`CommandTimeoutExpired` is the driver's own command timeout, and `QueryTimeout` (3024) is the server's
+`max_execution_time`. Measured on MySQL 8.4 with MySqlConnector 3.0.0. Without this, such a timeout is a
+`SourceExecutionException` with the driver's exception inside.
+
+A query also waits for the pool when it has no connection free. With a `QueryTimeout` set, that wait is
+time spent on the database, and a `SourceTimeoutException` says it ran out while opening a connection
+(`WhileOpening`). Keep a source's `MaxConcurrentQueries` within its pool's size: one statement can have
+several of its queries in flight at once.
 
 ### DuckDB — the same source, without the per-row cost
 

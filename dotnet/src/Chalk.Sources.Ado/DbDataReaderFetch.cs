@@ -44,9 +44,16 @@ public sealed class DbDataReaderFetch : IRemoteFetch
         {
             command = request.Connection.CreateCommand();
             command.CommandText = request.Sql;
-            command.CommandTimeout = request.Timeout == System.Threading.Timeout.InfiniteTimeSpan
-                ? 0
-                : Math.Max(1, (int)Math.Ceiling(request.Timeout.TotalSeconds));
+
+            // A limit ChalkQL was given goes on the command; with none, the provider's own applies,
+            // as the connection string set it (D397).
+            if (request.Timeout is { } limit)
+            {
+                command.CommandTimeout = limit == System.Threading.Timeout.InfiniteTimeSpan
+                    ? 0
+                    : Math.Max(1, (int)Math.Ceiling(limit.TotalSeconds));
+            }
+
             AdoParameters.Bind(
                 command, request.ParameterNames, request.Parameters, request.ParameterTypes);
 

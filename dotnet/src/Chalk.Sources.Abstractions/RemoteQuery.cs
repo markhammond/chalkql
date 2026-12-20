@@ -47,10 +47,18 @@ public sealed class RemoteQueryRequest
     public required int BatchSize { get; init; }
 
     /// <summary>
-    /// How long the source may wait on its database before the engine gives up on it. <c>null</c>
-    /// means the source's own <see cref="SourceOptions.QueryTimeout"/> applies.
+    /// How long the source may wait on its database before the engine gives up on it, when the host
+    /// set it for this engine. <c>null</c> means the source's own <see cref="SourceOptions.QueryTimeout"/>
+    /// applies, unless <see cref="TimeoutLeftToConnection"/> says the host left it to the connection.
     /// </summary>
     public TimeSpan? Timeout { get; init; }
+
+    /// <summary>
+    /// The host's options for this engine say the connection's own time limits govern this source
+    /// (D397): the source sets no command timeout and runs no clock of its own, whatever its own
+    /// <see cref="SourceOptions.QueryTimeout"/> says. <see cref="Timeout"/> is then <c>null</c>.
+    /// </summary>
+    public bool TimeoutLeftToConnection { get; init; }
 
     /// <summary>The dialect the query text is written in, as the schema declared it.</summary>
     public string Dialect { get; init; } = string.Empty;
@@ -65,18 +73,28 @@ public sealed class SourceOptions
 {
     public SourceSharing Sharing { get; } = SourceSharing.Shared;
 
-    /// <summary>The defaults: thirty seconds, no concurrency limit, no retries.</summary>
+    /// <summary>The defaults: the connection's own time limits, no concurrency limit, no retries.</summary>
     public static SourceOptions Default { get; } = new();
 
     /// <summary>
-    /// How long one query or scan may wait on the database: opening the connection and reading each
-    /// batch, summed. Time a batch spends with the engine and the host does not count, as it does
-    /// not for ADO.NET's own <c>CommandTimeout</c>, so a host that reads slowly is not reported as a
-    /// database that answered slowly; to limit a whole statement, cancel it. Exceeding it raises
-    /// <see cref="SourceTimeoutException"/> naming the source. <see cref="Timeout.InfiniteTimeSpan"/>
-    /// waits forever.
+    /// <para>
+    /// How long one query or scan may wait on the database, by ChalkQL's own clock: opening the
+    /// connection and reading each batch, summed. Time a batch spends with the engine and the host
+    /// does not count, as it does not for ADO.NET's own <c>CommandTimeout</c>, so a host that reads
+    /// slowly is not reported as a database that answered slowly; to limit a whole statement, cancel
+    /// it. Exceeding it raises <see cref="SourceTimeoutException"/> naming the source, with
+    /// <see cref="SourceTimeoutException.Limit"/> <see cref="SourceTimeLimit.QueryTimeout"/>.
+    /// <see cref="Timeout.InfiniteTimeSpan"/> waits forever.
+    /// </para>
+    /// <para>
+    /// <c>null</c>, the default, leaves the limit to the connection (D397): an ADO.NET source sets no
+    /// <c>CommandTimeout</c>, so the provider's own applies as its connection string sets it, and runs
+    /// no clock. The database's own statement limit, such as PostgreSQL's <c>statement_timeout</c>,
+    /// governs too, and a limit the connection enforced is reported as
+    /// <see cref="SourceTimeLimit.Connection"/>.
+    /// </para>
     /// </summary>
-    public TimeSpan QueryTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan? QueryTimeout { get; init; }
 
     /// <summary>
     /// How many queries the engine may have in flight against this source at once. Zero means no

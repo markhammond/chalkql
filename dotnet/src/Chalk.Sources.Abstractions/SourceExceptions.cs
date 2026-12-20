@@ -160,30 +160,82 @@ public sealed class SourceExecutionException : ChalkException
     public string Subject { get; }
 }
 
+/// <summary>Which time limit stopped a source's query (D397).</summary>
+public enum SourceTimeLimit
+{
+    /// <summary>
+    /// ChalkQL's own: the source's <c>SourceOptions.QueryTimeout</c>, or the host's for this engine,
+    /// spent waiting on the database (D86, F328).
+    /// </summary>
+    QueryTimeout,
+
+    /// <summary>
+    /// The connection's: the provider's own command timeout, or the database's own statement limit
+    /// (PostgreSQL's <c>statement_timeout</c>, MySQL's <c>max_execution_time</c>), which the connection
+    /// string or the database sets, not ChalkQL.
+    /// </summary>
+    Connection,
+}
+
 /// <summary>
-/// A source waited on its database longer than its <c>SourceOptions.QueryTimeout</c> (D86, F328). Distinct from
-/// <see cref="OperationCanceledException"/>, which is the caller changing their mind: this one is
-/// the source being too slow, and it names how long it was given.
+/// A time limit stopped a source's query: ChalkQL's own <c>SourceOptions.QueryTimeout</c>, or one the
+/// connection or the database enforced (D86, F328, D397); <see cref="Limit"/> says which. Distinct
+/// from <see cref="OperationCanceledException"/>, which is the caller changing their mind: this one
+/// is the source being too slow for a limit.
 /// </summary>
 public sealed class SourceTimeoutException : ChalkException
 {
-    public SourceTimeoutException(string sourceId, string subject, TimeSpan timeout, Exception? innerException = null)
-        : base(
-            ChalkErrorCodes.SourceTimeout,
-            $"Source '{sourceId}' did not answer within {timeout.TotalSeconds:0.###}s while running {subject}. "
-            + "Raise SourceOptions.QueryTimeout, or Timeout.InfiniteTimeSpan to wait indefinitely.",
-            innerException)
+    /// <summary>ChalkQL's own limit, spent while reading: what every caller before D397 meant.</summary>
+    public SourceTimeoutException(string sourceId, string subject, TimeSpan timeout, Exception? innerException)
+        : this(sourceId, subject, SourceTimeLimit.QueryTimeout, timeout, whileOpening: false, innerException)
+    {
+    }
+
+    public SourceTimeoutException(
+        string sourceId,
+        string subject,
+        SourceTimeLimit limit,
+        TimeSpan? timeout,
+        bool whileOpening,
+        Exception? innerException = null)
+        : base(ChalkErrorCodes.SourceTimeout, Describe(sourceId, subject, limit, timeout, whileOpening), innerException)
     {
         SourceId = sourceId;
         Subject = subject;
+        Limit = limit;
         Timeout = timeout;
+        WhileOpening = whileOpening;
     }
 
     public string SourceId { get; }
 
     public string Subject { get; }
 
-    public TimeSpan Timeout { get; }
+    /// <summary>Which limit stopped the query.</summary>
+    public SourceTimeLimit Limit { get; }
+
+    /// <summary>
+    /// ChalkQL's own limit for the query: what <see cref="SourceTimeLimit.QueryTimeout"/> spent, or,
+    /// for <see cref="SourceTimeLimit.Connection"/>, the one it had besides, <c>null</c> when it left
+    /// the limit to the connection.
+    /// </summary>
+    public TimeSpan? Timeout { get; }
+
+    /// <summary>The time ran out opening a connection, as when a pool has none free, not reading.</summary>
+    public bool WhileOpening { get; }
+
+    private static string Describe(
+        string sourceId, string subject, SourceTimeLimit limit, TimeSpan? timeout, bool whileOpening)
+    {
+        var doing = whileOpening ? $"opening a connection to run {subject}" : $"running {subject}";
+        return limit == SourceTimeLimit.Connection
+            ? $"Source '{sourceId}' was stopped by a time limit of its connection while {doing}: the "
+              + "provider's command timeout or the database's own statement limit, which the connection "
+              + "string or the database sets, not ChalkQL."
+            : $"Source '{sourceId}' did not answer within {timeout?.TotalSeconds:0.###}s while {doing}. "
+              + "Raise SourceOptions.QueryTimeout, set it to null to leave the limit to the connection, or "
+              + "set Timeout.InfiniteTimeSpan to wait indefinitely.";
+    }
 }
 
 /// <summary>

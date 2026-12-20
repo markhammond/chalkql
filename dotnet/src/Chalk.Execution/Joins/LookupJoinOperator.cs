@@ -296,6 +296,7 @@ internal sealed class LookupJoinOperator : OperatorBase
             OutputSchema = _lookupSchema,
             BatchSize = Context.Settings.BatchSize,
             Timeout = _timeout,
+            TimeoutLeftToConnection = Context.Settings.SourceTimeoutLeftToConnection(_query.SourceId),
             Dialect = _query.Dialect,
         };
 

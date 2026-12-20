@@ -42,7 +42,20 @@ internal sealed class FakeConnection : DbConnection
         _state = ConnectionState.Open;
     }
 
-    protected override DbCommand CreateDbCommand() => new FakeCommand(_provider) { Connection = this };
+    public override async Task OpenAsync(CancellationToken cancellationToken)
+    {
+        if (_provider.BeforeOpen is { } before)
+        {
+            await before(cancellationToken).ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        Open();
+    }
+
+    /// <summary>A command starts with its connection's timeout, as a provider's does from its connection string.</summary>
+    protected override DbCommand CreateDbCommand() =>
+        new FakeCommand(_provider) { Connection = this, CommandTimeout = _provider.ConnectionCommandTimeout };
 
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
         throw new NotSupportedException();
@@ -83,6 +96,15 @@ internal sealed class FakeProvider
     /// <summary>Called before each row is produced. Where a test blocks, or trips cancellation.</summary>
     public Func<int, CancellationToken, Task>? BeforeRow { get; init; }
 
+    /// <summary>Called as a connection opens: where a test makes opening wait, as an exhausted pool does.</summary>
+    public Func<CancellationToken, Task>? BeforeOpen { get; init; }
+
+    /// <summary>The <c>CommandTimeout</c> a new command starts with, as a connection string would set it.</summary>
+    public int ConnectionCommandTimeout { get; init; } = 30;
+
+    /// <summary>The <c>CommandTimeout</c> each command was run with, in order.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<int> CommandTimeouts { get; } = new();
+
     public DbConnection Connect() => new FakeConnection(this);
 }
 
@@ -121,8 +143,11 @@ internal sealed class FakeCommand : DbCommand
 
     protected override DbParameter CreateDbParameter() => new FakeParameter();
 
-    protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) =>
-        _provider.FailOnExecute is { } failure ? throw failure : new FakeReader(_provider);
+    protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
+    {
+        _provider.CommandTimeouts.Enqueue(CommandTimeout);
+        return _provider.FailOnExecute is { } failure ? throw failure : new FakeReader(_provider);
+    }
 }
 
 internal sealed class FakeReader : DbDataReader
@@ -296,4 +321,17 @@ internal sealed class FakeParameters : DbParameterCollection
 
     protected override void SetParameter(string parameterName, DbParameter value) =>
         _items[IndexOf(parameterName)] = value;
+}
+
+/// <summary>
+/// A provider's own exception: a SQLSTATE where the provider sets one, as Npgsql's does, or only an
+/// error number of its own, as MySqlConnector's <c>MySqlException.ErrorCode</c> is.
+/// </summary>
+internal sealed class FakeDbException(
+    string message, string? sqlState = null, int number = 0, Exception? inner = null)
+    : DbException(message, inner)
+{
+    public override string? SqlState => sqlState;
+
+    public int Number => number;
 }

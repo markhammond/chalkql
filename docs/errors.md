@@ -743,9 +743,14 @@ the provider's.
 
 SQLSTATE `57014` (query canceled).
 
-A source did not answer within its `QueryTimeout`.
+A time limit stopped a source's query. The exception's `Limit` says which: `QueryTimeout`, the
+source's own `SourceOptions.QueryTimeout`, spent waiting on the database; or `Connection`, a limit
+the connection or the database enforced, such as the driver's command timeout or PostgreSQL's
+`statement_timeout`. `WhileOpening` says the time ran out opening a connection, as when a connection
+pool has none free.
 
-**What to do:** Retry, or raise the source's timeout.
+**What to do:** For `QueryTimeout`, raise it, or leave it unset so the connection's limits govern. For
+`Connection`, raise the limit where it is set: the connection string or the database.
 
 ### StalePlan
 

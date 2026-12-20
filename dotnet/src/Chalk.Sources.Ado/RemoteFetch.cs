@@ -105,10 +105,11 @@ public sealed class RemoteFetchRequest
     public required int BatchSize { get; init; }
 
     /// <summary>
-    /// The per-source timeout, already folded into the token as time spent waiting on the database;
-    /// here to set on a command.
+    /// The query's time limit, already folded into the token as time spent waiting on the database;
+    /// here to set on a command. <c>null</c> leaves the command's timeout as the connection set it, the
+    /// provider's own (D397).
     /// </summary>
-    public required TimeSpan Timeout { get; init; }
+    public required TimeSpan? Timeout { get; init; }
 
     /// <summary>How this source spells and evaluates SQL, for a path that needs to know.</summary>
     public required DialectProfileDescriptor Profile { get; init; }

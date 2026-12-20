@@ -81,9 +81,15 @@ public sealed class DuckDbArrowFetch : IRemoteFetch
 
         using var command = connection.CreateCommand();
         command.CommandText = request.Sql;
-        command.CommandTimeout = request.Timeout == Timeout.InfiniteTimeSpan
-            ? 0
-            : Math.Max(1, (int)Math.Ceiling(request.Timeout.TotalSeconds));
+
+        // A limit ChalkQL was given goes on the command; with none, DuckDB.NET's own applies (D397).
+        if (request.Timeout is { } limit)
+        {
+            command.CommandTimeout = limit == Timeout.InfiniteTimeSpan
+                ? 0
+                : Math.Max(1, (int)Math.Ceiling(limit.TotalSeconds));
+        }
+
         AdoParameters.Bind(command, request);
 
         // The export runs inside the provider; DbCommand.Cancel is what reaches it (D86). A command

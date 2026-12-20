@@ -93,7 +93,7 @@ Chalk.Sources.Ado.RemoteFetchRequest.Stats.get -> Chalk.Sources.ExecutionStats!
 Chalk.Sources.Ado.RemoteFetchRequest.Stats.init -> void
 Chalk.Sources.Ado.RemoteFetchRequest.Subject.get -> string!
 Chalk.Sources.Ado.RemoteFetchRequest.Subject.init -> void
-Chalk.Sources.Ado.RemoteFetchRequest.Timeout.get -> System.TimeSpan
+Chalk.Sources.Ado.RemoteFetchRequest.Timeout.get -> System.TimeSpan?
 Chalk.Sources.Ado.RemoteFetchRequest.Timeout.init -> void
 Chalk.Sources.Ado.RemoteFetchRequest.Traits.get -> Chalk.Sources.Ado.AdoProviderTraits?
 Chalk.Sources.Ado.RemoteFetchRequest.Traits.init -> void
@@ -119,3 +119,5 @@ static Chalk.Sources.Ado.AdoTypeMapping.ToDbType(Chalk.Catalog.ChalkType type) -
 static Chalk.Sources.Ado.DbDataReaderFetch.Instance.get -> Chalk.Sources.Ado.DbDataReaderFetch!
 ~override Chalk.Sources.Ado.AdoTable.Equals(object obj) -> bool
 Chalk.Sources.Ado.AdoSourceBuilder.Zone(string! zone) -> Chalk.Sources.Ado.AdoSourceBuilder!
+Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.get -> System.Func<System.Data.Common.DbException!, bool>?
+Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.init -> void

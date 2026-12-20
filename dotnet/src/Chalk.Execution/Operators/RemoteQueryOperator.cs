@@ -185,6 +185,7 @@ internal sealed class RemoteQueryOperator : OperatorBase
             OutputSchema = Schema,
             BatchSize = Context.Settings.BatchSize,
             Timeout = _timeout,
+            TimeoutLeftToConnection = Context.Settings.SourceTimeoutLeftToConnection(_query.SourceId),
             Dialect = _query.Dialect,
         };
 
