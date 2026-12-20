@@ -219,13 +219,28 @@ public final class SourceDialects {
   /**
    * Whether this dialect's {@code SUM} over an integer answers in a wider type than its argument
    * (F57): DuckDB sums any integer into a {@code HUGEINT}, and PostgreSQL sums a 32-bit integer
-   * into a 64-bit one and a 64-bit one into a {@code NUMERIC}. The scan contract reads a column by
-   * the type the plan declares, so the writer casts such a sum back to the aggregate's own type
-   * where this is true; SQLite and the ANSI rendering keep the argument's type and need nothing.
+   * into a 64-bit one and a 64-bit one into a {@code NUMERIC}. MySQL sums any exact integer into a
+   * {@code DECIMAL}: {@code SUM} of a {@code BIGINT} is {@code DECIMAL(41,0)} (F338, measured on
+   * 8.4.13 and 9.7.4). The scan contract reads a column by the type the plan declares, so the writer
+   * casts such a sum back to the aggregate's own type where this is true (D388 (b)); SQLite and the
+   * ANSI rendering keep the argument's type and need nothing.
    */
   public static boolean widensIntegerSums(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.DuckDb
-        || dialect instanceof ChalkSqlDialects.Postgres;
+        || dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect;
+  }
+
+  /**
+   * Whether this dialect's cast of a sum back to an integer clamps a value out of range rather than
+   * failing (F338). MySQL's {@code CAST(x AS SIGNED)} of a {@code DECIMAL} beyond {@code BIGINT}
+   * answers the nearest bound, with only a warning, even under a strict {@code sql_mode}, since that
+   * governs writes, not a {@code SELECT} (measured on 8.4.13 and 9.7.4): a sum of 1.8e19 came back as
+   * 9223372036854775807. Where Chalk, PostgreSQL and DuckDB raise an overflow, that would be a silent
+   * wrong answer, so the writer guards the cast there.
+   */
+  public static boolean clampsIntegerSumCasts(SqlDialect dialect) {
+    return dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect;
   }
 
   public static @Nullable SqlOperator integerDivision(SqlDialect dialect) {

@@ -263,6 +263,29 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F338: MySQL sums an exact integer into a {@code DECIMAL}, so its sum is cast back too, and,
+   * since its cast clamps a value past {@code BIGINT} where Chalk's sum fails, the cast is guarded:
+   * the added term is 0 in range and overflows {@code BIGINT} past it, which MySQL refuses. An
+   * {@code AVG} is sent as a {@code SUM} and a {@code COUNT}, so it is the same sum.
+   */
+  @Test
+  void mysql_casts_an_integer_sum_back_and_fails_past_bigint() {
+    String sql =
+        remoteQuery(mysqlProfile(), "SELECT symbol, SUM(volume) AS v FROM db.bars GROUP BY symbol")
+            .getQueryText();
+    assertThat(sql)
+        .contains("CAST(SUM(\"volume\") AS SIGNED) + CASE WHEN SUM(\"volume\") > 9223372036854775807")
+        .contains("WHEN SUM(\"volume\") < -9223372036854775808")
+        .contains("ELSE 0 END AS \"v\"");
+    assertThat(remoteQuery(mysqlProfile(), "SELECT AVG(volume) AS a FROM db.bars").getQueryText())
+        .contains("CAST(SUM(\"volume\") AS SIGNED) + CASE WHEN SUM(\"volume\")")
+        .contains("COUNT(");
+    assertThat(remoteQuery(TestCatalogs.duckDbProfile(), "SELECT SUM(volume) AS v FROM db.bars").getQueryText())
+        .as("a dialect whose cast fails on overflow gets no guard")
+        .doesNotContain("CASE WHEN");
+  }
+
+  /**
    * F327: a {@code SUM} is sent as it is written. The planner rewrites {@code AVG} as {@code SUM}
    * and {@code COUNT} (A12) and leaves {@code SUM} alone, so a database is sent {@code SUM(x)}, not
    * {@code CASE WHEN COUNT(x) = 0 THEN NULL ELSE COALESCE(SUM(x), 0) END}: a grouped sum, a sum
