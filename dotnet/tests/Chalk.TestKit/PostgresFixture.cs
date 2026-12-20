@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 
 namespace Chalk.TestKit;
@@ -17,8 +15,10 @@ namespace Chalk.TestKit;
 /// as an ordinary process, and every machine this project cares about already has them or can get
 /// them from its own package manager: GitHub's <c>ubuntu-24.04</c> image carries PostgreSQL 16 with
 /// the service disabled, and the developer machines carry a Homebrew keg. Starting the postmaster
-/// directly is faster than a container, needs no daemon, and touches no network — the cluster
-/// listens on a loopback port and has its Unix socket directory switched off entirely.
+/// directly is faster than a container, needs no daemon, and opens no port. TCP is switched off,
+/// and the cluster listens only on a Unix socket in its own data directory, which <c>initdb</c>
+/// makes readable by this user alone, so nothing else on the machine can connect and two runs
+/// cannot collide.
 /// </para>
 /// <para>
 /// When no binaries can be found the fixture <em>skips with a reason that names what to install</em>,
@@ -31,6 +31,18 @@ public sealed class PostgresFixture : IDisposable
 {
     /// <summary>The role every connection uses. <c>--auth=trust</c>, so there is no password.</summary>
     public const string User = "postgres";
+
+    /// <summary>
+    /// The port in the socket's name, <c>.s.PGSQL.5432</c>. No TCP port is opened, and each cluster's
+    /// socket is in a directory of its own, so every cluster can use the same one.
+    /// </summary>
+    private const int Port = 5432;
+
+    /// <summary>
+    /// The longest Unix socket path, in bytes, that every platform the suite runs on accepts: macOS
+    /// allows 103 and Linux 107.
+    /// </summary>
+    private const int MaximumSocketPath = 103;
 
     private readonly string? _dataDirectory;
     private readonly string? _binDirectory;
@@ -138,15 +150,22 @@ public sealed class PostgresFixture : IDisposable
             ["-D", data, "-U", User, "--auth=trust", "--no-sync", "-E", "UTF8", "--locale=C"],
             "initdb");
 
-        var port = FreeLoopbackPort();
+        // No TCP at all. The cluster is reachable only through a Unix socket in its data directory,
+        // which initdb made 0700, so no other user can reach it and two runs cannot collide.
+        var socket = Path.Combine(data, ".s.PGSQL." + Port.ToString(CultureInfo.InvariantCulture));
+        if (Encoding.UTF8.GetByteCount(socket) > MaximumSocketPath)
+        {
+            throw new ChalkTestSetupException(
+                $"the PostgreSQL socket path '{socket}' is longer than the {MaximumSocketPath} bytes a "
+                + "Unix socket allows; point TMPDIR at a shorter directory.");
+        }
+
         var options = string.Join(
             ' ',
-            "-p " + port.ToString(CultureInfo.InvariantCulture),
-            "-c listen_addresses=127.0.0.1",
-
-            // No Unix socket at all. The cluster is reachable only over loopback TCP on a port this
-            // process chose, so two runs on one machine cannot collide through /tmp.
-            "-c unix_socket_directories=''",
+            "-p " + Port.ToString(CultureInfo.InvariantCulture),
+            "-c listen_addresses=''",
+            "-c unix_socket_directories='" + data + "'",
+            "-c unix_socket_permissions=0700",
             "-c fsync=off",
             "-c synchronous_commit=off",
             "-c full_page_writes=off",
@@ -161,7 +180,7 @@ public sealed class PostgresFixture : IDisposable
             "-c max_connections=60");
 
         var fixture = new PostgresFixture(
-            $"Host=127.0.0.1;Port={port.ToString(CultureInfo.InvariantCulture)};Username={User};"
+            $"Host={data};Port={Port.ToString(CultureInfo.InvariantCulture)};Username={User};"
             + "Database=postgres;Include Error Detail=true",
             null,
             VersionOf(bin),
@@ -198,17 +217,16 @@ public sealed class PostgresFixture : IDisposable
             throw new InvalidOperationException("there is no PostgreSQL server: " + SkipReason);
         }
 
-        if (_binDirectory is null)
+        if (_binDirectory is null || _dataDirectory is null)
         {
             throw new InvalidOperationException(
                 "CHALK_TEST_POSTGRES names a server this fixture did not start; create the database "
                 + "through your own provider instead.");
         }
 
-        var port = PortOf(ConnectionString);
         Run(
             Path.Combine(_binDirectory, "createdb"),
-            ["-h", "127.0.0.1", "-p", port, "-U", User, name],
+            ["-h", _dataDirectory, "-p", Port.ToString(CultureInfo.InvariantCulture), "-U", User, name],
             "createdb " + name);
         return ConnectionString.Replace(
             "Database=postgres", "Database=" + name, StringComparison.Ordinal);
@@ -319,32 +337,6 @@ public sealed class PostgresFixture : IDisposable
         var words = output.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var number = words.FirstOrDefault(w => w.Length > 0 && char.IsAsciiDigit(w[0]));
         return number is null ? output : "PostgreSQL " + number;
-    }
-
-    private static string PortOf(string connectionString)
-    {
-        foreach (var part in connectionString.Split(';', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var eq = part.IndexOf('=', StringComparison.Ordinal);
-            if (eq > 0 && part[..eq].Trim().Equals("Port", StringComparison.OrdinalIgnoreCase))
-            {
-                return part[(eq + 1)..].Trim();
-            }
-        }
-
-        return "5432";
-    }
-
-    /// <summary>
-    /// A loopback port the kernel says is free. There is no way to reserve one for another process,
-    /// so this is the usual bind-and-release: the window is small and the fixture starts exactly one
-    /// server.
-    /// </summary>
-    private static int FreeLoopbackPort()
-    {
-        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)listener.LocalEndPoint!).Port;
     }
 
     private static PostgresFixture Unavailable(string why, string origin) =>

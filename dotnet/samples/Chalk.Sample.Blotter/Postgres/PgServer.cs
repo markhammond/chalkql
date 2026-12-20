@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using Npgsql;
 
 namespace Chalk.Sample.Blotter.Postgres;
@@ -16,6 +14,12 @@ public sealed class PgServer : IAsyncDisposable
 {
     private const string Prefix = "chalk-blotter-pg-";
     private const string Owner = "owner.pid";
+
+    /// <summary>
+    /// The port in the socket's name, <c>.s.PGSQL.5432</c>. No TCP port is opened, and each server's
+    /// socket is in its own data directory, so every server can use the same one.
+    /// </summary>
+    private const int Port = 5432;
     private readonly string? _binaries;
     private readonly string? _directory;
     private bool _madeSchema;
@@ -117,9 +121,10 @@ public sealed class PgServer : IAsyncDisposable
             .ConfigureAwait(false);
 
         // A throwaway: nothing is fsynced, and the settings favour bulk loading and building indexes.
-        var port = FreePort();
+        // No TCP port is opened: the server listens only on a Unix socket in its data directory,
+        // which initdb made 0700, so no other user can reach it.
         var settings = string.Create(CultureInfo.InvariantCulture,
-                           $"-p {port} -k {directory} -c listen_addresses=localhost ")
+                           $"-p {Port} -k {directory} -c listen_addresses='' -c unix_socket_permissions=0700 ")
                        + "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=1GB "
                        + "-c maintenance_work_mem=1GB -c work_mem=64MB -c max_wal_size=8GB -c max_connections=200 "
                        + "-c max_parallel_maintenance_workers=4 -c autovacuum_naptime=10s";
@@ -129,8 +134,8 @@ public sealed class PgServer : IAsyncDisposable
 
         var builder = new NpgsqlConnectionStringBuilder
         {
-            Host = "localhost",
-            Port = port,
+            Host = directory,
+            Port = Port,
             Username = "blotter",
             Database = "blotter",
             SearchPath = "blotter",
@@ -215,13 +220,6 @@ public sealed class PgServer : IAsyncDisposable
         ];
         return candidates.FirstOrDefault(d =>
             File.Exists(Path.Combine(d, "initdb")) && File.Exists(Path.Combine(d, "pg_ctl")));
-    }
-
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     private static async Task RunAsync(string program, CancellationToken ct, params string[] arguments)
