@@ -199,6 +199,17 @@ Why each is sent or kept:
   either with a constant is sent all the same, as the range it stands for: see
   [Sending FLOOR and CEIL](#sending-floor-and-ceil).
 
+**DECIMAL division in PostgreSQL.** PostgreSQL's `/` over DECIMALs keeps a number of places
+of its own choosing, enough for at least 16 significant digits, and rounds there. That is
+seldom the scale ChalkQL gives the quotient (see [Decimal arithmetic](#decimal-arithmetic)),
+so PostgreSQL is sent a form that answers as ChalkQL does:
+`CAST(DIV(a * 10^(s+1), b) * 10^-(s+1) AS DECIMAL(p, s))`, with the powers of ten written out
+as numbers. `DIV` divides exactly and drops the rest, so this is the quotient cut off one place
+past the scale `s`. The cast then rounds it to `s` places, half away from zero. A division gets
+this form wherever it is: in a select list, a `WHERE`, a `GROUP BY`, a join condition, an
+aggregate's argument, and the sum over a count an average is sent as. `DIV` raises an error on
+a zero divisor, as `/` does. Other databases are still sent `/` for a DECIMAL division.
+
 ### Comparing a column with a constant
 
 SQL compares two numbers in a type both fit, so an INTEGER column compared with `2.5` would be

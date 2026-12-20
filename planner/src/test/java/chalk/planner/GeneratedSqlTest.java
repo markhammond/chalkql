@@ -567,7 +567,9 @@ class GeneratedSqlTest {
     assertThat(remoteQuery(mod, TestCatalogs.postgresProfile(), integers).getQueryText())
         .contains("\"volume\" / \"volume\" AS \"q\"")
         .containsPattern("(?i)MOD\\(\"volume\", \"volume\"\\)|\"volume\" % \"volume\"");
-    assertThat(remoteQuery(TestCatalogs.postgresProfile(), decimals).getQueryText()).contains("\"vwap\" / \"vwap\"");
+    // F377: in the exact form, whose DIV raises on a zero divisor as / does.
+    assertThat(remoteQuery(TestCatalogs.postgresProfile(), decimals).getQueryText())
+        .contains("DIV(\"vwap\" * 100000000000, \"vwap\")");
     assertThat(remoteQuery(TestCatalogs.postgresProfile(), doubles).getQueryText()).doesNotContain("\"high\" /");
     assertThat(remoteQuery(TestCatalogs.duckDbProfile(), doubles).getQueryText()).contains("\"high\" / \"high\" AS \"q\"");
     for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), mysqlProfile())) {
@@ -593,6 +595,105 @@ class GeneratedSqlTest {
           .as(profile.getDialect())
           .containsPattern("\"volume\" (/|//|DIV) 3")
           .contains("\"high\" / 2.5E0");
+    }
+  }
+
+  /**
+   * F377: PostgreSQL's {@code numeric} division rounds at a scale of its own, never the one ChalkQL
+   * declares, so a quotient whose result is a DECIMAL is sent as {@code DIV(a * 10^(s+1), b)}, the
+   * quotient cut after s + 1 places, cast into DECIMAL(p, s), which rounds it half away from zero.
+   * {@code vwap / 3} is a DECIMAL(38, 20). The form is written wherever the division is: a select
+   * list, a predicate, a GROUP BY, an aggregate's argument, a join condition and the division an
+   * {@code AVG} is sent as.
+   */
+  @Test
+  void postgresql_is_sent_a_decimal_quotient_cut_and_cast_into_its_scale() {
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+    String byThree = "CAST(DIV(\"vwap\" * 1000000000000000000000, 3) * 0.000000000000000000001 AS DECIMAL(38, 20))";
+
+    assertThat(inDialect(postgres, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2"))
+        .contains(byThree + " AS \"q\"")
+        .contains("WHERE " + byThree + " > 2.00000000000000000000")
+        .doesNotContain("\"vwap\" / 3");
+    assertThat(inDialect(postgres, "SELECT vwap / 3 AS q, COUNT(*) AS n FROM db.bars GROUP BY vwap / 3"))
+        .contains("GROUP BY " + byThree);
+    assertThat(inDialect(postgres, "SELECT SUM(vwap / 3) AS s FROM db.bars"))
+        .contains("SUM(" + byThree + ")");
+    assertThat(
+            inDialect(
+                postgres,
+                "SELECT c.c_name FROM db.customer c JOIN db.orders o"
+                    + " ON c.c_custkey = o.o_custkey AND o.o_totalprice / c.c_acctbal > 2"))
+        .contains(
+            "CAST(DIV(\"t0\".\"o_totalprice\" * 10000000000000000000, \"t\".\"c_acctbal\")"
+                + " * 0.0000000000000000001 AS DECIMAL(33, 18)) > 2.000000000000000000");
+
+    // An average is a sum over a count at DECIMAL(38, max(s, 6)), cut and cast like any quotient.
+    assertThat(inDialect(postgres, "SELECT symbol, AVG(vwap) AS a FROM db.bars GROUP BY symbol"))
+        .contains("CAST(DIV(SUM(\"vwap\") * 100000000000, COUNT(\"vwap\")) * 0.00000000001 AS DECIMAL(38, 10))")
+        .doesNotContain(" / ");
+  }
+
+  /**
+   * F377: the exact form writes each operand once, so a parameter is bound once and a quotient of
+   * a quotient grows by one form rather than doubling. A dividend PostgreSQL would read as an
+   * integer, an integer column or a literal with no fraction, is cast to a DECIMAL first, so its
+   * product with a power of ten cannot overflow an integer; a divisor is taken as it is. A scale
+   * reduced below the dividend's, DECIMAL(38, 20) over DECIMAL(10, 2) at 18 places, cuts a
+   * dividend with a fraction.
+   */
+  @Test
+  void the_exact_form_writes_each_operand_once_and_casts_an_integer_dividend() {
+    DialectProfile postgres = TestCatalogs.postgresProfile();
+
+    RemoteQuery parameter = remoteQuery(postgres, "SELECT vwap / ? AS q FROM db.bars");
+    assertThat(parameter.getQueryText())
+        .contains("CAST(DIV(\"vwap\" * 100000000000, ?) * 0.00000000001 AS DECIMAL(38, 10))");
+    assertThat(parameter.getQueryText().chars().filter(c -> c == '?').count()).isEqualTo(1);
+    assertThat(parameter.getParametersCount()).isEqualTo(1);
+
+    String nested = inDialect(postgres, "SELECT (vwap / 3) / 7 AS q FROM db.bars");
+    assertThat(nested.split("\"vwap\"", -1)).hasSize(2);
+    assertThat(nested.split("DIV\\(", -1)).hasSize(3);
+
+    assertThat(inDialect(postgres, "SELECT trade_count / vwap AS r, vwap / trade_count AS s FROM db.bars"))
+        .contains("DIV(CAST(\"trade_count\" AS DECIMAL(10, 0)) * ")
+        .contains("DIV(\"vwap\" * 1000000000000000000000, \"trade_count\")");
+    assertThat(inDialect(postgres, "SELECT CAST(3 AS DECIMAL(5, 0)) / vwap AS r FROM db.bars"))
+        .contains("DIV(CAST(3 AS DECIMAL(5, 0)) * ");
+    assertThat(
+            inDialect(
+                postgres,
+                "SELECT CAST(vwap AS DECIMAL(38, 20)) / CAST(trade_count AS DECIMAL(10, 2)) AS q FROM db.bars"))
+        .contains(
+            "CAST(DIV(CAST(\"vwap\" AS DECIMAL(38, 20)) * 10000000000000000000,"
+                + " CAST(\"trade_count\" AS DECIMAL(10, 2))) * 0.0000000000000000001 AS DECIMAL(38, 18))");
+    // At the largest scale, 38, the powers of ten have 39 places.
+    assertThat(inDialect(postgres, "SELECT CAST(vwap AS DECIMAL(38, 38)) / 3 AS q FROM db.bars"))
+        .contains(
+            "CAST(DIV(CAST(\"vwap\" AS DECIMAL(38, 38)) * 1" + "0".repeat(39) + ", 3) * 0."
+                + "0".repeat(38) + "1 AS DECIMAL(38, 38))");
+  }
+
+  /**
+   * F377 leaves every other division as it was: PostgreSQL's integer division truncates as
+   * ChalkQL's does and its double division is a double's, and every other dialect is sent a DECIMAL
+   * division as written.
+   */
+  @Test
+  void only_a_decimal_quotient_sent_to_postgresql_is_written_exactly() {
+    String sql = "SELECT volume / 3 AS i, high / 3 AS d FROM db.bars WHERE volume / 3 = 2";
+    assertThat(inDialect(TestCatalogs.postgresProfile(), sql))
+        .contains("\"volume\" / 3 AS \"i\"")
+        .contains("\"high\" / 3 AS \"d\"")
+        .contains("WHERE \"volume\" / 3 = 2")
+        .doesNotContain("DIV(");
+    for (DialectProfile profile :
+        List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, "SELECT vwap / 3 AS q FROM db.bars").getQueryText())
+          .as(profile.getDialect())
+          .contains("\"vwap\" / 3")
+          .doesNotContain("DIV(");
     }
   }
 
