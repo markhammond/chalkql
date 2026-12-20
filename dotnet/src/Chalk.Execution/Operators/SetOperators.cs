@@ -566,9 +566,16 @@ internal sealed class HashSetOperator : OperatorBase
         _slots[slot] = stored;
         RefreshStore();
 
-        // Load factor 0.7, as the hash aggregate uses (§6.6).
-        if (_rows * 10 >= _slotCount * 7)
+        // Load factor 0.7, as the hash aggregate uses (§6.6), tested in 64 bits as it is there (F346).
+        if ((long)_rows * 10 >= (long)_slotCount * 7)
         {
+            if (_slotCount >= MaximumSlots)
+            {
+                throw new InvalidOperationException(
+                    $"the set operation reached {_rows:N0} distinct rows, the most its hash table holds "
+                    + $"({MaximumSlots:N0} slots at a load factor of 0.7).");
+            }
+
             Resize(_slotCount * 2);
         }
 

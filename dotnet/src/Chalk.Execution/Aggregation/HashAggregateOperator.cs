@@ -348,6 +348,31 @@ internal sealed class HashAggregateOperator : OperatorBase
         return slots;
     }
 
+    /// <summary>
+    /// Doubles the probe table once it reaches the 0.7 load factor (§6.6); growing by doubling keeps
+    /// the dense group ids untouched. The test is made in 64 bits (F346): at the cap of 2^30 slots,
+    /// seven times the slot count is past an <c>int</c>, and the 32-bit test that stood here wrapped
+    /// negative, held at every insert and asked for a table of -2^31 slots. At the cap the table
+    /// cannot double, so a group past its load factor fails here, naming the limit, rather than
+    /// filling the table until a probe finds no empty slot.
+    /// </summary>
+    private void GrowIfLoaded()
+    {
+        if ((long)_groupCount * 10 < (long)_slotCount * 7)
+        {
+            return;
+        }
+
+        if (_slotCount >= MaximumSlots)
+        {
+            throw new InvalidOperationException(
+                $"the aggregate reached {_groupCount:N0} groups, the most its hash table holds "
+                + $"({MaximumSlots:N0} slots at a load factor of 0.7).");
+        }
+
+        Resize(_slotCount * 2);
+    }
+
     /// <summary>Hands every rented array back, in the run's <c>finally</c>.</summary>
     internal void ReleaseScratch()
     {
@@ -829,11 +854,7 @@ internal sealed class HashAggregateOperator : OperatorBase
         _groupHashes[group] = hash;
         _slots[slot] = group;
 
-        // Load factor 0.7 (§6.6); growing by doubling keeps the dense group ids untouched.
-        if (_groupCount * 10 >= _slotCount * 7)
-        {
-            Resize(_slotCount * 2);
-        }
+        GrowIfLoaded();
 
         return group;
     }
@@ -992,10 +1013,7 @@ internal sealed class HashAggregateOperator : OperatorBase
         _groupLengths[group] = image.Length;
         _slots[slot] = group;
 
-        if (_groupCount * 10 >= _slotCount * 7)
-        {
-            Resize(_slotCount * 2);
-        }
+        GrowIfLoaded();
 
         if (!image.IsNull)
         {
@@ -1135,11 +1153,7 @@ internal sealed class HashAggregateOperator : OperatorBase
         _groupHashes[group] = hash;
         _slots[slot] = group;
 
-        // Load factor 0.7 (§6.6); growing by doubling keeps the dense group ids untouched.
-        if (_groupCount * 10 >= _slotCount * 7)
-        {
-            Resize(_slotCount * 2);
-        }
+        GrowIfLoaded();
 
         return group;
     }

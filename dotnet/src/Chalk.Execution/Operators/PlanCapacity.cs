@@ -19,7 +19,8 @@ namespace Chalk.Execution.Operators;
 /// <para>
 /// The one thing a hint must never do is break a budget on its own. An estimate whose reservation
 /// <see cref="ArenaOptions.MaxBytes"/> could not hold is clamped to a batch, so that
-/// <see cref="ArenaBudgetExceededException"/> is raised by a rental the data really asked for.
+/// <see cref="ArenaBudgetExceededException"/> is raised by a rental the data really asked for. With
+/// no budget, a reservation past <see cref="UnbudgetedReservationBytes"/> is clamped the same way.
 /// </para>
 /// </remarks>
 internal static class PlanCapacity
@@ -45,16 +46,24 @@ internal static class PlanCapacity
         }
 
         var rows = estimate >= int.MaxValue ? int.MaxValue : (int)estimate;
-        if (context.Arena.Options.MaxBytes is not { } budget)
-        {
-            return rows;
-        }
 
+        // With no budget, a reservation past UnbudgetedReservationBytes is clamped as a budget would
+        // clamp it (F346): an estimate near a cross product, from joins over tables with no declared
+        // keys, reached int.MaxValue and sized a hash aggregate's first table at 2^30 slots, 4 GB
+        // rented before a row was read.
+        var budget = context.Arena.Options.MaxBytes ?? UnbudgetedReservationBytes;
         var perRow = BytesPerRow(columns);
         return perRow > 0 && (long)rows * perRow > budget
             ? Math.Min(rows, context.Settings.BatchSize)
             : rows;
     }
+
+    /// <summary>
+    /// The most a first size may reserve when the arena has no budget: 1 GiB. Past it, an estimate
+    /// is far more likely a guess than a count, and a buffer the data really needs grows to it by
+    /// doubling, which an estimate this large saves only a few rentals of.
+    /// </summary>
+    internal const long UnbudgetedReservationBytes = 1L << 30;
 
     private static int BytesPerRow(IReadOnlyList<ChalkType> columns)
     {
