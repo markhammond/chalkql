@@ -381,6 +381,21 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether a division whose result is a DECIMAL is written for this dialect in an exact form,
+   * which answers the quotient rounded once, half away from zero, into the scale ChalkQL declared
+   * for it (F377), rather than as {@code /}. PostgreSQL's {@code numeric} {@code /} rounds at a
+   * scale of its own choosing, at least 16 significant digits, seldom ChalkQL's: measured on
+   * 2026-12-20 against PostgreSQL 16.13, its quotient rounded once more into ChalkQL's scale was
+   * wrong in 2,170 of 7,594 cases, and the exact form, built on its {@code div} (see {@code
+   * ExactDecimalDivision}), in none. Its {@code div} raises on a zero divisor, as its {@code /}
+   * does, so {@link #answersAZeroDivisorAsChalkDoes} holds for the form too. Every other dialect is
+   * sent {@code /} as before.
+   */
+  public static boolean writesDecimalDivisionExactly(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres;
+  }
+
+  /**
    * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
    * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
    * {@link #castsADoubleToDecimal}'s.

@@ -273,12 +273,13 @@ public final class SourceSql {
      * The subtree this converter is given, with the dialect's own operator substituted wherever the
      * standard one would mean something else there (F27, ADR 0027).
      *
-     * <p>One substitution today: a {@code DIVIDE} whose result type is an integer kind, on a
-     * dialect whose {@code /} is real division. It is made here rather than in the dialect because
-     * only the rel tree knows the type — a {@code SqlCall} carries none — and it is made on the way
-     * in rather than by overriding a visit method because {@code SqlImplementor.visitRoot} is
-     * final and every {@code Project}, {@code Filter} and {@code Join} would otherwise need its
-     * own override.
+     * <p>Two substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
+     * dialect whose {@code /} is real division; and one whose result type is a DECIMAL, on a
+     * dialect whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}).
+     * They are made here rather than in the dialect because only the rel tree knows the type — a
+     * {@code SqlCall} carries none — and on the way in rather than by overriding a visit method
+     * because {@code SqlImplementor.visitRoot} is final and every {@code Project}, {@code Filter}
+     * and {@code Join} would otherwise need its own override.
      *
      * <p>The rewrite is total over the subtree: a division in a projection reaches the client as
      * the declared type, and one folded inside a predicate — which never reaches the client, and
@@ -295,8 +296,14 @@ public final class SourceSql {
               : substitute(
                   unguarded,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+      // F377: a DECIMAL quotient written to be computed exactly and rounded once into its scale.
+      RelNode exact =
+          SourceDialects.writesDecimalDivisionExactly(dialect)
+              ? substitute(
+                  divided, rel -> ExactDecimalDivision.shuttle(rel.getCluster().getRexBuilder()))
+              : divided;
 
-      return substitute(divided, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      return substitute(exact, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
     }
 
     /**
