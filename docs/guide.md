@@ -1339,6 +1339,10 @@ and the ordering is done here. Know that price before you turn a capability off.
   the others. The enumerator throws once, with a `SourceExecutionException` naming the
   source, and **nothing is yielded after the fault**. A query that fails produced no
   rows, not some of them.
+- **Tell a cancel from a timeout.** Expect `OperationCanceledException` when you
+  cancel, whatever the provider reports. Catch `SourceTimeoutException` for a timeout,
+  and read its `Limit`: `QueryTimeout` is ChalkQL's, `Connection` the driver's or the
+  database's. See [Connection pools and time limits](#connection-pools-and-time-limits).
 - **There is no snapshot across sources, and Chalk does not pretend there is.** A
   federated result shows each source as it was at the moment it was read.
   `Stats.SourceFetches` records that moment for each source: the first fetch, the last,
