@@ -13,13 +13,7 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.EntityFrameworkCore $(Version), the first release: a read-only EF Core provider over ChalkQL's ADO.NET data source.
-
-      - **LINQ across every source,** one model, with an access policy holding over whatever a query composes: services.AddDbContext&lt;TradesContext&gt;(o =&gt; o.UseChalk(dataSource)).
-      - **Nothing is written:** SaveChanges with changes, ExecuteUpdate, ExecuteDelete, migrations and transactions are refused, each naming why.
-      - **Conformance:** EF Core's 24 Northwind query suites pass over in-process tables and over SQLite.
-      - **Synchronous queries are fast under a synchronization context,** as in a WinForms or WPF app or a test runner: ToList reads its rows a batch at a time.
-      - **Total ordering:** under the data source's TotalOrdering policy, EF Core's LogTo and ConfigureWarnings see ChalkEventId.NotTotallyOrderedWarning.
+      ChalkQL.EntityFrameworkCore $(Version) accompanies ChalkQL $(Version), with no changes of its own.
 
       Requires exactly ChalkQL $(Version).
 

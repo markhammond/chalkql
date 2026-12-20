@@ -192,20 +192,30 @@ the string operations that would differ in ChalkQL.
 precision, truncated as Npgsql truncates it, so `DateTime.UtcNow`, which carries a seventh digit
 on Linux and Windows, is still compared in the database.
 
-**Time limits and cancellation.** `SourceOptions.QueryTimeout` limits how long one query may wait
-on the database. Time the rows spend with ChalkQL and with you doesn't count, so reading slowly
-isn't reported as a slow database; to limit a whole statement, cancel it. Cancelling calls
-`DbCommand.Cancel` on the driver; DuckDB's native reader interrupts the query itself, even before
-its first rows arrive.
+**Time limits and cancellation.** Statement and connection limits belong to the connection: set them
+where you configure the pool, such as Npgsql's `Options=-c statement_timeout=30s` or MySqlConnector's
+`Default Command Timeout`. ChalkQL sets no `CommandTimeout` of its own unless
+`SourceOptions.QueryTimeout` is set. That limits how long one query may wait on the database; time
+the rows spend with ChalkQL and with you doesn't count. A limit that stops a query raises a
+`SourceTimeoutException` whose `Limit` says which one fired. ChalkQL recognises a `TimeoutException`
+and PostgreSQL's SQLSTATE 57014; for a driver whose timeouts carry neither, such as MySqlConnector,
+set `AdoProviderTraits.IsTimeout`. To limit a whole statement, cancel it: cancelling calls
+`DbCommand.Cancel` on the driver and surfaces as `OperationCanceledException`, and DuckDB's native
+reader interrupts the query itself, even before its first rows arrive.
+[Connection pools and time limits](https://github.com/markhammond/chalkql/blob/main/docs/guide.md#connection-pools-and-time-limits)
+has the details.
 
 **Numbers.** A computation is sent only to a database measured to give ChalkQL's answer; otherwise
 the database is sent the column, and ChalkQL computes the rest. PostgreSQL and DuckDB are sent a
 cast to an integer and `TRUNCATE`, as `trunc`; SQLite is sent neither, since its cast truncates and
 it has no `trunc`. A division or `MOD` whose divisor may be zero is sent where a zero divisor is answered as in ChalkQL, to
 PostgreSQL for an integer or a DECIMAL and to DuckDB for a double, and is computed by ChalkQL
-elsewhere, unless the divisor is a constant or `NULLIF(x, 0)`. SQLite stores every float in 8
-bytes, so its preset reads a `REAL` column as a double. MySQL has no preset yet: it is sent none of
-these, but it is sent an integer division as its `DIV`, since its `/` gives a fraction.
+elsewhere, unless the divisor is a constant or `NULLIF(x, 0)`. PostgreSQL is sent a DECIMAL
+division in a form that computes it exactly and rounds it once, as ChalkQL does. SQLite stores every
+float in 8 bytes, so its preset reads a `REAL` column as a double. MySQL has no preset yet: it is
+sent none of these, but it is sent what it would otherwise read differently. An integer division is
+sent as its `DIV`, since its `/` gives a fraction; an integer sum is cast back to its type; `||` is
+sent as `CONCAT`; and a `LIKE` names no escape character. A `FULL JOIN` over MySQL runs in ChalkQL.
 [Numbers](https://github.com/markhammond/chalkql/blob/main/docs/numbers.md) has the table for
 each database.
 
