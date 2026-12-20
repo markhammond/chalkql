@@ -530,6 +530,12 @@ public final class ChalkSqlDialects {
      * logical OR: projected it answered 0 or 1, and {@code a || '-' || b = 'a-b'} parsed as an OR
      * whose {@code =} binds tighter, matching no row Chalk matches. MySQL's {@code CONCAT} is NULL
      * when an argument is, as {@code ||} is.
+     *
+     * <p>A two-operand {@code LIKE} is written with {@code ESCAPE ''} (F337), as PostgreSQL's is
+     * (D315). MySQL's LIKE takes a backslash as its escape when no ESCAPE clause names one, and
+     * Chalk's has none, so {@code LIKE 'a\%'} matched {@code a\%b} in Chalk and nothing in MySQL.
+     * MySQL reads {@code ESCAPE ''} as no escape character (measured on 8.4 and 9.7). A call that
+     * names its escape is written as it is.
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
@@ -541,6 +547,20 @@ public final class ChalkSqlDialects {
             SqlLibraryOperators.CONCAT_FUNCTION.createCall(call.getParserPosition(), parts),
             leftPrec,
             rightPrec);
+        return;
+      }
+
+      if (call.getOperator() instanceof org.apache.calcite.sql.fun.SqlLikeOperator
+          && call.getKind() == SqlKind.LIKE
+          && call.operandCount() == 2) {
+        SqlCall escaped =
+            call.getOperator()
+                .createCall(
+                    call.getParserPosition(),
+                    call.operand(0),
+                    call.operand(1),
+                    SqlLiteral.createCharString("", SqlParserPos.ZERO));
+        super.unparseCall(writer, escaped, leftPrec, rightPrec);
         return;
       }
 

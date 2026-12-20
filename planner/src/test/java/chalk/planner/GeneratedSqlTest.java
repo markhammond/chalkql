@@ -946,6 +946,24 @@ class GeneratedSqlTest {
   }
 
   /**
+   * F337: MySQL's LIKE takes a backslash as its escape when no ESCAPE clause names one, as
+   * PostgreSQL's does, and MySQL reads {@code ESCAPE ''} as none. Its string literals double the
+   * backslash, so the pattern is the one Chalk matches.
+   */
+  @Test
+  void a_like_pushed_to_mysql_names_no_escape_character() {
+    assertThat(inDialect(mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name LIKE 'Customer\\_%'"))
+        .contains("LIKE 'Customer\\\\_%' ESCAPE ''");
+    assertThat(inDialect(mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name NOT LIKE '%#0001%'"))
+        .contains("NOT LIKE '%#0001%' ESCAPE ''");
+    assertThat(
+            inDialect(
+                mysqlProfile(), "SELECT c_name FROM db.customer WHERE c_name LIKE 'Customer!_%' ESCAPE '!'"))
+        .contains("LIKE 'Customer!_%' ESCAPE '!'")
+        .doesNotContain("ESCAPE ''");
+  }
+
+  /**
    * F335: MySQL reads {@code ||} as a logical OR unless {@code PIPES_AS_CONCAT} is set, so a
    * concatenation is written {@code CONCAT}, a chain as one call, in a select list and in a
    * predicate. Every other dialect keeps {@code ||}.
