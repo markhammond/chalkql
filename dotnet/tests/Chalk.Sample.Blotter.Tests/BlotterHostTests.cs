@@ -125,7 +125,15 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
     public async Task A_statement_past_the_time_limit_is_stopped_saying_so()
     {
         await using var host = await StartAsync(new BlotterOptions { Orders = 20_000, Exchange = Quiet() });
-        var hasty = new SourceQueries(host.Engine, TimeSpan.FromTicks(1));
+
+        // A limit already spent, so the count is stopped whatever it costs. A timer this short raced the
+        // count: on a busy machine the count finished before the timer's callback ran.
+        var hasty = new SourceQueries(host.Engine, TimeSpan.Zero, statementLimit: () =>
+        {
+            var spent = new CancellationTokenSource();
+            spent.Cancel();
+            return spent;
+        });
 
         var stopped = await Assert.ThrowsAsync<QueryTimeLimitException>(() =>
             hasty.CountAsync(Tabs.Orders, FilterSpec.None, CancellationToken.None));

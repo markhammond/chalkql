@@ -35,12 +35,21 @@ public sealed record PageEstimate(
 ///     prepared once per shape and bound per call; the sort, the filter and the limit are pushed down into
 ///     the database's own SQL. Every one runs under the host's time limit, so no statement can run away.
 /// </summary>
+/// <param name="statementLimit">
+///     A statement's time limit, made fresh for each statement and disposed when it ends: the statement is
+///     stopped, and the caller told so, when its token is cancelled. Without one, a statement's limit is a
+///     timer set to <paramref name="timeLimit" />. A timer cancels from a callback on the thread pool, so
+///     a statement that finishes in the moment before the callback runs keeps its answer. A host that wants
+///     another rule supplies its own: a limit from its own clock, one budget shared by a page's
+///     statements, or a stop button.
+/// </param>
 public sealed partial class SourceQueries(
     ChalkEngine engine,
     TimeSpan timeLimit,
     IRowEstimates? explain = null,
     Func<Exception, bool>? stoppedByDatabase = null,
-    string database = "the database")
+    string database = "the database",
+    Func<CancellationTokenSource>? statementLimit = null)
 {
     /// <summary>The limit of a first page: the rows in view, the grid's overscan and the merge's slack, rounded up.</summary>
     public const int FirstPage = 128;
@@ -485,11 +494,11 @@ public sealed partial class SourceQueries(
     private async Task RunAsync(string what, Func<CancellationToken, Task> run, CancellationToken ct)
     {
         Interlocked.Increment(ref _executed);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeLimit);
+        using var timeUp = statementLimit?.Invoke() ?? new CancellationTokenSource(timeLimit);
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(ct, timeUp.Token);
         try
         {
-            await run(limit.Token).ConfigureAwait(false);
+            await run(limited.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException cancelled) when (!ct.IsCancellationRequested)
         {
