@@ -254,7 +254,10 @@ million orders, about 12.5 million versions and 8.8 million fills load in second
   PostgreSQL's own plan: newest first, a hundred rows read down an index; sorted by an unindexed column,
   the whole table.
 - **A time limit.** Every statement stops after 5 s. A page that hits it says so and keeps its rows,
-  faded under the reason, rather than emptying the grid.
+  faded under the reason, rather than emptying the grid. The limit is a timer, so a statement that
+  finishes in the moment before the timer fires keeps its answer. A host can give each statement a
+  limit of its own instead (`SourceQueries`' `statementLimit`): from its own clock, a budget a page's statements
+  share, or a stop button.
 
 **Live**
 
