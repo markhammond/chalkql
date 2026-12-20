@@ -28,7 +28,7 @@ internal sealed class ByteSet
     /// <summary>Adds a value; true when it was not already present.</summary>
     public bool Add(ReadOnlySpan<byte> value)
     {
-        if (_count * 10 >= _slots.Length * 7)
+        if ((long)_count * 10 >= (long)_slots.Length * 7)
         {
             Grow();
         }

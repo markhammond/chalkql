@@ -747,6 +747,60 @@ public sealed class ArenaTests
     }
 
     /// <summary>
+    /// F346: a plan's estimate can be near a cross product, as joins over tables with no declared
+    /// keys are. A hash aggregate sized its first table from it, 2^30 slots and 4 GB, and its 32-bit
+    /// load test then wrapped and asked for a table of -2^31 slots at the first row. Now an estimate
+    /// whose reservation would pass a gibibyte with no budget is a guess, sized as one, and the
+    /// aggregate answers its few groups from a small arena.
+    /// </summary>
+    [Fact]
+    public async Task An_aggregate_estimated_at_a_cross_product_sizes_from_its_rows()
+    {
+        const double CrossProduct = 1e15;
+        var table = TestData.Series(1_000);
+        var source = TestData.Source(table);
+        var row = table.RowType();
+        var plan = IrBuilder.Plan(IrBuilder.HashAggregate(
+            IrBuilder.Read(table.Name, row, rows: CrossProduct),
+            [2],
+            [("n", IrBuilder.Agg(AggregateFunctionId.Count, IrBuilder.I64()))],
+            rows: CrossProduct));
+
+        var compiled = Runner.Compile(plan, source);
+        using var arena = new ExecutionArena();
+        var groups = await ConsumeAsync(compiled, arena);
+
+        Assert.Equal(1_000, groups);
+        Assert.True(arena.PeakBytes < 64L << 20, $"the arena peaked at {arena.PeakBytes:N0} bytes");
+    }
+
+    /// <summary>
+    /// The same estimate sized a distinct set operation's first table from it too, and the same
+    /// clamp covers it.
+    /// </summary>
+    [Fact]
+    public async Task A_set_operation_estimated_at_a_cross_product_sizes_from_its_rows()
+    {
+        const double CrossProduct = 1e15;
+        var table = TestData.Series(1_000);
+        var source = TestData.Source(table);
+        var row = table.RowType();
+        var union = IrBuilder.SetOp(
+            SetOpKind.UnionDistinct,
+            IrBuilder.Read(table.Name, row, rows: CrossProduct),
+            IrBuilder.Read(table.Name, row, rows: CrossProduct));
+        union.EstRowCount = CrossProduct;
+        var plan = IrBuilder.Plan(union);
+
+        var compiled = Runner.Compile(plan, source);
+        using var arena = new ExecutionArena();
+        var rows = await ConsumeAsync(compiled, arena);
+
+        Assert.Equal(1_000, rows);
+        Assert.True(arena.PeakBytes < 64L << 20, $"the arena peaked at {arena.PeakBytes:N0} bytes");
+    }
+
+    /// <summary>
     /// D258.3: a blocking operator told how many rows are coming asks its copiers for that capacity
     /// up front, so each buffer is rented once at the size it needs instead of climbing a ladder of
     /// doubling rentals to reach it. The counters of ADR 0035 are what says so.

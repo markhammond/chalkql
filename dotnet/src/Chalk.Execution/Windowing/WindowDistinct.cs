@@ -52,7 +52,7 @@ internal sealed class LaneMultiset
     /// <summary>Adds one occurrence; true when the value was not in the frame before.</summary>
     public bool Add(ReadOnlySpan<byte> value)
     {
-        if (_used * 10 >= _keys.Length * 7)
+        if ((long)_used * 10 >= (long)_keys.Length * 7)
         {
             Grow();
         }

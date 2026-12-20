@@ -66,7 +66,7 @@ internal sealed class LaneCountMap
     /// <summary>Adds one occurrence of the value row <paramref name="row"/> holds.</summary>
     public void Add(ReadOnlySpan<byte> value, int row)
     {
-        if (_used * 10 >= _keys.Length * 7)
+        if ((long)_used * 10 >= (long)_keys.Length * 7)
         {
             Grow();
         }
