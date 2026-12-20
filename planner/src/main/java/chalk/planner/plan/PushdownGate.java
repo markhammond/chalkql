@@ -1094,7 +1094,9 @@ public final class PushdownGate {
     }
     return switch (type) {
       case INNER -> capabilities.getSupportsInnerJoin();
-      case LEFT, RIGHT, FULL -> capabilities.getSupportsOuterJoin();
+      case LEFT, RIGHT -> capabilities.getSupportsOuterJoin();
+      case FULL -> capabilities.getSupportsOuterJoin()
+          && measuredOrNotSql(SourceDialects.writesFullJoin(dialect()));
       case SEMI, ANTI -> capabilities.getSupportsSemiAntiJoin();
       default -> false;
     };
