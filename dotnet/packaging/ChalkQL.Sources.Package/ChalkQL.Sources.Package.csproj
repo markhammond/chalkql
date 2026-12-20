@@ -13,9 +13,9 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). The SQL ChalkQL $(Version) sends these sources is now accepted by SQLite and DuckDB in four shapes they refused, and a semi-join over a sub-query with a LIMIT or OFFSET no longer filters before the limit. The SQLite, DuckDB and PostgreSQL presets now send STARTS_WITH, ENDS_WITH, POSITION, REPLACE, LTRIM and RTRIM, and POWER and EXP where the database answers them as ChalkQL does, and the conformance kit checks each function a source declares.
+      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). An ADO.NET source sets no CommandTimeout unless SourceOptions.QueryTimeout is set, so the limit the connection string sets applies. It recognises a time limit the database or driver enforced by its code: a TimeoutException, PostgreSQL's SQLSTATE 57014, or AdoProviderTraits.IsTimeout, which a host sets for a driver whose timeouts carry neither, such as MySqlConnector. RemoteFetchRequest.Timeout is TimeSpan?, null leaving the command's timeout alone.
 
-      PostgreSQL discovery marks char(n), citext and nondeterministically collated columns, and reads a date-time column's precision; DuckDB's types its timestamps at their microseconds. The PostgreSQL preset sends string equality; a database whose default collation is nondeterministic clears it with WithEqualityMatchesCodePoints(false). SourceOptions.QueryTimeout counts only time spent waiting on the database. A DuckDB query can be cancelled or timed out before its first row, and a DateTimeOffset is bound to DuckDB as an instant.
+      The SQL ChalkQL $(Version) sends these sources computes a DECIMAL division in PostgreSQL exactly. Sent to MySQL, an integer SUM is cast back to its type, || is written CONCAT, a LIKE names no escape character, and a FULL JOIN runs in ChalkQL.
 
       Requires exactly ChalkQL $(Version).
 
