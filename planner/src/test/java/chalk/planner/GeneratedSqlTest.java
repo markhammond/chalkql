@@ -628,10 +628,16 @@ class GeneratedSqlTest {
             "CAST(DIV(\"t0\".\"o_totalprice\" * 10000000000000000000, \"t\".\"c_acctbal\")"
                 + " * 0.0000000000000000001 AS DECIMAL(33, 18)) > 2.000000000000000000");
 
-    // An average is a sum over a count at DECIMAL(38, max(s, 6)), cut and cast like any quotient.
+    // An average is a sum over a count at DECIMAL(38, max(s, 6)), cut and cast like any quotient,
+    // and cast once: the planner's own cast of it to that type adds nothing to the form's.
     assertThat(inDialect(postgres, "SELECT symbol, AVG(vwap) AS a FROM db.bars GROUP BY symbol"))
-        .contains("CAST(DIV(SUM(\"vwap\") * 100000000000, COUNT(\"vwap\")) * 0.00000000001 AS DECIMAL(38, 10))")
+        .contains("\"symbol\", CAST(DIV(SUM(\"vwap\") * 100000000000, COUNT(\"vwap\")) * 0.00000000001 AS DECIMAL(38, 10)) AS \"a\"")
+        .doesNotContain("CAST(CAST(")
         .doesNotContain(" / ");
+    assertThat(inDialect(postgres, "SELECT symbol, AVG(volume) AS a FROM db.bars GROUP BY symbol"))
+        .contains("\"symbol\", CAST(DIV(")
+        .contains("AS DECIMAL(38, 6)) AS \"a\"")
+        .doesNotContain("CAST(CAST(DIV(");
   }
 
   /**

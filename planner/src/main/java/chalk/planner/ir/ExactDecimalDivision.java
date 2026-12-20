@@ -90,12 +90,25 @@ final class ExactDecimalDivision extends SqlFunction {
    * carrying the same type, so nothing above it moves. Only {@link SqlStdOperatorTable#DIVIDE} over
    * two exact numbers is matched: an integer quotient is {@code IntegerDivision}'s, and a double's
    * is not a DECIMAL.
+   *
+   * <p>A cast of the quotient to its own type is dropped, since the form already ends in that
+   * cast: an {@code AVG} is written as one, {@code CAST(SUM(x) / COUNT(x) AS …)}, and was sent cast
+   * twice. The call takes the cast's type, which may differ only in nullability, so nothing above it
+   * moves either. A cast to another type stays: ChalkQL rounds the quotient at its own type first.
    */
   static RexShuttle shuttle(RexBuilder rexBuilder) {
     return new RexShuttle() {
       @Override
       public RexNode visitCall(RexCall call) {
         RexNode visited = super.visitCall(call);
+        if (visited instanceof RexCall cast
+            && cast.getKind() == SqlKind.CAST
+            && cast.getOperands().get(0) instanceof RexCall exact
+            && exact.getOperator() instanceof ExactDecimalDivision
+            && SqlTypeUtil.equalSansNullability(rexBuilder.getTypeFactory(), cast.getType(), exact.getType())) {
+          return rexBuilder.makeCall(cast.getType(), exact.getOperator(), exact.getOperands());
+        }
+
         if (!(visited instanceof RexCall divide)
             || divide.getOperator() != SqlStdOperatorTable.DIVIDE
             || divide.getOperands().size() != 2
