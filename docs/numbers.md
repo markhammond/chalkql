@@ -26,6 +26,12 @@ digits it was given. They round differently, and which one a number is starts wi
 written. The integers, `TINYINT`, `SMALLINT`, `INTEGER` and `BIGINT`, are 1, 2, 4 and 8 bytes
 wide.
 
+> [!NOTE]
+> A .NET `decimal` holds 28 or 29 significant digits, fewer than a `DECIMAL`'s 38. A value
+> with more can't be read as a `decimal`, either from a database or out of ChalkQL: the read
+> fails, rather than giving a different value. See
+> [Decimals wider than .NET's](#decimals-wider-than-nets).
+
 **Floating-point widths.** Within ChalkQL's own SQL there is no ambiguity: `REAL` is always a
 4-byte float, and `DOUBLE`, `DOUBLE PRECISION` and `FLOAT` are always 8-byte doubles. SQL
 itself leaves their widths to each database, and the databases differ:
@@ -362,6 +368,29 @@ already does.
 
 Your own LINQ over a list in memory still uses the runtime's `Math.Round`, so on .NET 10 it
 can differ from the same query through ChalkQL.
+
+### Decimals wider than .NET's
+
+ChalkQL computes a `DECIMAL` with all of its 38 digits. A .NET `decimal` holds a whole number
+of at most 2^96 − 1, about 7.9 × 10^28, with the decimal point placed in it: 28 or 29
+significant digits. So a wider value can't be read as a `decimal`, and asking for one fails.
+It never gives a different value.
+
+The usual way to get one is a product. `qty * usd_price` over two `DECIMAL(28,8)` columns is a
+`DECIMAL(38,6)`, with room for 32 whole digits.
+
+- **Reading from a database.** ChalkQL reads a `DECIMAL` column from an ADO.NET source with
+  `GetDecimal`, so a wider value fails the statement. Npgsql raises `OverflowException`, and
+  MySqlConnector raises `FormatException`. Each driver has a wider type of its own, such as
+  MySqlConnector's `MySqlDecimal`, but ChalkQL doesn't read through them.
+- **Reading a result.** `ChalkDataReader`'s `GetDecimal`, `GetValue` and
+  `GetFieldValue<decimal>` fail the same way, and so does EF Core, which maps a `DECIMAL` to a
+  `decimal` property. The Arrow batches in `execution.Batches` hold the value exactly:
+  `Decimal128Array.GetString` and `GetSqlDecimal` read all of its digits.
+
+This is a limit of .NET, not of ChalkQL or a driver: ADO.NET reads a decimal only as a
+`decimal`. .NET 11 doesn't change it. Its new `System.Numerics.Decimal128` holds 34
+significant digits, still fewer than 38, and ADO.NET has no getter for it.
 
 ## Databases without a preset
 
