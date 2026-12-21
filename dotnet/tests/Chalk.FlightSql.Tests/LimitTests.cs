@@ -14,7 +14,7 @@ namespace Chalk.FlightSql.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class LimitTests(SharedSidecar sidecar)
 {
-    private const int Total = 4_000;
+    internal const int Total = 4_000;
 
     [Fact]
     public async Task A_connection_reads_at_most_MaxConcurrentResults_at_once()
@@ -71,7 +71,10 @@ public sealed class LimitTests(SharedSidecar sidecar)
         Assert.Equal(0, state.Results.RunningFor("alice"));
     }
 
-    private async Task<ChalkEngine> EngineAsync(Valve valve)
+    private Task<ChalkEngine> EngineAsync(Valve valve) => GaugeEngineAsync(sidecar, valve);
+
+    /// <summary>An engine over <see cref="Total"/> gauges read through <paramref name="valve"/>, four rows a batch.</summary>
+    internal static async Task<ChalkEngine> GaugeEngineAsync(SharedSidecar sidecar, Valve valve)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var rows = Enumerable.Range(1, Total).Select(i => new Gauge(i, valve)).ToList();
