@@ -282,6 +282,36 @@ public sealed class ChalkSessions
         return (record, null);
     }
 
+    /// <summary>
+    /// The key a call presented as a bearer, revoked when this server issued it and it was not revoked
+    /// already; null when the server never issued it. A key sent that way is no longer a secret: the driver
+    /// that sends a token repeats a refused one in its own error text.
+    /// </summary>
+    internal async Task<ConnectionKeyRecord?> RevokeExposedAsync(string key, IPAddress? address, CancellationToken ct)
+    {
+        if (!LooksLikeAKey(key))
+        {
+            return null;
+        }
+
+        var hash = Hash(key);
+        var record = await _keys.FindByHashAsync(hash, ct).ConfigureAwait(false);
+        if (record is null || !CryptographicOperations.FixedTimeEquals(record.Hash.Span, hash))
+        {
+            return null;
+        }
+
+        if (record.Revoked is not null)
+        {
+            return record;
+        }
+
+        var revoked = record with { Revoked = _clock.GetUtcNow() };
+        await _keys.UpdateAsync(revoked, ct).ConfigureAwait(false);
+        SessionLog.KeyRevokedAsExposed(_log, record.Subject, record.Id, address);
+        return revoked;
+    }
+
     /// <summary>A live sign-in of <paramref name="subject"/> that <paramref name="address"/> matches by the address rule; null when none.</summary>
     internal async Task<SignInRecord?> LiveSignInAsync(string subject, IPAddress? address, CancellationToken ct)
     {
