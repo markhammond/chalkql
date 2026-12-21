@@ -1,0 +1,22 @@
+#nullable enable
+Chalk.FlightSql.ChalkFlightSqlExtensions
+Chalk.FlightSql.ChalkFlightSqlOptions
+Chalk.FlightSql.ChalkFlightSqlOptions.AllowInsecureTransport.get -> bool
+Chalk.FlightSql.ChalkFlightSqlOptions.AllowInsecureTransport.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.ChalkFlightSqlOptions() -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.get -> Chalk.Data.ChalkDataSourceOptions?
+Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.HandleLifetime.get -> System.TimeSpan
+Chalk.FlightSql.ChalkFlightSqlOptions.HandleLifetime.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxConcurrentResults.get -> int
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxConcurrentResults.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxPreparedStatements.get -> int
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxPreparedStatements.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.get -> System.TimeSpan?
+Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.get -> System.Func<System.Security.Claims.ClaimsPrincipal!, string?>?
+Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.init -> void
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine, Chalk.FlightSql.ChalkFlightSqlOptions? options = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.MapChalkFlightSql(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!

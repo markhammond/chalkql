@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate direct third-party PackageReference unions for the two wide ChalkQL packages.
+Generate direct third-party PackageReference unions for the ChalkQL packages.
 
 Why generate these?
 -------------------
@@ -52,6 +52,9 @@ GROUPS = {
     ],
     "ChalkQL.EntityFrameworkCore": [
         "Chalk.EntityFrameworkCore",
+    ],
+    "ChalkQL.FlightSql": [
+        "Chalk.FlightSql",
     ],
 }
 

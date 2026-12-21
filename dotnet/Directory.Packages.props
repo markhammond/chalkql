@@ -32,6 +32,10 @@
     <PackageVersion Include="DuckDB.NET.Data" Version="1.5.5" />
     <!-- The read-only EF Core provider (design 83 level 2, D379): ChalkQL.EntityFrameworkCore alone. -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
+    <!-- The Flight SQL endpoint (D398): ChalkQL.FlightSql alone, at the version Apache.Arrow is pinned to.
+         Apache-2.0. The ChalkQL package takes on neither, nor ASP.NET Core. -->
+    <PackageVersion Include="Apache.Arrow.Flight.Sql" Version="23.0.0" />
+    <PackageVersion Include="Apache.Arrow.Flight.AspNetCore" Version="23.0.0" />
   </ItemGroup>
 
   <!-- test-only -->
@@ -67,6 +71,9 @@
     <!-- Sample only: samples/Chalk.Sample.Blotter's grid; the sample also takes Npgsql, above, for
          its database. No Chalk.* package references either. -->
     <PackageVersion Include="Microsoft.AspNetCore.Components.QuickGrid" Version="10.0.11" />
+    <!-- Test-only: the Flight SQL endpoint's tests host it on ASP.NET Core's in-memory server, so no
+         test opens a port (D395). At the version of the ASP.NET Core runtime the tests run on. -->
+    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
   </ItemGroup>
 
   <!-- bench-only -->

@@ -25,6 +25,7 @@
     <Project Path="src/Chalk.EntityFrameworkCore/Chalk.EntityFrameworkCore.csproj" />
     <Project Path="src/Chalk.Entitlements/Chalk.Entitlements.csproj" />
     <Project Path="src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
+    <Project Path="src/Chalk.FlightSql/Chalk.FlightSql.csproj" />
     <Project Path="src/Chalk.Incremental/Chalk.Incremental.csproj" />
     <Project Path="src\Chalk.Planner\Chalk.Planner.csproj" />
     <Project Path="src\Chalk\Chalk.csproj" />
@@ -38,6 +39,7 @@
     <Project Path="tests/Chalk.Sources.Poco.Tests/Chalk.Sources.Poco.Tests.csproj" />
     <Project Path="tests/Chalk.Sources.Ado.Tests/Chalk.Sources.Ado.Tests.csproj" />
     <Project Path="tests/Chalk.Execution.Tests/Chalk.Execution.Tests.csproj" />
+    <Project Path="tests/Chalk.FlightSql.Tests/Chalk.FlightSql.Tests.csproj" />
     <Project Path="tests/Chalk.Integration.Tests/Chalk.Integration.Tests.csproj" />
     <Project Path="tests/Chalk.EntityFrameworkCore.Specification.Tests/Chalk.EntityFrameworkCore.Specification.Tests.csproj" />
     <Project Path="tests/Chalk.Architecture.Tests/Chalk.Architecture.Tests.csproj" />

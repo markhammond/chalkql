@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.FlightSql.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    The Flight SQL endpoint's host-level tests (design 92 §7.1): the endpoint on ASP.NET Core's
+    in-memory test server, driven by arrow-dotnet's FlightSqlClient, so no test opens a port (D395).
+    Statements need a planner, so these run after the jar is built, as the integration suite does.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Chalk.FlightSql/Chalk.FlightSql.csproj" />
+    <ProjectReference Include="../../src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
+    <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Apache.Arrow.Flight.Sql" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+</Project>
