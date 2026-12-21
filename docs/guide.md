@@ -2067,8 +2067,9 @@ message or trailer ever holds a key.
 
 **A key is accepted only as the password.** The ODBC driver's `token` property is not supported: a key
 sent as a bearer is refused, with a message saying to use the password instead. The driver repeats a
-refused token in its own error text, so the key would then appear in Excel's error dialog. Revoke a key
-that was ever typed into `token`.
+refused token in its own error text, so the key then appears in Excel's error dialog. For that reason
+the server revokes a key it issued as soon as one arrives as a bearer, logs the revocation, and says so
+in the refusal: create a new key, and set it as the password.
 
 **The address.** A connection must come from the address its owner signed in from, exactly, by default.
 `IPv4PrefixLength` and `IPv6PrefixLength` widen that to a prefix: a network whose hosts use temporary

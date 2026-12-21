@@ -24,8 +24,8 @@ ODBC and Power Query's engine do without Excel. This list covers how Excel itsel
 - [ ] **Another address** (connect from another network while signed in from this one): "Sign in at …",
       and no credential prompt.
 - [ ] **The `token` property**: put the key in a DSN's `token` instead of the password. The connection is
-      refused, and the dialog shows the driver's text. **Record whether it repeats the key.** Then revoke
-      that key.
+      refused, and the dialog shows the driver's text. **Record whether it repeats the key.** The server
+      revokes that key itself: check that the dialog says so, and that the key page shows it revoked.
 - [ ] **Not over TLS** (`useEncryption=false` against a server that refuses it): Excel shows the
       endpoint's message about TLS.
 
