@@ -112,7 +112,15 @@ public static class AdoParameters
         DbCommand command,
         IReadOnlyList<string> names,
         IReadOnlyList<object?> values,
-        IReadOnlyList<ChalkType> types)
+        IReadOnlyList<ChalkType> types) =>
+        Bind(command, names, values, types, configure: null);
+
+    private static void Bind(
+        DbCommand command,
+        IReadOnlyList<string> names,
+        IReadOnlyList<object?> values,
+        IReadOnlyList<ChalkType> types,
+        Action<DbParameter, ChalkType>? configure)
     {
         for (var i = 0; i < values.Count; i++)
         {
@@ -120,6 +128,11 @@ public static class AdoParameters
             var parameter = values[i] is { } value && i < types.Count
                 ? Typed(command, name, value, AdoTypeMapping.ToDbType(types[i]))
                 : Untyped(command, name, values[i]);
+            if (configure is not null && i < types.Count)
+            {
+                configure(parameter, types[i]);
+            }
+
             command.Parameters.Add(parameter);
         }
     }
@@ -186,10 +199,14 @@ public static class AdoParameters
     /// <see cref="RemoteFetchRequest.Parameters"/> and <see cref="RemoteFetchRequest.ParameterTypes"/>
     /// onto <paramref name="command"/>, in that order — the same binding the four-argument overload
     /// does, read straight off the request so an <see cref="IRemoteFetch"/> implementation that
-    /// already has one writes a single line and cannot mis-order the three lists.
+    /// already has one writes a single line and cannot mis-order the three lists — and then runs
+    /// the source's <see cref="AdoProviderTraits.ConfigureParameter"/> on each parameter.
     /// </summary>
-    public static void Bind(DbCommand command, RemoteFetchRequest request) =>
-        Bind(command, request.ParameterNames, request.Parameters, request.ParameterTypes);
+    public static void Bind(DbCommand command, RemoteFetchRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        Bind(command, request.ParameterNames, request.Parameters, request.ParameterTypes, request.Traits?.ConfigureParameter);
+    }
 
     /// <summary>
     /// The names a positional query's parameters get. SQLite numbers bare <c>?</c> placeholders

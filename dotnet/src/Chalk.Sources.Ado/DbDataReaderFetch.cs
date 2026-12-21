@@ -54,8 +54,7 @@ public sealed class DbDataReaderFetch : IRemoteFetch
                     : Math.Max(1, (int)Math.Ceiling(limit.TotalSeconds));
             }
 
-            AdoParameters.Bind(
-                command, request.ParameterNames, request.Parameters, request.ParameterTypes);
+            AdoParameters.Bind(command, request);
 
             // Cancellation reaches the driver: ExecuteReaderAsync's token is what a provider turns
             // into DbCommand.Cancel, and the token already carries the caller's and the timeout's.

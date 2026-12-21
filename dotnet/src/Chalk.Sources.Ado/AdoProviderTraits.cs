@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Chalk.Catalog;
 
 namespace Chalk.Sources.Ado;
 
@@ -9,7 +10,8 @@ namespace Chalk.Sources.Ado;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Two traits today: D149's text strategy, and D397's classifier for a provider's time limits.
+/// Three traits today: D149's text strategy, D397's classifier for a provider's time limits, and a
+/// hook that sets a provider's own type on each parameter.
 /// <c>Chalk.Sources.Ado</c> otherwise names
 /// no provider (D263): the reader decides the synchronous null check by reflection over the type
 /// itself, and decides the text strategy from this declaration when there is one, or measures it
@@ -54,4 +56,20 @@ public sealed class AdoProviderTraits
     /// </para>
     /// </summary>
     public Func<DbException, bool>? IsTimeout { get; init; }
+
+    /// <summary>
+    /// <para>
+    /// Sets what ChalkQL cannot on each parameter it binds: the provider's own type, where the
+    /// <see cref="System.Data.DbType"/> its Chalk type names does not keep the value exact. Called
+    /// after ChalkQL has bound the parameter's name, value and <see cref="System.Data.DbType"/>, with
+    /// the parameter's Chalk type, for every parameter of every query sent; null, the default, sets
+    /// nothing.
+    /// </para>
+    /// <para>
+    /// ODP.NET binds a <c>double</c> as an Oracle NUMBER of 15 significant digits, so
+    /// <c>0.1 + 0.2</c> reaches Oracle as 0.3; its own <c>BinaryDouble</c> carries the IEEE value:
+    /// <c>(p, t) =&gt; { if (t.Kind == TypeKind.Fp64) ((OracleParameter)p).OracleDbType = OracleDbType.BinaryDouble; }</c>.
+    /// </para>
+    /// </summary>
+    public Action<DbParameter, ChalkType>? ConfigureParameter { get; init; }
 }

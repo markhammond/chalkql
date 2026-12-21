@@ -1017,6 +1017,32 @@ time spent on the database, and a `SourceTimeoutException` says it ran out while
 (`WhileOpening`). Keep a source's `MaxConcurrentQueries` within its pool's size: one statement can have
 several of its queries in flight at once.
 
+### A provider's own parameter types
+
+ChalkQL binds each parameter with the `DbType` its type names. Where a provider needs its own type
+to keep a value exact, set it in `ConfigureParameter`, which runs after ChalkQL binds each parameter.
+ODP.NET binds a `double` as an Oracle NUMBER of 15 significant digits, so `0.1 + 0.2` reaches Oracle
+as 0.3; its `BinaryDouble` keeps the value exact:
+
+```csharp
+var source = new AdoSourceBuilder("sales", OracleClientFactory.Instance, connectionString, "sales")
+    .Provider(new AdoProviderTraits
+    {
+        ConfigureParameter = (parameter, type) =>
+        {
+            if (type.Kind == TypeKind.Fp64)
+            {
+                ((OracleParameter)parameter).OracleDbType = OracleDbType.BinaryDouble;
+            }
+        },
+    })
+    // …
+```
+
+A provider that refuses a value or a `DbType` outright gets the classic one that means the same,
+with nothing declared: ODP.NET refuses a `DateOnly`, a `TimeOnly`, an `sbyte` and
+`DbType.DateTime2`, and is bound a `DateTime`, a `TimeSpan`, a `short` and `DbType.DateTime`.
+
 ### DuckDB — the same source, without the per-row cost
 
 `Chalk.Sources.DuckDb` is `Chalk.Sources.Ado` with a different reader underneath.
