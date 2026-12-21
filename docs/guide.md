@@ -1878,6 +1878,294 @@ services.AddGraphQL()
         : error);
 ```
 
+## Flight SQL: Excel and other clients
+
+`ChalkQL.FlightSql` serves an engine over [Arrow Flight SQL](https://arrow.apache.org/docs/format/FlightSql.html)
+from your own ASP.NET Core host. Excel's Power Query reaches it through Apache's own Flight SQL ODBC driver
+and Excel's built-in ODBC connector, so nothing of ChalkQL's is installed on a desktop. JDBC, ADBC and
+Python clients reach it too.
+
+```csharp
+using Chalk.FlightSql;
+
+builder.Services.AddAuthentication(/* the schemes your callers sign in with */);
+builder.Services.AddChalkFlightSql(engine.WithEntitlements(), new ChalkFlightSqlOptions
+{
+    ContextFor = (caller, ct) => directory.ContextOfAsync(caller.Subject, ct),
+});
+
+var app = builder.Build();
+app.UseAuthentication();
+app.MapChalkFlightSql();
+```
+
+`dotnet/samples/Chalk.Sample.FlightSql` is a whole host: the endpoint, a sign-in page, sessions and a key
+store on one port.
+
+**Every call is authenticated and over TLS.** The endpoint authenticates each call with your ASP.NET Core
+schemes, the default one unless `ChalkFlightSqlOptions.AuthenticationSchemes` names others, and refuses a
+call that none authenticates. The caller's subject is its `sub` claim, or its name identifier, unless
+`SubjectOf` says otherwise. A call that did not arrive over TLS is refused before any credential is read;
+`AllowInsecureTransport` allows it, for development on one machine.
+
+**Statements run through the ADO.NET data source** (see [ADO.NET](#adonet-chalkql-as-a-data-source)):
+one statement cache, and the same rules for parameters, stale plans and refusals. A client sends a
+statement by `CommandStatementQuery` or as a prepared statement, binds one row of parameter values to a
+prepared statement with `DoPut`, and reads the result batch by batch, at its own pace. When the client
+cancels, disconnects or passes its deadline, the statement stops, in its sources too. The endpoint sets no
+time limit of its own unless you set `StatementTimeout`.
+
+**Tickets and handles are sealed.** Each one carries the statement's text, the subject and connection it
+was issued to, and an expiry (`HandleLifetime`, 8 hours by default). It is sealed with ASP.NET Core Data
+Protection, so persist the key ring and, with several instances, share it, as you would for cookies. The
+server holds prepared statements as a cache over their handles. After a restart, or on another instance,
+a statement is prepared again from its handle. Bound parameter values are lost then, and the client is
+told to bind them again. A connection holds at most `MaxPreparedStatements` open statements (32) and reads
+at most `MaxConcurrentResults` results at once (4). The next one past either limit is refused, naming it.
+
+**Nothing changes data.** `CommandStatementUpdate`, prepared updates, bulk ingest, transactions and
+Substrait plans are refused by name. A statement that changes data, sent as a query, is refused by the
+planner.
+
+### What crosses the wire
+
+Each column arrives as Arrow in ChalkQL's own type, except where Apache's ODBC driver has no reader for it:
+
+| ChalkQL | Sent as |
+|---|---|
+| `BOOLEAN`, `TINYINT` … `BIGINT`, `REAL`, `DOUBLE` | The same Arrow type |
+| `DECIMAL(p, s)` | Arrow decimal128, with its precision and scale |
+| `VARCHAR` | Arrow UTF-8, in the classic layout, even where ChalkQL held it as a view |
+| `VARBINARY`, `DATE`, `TIME`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` | The same Arrow type |
+| `UUID` | Text: `0123abcd-0000-0000-0000-0000000000ff` |
+| `INTERVAL DAY TO SECOND` | Text, as SQL writes the literal: `+1 01:01:01.500000` |
+| `INTERVAL YEAR TO MONTH` | Text: `+1-02` for fourteen months |
+| A list, a composite | Text: JSON, an array or an object |
+
+A client that reads Arrow itself can ask for every column in ChalkQL's own type, by sending the request
+header `chalkql-arrow-types: unchanged`. Strings still arrive in the classic layout. Each field carries
+Flight SQL's column metadata, which includes the type's name as ChalkQL's `CAST` accepts it. A converted
+column is named `VARCHAR`, and a decimal also carries its precision and scale.
+
+The ODBC driver ignores a timestamp's zone. A `TIMESTAMP WITH TIME ZONE` reaches Excel as its UTC
+wall-clock time. For what a decimal becomes in an Excel cell, see [Numbers](numbers.md#excel-and-power-query).
+
+**Errors keep ChalkQL's message and code.** The gRPC status depends on the kind of error:
+
+| Kind | Status |
+|---|---|
+| Syntax, validation, an unsupported statement, binding | `InvalidArgument` |
+| A refusal by the access policy, or for want of a context | `PermissionDenied` |
+| A time limit | `DeadlineExceeded` |
+| A cancel | `Cancelled` |
+| A memory budget | `ResourceExhausted` |
+| The planner unreachable | `Unavailable` |
+| Anything else | `Internal`, with a correlation id; the detail goes to the log |
+
+The trailers `chalkql-code` and `chalkql-sqlstate` carry the code and its SQLSTATE. Some messages
+could quote what a source said, or the SQL sent to it with a policy's values folded in. Those are
+replaced by the code and a correlation id, whatever the status. Statements are logged at `Debug`, and
+only redacted (see [Logging a statement safely](#logging-a-statement-safely)).
+
+### The catalog a caller sees
+
+There are no catalogs. ChalkQL's schemas and tables are listed as the ADO.NET provider lists them, so a
+client writes two-part names, quoted with `"`. A table's primary key is its first declared unique key.
+Imported, exported and cross-reference keys are empty.
+
+Under an access policy, `ContextFor` gives each caller the request context its statements run with. It is
+required for an entitled engine, and a caller it gives no context is refused. The catalog is then the one
+the caller's statements could read:
+
+- **A table is listed when a statement naming it can be prepared for the caller.**
+- **A column is listed when the caller may use it in some statement:** as a value (whole, masked or per
+  row), or in an aggregate. A column the caller may only aggregate is listed with `chalk.disclosure`
+  `AGGREGATE` and, in `chalk.aggregates`, the aggregates it allows. Loading it as a value is refused with
+  ChalkQL's message naming those aggregates. Grouping and summing it works.
+- **A column that discloses nothing is not listed.**
+- **A key is listed only when every one of its columns is listed as a value.**
+
+The listing is read from the planner, never from the policy apart from it. For each table the endpoint
+prepares a statement naming every column, with the caller's context, and reads the answer: the result's
+shape and labels, or the refusal. So the listing cannot disagree with what a statement then does. Each
+table's answer is remembered per catalog version, context and table. The first listing of a large
+catalog prepares a few tables at a time.
+
+Statements are prepared for the context's shape, as the ADO.NET data source prepares them, so a value
+that varies between principals is not folded into the plan. `RefuseWhenNoVisibleRows` therefore cannot
+decide at prepare time. A table that holds no rows for the caller is listed, and returns no rows.
+
+### Sessions: a connection key and a live sign-in
+
+Excel keeps credentials in its own store. The ODBC driver reports a refused key as an authentication
+failure, which Excel answers by asking for credentials again, and every other refusal as an error with
+its message. So sessions split what Excel holds from what proves the person:
+
+| | Held by | Lives | Proves |
+|---|---|---|---|
+| **Connection key** | Excel, as the ODBC password | 90 days | This Excel profile was given a key by that person |
+| **Live sign-in** | The server | 8 hours, from the sign-in | That person passed multi-factor sign-in, from this address |
+
+A connection is let through only with both. When a sign-in lapses, the person signs in on your web page
+and refreshes. Excel is never asked for credentials again.
+
+```csharp
+using Chalk.FlightSql.Sessions;
+
+builder.Services.AddSingleton<IConnectionKeyStore>(new MyDatabaseKeyStore(...));
+builder.Services.AddSingleton<ISignInStore, InMemorySignInStore>();
+builder.Services.AddAuthentication()
+    .AddCookie()
+    .AddOpenIdConnect(/* your provider */)
+    .AddChalkSessions(new ChalkSessionOptions { SignInUrl = new Uri("https://chalk.example/sign-in") });
+builder.Services.AddChalkFlightSql(entitled, new ChalkFlightSqlOptions
+{
+    AuthenticationSchemes = [ChalkSessionDefaults.AuthenticationScheme],
+    ContextFor = (caller, ct) => ValueTask.FromResult(ContextOf(caller.User)),
+});
+```
+
+**Your sign-in page** signs a person in with OpenID Connect and hands ChalkQL the result:
+`ChalkSessions.SignInAsync(grant, address)`. The grant holds the subject, the user name, the attributes
+you want back at connection time (such as a tenant or roles, each becoming a claim of its name), and the
+provider's proof: `amr`, `acr` and `auth_time`. A sign-in makes a session only when `amr` names one of
+`RequiredAmr` (`mfa` by default) or `acr` is one of `RequiredAcr`. Otherwise it makes none, and the
+result says why. Your provider owns how often a person proves themself. To ask for a fresh sign-in for
+every session, set `MaxSignInAge`; the sample then sends the provider `max_age`. A session lasts
+`SessionLifetime`, 8 hours from the sign-in. Using it never extends it, since a workbook that refreshes
+on a timer would otherwise keep it alive for ever. A person at two machines has two sessions. Signing in
+again from the same address replaces the session there.
+
+**Connection keys** are 256 random bits, written `cqk_` and 43 base64url characters, so that a secret
+scanner recognises a leaked one. A signed-in person creates one with `CreateKeyAsync` on your page. It is
+shown once. The store keeps its SHA-256, compared in constant time. A person holds at most
+`MaxKeysPerSubject` live keys (5), one per machine, and may revoke any with `RevokeKeyAsync`.
+
+**The stores are yours.** `IConnectionKeyStore` keeps keys: keep them in your database, as the sample's
+`SqliteConnectionKeyStore` does. `ISignInStore` keeps live sign-ins. `InMemoryConnectionKeyStore` and
+`InMemorySignInStore` lose everything when the process stops. Register them by name, because nothing is
+chosen for you. With several instances, share the sign-in store between them. A store that fails refuses
+the connection: it never lets one through.
+
+**The handshake.** The ODBC driver sends the user name and the key once, as HTTP Basic, in `Handshake`:
+
+1. Not over TLS: refused.
+2. The key is unknown, expired or revoked, or the user name is not its owner's: `Unauthenticated`, "The
+   user name or connection key was not accepted." The message is the same in all four cases, and never
+   includes the key. Failed handshakes are counted per address, per /64 for IPv6. Past
+   `MaxFailedHandshakes` within `FailedHandshakeWindow`, the next is refused without being read.
+3. No live sign-in for the key's owner from this address: `FailedPrecondition`, "Sign in at {url}, then
+   refresh." Excel shows the message and does not ask for credentials.
+4. `ContextFor` gives the owner no context: refused here, not at the first query.
+5. The reply's `authorization` header carries a bearer, sealed, naming the connection, the sign-in and the
+   key, and expiring with the sign-in.
+
+Every later call is checked again against the bearer, the address, the sign-in and the key. A sign-in's
+end takes effect on the next call. A result already streaming finishes. Every handshake, accepted or
+refused, is logged with the subject, the key's identifier, the address and the reason. No log line,
+message or trailer ever holds a key.
+
+**A key is accepted only as the password.** The ODBC driver's `token` property is not supported: a key
+sent as a bearer is refused, with a message saying to use the password instead. The driver repeats a
+refused token in its own error text, so the key would then appear in Excel's error dialog. Revoke a key
+that was ever typed into `token`.
+
+**The address.** A connection must come from the address its owner signed in from, exactly, by default.
+`IPv4PrefixLength` and `IPv6PrefixLength` widen that to a prefix: a network whose hosts use temporary
+IPv6 addresses wants 64. `CheckAddress = false` switches the check off. The address is
+`HttpContext.Connection.RemoteIpAddress`. Behind a proxy, configure ASP.NET Core's forwarded-headers
+middleware with your known proxies; the endpoint reads no header itself. The sign-in page and the
+endpoint must be reached by the same path, or the addresses never match. The check stops a stolen key or
+bearer being used from another network while its owner is signed in. Behind a shared NAT address it does
+much less, because everyone behind that address shares it.
+
+A host may add other ASP.NET Core schemes for other clients, such as a service presenting its provider's
+access token. The endpoint needs an authenticated caller and a context, and the session scheme is one way
+to supply them.
+
+### Deploying on Linux
+
+The endpoint and the sign-in page share one Kestrel port, over HTTP/2 and TLS (HTTP/1.1 too, for the
+page). The certificate is ordinary Kestrel configuration. The planner runs beside the host, or on its own
+machine (see [Deploying the planner independently](#deploying-the-planner-independently)). On Red Hat
+Enterprise Linux, run the host as a systemd service:
+
+```ini
+# /etc/systemd/system/chalkql.service
+[Unit]
+Description=ChalkQL Flight SQL endpoint
+After=network-online.target
+
+[Service]
+User=chalkql
+WorkingDirectory=/opt/chalkql
+ExecStart=/opt/chalkql/MyHost
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=Kestrel__Endpoints__Https__Url=https://0.0.0.0:5443
+Environment=Kestrel__Endpoints__Https__Certificate__Path=/etc/chalkql/tls.crt
+Environment=Kestrel__Endpoints__Https__Certificate__KeyPath=/etc/chalkql/tls.key
+Environment=Kestrel__Endpoints__Https__Protocols=Http1AndHttp2
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/chalkql
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo firewall-cmd --permanent --add-port=5443/tcp && sudo firewall-cmd --reload
+sudo systemctl enable --now chalkql
+```
+
+Keep the Data Protection key ring (`PersistKeysToFileSystem`, under `/var/lib/chalkql`) and the key store
+somewhere that survives a restart. With several instances, share both and the sign-in store.
+
+**Direct:** Excel connects to the host's address, and the address the endpoint sees is the TCP peer's.
+
+**Behind a proxy or load balancer:** it must pass HTTP/2 end to end for gRPC. Layer-4 TCP pass-through,
+with TLS ending at Kestrel, is simplest, and leaves the TCP peer the proxy's. So that the address check
+compares the person's own address, have the proxy add `X-Forwarded-For` (and `X-Forwarded-Proto` where it
+ends TLS itself), and name it in `ForwardedHeadersOptions.KnownProxies`:
+
+```csharp
+var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
+forwarded.KnownProxies.Add(IPAddress.Parse("10.0.0.5"));
+app.UseForwardedHeaders(forwarded);
+```
+
+A proxy you did not name is not believed. Its headers are ignored, and the call is judged by its own
+address and transport.
+
+### Setting Excel up
+
+On each Windows desktop, once:
+
+1. Install Apache's Flight SQL ODBC driver, `Apache-Arrow-Flight-SQL-ODBC-27.0.0-win64.msi`, from the
+   Apache Arrow 27.0.0 release. It is 64-bit; use 64-bit Excel.
+2. In *ODBC Data Sources (64-bit)*, add a system or user DSN with the driver *Apache Arrow Flight SQL
+   ODBC Driver*. Set `host` and `port` to the endpoint's, and leave `useEncryption` on. A certificate from
+   a CA in the Windows certificate store verifies with no more settings. Write every setting in the DSN,
+   because Excel drops attributes written after a DSN in a connection string.
+3. Sign in at your sign-in page, create a connection key, and copy it.
+4. In Excel: *Data → Get Data → From Other Sources → From ODBC*, choose the DSN, and give *Database*
+   credentials: your user name, and the key as the password. Excel keeps them in its credential store.
+
+From then on, when the sign-in lapses, Excel shows "Sign in at …, then refresh." Sign in on the page and
+refresh. To stop using a machine, revoke its key on the page.
+
+**What Power Query folds.** Until Power Query's SQL has been recorded and replayed, the endpoint claims
+no capability in `GetSqlInfo`. It sends an explicit "no" for each, because the driver fills in an
+omitted claim with a generous default. Power Query then folds little, and does the rest of its work in
+Excel. Claims grow as the recorded SQL proves them (see `docs/excel-checklist.md`). Excel's ODBC
+connector also has the advanced option *Supported row reduction clauses*: ChalkQL reads `LIMIT`, `LIMIT`
+with `OFFSET`, and the ANSI form (`OFFSET … ROWS FETCH NEXT … ROWS ONLY`), and not `TOP`.
+
+The driver binds no parameters, so Power Query writes values into its SQL. The driver's `SQLCancel`,
+`SQLPrimaryKeys` and `SQLForeignKeys` are not implemented, so a query is stopped by its timeout or by
+closing the connection.
+
 ## UTF-8 strings
 
 Inside Chalk, all text is already UTF-8. A STRING column is Arrow UTF-8 data in the

@@ -154,6 +154,36 @@ public sealed class StatementTests(SharedSidecar sidecar)
         Assert.Equal(Describe(info.Schema), Describe(described));
     }
 
+    /// <summary>
+    /// Excel's ODBC connector folds <c>Table.FirstN</c> by the row reduction clause its options name: ChalkQL
+    /// reads <c>LIMIT</c>, <c>LIMIT</c> with <c>OFFSET</c>, and the ANSI form, and not <c>TOP</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades ORDER BY Id LIMIT 3", new[] { 1, 2, 3 })]
+    [InlineData("SELECT Id FROM trades ORDER BY Id LIMIT 3 OFFSET 2", new[] { 3, 4, 5 })]
+    [InlineData("SELECT Id FROM trades ORDER BY Id OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY", new[] { 3, 4, 5 })]
+    [InlineData("SELECT Id FROM trades ORDER BY Id FETCH FIRST 3 ROWS ONLY", new[] { 1, 2, 3 })]
+    public async Task The_row_reduction_clauses_ChalkQL_reads(string sql, int[] ids)
+    {
+        await using var engine = await Desk.EngineAsync(sidecar);
+        await using var host = await EndpointHost.StartAsync(engine);
+
+        var (_, batches) = await QueryAsync(host, sql);
+
+        Assert.Equal(ids.Cast<object?>(), Column(batches, "Id"));
+    }
+
+    [Fact]
+    public async Task TOP_is_not_read()
+    {
+        await using var engine = await Desk.EngineAsync(sidecar);
+        await using var host = await EndpointHost.StartAsync(engine);
+
+        var refused = await FailsAsync(() => host.Sql().ExecuteAsync("SELECT TOP 3 Id FROM trades", cancellationToken: Ct));
+
+        Assert.Equal(StatusCode.InvalidArgument, refused.StatusCode);
+    }
+
     [Fact]
     public async Task A_statement_in_a_transaction_is_refused()
     {
