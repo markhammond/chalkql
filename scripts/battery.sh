@@ -120,7 +120,7 @@ release() {
   fi
   export CHALK_PLANNER_JAR="$j"
   suites Release "$root/dotnet/tests/Chalk.Integration.Tests" "$root/dotnet/tests/Chalk.Sources.Akade.Tests" \
-    "$root/dotnet/tests/Chalk.FlightSql.Tests" || failed=1
+    "$root/dotnet/tests/Chalk.FlightSql.Tests" "$root/dotnet/tests/Chalk.Sample.FlightSql.Tests" || failed=1
   return $failed
 }
 

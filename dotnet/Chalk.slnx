@@ -38,6 +38,7 @@
     <Project Path="tests/Chalk.Entitlements.Tenancy.Tests/Chalk.Entitlements.Tenancy.Tests.csproj" />
     <Project Path="tests/Chalk.Sources.Akade.Tests/Chalk.Sources.Akade.Tests.csproj" />
     <Project Path="tests/Chalk.Sources.Poco.Tests/Chalk.Sources.Poco.Tests.csproj" />
+    <Project Path="tests/Chalk.Sample.FlightSql.Tests/Chalk.Sample.FlightSql.Tests.csproj" />
     <Project Path="tests/Chalk.Sources.Ado.Tests/Chalk.Sources.Ado.Tests.csproj" />
     <Project Path="tests/Chalk.Execution.Tests/Chalk.Execution.Tests.csproj" />
     <Project Path="tests/Chalk.FlightSql.Tests/Chalk.FlightSql.Tests.csproj" />
@@ -53,6 +54,7 @@
     <Project Path="bench/Chalk.Benchmarks/Chalk.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/Chalk.Sample.FlightSql/Chalk.Sample.FlightSql.csproj" />
     <Project Path="samples/Chalk.Sample.Quickstart/Chalk.Sample.Quickstart.csproj" />
     <Project Path="samples/Chalk.Sample.AdoNet/Chalk.Sample.AdoNet.csproj" />
     <Project Path="samples/Chalk.Sample.AkadeIndexedSet/Chalk.Sample.AkadeIndexedSet.csproj" />

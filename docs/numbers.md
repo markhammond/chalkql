@@ -16,6 +16,7 @@ sends to each database. For everything else, see the [guide](guide.md).
 - [Division by zero](#division-by-zero)
 - [Floating-point aggregates](#floating-point-aggregates)
 - [EF Core and .NET](#ef-core-and-net)
+- [Excel and Power Query](#excel-and-power-query)
 - [Databases without a preset](#databases-without-a-preset)
 
 ## Types
@@ -423,6 +424,18 @@ product of large values. `qty * usd_price` over two `DECIMAL(28,8)` columns is a
 This is a limit of .NET, not of ChalkQL or a driver: ADO.NET reads a decimal only as a
 `decimal`. .NET 11 doesn't change it. Its new `System.Numerics.Decimal128` holds 34
 significant digits, still fewer than 38, and ADO.NET has no getter for it.
+
+## Excel and Power Query
+
+Over Flight SQL (see the [guide](guide.md#flight-sql-excel-and-other-clients)), a `DECIMAL(p, s)` crosses
+as an Arrow decimal with its precision and scale, and Apache's ODBC driver gives it to Power Query as
+`SQL_DECIMAL`. Power Query holds it in .NET's `decimal` at most, which keeps 28 or 29 significant digits,
+fewer than a `DECIMAL`'s 38 (see [Decimals wider than .NET's](#decimals-wider-than-nets)). An Excel cell
+holds every number as a double, and keeps 15 significant digits. So a value with more digits than that
+is rounded when it is loaded into a sheet, even where Power Query's own steps kept it exactly. A figure
+that must stay exact past 15 digits belongs in the sheet as text, or in a total ChalkQL computes. How
+Power Query types a wide decimal is one of the things [the Excel checklist](excel-checklist.md) checks
+before a release.
 
 ## Databases without a preset
 
