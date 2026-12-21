@@ -27,17 +27,29 @@ internal sealed class Gate(EndpointState state)
     public async Task<Caller> AdmitAsync(ServerCallContext call, string name)
     {
         var http = call.GetHttpContext();
-        var address = http.Connection.RemoteIpAddress;
+        RequireTransport(http, name);
+        var user = await AuthenticateAsync(http, name, http.Connection.RemoteIpAddress).ConfigureAwait(false);
+        return await AdmitAsync(call, name, user).ConfigureAwait(false);
+    }
+
+    /// <summary>Refuses a call not over TLS, unless the host allowed it, before any credential is read.</summary>
+    public void RequireTransport(HttpContext http, string name)
+    {
         if (!state.Options.AllowInsecureTransport && !http.Request.IsHttps)
         {
-            EndpointLog.CallRefused(state.Log, name, address, "not over TLS");
+            EndpointLog.CallRefused(state.Log, name, http.Connection.RemoteIpAddress, "not over TLS");
             throw Errors.Refuse(
                 StatusCode.FailedPrecondition,
                 "This endpoint takes calls only over TLS. Connect with encryption on (the ODBC driver's "
                 + "useEncryption=true, its default).");
         }
+    }
 
-        var user = await AuthenticateAsync(http, name, address).ConfigureAwait(false);
+    /// <summary>Admits <paramref name="user"/>, already authenticated: its subject, its connection and its context.</summary>
+    public async Task<Caller> AdmitAsync(ServerCallContext call, string name, ClaimsPrincipal user)
+    {
+        var http = call.GetHttpContext();
+        var address = http.Connection.RemoteIpAddress;
         var subject = (state.Options.SubjectOf ?? DefaultSubject)(user);
         if (string.IsNullOrEmpty(subject))
         {

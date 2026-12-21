@@ -12,6 +12,7 @@ using Chalk.Sources;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
+using Microsoft.Extensions.DependencyInjection;
 using ArrowSchema = Apache.Arrow.Schema;
 using Field = Apache.Arrow.Field;
 using TypeKind = Chalk.Ir.TypeKind;
@@ -28,7 +29,7 @@ namespace Chalk.FlightSql;
 /// know into an unhandled exception. Here every call passes the <see cref="Gate"/> first, and every failure
 /// leaves as a gRPC status by <see cref="Errors"/>.
 /// </remarks>
-internal sealed class FlightSqlEndpoint(EndpointState state, CatalogListing listing) : FlightServer
+internal sealed class FlightSqlEndpoint(EndpointState state, CatalogListing listing, IServiceProvider services) : FlightServer
 {
     private static readonly string ArrowVersion =
         typeof(RecordBatch).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0]
@@ -44,9 +45,17 @@ internal sealed class FlightSqlEndpoint(EndpointState state, CatalogListing list
         ServerCallContext context) =>
         Guarded(context, async () =>
         {
-            // Without the session scheme a handshake only says the caller is admitted: the host's scheme
-            // authenticates each call as it comes.
-            await _gate.AdmitAsync(context, nameof(Handshake)).ConfigureAwait(false);
+            // Basic credentials are a connection key, the session handshake's to answer with a bearer. Any
+            // other caller a handshake only admits: the host's scheme authenticates each call as it comes.
+            if (services.GetService<Sessions.SessionHandshake>() is { } sessions && Sessions.SessionHandshake.IsBasic(context))
+            {
+                await sessions.AcceptAsync(context, _gate).ConfigureAwait(false);
+            }
+            else
+            {
+                await _gate.AdmitAsync(context, nameof(Handshake)).ConfigureAwait(false);
+            }
+
             while (await requestStream.MoveNext(context.CancellationToken).ConfigureAwait(false))
             {
             }

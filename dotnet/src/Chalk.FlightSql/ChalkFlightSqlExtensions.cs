@@ -111,6 +111,7 @@ public static class ChalkFlightSqlExtensions
             ?? throw new InvalidOperationException(
                 "MapChalkFlightSql needs the endpoint's services: call builder.Services.AddChalkFlightSql(engine) first.");
         RequireSchemes(endpoints.ServiceProvider, state.Options);
+        Sessions.ChalkSessionExtensions.RequireStores(endpoints.ServiceProvider);
         return endpoints.MapFlightEndpoint();
     }
 
