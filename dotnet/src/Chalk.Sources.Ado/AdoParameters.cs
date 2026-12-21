@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
@@ -87,12 +88,25 @@ public static class AdoParameters
     /// stops a decimal being bound as a double. A null value binds as <see cref="DBNull"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// This is the contract every <see cref="IRemoteFetch"/> implementation binds through: the same
     /// names, in the same order <see cref="Rewrite"/> handed back, and the same
     /// <see cref="System.Data.DbType"/> per Chalk type that <see cref="DbDataReaderFetch"/> binds —
     /// a second reader that bound differently would disagree with the first about what a parameter
     /// means, silently. <c>Bind(DbCommand, RemoteFetchRequest)</c> is the same binding read straight
     /// off a request, for a fetch that already has one.
+    /// </para>
+    /// <para>
+    /// A provider that refuses a value or a <see cref="System.Data.DbType"/> outright gets the classic
+    /// one that means the same: a <c>DateOnly</c> as a <c>DateTime</c> at midnight with
+    /// <see cref="System.Data.DbType.Date"/>, a <c>TimeOnly</c> as a <c>TimeSpan</c>, an <c>sbyte</c>
+    /// as a <c>short</c>, and a timestamp's <see cref="System.Data.DbType.DateTime2"/> as
+    /// <see cref="System.Data.DbType.DateTime"/>. ODP.NET refuses all four. The refusal is learned
+    /// once per process for each provider's parameter type, value type and
+    /// <see cref="System.Data.DbType"/>, so a provider that takes the modern shapes never sees the
+    /// classic ones. A value with no classic stand-in, a <c>Guid</c> for one, fails as the provider
+    /// failed it.
+    /// </para>
     /// </remarks>
     public static void Bind(
         DbCommand command,
@@ -102,17 +116,70 @@ public static class AdoParameters
     {
         for (var i = 0; i < values.Count; i++)
         {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = i < names.Count ? names[i] : $"p{i}";
-            parameter.Value = values[i] ?? DBNull.Value;
-            if (i < types.Count && values[i] is not null)
-            {
-                parameter.DbType = AdoTypeMapping.ToDbType(types[i]);
-            }
-
+            var name = i < names.Count ? names[i] : $"p{i}";
+            var parameter = values[i] is { } value && i < types.Count
+                ? Typed(command, name, value, AdoTypeMapping.ToDbType(types[i]))
+                : Untyped(command, name, values[i]);
             command.Parameters.Add(parameter);
         }
     }
+
+    /// <summary>A value with its type: as it is, or as its classic stand-in where the provider refused it.</summary>
+    private static DbParameter Typed(DbCommand command, string name, object value, DbType dbType)
+    {
+        var parameter = command.CreateParameter();
+        var shape = (parameter.GetType(), value.GetType(), dbType);
+        if (!Refused.ContainsKey(shape))
+        {
+            try
+            {
+                parameter.ParameterName = name;
+                parameter.Value = value;
+                parameter.DbType = dbType;
+                return parameter;
+            }
+            catch (Exception refusal) when (IsRefusal(refusal) && StandIn(value, dbType) is not null)
+            {
+                Refused.TryAdd(shape, true);
+                parameter = command.CreateParameter();
+            }
+        }
+
+        var (classic, classicType) = StandIn(value, dbType)!.Value;
+        parameter.ParameterName = name;
+        parameter.Value = classic;
+        parameter.DbType = classicType;
+        return parameter;
+    }
+
+    private static DbParameter Untyped(DbCommand command, string name, object? value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value ?? DBNull.Value;
+        return parameter;
+    }
+
+    /// <summary>
+    /// The shapes a provider has refused in this process: its parameter type, the value's type and the
+    /// <see cref="System.Data.DbType"/>. A refusal is a provider's fixed behaviour, so it is learned once.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(System.Type Parameter, System.Type Value, DbType DbType), bool>
+        Refused = new();
+
+    /// <summary>The classic value and type that mean the same as a modern one, or null when there is none.</summary>
+    private static (object Value, DbType DbType)? StandIn(object value, DbType dbType) => value switch
+    {
+        DateOnly date => (date.ToDateTime(TimeOnly.MinValue), DbType.Date),
+        TimeOnly time => (time.ToTimeSpan(), DbType.Time),
+        sbyte small => ((short)small, DbType.Int16),
+        DateTime stamp when dbType == DbType.DateTime2 => (stamp, DbType.DateTime),
+        _ => null,
+    };
+
+    /// <summary>What a provider throws when it does not take a value or a <see cref="System.Data.DbType"/>.</summary>
+    private static bool IsRefusal(Exception failure) =>
+        failure is ArgumentException or NotSupportedException or InvalidCastException;
 
     /// <summary>
     /// Binds <paramref name="request"/>'s <see cref="RemoteFetchRequest.ParameterNames"/>,

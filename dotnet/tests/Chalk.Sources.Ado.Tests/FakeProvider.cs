@@ -105,6 +105,20 @@ internal sealed class FakeProvider
     /// <summary>The <c>CommandTimeout</c> each command was run with, in order.</summary>
     public System.Collections.Concurrent.ConcurrentQueue<int> CommandTimeouts { get; } = new();
 
+    /// <summary>
+    /// When set, parameters refuse what ODP.NET's refuse (measured on <c>OracleParameter</c>,
+    /// Oracle.ManagedDataAccess.Core 23.26.401): a <c>DateOnly</c>, <c>TimeOnly</c>, <c>Guid</c> or
+    /// <c>sbyte</c> value, and <c>DbType.DateTime2</c>, <c>Guid</c> or <c>SByte</c>, each with an
+    /// <see cref="ArgumentException"/>.
+    /// </summary>
+    public bool RefusesModernParameters { get; init; }
+
+    /// <summary>How many times a parameter refused a value or a type.</summary>
+    public int Refusals;
+
+    /// <summary>The parameters each command was run with, in order.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<(string Name, object? Value, DbType DbType)[]> Bound { get; } = new();
+
     public DbConnection Connect() => new FakeConnection(this);
 }
 
@@ -141,11 +155,13 @@ internal sealed class FakeCommand : DbCommand
     {
     }
 
-    protected override DbParameter CreateDbParameter() => new FakeParameter();
+    protected override DbParameter CreateDbParameter() =>
+        _provider.RefusesModernParameters ? new OracleShapedParameter(_provider) : new FakeParameter();
 
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
         _provider.CommandTimeouts.Enqueue(CommandTimeout);
+        _provider.Bound.Enqueue([.. Parameters.Cast<DbParameter>().Select(p => (p.ParameterName, p.Value, p.DbType))]);
         return _provider.FailOnExecute is { } failure ? throw failure : new FakeReader(_provider);
     }
 }
@@ -265,6 +281,51 @@ internal sealed class FakeParameter : DbParameter
 
     public override void ResetDbType()
     {
+    }
+}
+
+/// <summary>A parameter that refuses what ODP.NET's does: see <see cref="FakeProvider.RefusesModernParameters"/>.</summary>
+internal sealed class OracleShapedParameter(FakeProvider provider) : DbParameter
+{
+    private DbType _dbType;
+    private object? _value;
+
+    public override DbType DbType
+    {
+        get => _dbType;
+        set => _dbType = value is DbType.DateTime2 or DbType.Guid or DbType.SByte
+            ? throw Refuse()
+            : value;
+    }
+
+    public override ParameterDirection Direction { get; set; }
+
+    public override bool IsNullable { get; set; }
+
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public override string ParameterName { get; set; } = string.Empty;
+
+    public override int Size { get; set; }
+
+    [System.Diagnostics.CodeAnalysis.AllowNull]
+    public override string SourceColumn { get; set; } = string.Empty;
+
+    public override bool SourceColumnNullMapping { get; set; }
+
+    public override object? Value
+    {
+        get => _value;
+        set => _value = value is DateOnly or TimeOnly or Guid or sbyte ? throw Refuse() : value;
+    }
+
+    public override void ResetDbType()
+    {
+    }
+
+    private ArgumentException Refuse()
+    {
+        Interlocked.Increment(ref provider.Refusals);
+        return new ArgumentException("Value does not fall within the expected range.");
     }
 }
 
