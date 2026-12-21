@@ -83,13 +83,23 @@ internal static class SampleHarness
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>Signs <paramref name="user"/> in with the second step, creates a key, and connects with it: the bearer.</summary>
-    public static async Task<string> ConnectAsync(WebApplication app, string user, string userName)
+    public static async Task<string> ConnectAsync(WebApplication app, string user, string userName) =>
+        await HandshakeAsync(app, userName, await CreateKeyAsync(app, user));
+
+    /// <summary>Signs <paramref name="user"/> in with the second step and creates a connection key: the key.</summary>
+    public static async Task<string> CreateKeyAsync(WebApplication app, string user)
     {
         var browser = new Browser(app.GetTestServer());
         var keys = await browser.SignInAsync(user, secondFactor: true);
         var created = await browser.PostFormAsync("/keys", keys, new() { ["label"] = "laptop" });
         var key = Regex.Match(created, "<code>(cqk_[A-Za-z0-9_-]{43})</code>").Groups[1].Value;
         Assert.NotEmpty(key);
+        return key;
+    }
+
+    /// <summary>The ODBC driver's handshake with <paramref name="userName"/> and <paramref name="key"/>: the bearer.</summary>
+    public static async Task<string> HandshakeAsync(WebApplication app, string userName, string key)
+    {
         var call = Flight(app).Handshake(new Metadata { { "authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(userName + ":" + key)) } });
         await call.RequestStream.CompleteAsync();
         while (await call.ResponseStream.MoveNext(Ct))

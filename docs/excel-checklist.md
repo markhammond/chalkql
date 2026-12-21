@@ -14,6 +14,10 @@ ODBC and Power Query's engine do without Excel. This list covers how Excel itsel
 
 ## Each refusal at the handshake
 
+The Windows job records the SQLSTATE and the text the ODBC driver reports for each of these
+(`corpus/excel/refusals`). This list is for what Excel does with them: what it shows, and whether it asks
+for the credentials again.
+
 - [ ] **A wrong key**, and a right key typed with another user name: Excel says the credentials were not
       accepted and asks for them again. Neither the key nor the user name is shown back.
 - [ ] **A revoked key, and an expired one**: the same as a wrong key.
@@ -21,6 +25,8 @@ ODBC and Power Query's engine do without Excel. This list covers how Excel itsel
       and does **not** ask for credentials. Sign in on the page, refresh: the query loads.
 - [ ] **A sign-in without the second step**: the page says why no session was made, and Excel still shows
       "Sign in at …".
+- [ ] **A person the host gives no request context** (the sample's Carol, who has no desk): refused when
+      connecting, not at the first query, with the endpoint's message that the caller has no request context.
 - [ ] **Another address** (connect from another network while signed in from this one): "Sign in at …",
       and no credential prompt.
 - [ ] **The `token` property**: put the key in a DSN's `token` instead of the password. The connection is

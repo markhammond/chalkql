@@ -98,6 +98,23 @@ public sealed class SampleTests(SampleFixture fixture) : IClassFixture<SampleFix
         Assert.Equal([1], desks);
     }
 
+    /// <summary>
+    /// Carol has no desk, so the host's delegate gives her no request context. She signs in and creates a key,
+    /// and her connection is refused at the handshake, not at her first query, without repeating the key.
+    /// </summary>
+    [Fact]
+    public async Task A_person_the_host_gives_no_context_is_refused_at_the_handshake()
+    {
+        await using var app = await fixture.StartAsync();
+        var key = await SampleHarness.CreateKeyAsync(app, "u-carol");
+
+        var refused = await Assert.ThrowsAsync<RpcException>(() => SampleHarness.HandshakeAsync(app, "carol@example.com", key));
+
+        Assert.Equal(StatusCode.PermissionDenied, refused.StatusCode);
+        Assert.Equal("The server gives this caller no request context, so nothing can be run for it.", refused.Status.Detail);
+        Assert.DoesNotContain(key, refused.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_sign_in_without_the_second_factor_makes_no_session()
     {

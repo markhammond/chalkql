@@ -7,10 +7,14 @@
   <!--
     The Windows job's ODBC tests (design 92 §7.3): Apache's Flight SQL ODBC driver, through System.Data.Odbc,
     against the sample host the job starts on loopback. They build everywhere and run only there: elsewhere
-    each says why it was skipped. They reference nothing of ChalkQL's, since they see it only through the driver.
+    each says why it was skipped. They reference nothing of ChalkQL's, since they see it only through the
+    driver, and see the sample host only through its pages and, for a key that has expired, its key database.
   -->
   <ItemGroup>
     <PackageReference Include="System.Data.Odbc" />
+    <!-- For one fixture: a key that has expired, written into the sample host's key database. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
 
   <ItemGroup>

@@ -11,8 +11,8 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Chalk.Sample.FlightSql;
 
-/// <summary>A person the development provider can sign in.</summary>
-internal sealed record DevUser(string Subject, string UserName, string Name, string Desk);
+/// <summary>A person the development provider can sign in, and their desk, if they have one.</summary>
+internal sealed record DevUser(string Subject, string UserName, string Name, string? Desk);
 
 /// <summary>
 /// A small OpenID Connect provider for development (design 92 §5.6): discovery, keys, an authorize page that
@@ -38,6 +38,9 @@ internal sealed class DevIdentityProvider
     [
         new("u-alice", "alice@example.com", "Alice Example", "1"),
         new("u-bob", "bob@example.com", "Bob Example", "2"),
+
+        // No desk claim, so the host gives her no request context: her connection is refused at the handshake.
+        new("u-carol", "carol@example.com", "Carol Example", null),
     ];
 
     private static readonly HtmlEncoder Html = HtmlEncoder.Default;
@@ -136,7 +139,7 @@ internal sealed class DevIdentityProvider
 
             var hidden = Hidden(request.Query);
             var choices = string.Concat(Users.Select(u =>
-                $"<p><button name=\"user\" value=\"{Html.Encode(u.Subject)}\">{Html.Encode(u.Name)} ({Html.Encode(u.UserName)}, desk {Html.Encode(u.Desk)})</button></p>"));
+                $"<p><button name=\"user\" value=\"{Html.Encode(u.Subject)}\">{Html.Encode(u.Name)} ({Html.Encode(u.UserName)}, {Html.Encode(u.Desk is null ? "no desk" : "desk " + u.Desk)})</button></p>"));
             return Page("Who are you?", $"<form method=\"post\" action=\"{Path}/authorize/first\">{hidden}{choices}</form>");
         });
 
@@ -203,10 +206,14 @@ internal sealed class DevIdentityProvider
                 new("sub", grant.User.Subject),
                 new("name", grant.User.Name),
                 new("preferred_username", grant.User.UserName),
-                new("desk", grant.User.Desk),
                 new("auth_time", grant.AuthTime.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
                 new("amr", "pwd"),
             };
+            if (grant.User.Desk is { } desk)
+            {
+                claims.Add(new Claim("desk", desk));
+            }
+
             if (grant.SecondFactor)
             {
                 claims.Add(new Claim("amr", "mfa"));

@@ -12,8 +12,9 @@ dotnet run --project dotnet/samples/Chalk.Sample.FlightSql --environment Develop
 Then open <https://localhost:5443>, sign in, and create a connection key.
 
 **The development identity provider.** With `Oidc:Authority` unset, the sample signs people in through a
-small OpenID Connect provider of its own, at `/dev-idp`. It offers two people, Alice (desk 1) and Bob
-(desk 2), and a second-factor step. A sign-in makes a ChalkQL session only when the step was taken. It
+small OpenID Connect provider of its own, at `/dev-idp`. It offers three people, Alice (desk 1), Bob
+(desk 2) and Carol (no desk, so her connections are refused for want of a request context), and a
+second-factor step. A sign-in makes a ChalkQL session only when the step was taken. It
 starts only in the Development environment, and only when every address the host listens on is loopback.
 It refuses requests from anywhere else, and says so on every page. Never use it for real people.
 

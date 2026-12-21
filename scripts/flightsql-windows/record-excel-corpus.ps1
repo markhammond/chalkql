@@ -16,9 +16,10 @@ $root = Resolve-Path (Join-Path $PSScriptRoot '../..')
 $tests = Join-Path $root 'dotnet/tests/Chalk.FlightSql.Windows.Tests/M'
 $corpus = Join-Path $root 'corpus/excel'
 
-# A fresh recording: the outputs of the last one would otherwise be compared rather than written.
+# A fresh recording: the outputs of the last one would otherwise be compared rather than written. The
+# refusals the ODBC tests recorded earlier in the job are theirs, and stay.
 Get-ChildItem $tests -Include '*.pqout', '*.diagnostics' -Recurse | Remove-Item
-Get-ChildItem $corpus -Directory | Remove-Item -Recurse
+Get-ChildItem $corpus -Directory | Where-Object Name -ne 'refusals' | Remove-Item -Recurse
 
 & $PQTest run-compare -e $Extension -q $tests -dc Odbc -p -itrf $Results -pitr | Tee-Object -FilePath (Join-Path $Results 'record.json')
 if ($LASTEXITCODE -ne 0) { Write-Output "::warning::PQTest exited $LASTEXITCODE while recording; read record.json" }

@@ -122,6 +122,7 @@ jobs:
           $env:Kestrel__Endpoints__Https__Certificate__Password = $env:TLS_PFX_PASSWORD
           $env:FlightSql__PublicUrl = $env:BASE_URL
           $env:Keys__Database = Join-Path $env:RUNNER_TEMP 'keys.db'
+          "KEYS_DB=$env:Keys__Database" >> $env:GITHUB_ENV
           $env:DataProtection__Keys = Join-Path $env:RUNNER_TEMP 'data-protection'
           $env:Logging__LogLevel__Chalk = 'Debug'
           $log = Join-Path $env:RUNNER_TEMP 'sample.log'
@@ -147,11 +148,22 @@ jobs:
             'host=localhost', 'port=5443', 'useEncryption=true', 'useSystemTrustStore=false', "trustedCerts=$env:TLS_PEM")
 
       - name: the ODBC tests
+        # The refusal tests compare what the driver reports with corpus/excel/refusals. With none recorded
+        # yet, or with the "record" input, this run records them instead, for a maintainer to read and commit.
+        env:
+          RECORD_INPUT: ${{ inputs.record }}
         run: |
           $key = Get-Content $env:KEY_FILE -Raw
           $env:CHALK_FLIGHTSQL_DSN = 'ChalkQL'
           $env:CHALK_FLIGHTSQL_ODBC = "DSN=ChalkQL;UID=alice@example.com;PWD=$key"
-          dotnet test dotnet/tests/Chalk.FlightSql.Windows.Tests -c Release --no-build --logger "console;verbosity=detailed" --filter 'FullyQualifiedName~OdbcTests'
+          $env:CHALK_FLIGHTSQL_BASE_URL = $env:BASE_URL
+          $env:CHALK_FLIGHTSQL_KEYS_DB = $env:KEYS_DB
+          if ($env:RECORD_INPUT -eq 'true' -or -not (Get-ChildItem corpus/excel/refusals -Filter '*.json' -ErrorAction SilentlyContinue)) {
+            Write-Output '::warning::Recording what the driver reports for each refusal. Commit the recording artifact after reading it.'
+            $env:CHALK_FLIGHTSQL_RECORD = '1'
+            "REFUSALS_RECORDED=1" >> $env:GITHUB_ENV
+          }
+          dotnet test dotnet/tests/Chalk.FlightSql.Windows.Tests -c Release --no-build --logger "console;verbosity=detailed" --filter 'FullyQualifiedName!~CorpusRecorder'
 
       - name: build the test-only connector and give PQTest the credentials
         run: |
@@ -200,7 +212,7 @@ jobs:
           ./scripts/flightsql-windows/record-excel-corpus.ps1 -PQTest $env:PQTEST -Extension $env:PQ_EXTENSION -Results (Join-Path $env:RUNNER_TEMP 'pqtest')
 
       - name: upload the recording
-        if: ${{ inputs.record || env.RECORD == '1' }}
+        if: ${{ inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1' }}
         uses: actions/upload-artifact@v4
         with:
           name: excel-corpus

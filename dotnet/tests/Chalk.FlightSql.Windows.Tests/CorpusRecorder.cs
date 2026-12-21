@@ -17,7 +17,7 @@ public sealed class CorpusRecorder
     public void Record_the_rows_of_each_recorded_statement()
     {
         var connectionString = ConnectionString;
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("CHALK_FLIGHTSQL_RECORD") == "1", "Recording runs only from scripts/flightsql-windows/record-excel-corpus.ps1.");
+        Assert.SkipUnless(IsRecording, "Recording runs only from scripts/flightsql-windows/record-excel-corpus.ps1.");
         var corpus = Path.Combine(Repository(), "corpus", "excel");
         using var connection = Open(connectionString);
         var recorded = 0;
@@ -56,19 +56,6 @@ public sealed class CorpusRecorder
         _ when type == typeof(sbyte) || type == typeof(byte) || type == typeof(short) || type == typeof(int) || type == typeof(long) => CanonicalCells.Kind.Integer,
         _ => CanonicalCells.Kind.Text,
     };
-
-    private static string Repository()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, "corpus")) && Directory.Exists(Path.Combine(directory.FullName, "dotnet")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("the repository root is not above the test's build output");
-    }
 
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
