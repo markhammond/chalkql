@@ -48,6 +48,10 @@ internal static partial class SessionLog
         Message = "subject {Subject} revoked connection key {KeyId}")]
     public static partial void KeyRevoked(ILogger logger, string subject, string keyId);
 
+    [LoggerMessage(EventId = 110, Level = LogLevel.Warning,
+        Message = "connection key {KeyId} of subject {Subject} was presented as a bearer from {Address}, where a driver may show it, and has been revoked")]
+    public static partial void KeyRevokedAsExposed(ILogger logger, string subject, string keyId, IPAddress? address);
+
     [LoggerMessage(EventId = 109, Level = LogLevel.Error,
         Message = "a session store failed, and the {Call} was refused; the caller was given correlation id {Correlation}")]
     public static partial void StoreFailed(ILogger logger, string call, Guid correlation, Exception failure);

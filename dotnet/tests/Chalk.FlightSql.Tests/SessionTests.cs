@@ -162,15 +162,17 @@ public sealed class SessionTests(SharedSidecar sidecar)
 
     /// <summary>
     /// The ODBC driver's <c>token</c> property sends the key as a bearer: refused, at the handshake and on any
-    /// call, saying to use the password, and never repeating the key (the driver repeats it itself).
+    /// call, never repeating the key. The driver repeats a refused token in its own error text, so the key is
+    /// no longer a secret: the server revokes it there and then, and says so.
     /// </summary>
     [Fact]
-    public async Task A_key_presented_as_a_bearer_is_refused()
+    public async Task A_key_presented_as_a_bearer_is_refused_and_revoked()
     {
         await using var engine = await Desk.EngineAsync(sidecar);
         await using var harness = await SessionHarness.StartAsync(engine);
         await harness.SignInAsync();
         var key = await harness.KeyAsync();
+        var open = await harness.HandshakeAsync("alice@example.com", key.Key);
 
         var atHandshake = await FailsAsync(() => harness.HandshakeWithAsync("Bearer " + key.Key));
         var onACall = await FailsAsync(() => harness.Sql("Bearer " + key.Key).ExecuteAsync(Statement, cancellationToken: Ct));
@@ -178,10 +180,77 @@ public sealed class SessionTests(SharedSidecar sidecar)
         foreach (var refused in new[] { atHandshake, onACall })
         {
             Assert.Equal(StatusCode.Unauthenticated, refused.StatusCode);
-            Assert.Contains("only as the password", refused.Status.Detail, StringComparison.Ordinal);
+            Assert.Contains("has been revoked", refused.Status.Detail, StringComparison.Ordinal);
+            Assert.Contains("as the password", refused.Status.Detail, StringComparison.Ordinal);
         }
 
-        AssertNoKeyIn(harness, [atHandshake, onACall]);
+        var record = Assert.Single(await harness.Sessions.ListKeysAsync("alice", Ct));
+        Assert.NotNull(record.Revoked);
+
+        // The key is dead everywhere: as the password, and for the connection it had already opened.
+        var asPassword = await FailsAsync(() => harness.HandshakeAsync("alice@example.com", key.Key));
+        Assert.Equal(StatusCode.Unauthenticated, asPassword.StatusCode);
+        Assert.Equal("The user name or connection key was not accepted.", asPassword.Status.Detail);
+        var onTheOpenConnection = await FailsAsync(() => harness.Sql(open).ExecuteAsync(Statement, cancellationToken: Ct));
+        Assert.Equal(StatusCode.Unauthenticated, onTheOpenConnection.StatusCode);
+
+        // Revoked once, and logged once, with the key's identifier and never the key.
+        var revocation = Assert.Single(harness.Host.Log.Lines, l => l.Text.Contains("presented as a bearer", StringComparison.Ordinal) && l.Text.Contains("has been revoked", StringComparison.Ordinal));
+        Assert.Contains(record.Id, revocation.Text, StringComparison.Ordinal);
+        AssertNoKeyIn(harness, [atHandshake, onACall, asPassword, onTheOpenConnection]);
+    }
+
+    /// <summary>
+    /// A key the server never issued, sent as a bearer, revokes nothing: it is told to use the password, and
+    /// counts as a failed handshake from its address, so that guesses cannot be looked up without end.
+    /// </summary>
+    [Fact]
+    public async Task An_unknown_key_presented_as_a_bearer_counts_as_a_failed_handshake()
+    {
+        await using var engine = await Desk.EngineAsync(sidecar);
+        await using var harness = await SessionHarness.StartAsync(engine, new ChalkSessionOptions
+        {
+            SignInUrl = new Uri(SessionHarness.SignInPage),
+            MaxFailedHandshakes = 2,
+        });
+        await harness.SignInAsync();
+        var key = await harness.KeyAsync();
+        var unknown = "cqk_" + new string('A', 43);
+
+        for (var i = 0; i < 2; i++)
+        {
+            var refused = await FailsAsync(() => harness.HandshakeWithAsync("Bearer " + unknown));
+            Assert.Equal(StatusCode.Unauthenticated, refused.StatusCode);
+            Assert.Contains("only as the password", refused.Status.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("revoked", refused.Status.Detail, StringComparison.Ordinal);
+        }
+
+        // Past the limit the address is refused at the handshake, and a key sent as a bearer is not looked
+        // up, so it is not revoked either.
+        Assert.Equal(StatusCode.ResourceExhausted, (await FailsAsync(() => harness.HandshakeAsync("alice@example.com", key.Key))).StatusCode);
+        var pastTheLimit = await FailsAsync(() => harness.HandshakeWithAsync("Bearer " + key.Key));
+        Assert.Equal(StatusCode.Unauthenticated, pastTheLimit.StatusCode);
+        Assert.Contains("only as the password", pastTheLimit.Status.Detail, StringComparison.Ordinal);
+        Assert.Null(Assert.Single(await harness.Sessions.ListKeysAsync("alice", Ct)).Revoked);
+        AssertNoKeyIn(harness, [pastTheLimit]);
+    }
+
+    /// <summary>A key store that fails while a key sent as a bearer is checked refuses the call: closed, never open.</summary>
+    [Fact]
+    public async Task A_key_presented_as_a_bearer_is_refused_when_the_key_store_fails()
+    {
+        await using var engine = await Desk.EngineAsync(sidecar);
+        var keys = new Faulty<IConnectionKeyStore>(new InMemoryConnectionKeyStore());
+        await using var harness = await SessionHarness.StartAsync(engine, keys: keys.Store());
+        await harness.SignInAsync();
+        var key = await harness.KeyAsync();
+
+        keys.Failing = true;
+        var refused = await FailsAsync(() => harness.HandshakeWithAsync("Bearer " + key.Key));
+
+        Assert.Equal(StatusCode.Internal, refused.StatusCode);
+        Assert.Contains("correlation id", refused.Status.Detail, StringComparison.Ordinal);
+        AssertNoKeyIn(harness, [refused]);
     }
 
     [Fact]
