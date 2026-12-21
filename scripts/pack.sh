@@ -18,6 +18,7 @@ main_package="$root/dotnet/packaging/ChalkQL.Package/ChalkQL.Package.csproj"
 sources_package="$root/dotnet/packaging/ChalkQL.Sources.Package/ChalkQL.Sources.Package.csproj"
 efcore_package="$root/dotnet/packaging/ChalkQL.EntityFrameworkCore.Package/ChalkQL.EntityFrameworkCore.Package.csproj"
 oracle_package="$root/dotnet/packaging/ChalkQL.Sources.Oracle.Package/ChalkQL.Sources.Oracle.Package.csproj"
+flightsql_package="$root/dotnet/packaging/ChalkQL.FlightSql.Package/ChalkQL.FlightSql.Package.csproj"
 
 run "$root/planner/gradlew" -p "$root/planner" shadowJar -q
 
@@ -84,10 +85,22 @@ run dotnet pack "$oracle_package" \
   -p:RepoRoot="$root/" \
   -o "$out"
 
+# ChalkQL.FlightSql, an exact-version reference on ChalkQL.
+run dotnet restore "$flightsql_package" \
+  -p:RepoRoot="$root/" \
+  -p:Configuration="$configuration" \
+  -p:RestoreAdditionalProjectSources="$out"
+
+run dotnet pack "$flightsql_package" \
+  -c "$configuration" \
+  --no-restore \
+  -p:RepoRoot="$root/" \
+  -o "$out"
+
 mapfile -t packages < <(find "$out" -maxdepth 1 -type f -name '*.nupkg' ! -name '*.symbols.nupkg' | sort)
 
-if [[ "${#packages[@]}" -ne 4 ]]; then
-  printf '\nexpected exactly four packages, found %d:\n' "${#packages[@]}" >&2
+if [[ "${#packages[@]}" -ne 5 ]]; then
+  printf '\nexpected exactly five packages, found %d:\n' "${#packages[@]}" >&2
   printf '  %s\n' "${packages[@]}" >&2
   exit 1
 fi
