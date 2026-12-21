@@ -1,5 +1,6 @@
 using Chalk.Client;
 using Chalk.Data;
+using Chalk.Entitlements;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 
@@ -13,16 +14,19 @@ internal sealed class EndpointState : IAsyncDisposable
 {
     public EndpointState(
         ChalkEngine engine,
+        EntitledEngine? entitled,
         ChalkFlightSqlOptions options,
         IDataProtectionProvider protection,
         TimeProvider clock,
         ILoggerFactory loggers)
     {
         Engine = engine;
+        Entitled = entitled;
         Options = options;
         Clock = clock;
-        DataSource = options.DataSource is { } dataSource ? engine.AsDataSource(dataSource) : engine.AsDataSource();
-        PrepareOptions = (options.DataSource ?? new ChalkDataSourceOptions()).Prepare;
+        var dataSourceOptions = options.DataSource ?? new ChalkDataSourceOptions();
+        DataSource = entitled is null ? engine.AsDataSource(dataSourceOptions) : entitled.AsDataSource(dataSourceOptions);
+        PrepareOptions = dataSourceOptions.Prepare;
         Handles = new Handles(protection, clock);
         Prepared = new PreparedStatements(options.MaxPreparedStatements, clock);
         Results = new ResultSlots(options.MaxConcurrentResults);
@@ -31,6 +35,9 @@ internal sealed class EndpointState : IAsyncDisposable
 
     /// <summary>The engine statements are prepared on and run by.</summary>
     public ChalkEngine Engine { get; }
+
+    /// <summary>The access policy over <see cref="Engine"/>, through which every statement is prepared; null for none.</summary>
+    public EntitledEngine? Entitled { get; }
 
     public ChalkFlightSqlOptions Options { get; }
 

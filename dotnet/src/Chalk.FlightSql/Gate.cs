@@ -7,7 +7,7 @@ namespace Chalk.FlightSql;
 
 /// <summary>
 /// The check every call passes before it does anything: over TLS, authenticated by one of the host's
-/// schemes, with a subject.
+/// schemes, with a subject, and with the request context the host's delegate gives it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -47,12 +47,28 @@ internal sealed class Gate(EndpointState state)
                 "The call was authenticated, but names no subject: the server cannot bind what it issues to the caller.");
         }
 
+        Chalk.Client.RequestContext? context = null;
+        if (state.Options.ContextFor is { } contextFor)
+        {
+            context = await contextFor(
+                new FlightSqlCaller { User = user, Subject = subject, Address = address },
+                call.CancellationToken).ConfigureAwait(false);
+            if (context is null)
+            {
+                EndpointLog.CallRefused(state.Log, name, address, "no request context");
+                throw Errors.Refuse(
+                    StatusCode.PermissionDenied,
+                    "The server gives this caller no request context, so nothing can be run for it.");
+            }
+        }
+
         return new Caller
         {
             User = user,
             Subject = subject,
             Connection = user.FindFirst(Caller.ConnectionClaim)?.Value ?? subject,
             Address = address,
+            Context = context,
             Native = string.Equals(
                 http.Request.Headers[Wire.NativeHeader].ToString(), Wire.Unchanged, StringComparison.OrdinalIgnoreCase),
         };

@@ -36,13 +36,17 @@ internal sealed class Statements(EndpointState state)
     }
 
     /// <summary>
-    /// <paramref name="sql"/> prepared on the engine for <paramref name="caller"/>, for what the data source
-    /// cannot say: its parameters.
+    /// <paramref name="sql"/> prepared on the engine for <paramref name="caller"/>, through the access policy
+    /// when there is one, for what the data source cannot say: its parameters. Prepared for the context's
+    /// shape, as the data source prepares a command.
     /// </summary>
     public async Task<PreparedQuery> PrepareAsync(Caller caller, string sql, CancellationToken ct)
     {
         await LogAsync("prepare", caller, sql, ct).ConfigureAwait(false);
-        return await state.Engine.PrepareAsync(sql, caller.Context?.Shape(), state.PrepareOptions, ct).ConfigureAwait(false);
+        var preparedFor = caller.Context?.Shape();
+        return state.Entitled is { } entitled
+            ? (await entitled.PrepareAsync(sql, preparedFor, state.PrepareOptions, ct).ConfigureAwait(false)).Query
+            : await state.Engine.PrepareAsync(sql, preparedFor, state.PrepareOptions, ct).ConfigureAwait(false);
     }
 
     /// <summary>
