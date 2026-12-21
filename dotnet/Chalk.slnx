@@ -42,6 +42,7 @@
     <Project Path="tests/Chalk.Sources.Ado.Tests/Chalk.Sources.Ado.Tests.csproj" />
     <Project Path="tests/Chalk.Execution.Tests/Chalk.Execution.Tests.csproj" />
     <Project Path="tests/Chalk.FlightSql.Tests/Chalk.FlightSql.Tests.csproj" />
+    <Project Path="tests/Chalk.FlightSql.Windows.Tests/Chalk.FlightSql.Windows.Tests.csproj" />
     <Project Path="tests/Chalk.Integration.Tests/Chalk.Integration.Tests.csproj" />
     <Project Path="tests/Chalk.EntityFrameworkCore.Specification.Tests/Chalk.EntityFrameworkCore.Specification.Tests.csproj" />
     <Project Path="tests/Chalk.Architecture.Tests/Chalk.Architecture.Tests.csproj" />

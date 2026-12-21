@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.FlightSql.Windows.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    The Windows job's ODBC tests (design 92 §7.3): Apache's Flight SQL ODBC driver, through System.Data.Odbc,
+    against the sample host the job starts on loopback. They build everywhere and run only there: elsewhere
+    each says why it was skipped. They reference nothing of ChalkQL's, since they see it only through the driver.
+  -->
+  <ItemGroup>
+    <PackageReference Include="System.Data.Odbc" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/CanonicalCells.cs" Link="CanonicalCells.cs" />
+  </ItemGroup>
+
+  <!-- The M tests and the test-only connector PQTest runs them through: files the job reads, not code. -->
+  <ItemGroup>
+    <None Include="M/**" />
+  </ItemGroup>
+
+</Project>

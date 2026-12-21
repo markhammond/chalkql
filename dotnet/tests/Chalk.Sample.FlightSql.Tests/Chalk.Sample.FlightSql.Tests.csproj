@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/CanonicalCells.cs" Link="CanonicalCells.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Apache.Arrow.Flight.Sql" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
   </ItemGroup>

@@ -34,7 +34,7 @@ internal static class SampleData
             Id: i,
             Symbol: (i % 3) switch { 0 => "EUR", 1 => "JPY", _ => "GBP" },
             Qty: i * 100L,
-            Price: 1.25m + (i / 7m),
+            Price: Math.Round(1.25m + (i / 7m), 4),
             Day: new DateOnly(2026, 12, 1).AddDays(i % 20),
             Desk: 1 + (i % 2)))];
 
