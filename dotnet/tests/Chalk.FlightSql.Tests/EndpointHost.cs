@@ -53,9 +53,26 @@ public sealed class EndpointHost : IAsyncDisposable
 
     public IServiceProvider Services => _app.Services;
 
-    public static async Task<EndpointHost> StartAsync(
+    public static Task<EndpointHost> StartAsync(
+        Chalk.Entitlements.EntitledEngine entitled,
+        ChalkFlightSqlOptions options,
+        Action<IServiceCollection>? services = null,
+        Action<WebApplication>? beforeMap = null,
+        IDataProtectionProvider? sharedKeys = null,
+        FakeTimeProvider? clock = null) =>
+        StartAsync(s => s.AddChalkFlightSql(entitled, options), services, beforeMap, sharedKeys, clock);
+
+    public static Task<EndpointHost> StartAsync(
         ChalkEngine engine,
         ChalkFlightSqlOptions? options = null,
+        Action<IServiceCollection>? services = null,
+        Action<WebApplication>? beforeMap = null,
+        IDataProtectionProvider? sharedKeys = null,
+        FakeTimeProvider? clock = null) =>
+        StartAsync(s => s.AddChalkFlightSql(engine, options ?? new ChalkFlightSqlOptions()), services, beforeMap, sharedKeys, clock);
+
+    private static async Task<EndpointHost> StartAsync(
+        Action<IServiceCollection> endpoint,
         Action<IServiceCollection>? services = null,
         Action<WebApplication>? beforeMap = null,
         IDataProtectionProvider? sharedKeys = null,
@@ -76,7 +93,7 @@ public sealed class EndpointHost : IAsyncDisposable
         builder.Services
             .AddAuthentication(HeaderScheme.Name)
             .AddScheme<AuthenticationSchemeOptions, HeaderScheme>(HeaderScheme.Name, _ => { });
-        builder.Services.AddChalkFlightSql(engine, options);
+        endpoint(builder.Services);
         services?.Invoke(builder.Services);
 
         var app = builder.Build();

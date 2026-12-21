@@ -1,4 +1,5 @@
 using Chalk.Client;
+using Chalk.Entitlements;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -28,15 +29,52 @@ namespace Chalk.FlightSql;
 /// </remarks>
 public static class ChalkFlightSqlExtensions
 {
+    /// <summary>Serves <paramref name="engine"/> over Flight SQL with the default options.</summary>
+    /// <exception cref="InvalidOperationException">The endpoint is already added: an application serves one.</exception>
+    public static IServiceCollection AddChalkFlightSql(this IServiceCollection services, ChalkEngine engine) =>
+        services.AddChalkFlightSql(engine, new ChalkFlightSqlOptions());
+
     /// <summary>Serves <paramref name="engine"/> over Flight SQL, as <paramref name="options"/> say.</summary>
     /// <exception cref="ArgumentException">An option is out of range: refused here, never at the first call.</exception>
     /// <exception cref="InvalidOperationException">The endpoint is already added: an application serves one.</exception>
     public static IServiceCollection AddChalkFlightSql(
-        this IServiceCollection services, ChalkEngine engine, ChalkFlightSqlOptions? options = null)
+        this IServiceCollection services, ChalkEngine engine, ChalkFlightSqlOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(options);
+        return Add(services, engine, entitled: null, options);
+    }
+
+    /// <summary>
+    /// Serves <paramref name="entitled"/>'s engine over Flight SQL under its access policy: every statement is
+    /// prepared through it, with the context <see cref="ChalkFlightSqlOptions.ContextFor"/> gives the caller,
+    /// and the catalog a caller browses is the catalog a statement of theirs could read.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="options"/> gives no <see cref="ChalkFlightSqlOptions.ContextFor"/>, or an option is out
+    /// of range: refused here, never at the first call.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The endpoint is already added: an application serves one.</exception>
+    public static IServiceCollection AddChalkFlightSql(
+        this IServiceCollection services, EntitledEngine entitled, ChalkFlightSqlOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(entitled);
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.ContextFor is null)
+        {
+            throw new ArgumentException(
+                "An engine with an access policy needs ChalkFlightSqlOptions.ContextFor: the policy reads each "
+                + "caller's request context, and nothing says what it is without it.",
+                nameof(options));
+        }
+
+        return Add(services, entitled.Engine, entitled, options);
+    }
+
+    private static IServiceCollection Add(
+        IServiceCollection services, ChalkEngine engine, EntitledEngine? entitled, ChalkFlightSqlOptions options)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(engine);
-        options ??= new ChalkFlightSqlOptions();
         Validate(options);
         if (services.Any(s => s.ServiceType == typeof(EndpointState)))
         {
@@ -49,11 +87,14 @@ public static class ChalkFlightSqlExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(provider => new EndpointState(
             engine,
+            entitled,
             options,
             provider.GetRequiredService<IDataProtectionProvider>(),
             provider.GetRequiredService<TimeProvider>(),
             provider.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance));
-        services.AddSingleton(provider => new CatalogListing(provider.GetRequiredService<EndpointState>()));
+        services.AddSingleton(provider => entitled is null
+            ? new CatalogListing(provider.GetRequiredService<EndpointState>())
+            : new EntitledCatalogListing(provider.GetRequiredService<EndpointState>()));
         services.AddGrpc().AddFlightServer<FlightSqlEndpoint>();
         return services;
     }

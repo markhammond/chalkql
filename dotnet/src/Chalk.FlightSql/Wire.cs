@@ -9,7 +9,11 @@ using ArrowSchema = Apache.Arrow.Schema;
 namespace Chalk.FlightSql;
 
 /// <summary>One column as it crosses the wire: its name, ChalkQL type and what the access policy says it discloses.</summary>
-internal sealed record WireColumn(string Name, ChalkType Type, string? Disclosure);
+internal sealed record WireColumn(string Name, ChalkType Type, string? Disclosure)
+{
+    /// <summary>For a column the caller may only aggregate, the aggregates it allows; null otherwise.</summary>
+    public IReadOnlyList<string>? Aggregates { get; init; }
+}
 
 /// <summary>
 /// The Arrow a client is sent: ChalkQL's own, except where Apache's Flight SQL ODBC driver has no reader
@@ -52,6 +56,12 @@ internal static class Wire
     /// <summary>The field metadata key the access policy labels a column with.</summary>
     public const string DisclosureKey = "chalk.disclosure";
 
+    /// <summary>
+    /// The field metadata key that names, comma-separated, the aggregates a listed column the caller may only
+    /// aggregate allows.
+    /// </summary>
+    public const string AggregatesKey = "chalk.aggregates";
+
     public static ArrowSchema SchemaOf(IReadOnlyList<WireColumn> columns, bool native, string? schema = null, string? table = null)
     {
         var fields = new List<Field>(columns.Count);
@@ -89,6 +99,11 @@ internal static class Wire
         if (column.Disclosure is { } disclosure)
         {
             metadata[DisclosureKey] = disclosure;
+        }
+
+        if (column.Aggregates is { } aggregates)
+        {
+            metadata[AggregatesKey] = string.Join(",", aggregates);
         }
 
         return new Field(column.Name, TypeOf(type, native), type.Nullable, metadata);

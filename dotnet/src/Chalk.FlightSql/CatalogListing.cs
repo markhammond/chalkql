@@ -17,6 +17,8 @@ internal sealed record ListedTable(string Schema, string Table, IReadOnlyList<Wi
 /// </remarks>
 internal class CatalogListing(EndpointState state)
 {
+    protected EndpointState State { get; } = state;
+
     /// <summary>The schemas holding a table the caller may see, filtered by a Flight SQL pattern.</summary>
     public async ValueTask<IReadOnlyList<string>> SchemasAsync(Caller caller, string? schemaPattern, CancellationToken ct)
     {
@@ -41,7 +43,7 @@ internal class CatalogListing(EndpointState state)
     {
         var schemaMatch = SqlPattern.Of(schemaPattern);
         var tableMatch = SqlPattern.Of(tablePattern);
-        return state.Engine.Catalog.Schemas
+        return State.Engine.Catalog.Schemas
             .Where(s => schemaMatch(s.Name))
             .SelectMany(s => s.Tables.Where(t => tableMatch(t.Name)).Select(t => (Schema: s, Table: t)))
             .OrderBy(c => c.Schema.Name, StringComparer.Ordinal)

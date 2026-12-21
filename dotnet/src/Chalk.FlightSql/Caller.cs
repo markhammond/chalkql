@@ -24,7 +24,7 @@ internal sealed class Caller
     /// <summary>The address the call came from, as ASP.NET Core sees it after the forwarded-headers middleware.</summary>
     public IPAddress? Address { get; init; }
 
-    /// <summary>The request context statements run with; null when the engine has no access policy.</summary>
+    /// <summary>The request context statements run with, from the host's delegate; null when there is none.</summary>
     public RequestContext? Context { get; init; }
 
     /// <summary>Whether the caller asked for every column in ChalkQL's own Arrow type.</summary>

@@ -28,7 +28,8 @@ internal static partial class EndpointLog
         Message = "{Call} refused for {Address}: {Reason}")]
     public static partial void CallRefused(ILogger logger, string call, IPAddress? address, string reason);
 
-    [LoggerMessage(EventId = 5, Level = LogLevel.Information,
-        Message = "{Call} refused for subject {Subject}: {Limit} reached")]
-    public static partial void LimitReached(ILogger logger, string call, string subject, string limit);
+    /// <summary>A table the listing leaves out for a caller, by the code of the refusal: never its message.</summary>
+    [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
+        Message = "{Schema}.{Table} is not listed for this caller: {Reason}")]
+    public static partial void TableNotListed(ILogger logger, string schema, string table, string reason);
 }

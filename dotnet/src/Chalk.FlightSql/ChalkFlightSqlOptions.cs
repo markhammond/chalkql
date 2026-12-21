@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Chalk.Client;
 using Chalk.Data;
 
 namespace Chalk.FlightSql;
@@ -26,6 +27,17 @@ public sealed class ChalkFlightSqlOptions
     /// ticket and statement handle is bound to the subject it was issued to.
     /// </summary>
     public Func<ClaimsPrincipal, string?>? SubjectOf { get; init; }
+
+    /// <summary>
+    /// The request context a caller's statements run with, and its catalog is listed for: under an access
+    /// policy, the principal's. Called for every call, with what the host's scheme says about the caller; a
+    /// host that looks a principal up caches as it sees fit.
+    /// </summary>
+    /// <remarks>
+    /// Required for an engine with an access policy. Null, from a delegate the host set, refuses the call:
+    /// nothing runs for a caller the host gives no context.
+    /// </remarks>
+    public Func<FlightSqlCaller, CancellationToken, ValueTask<RequestContext?>>? ContextFor { get; init; }
 
     /// <summary>
     /// How many prepared statements one connection may hold open at once: 32 by default. The next is

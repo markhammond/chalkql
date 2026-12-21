@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Apache.Arrow.Flight;
 using Chalk.Client;
+using Chalk.Entitlements;
 using Grpc.Core;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -103,6 +104,15 @@ public sealed class GateTests(SharedSidecar sidecar)
         foreach (var options in wrong)
         {
             Assert.Throws<ArgumentException>(() => new ServiceCollection().AddChalkFlightSql(engine, options));
+            Assert.Throws<ArgumentException>(() => new ServiceCollection().AddChalkFlightSql(engine.WithEntitlements(), new ChalkFlightSqlOptions
+            {
+                ContextFor = (_, _) => ValueTask.FromResult<RequestContext?>(RequestContext.Empty),
+                MaxPreparedStatements = options.MaxPreparedStatements,
+                MaxConcurrentResults = options.MaxConcurrentResults,
+                HandleLifetime = options.HandleLifetime,
+                StatementTimeout = options.StatementTimeout,
+                AuthenticationSchemes = options.AuthenticationSchemes,
+            }));
         }
 
         var twice = new ServiceCollection().AddChalkFlightSql(engine);

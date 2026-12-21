@@ -6,6 +6,8 @@ Chalk.FlightSql.ChalkFlightSqlOptions.AllowInsecureTransport.init -> void
 Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.init -> void
 Chalk.FlightSql.ChalkFlightSqlOptions.ChalkFlightSqlOptions() -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.ContextFor.get -> System.Func<Chalk.FlightSql.FlightSqlCaller!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Chalk.Client.RequestContext?>>?
+Chalk.FlightSql.ChalkFlightSqlOptions.ContextFor.init -> void
 Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.get -> Chalk.Data.ChalkDataSourceOptions?
 Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.init -> void
 Chalk.FlightSql.ChalkFlightSqlOptions.HandleLifetime.get -> System.TimeSpan
@@ -18,5 +20,15 @@ Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.get -> System.TimeSpan?
 Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.init -> void
 Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.get -> System.Func<System.Security.Claims.ClaimsPrincipal!, string?>?
 Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.init -> void
-static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine, Chalk.FlightSql.ChalkFlightSqlOptions? options = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Chalk.FlightSql.FlightSqlCaller
+Chalk.FlightSql.FlightSqlCaller.Address.get -> System.Net.IPAddress?
+Chalk.FlightSql.FlightSqlCaller.Address.init -> void
+Chalk.FlightSql.FlightSqlCaller.FlightSqlCaller() -> void
+Chalk.FlightSql.FlightSqlCaller.Subject.get -> string!
+Chalk.FlightSql.FlightSqlCaller.Subject.init -> void
+Chalk.FlightSql.FlightSqlCaller.User.get -> System.Security.Claims.ClaimsPrincipal!
+Chalk.FlightSql.FlightSqlCaller.User.init -> void
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine, Chalk.FlightSql.ChalkFlightSqlOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Entitlements.EntitledEngine! entitled, Chalk.FlightSql.ChalkFlightSqlOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Chalk.FlightSql.ChalkFlightSqlExtensions.MapChalkFlightSql(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
