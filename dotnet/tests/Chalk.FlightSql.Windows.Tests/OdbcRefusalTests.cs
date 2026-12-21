@@ -12,7 +12,9 @@ namespace Chalk.FlightSql.Windows.Tests;
 /// <remarks>
 /// Bob and Carol are signed in and out here, one test at a time (the tests of a class run in turn), and
 /// never Alice, whose sign-in the other tests use. Five refusals here count as failed handshakes against
-/// the job's address, and one in <see cref="OdbcTests"/>: six, under the host's limit of ten.
+/// the job's address, and two in <see cref="OdbcTests"/> (a wrong key, and a key the server never issued
+/// sent as the token): seven, under the host's limit of ten. A key the server did issue, sent as the token,
+/// is revoked and not counted.
 /// </remarks>
 public sealed class OdbcRefusalTests
 {
@@ -112,6 +114,28 @@ public sealed class OdbcRefusalTests
         var refused = Assert.ThrowsAny<OdbcException>(() => Rows(connection, "SELECT COUNT(*) FROM trades"));
 
         DriverRefusal.Of(refused, key).Matches("sign-in-ended-between-statements");
+    }
+
+    /// <summary>
+    /// A key the server issued, set as the driver's token: refused, and revoked there and then, because the
+    /// driver repeats a refused token in its own error text. The server's message says so through the driver.
+    /// What the driver reported is neither recorded nor printed here, since it may hold the key.
+    /// </summary>
+    [Fact]
+    public async Task A_key_sent_as_the_token_is_revoked_and_the_refusal_says_so()
+    {
+        string key;
+        using (var site = new Site())
+        {
+            var keys = await site.SignInAsync(Bob);
+            key = await site.CreateKeyAsync(keys, "sent-as-the-token-by-the-odbc-tests");
+        }
+
+        var refused = Assert.ThrowsAny<OdbcException>(() => Open($"DSN={Dsn};token={key}"));
+
+        Assert.True(
+            refused.Errors.Cast<OdbcError>().Any(e => e.Message.Contains("has been revoked", StringComparison.Ordinal)),
+            "The refusal did not say that the key has been revoked. What the driver said is not printed, since it may hold the key.");
     }
 
     /// <summary>Connects as <paramref name="userName"/> with <paramref name="key"/>, which must be refused: what the driver reported.</summary>
