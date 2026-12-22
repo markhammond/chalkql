@@ -2175,6 +2175,11 @@ On each Windows desktop, once:
    ODBC Driver*. Set `host` and `port` to the endpoint's, and leave `useEncryption` on. A certificate from
    a CA in the Windows certificate store verifies with no more settings. Write every setting in the DSN,
    because Excel drops attributes written after a DSN in a connection string.
+   To create the DSN by script, write its registry values: under `HKLM\SOFTWARE\ODBC\ODBC.INI`, a
+   `ChalkQL` key holding `Driver` (the driver's library, as `Get-OdbcDriver` reports it), `host`, `port`
+   and the other settings, and a `ChalkQL` value naming the driver under `ODBC Data Sources`. Do not use
+   `Add-OdbcDsn`: at 27.0.0 the driver ignores the name and the settings it is handed that way, and
+   registers a data source called "Apache Arrow Flight SQL" with no host.
 3. Sign in at your sign-in page, create a connection key, and copy it.
 4. In Excel: *Data → Get Data → From Other Sources → From ODBC*, choose the DSN, and give *Database*
    credentials: your user name, and the key as the password. Excel keeps them in its credential store.
