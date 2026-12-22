@@ -336,7 +336,9 @@ public final class SourceSql {
       // database stores '' as NULL.
       RelNode emptied =
           SourceDialects.storesEmptyStringAsNull(dialect)
-              ? substitute(rounded, rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived))
+              ? substitute(
+                  rounded,
+                  rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived, topLevel(rel)))
               : rounded;
 
       // Design 93: before 23, Oracle tests a column of booleans, a NUMBER(1), by comparing it.
@@ -430,14 +432,17 @@ public final class SourceSql {
     private static final class EmptyStrings extends RexShuttle {
       private final RexBuilder rexBuilder;
       private final Map<Integer, RexNode> derived;
+      private final Set<RexNode> topLevel;
 
-      EmptyStrings(RexBuilder rexBuilder, Map<Integer, RexNode> derived) {
+      EmptyStrings(RexBuilder rexBuilder, Map<Integer, RexNode> derived, Set<RexNode> topLevel) {
         this.rexBuilder = rexBuilder;
         this.derived = derived;
+        this.topLevel = topLevel;
       }
 
       @Override
       public RexNode visitCall(RexCall call) {
+        boolean standsAlone = topLevel.contains(call);
         if (call.getKind() == SqlKind.SEARCH
             && org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(call.getOperands().get(0).getType())) {
           return org.apache.calcite.rex.RexUtil.expandSearch(rexBuilder, null, call).accept(this);
@@ -478,6 +483,31 @@ public final class SourceSql {
 
         RexNode flag = flag((org.apache.calcite.rex.RexDynamicParam) value);
         RexNode one = rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE);
+        if (standsAlone && kind == SqlKind.GREATER_THAN_OR_EQUAL) {
+          // Design 95 (F412): a top-level x >= ? drives an index, and the flag's OR would stop it. Written
+          // x >= NVL(?, CASE WHEN f = 1 THEN CHR(0) END): the parameter when it is set; U+0000, below
+          // every non-null string, when it is '' (bound as NULL, flag 1), as Chalk's x >= '' holds for
+          // every non-null x; and NULL, unknown as in Chalk, when it is NULL (flag 0). Measured to seek.
+          RelDataType text = rexBuilder.getTypeFactory().createTypeWithNullability(value.getType(), true);
+          RexNode floor =
+              rexBuilder.makeCall(
+                  text,
+                  SqlStdOperatorTable.CASE,
+                  List.of(
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one),
+                      rexBuilder.makeCall(
+                          text,
+                          org.apache.calcite.sql.fun.SqlLibraryOperators.CHR,
+                          List.of(rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO))),
+                      rexBuilder.makeNullLiteral(text)));
+          return rexBuilder.makeCall(
+              comparison.getType(),
+              SqlStdOperatorTable.GREATER_THAN_OR_EQUAL,
+              List.of(
+                  x,
+                  rexBuilder.makeCall(
+                      text, org.apache.calcite.sql.fun.SqlLibraryOperators.NVL, List.of(value, floor))));
+        }
         RexNode zero = rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO);
         return switch (kind) {
           case IS_DISTINCT_FROM -> rexBuilder.makeCall(
@@ -653,6 +683,19 @@ public final class SourceSql {
      * no "apply a {@code RexShuttle} to a whole tree" helper: {@code RelNode.accept(RexShuttle)}
      * rewrites one node's own expressions and leaves its inputs alone.
      */
+    /** The top-level conjuncts of a filter's or a join's condition, by identity; empty for any other node. */
+    private static Set<RexNode> topLevel(RelNode rel) {
+      RexNode condition =
+          rel instanceof org.apache.calcite.rel.core.Filter filter
+              ? filter.getCondition()
+              : rel instanceof Join join ? join.getCondition() : null;
+      Set<RexNode> conjuncts = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+      if (condition != null) {
+        conjuncts.addAll(org.apache.calcite.plan.RelOptUtil.conjunctions(condition));
+      }
+      return conjuncts;
+    }
+
     private static RelNode substitute(
         RelNode rel, java.util.function.Function<RelNode, RexShuttle> shuttle) {
       RelNode rewritten = rel;

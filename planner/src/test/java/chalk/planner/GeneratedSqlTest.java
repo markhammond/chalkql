@@ -414,6 +414,38 @@ class GeneratedSqlTest {
         .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
         .contains("ORDER BY")
         .contains("FETCH NEXT 10 ROWS ONLY");
+    // Design 95 (F412): the page's leading bound stands alone, so it is written to drive the index.
+    assertThat(sql)
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)")
+        .doesNotContain("\"symbol\" >= ? OR");
+  }
+
+  /**
+   * Design 95 (F412): a top-level {@code x >= ?} over a string parameter is written {@code x >= NVL(?,
+   * CASE WHEN f = 1 THEN CHR(0) END)}, which Oracle seeks with and which answers as Chalk does for a
+   * value, for {@code ''} and for NULL. Anywhere else, and for {@code >}, the comparison keeps its
+   * flag.
+   */
+  @Test
+  void oracle_is_sent_a_top_level_string_bound_it_can_seek_with() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    RemoteQuery alone = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol >= ?");
+    assertThat(alone.getQueryText())
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)");
+    assertThat(alone.getParametersList()).hasSize(2);
+    assertThat(alone.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    assertThat(alone.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+
+    // Mirrored: the parameter on the left is put on the right first.
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE ? <= symbol").getQueryText())
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)");
+
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol >= ? OR symbol = 'X'").getQueryText())
+        .contains("\"symbol\" >= ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .doesNotContain("NVL");
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?").getQueryText())
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .doesNotContain("NVL");
   }
 
   /**
