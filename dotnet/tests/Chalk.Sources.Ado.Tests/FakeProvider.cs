@@ -191,7 +191,9 @@ internal sealed class FakeReader : DbDataReader
 
     public override int GetOrdinal(string name) => string.Equals(name, "id", StringComparison.Ordinal) ? 0 : 1;
 
-    public override Type GetFieldType(int ordinal) => typeof(long);
+    /// <summary>The first row's value's type, so a test can have the provider report another; else a long.</summary>
+    public override Type GetFieldType(int ordinal) =>
+        _provider.Rows.Count > 0 && _provider.Rows[0][ordinal] is { } value ? value.GetType() : typeof(long);
 
     public override string GetDataTypeName(int ordinal) => "BIGINT";
 

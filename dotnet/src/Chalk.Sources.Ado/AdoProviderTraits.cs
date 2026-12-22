@@ -10,8 +10,9 @@ namespace Chalk.Sources.Ado;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Three traits today: D149's text strategy, D397's classifier for a provider's time limits, and a
-/// hook that sets a provider's own type on each parameter.
+/// Four traits today: D149's text strategy, D397's classifier for a provider's time limits,
+/// whether a provider reports a computed integer as a decimal, and a hook that sets a provider's
+/// own type on each parameter.
 /// <c>Chalk.Sources.Ado</c> otherwise names
 /// no provider (D263): the reader decides the synchronous null check by reflection over the type
 /// itself, and decides the text strategy from this declaration when there is one, or measures it
@@ -56,6 +57,22 @@ public sealed class AdoProviderTraits
     /// </para>
     /// </summary>
     public Func<DbException, bool>? IsTimeout { get; init; }
+
+    /// <summary>
+    /// <para>
+    /// Whether this provider reports an integer as a <c>decimal</c>, so that a column ChalkQL
+    /// declares an integer is read from one. ODP.NET does for every Oracle <c>NUMBER</c> that isn't
+    /// <c>NUMBER(p, 0)</c> with <c>p</c> under 19: a <c>COUNT</c>, a <c>SUM</c>, a constant, and a
+    /// <c>NUMBER(19)</c> column that holds any <c>long</c>.
+    /// </para>
+    /// <para>
+    /// True, each value is converted, checked: a value with a fraction, or one the declared integer
+    /// can't hold, fails the scan with a <see cref="SourceContractException"/> naming the column and
+    /// the value. Null or false, the default, leaves a decimal in an integer column the contract error
+    /// it has always been.
+    /// </para>
+    /// </summary>
+    public bool? WholeDecimalsAsIntegers { get; init; }
 
     /// <summary>
     /// <para>
