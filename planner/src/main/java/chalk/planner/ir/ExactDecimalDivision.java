@@ -151,6 +151,13 @@ final class ExactDecimalDivision extends SqlFunction {
 
   /** The exact form of {@code dividend / divisor}, as the class comment writes it. */
   private SqlNode form(SqlDialect dialect, SqlNode dividend, SqlNode divisor) {
+    if (dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle) {
+      // Oracle divides NUMBERs to 38 digits, exactly for a quotient any DECIMAL Chalk holds, and
+      // its cast rounds half away from zero, measured at midpoints of both signs (design 93).
+      return SqlStdOperatorTable.CAST.createCall(
+          POS, SqlStdOperatorTable.DIVIDE.createCall(POS, dividend, divisor), dialect.getCastSpec(quotient));
+    }
+
     SqlNode a =
         dividendCast == null
             ? dividend

@@ -280,6 +280,84 @@ class GeneratedSqlTest {
     }
   }
 
+  /**
+   * F391: Oracle divides two integers exactly, so it is sent {@code TRUNC(a / b)}, which cuts towards
+   * zero as Chalk does, in a select list and in a predicate; a decimal quotient is not cut.
+   */
+  @Test
+  void oracle_is_sent_an_integer_division_as_trunc_of_the_quotient() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT volume / 3 AS v, (volume + 1) / 2 * 2 AS w FROM db.bars WHERE volume / 3 = 2"))
+        .contains("TRUNC(\"volume\" / 3)")
+        .contains("TRUNC((\"volume\" + 1) / 2) * 2")
+        .contains("WHERE TRUNC(\"volume\" / 3) = 2");
+    assertThat(inDialect(oracle, "SELECT vwap / 3 AS q FROM db.bars")).doesNotContain("TRUNC");
+  }
+
+  /**
+   * F392: a DECIMAL quotient is sent cast into its scale, which Oracle rounds half away from zero as
+   * Chalk does; Oracle divides to 38 digits, so the quotient it rounds is exact, and no DIV is needed.
+   * An average is the same form over its sum and count.
+   */
+  @Test
+  void oracle_is_sent_a_decimal_quotient_cast_into_its_scale() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    String byThree = "CAST(\"vwap\" / 3 AS DECIMAL(38, 20))";
+    assertThat(inDialect(oracle, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2"))
+        .contains(byThree)
+        .contains("WHERE " + byThree + " > 2")
+        .doesNotContain("DIV(");
+    assertThat(inDialect(oracle, "SELECT symbol, AVG(vwap) AS a FROM db.bars GROUP BY symbol"))
+        .contains("CAST(SUM(\"vwap\") / COUNT(\"vwap\") AS DECIMAL(38, 10))")
+        .doesNotContain("CAST(CAST(");
+  }
+
+  /**
+   * Design 93, decision e: a double cast to an integer is sent over {@code ROUND(TO_BINARY_DOUBLE(x))},
+   * Oracle's half-to-even rounding of a binary double, which matched Chalk on every one of 25,054
+   * doubles; a decimal's cast is sent as written, since Oracle rounds a NUMBER half away from zero as
+   * Chalk does.
+   */
+  @Test
+  void oracle_casts_a_double_to_an_integer_over_round_of_a_binary_double() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    String sql = inDialect(oracle, "SELECT CAST(high AS BIGINT) AS h, CAST(vwap AS INTEGER) AS v FROM db.bars WHERE CAST(high AS INTEGER) = 3");
+    assertThat(sql)
+        .contains("CAST(ROUND(TO_BINARY_DOUBLE(\"high\")) AS NUMBER(19))")
+        .contains("WHERE CAST(ROUND(TO_BINARY_DOUBLE(\"high\")) AS NUMBER(10)) = 3")
+        .contains("CAST(\"vwap\" AS NUMBER(10))")
+        .doesNotContain("ROUND(TO_BINARY_DOUBLE(\"vwap\"))");
+  }
+
+  /** Oracle is sent TRUNCATE as TRUNC over a decimal; a double's stays with Chalk, unmeasured. */
+  @Test
+  void oracle_is_sent_trunc_of_a_decimal_and_keeps_a_doubles() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(remoteQuery(truncating(), oracle, "SELECT TRUNCATE(vwap, 2) AS a, TRUNCATE(vwap) AS b FROM db.bars").getQueryText())
+        .contains("TRUNC(\"vwap\", 2)")
+        .contains("TRUNC(\"vwap\")")
+        .doesNotContain("TRUNCATE");
+    assertThat(remoteQuery(truncating(), oracle, "SELECT TRUNCATE(high) AS h FROM db.bars").getQueryText())
+        .doesNotContainPattern("(?i)TRUNC");
+  }
+
+  /**
+   * F348 for Oracle: a NUMBER divided by zero raises ORA-01476, as Chalk raises, so a division by a
+   * column is sent; Oracle's {@code MOD(x, 0)} is x where Chalk raises, so a MOD by one stays.
+   */
+  @Test
+  void oracle_is_sent_a_division_by_a_column_but_not_a_mod_by_one() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    SourceCapabilities modulus =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    assertThat(remoteQuery(modulus, oracle, "SELECT volume / trade_count AS q FROM db.bars").getQueryText())
+        .contains("TRUNC(\"volume\" / \"trade_count\")");
+    assertThat(remoteQuery(modulus, oracle, "SELECT MOD(volume, trade_count) AS m FROM db.bars").getQueryText())
+        .doesNotContain("MOD(");
+    assertThat(remoteQuery(modulus, oracle, "SELECT MOD(volume, 3) AS m FROM db.bars").getQueryText())
+        .contains("MOD(\"volume\", 3)");
+  }
+
   // -------------------------------------------------------- integer division (F27, ADR 0027)
 
   /**
