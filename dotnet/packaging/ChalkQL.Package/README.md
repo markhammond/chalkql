@@ -11,6 +11,7 @@ NuGet packages:
 | ChalkQL [![NuGet](https://img.shields.io/nuget/v/ChalkQL.svg)](https://www.nuget.org/packages/ChalkQL) | Elastic License 2.0 | engine, planner client, catalogue, execution, entitlements, standing views and an ADO.NET provider |
 | ChalkQL.Sources [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.svg)](https://www.nuget.org/packages/ChalkQL.Sources) | Elastic License 2.0 | POCO, Akade.IndexedSet, ADO.NET (SQLite, PostgreSQL and ANSI SQL presets), DuckDB and source conformance implementations |
 | ChalkQL.EntityFrameworkCore [![NuGet](https://img.shields.io/nuget/v/ChalkQL.EntityFrameworkCore.svg)](https://www.nuget.org/packages/ChalkQL.EntityFrameworkCore) | Elastic License 2.0 | a read-only EF Core provider over an engine |
+| ChalkQL.Sources.Oracle [![NuGet](https://img.shields.io/nuget/v/ChalkQL.Sources.Oracle.svg)](https://www.nuget.org/packages/ChalkQL.Sources.Oracle) | Elastic License 2.0 | the Oracle source, 18c and later, through ODP.NET Core |
 
 The public packages use the `ChalkQL` name; assemblies and .NET namespaces retain `Chalk.*`.
 
