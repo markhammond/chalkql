@@ -18,7 +18,7 @@ namespace Chalk.Sources.Ado;
 /// The planner always generates <c>?</c>: that is what Calcite's writer emits for a
 /// <c>SqlDynamicParam</c>, and there is no dialect hook to change it. Drivers, however, do not
 /// agree — Microsoft.Data.Sqlite and DuckDB.NET both want <c>$name</c>, Npgsql wants <c>@name</c>,
-/// and an ODBC-shaped driver wants the <c>?</c> it was given. So the adapter rewrites, which is what
+/// ODP.NET wants <c>:1</c>, and an ODBC-shaped driver wants the <c>?</c> it was given. So the adapter rewrites, which is what
 /// <c>DialectProfile.ParameterPlaceholder</c> is for.
 /// </para>
 /// <para>
@@ -238,12 +238,13 @@ public static class AdoParameters
     {
         ParameterPlaceholder.NamedAt => "@",
         ParameterPlaceholder.NamedDollar or ParameterPlaceholder.OrdinalDollar => "$",
+        ParameterPlaceholder.OrdinalColon => ":",
         _ => string.Empty,
     };
 
     private static string NameOf(ParameterPlaceholder style, int ordinal) => style switch
     {
-        ParameterPlaceholder.OrdinalDollar => (ordinal + 1).ToString(CultureInfo.InvariantCulture),
+        ParameterPlaceholder.OrdinalDollar or ParameterPlaceholder.OrdinalColon => (ordinal + 1).ToString(CultureInfo.InvariantCulture),
         _ => "p" + ordinal.ToString(CultureInfo.InvariantCulture),
     };
 
