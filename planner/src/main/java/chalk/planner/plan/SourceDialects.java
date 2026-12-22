@@ -492,6 +492,18 @@ public final class SourceDialects {
   }
 
   /**
+   * The function that converts a UTF-16 column ({@code Column.utf16_in_source}) to a character set
+   * whose order is code point order, or null where the dialect has none (design 93). Oracle's {@code
+   * TO_CHAR} converts an {@code NVARCHAR2} to the database character set, AL32UTF8, which the build
+   * checks: measured, {@code ORDER BY TO_CHAR(n)} orders as Chalk does where {@code ORDER BY n}
+   * puts a character beyond U+FFFF before U+E000.
+   */
+  public static org.apache.calcite.sql.@org.checkerframework.checker.nullness.qual.Nullable SqlOperator
+      utf16Conversion(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle ? ChalkSqlDialects.ORACLE_TO_CHAR : null;
+  }
+
+  /**
    * Whether a condition may stand as a value — a boolean in a select list, or a column of booleans
    * tested bare (design 93): false for Oracle before 23, whose SQL has no {@code BOOLEAN}, so a
    * projected comparison and a bare {@code WHERE flag} are both refused there. Calcite's Oracle

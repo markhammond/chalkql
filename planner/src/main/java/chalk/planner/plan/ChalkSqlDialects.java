@@ -130,6 +130,27 @@ public final class ChalkSqlDialects {
    * reads. Reached through {@code SourceSql}, which wraps a cast of a double or a float to an
    * integer in it.
    */
+  /**
+   * Oracle's {@code TO_CHAR} over an {@code NVARCHAR2}, its conversion to the database character set
+   * (design 93). The call keeps its operand's type, so nothing above it changes: the value read is
+   * the same string, ordered by code point.
+   */
+  public static final SqlFunction ORACLE_TO_CHAR =
+      new SqlFunction(
+          "$chalk$oracle_to_char",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0,
+          null,
+          OperandTypes.CHARACTER,
+          SqlFunctionCategory.STRING) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          SqlWriter.Frame frame = writer.startFunCall("TO_CHAR");
+          call.operand(0).unparse(writer, 0, 0);
+          writer.endFunCall(frame);
+        }
+      };
+
   public static final SqlFunction ORACLE_ROUND_HALF_EVEN =
       new SqlFunction(
           "$chalk$oracle_round_half_even",
