@@ -481,6 +481,16 @@ public final class SourceDialects {
    * above its scan where it pushes the first value's bound into it, so both are sent the
    * comparisons of values; a dialect ChalkQL has not measured is too.
    */
+  /**
+   * Whether the source's database stores the empty string as NULL (design 93): Oracle, where {@code
+   * ''} is NULL, {@code s <> ''} matches no row, and {@code 'x' || NULL} is {@code 'x'}. The gate
+   * then sends an empty string or a string parameter only as a comparison's operand, which {@code
+   * SourceSql} writes so that it answers as Chalk does, and keeps what could produce one.
+   */
+  public static boolean storesEmptyStringAsNull(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }

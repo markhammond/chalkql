@@ -667,7 +667,23 @@ public final class PushdownGate {
   }
 
   private boolean allPushable(RexNode call) {
-    return allPushable(((RexCall) call).getOperands());
+    RexCall c = (RexCall) call;
+    if (!(emptyStringIsNull() && comparedForEmptyStrings(c))) {
+      return allPushable(c.getOperands());
+    }
+    // Design 93: SourceSql writes this comparison for a database that stores '' as NULL.
+    for (RexNode operand : c.getOperands()) {
+      if (isEmptyText(operand) || isTextParameter(operand)) {
+        if (operand instanceof RexDynamicParam parameter && !pushableParameter(parameter)) {
+          return false;
+        }
+        continue;
+      }
+      if (!pushable(operand)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -680,6 +696,12 @@ public final class PushdownGate {
       // F238: an interval the source's dialect has no type for stays in Chalk, and with it the
       // arithmetic it stands in, whose operands are each asked this. SQLite has neither the type
       // nor its literal, so `ts + INTERVAL '6' HOUR` sent there is a syntax error.
+      return false;
+    }
+    if (emptyStringIsNull() && (isEmptyText(node) || isTextParameter(node))) {
+      // Design 93: in a database that stores '' as NULL, an empty string or a string parameter is
+      // sent only as a comparison's operand (see the operand loop below); as a value, Oracle
+      // would answer NULL where Chalk answers ''.
       return false;
     }
     if (node instanceof RexInputRef || node instanceof RexLiteral) {
@@ -696,7 +718,7 @@ public final class PushdownGate {
       // executor writes its value into the query text before the query is sent. The gate it does
       // answer to is {@link #supportsLimit} / {@link #supportsOffset}, the same one a literal bound
       // answers to, and `PushdownRules.SortRule` is where that is asked.
-      return !(node instanceof chalk.planner.entitlement.BoundParam) && supportsParameters();
+      return pushableParameter((RexDynamicParam) node);
     }
     if (node instanceof org.apache.calcite.rex.RexFieldAccess) {
       // D291, D302: a field of a COMPOSITE. A composite value comes from a client-bodied function,
@@ -724,10 +746,21 @@ public final class PushdownGate {
     if (!isDeterministic(call)) {
       return false;
     }
+    boolean writtenForEmptyStrings = emptyStringIsNull() && comparedForEmptyStrings(call);
     for (RexNode operand : call.getOperands()) {
+      if (writtenForEmptyStrings && (isEmptyText(operand) || isTextParameter(operand))) {
+        // SourceSql writes this comparison so that it answers as Chalk does when the value is ''.
+        if (operand instanceof RexDynamicParam parameter && !pushableParameter(parameter)) {
+          return false;
+        }
+        continue;
+      }
       if (!pushable(operand)) {
         return false;
       }
+    }
+    if (emptyStringIsNull() && !answersAsChalkWithEmptyStringsNull(call)) {
+      return false;
     }
     return switch (call.getKind()) {
       // The logical and comparison shapes are the predicate gate's business; as sub-expressions of
@@ -744,6 +777,79 @@ public final class PushdownGate {
               && !roundsIntoADecimalOtherwise(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
+    };
+  }
+
+  /** A statement parameter, which needs {@code supports_parameters}; a context scalar never travels. */
+  private boolean pushableParameter(RexDynamicParam parameter) {
+    return !(parameter instanceof chalk.planner.entitlement.BoundParam) && supportsParameters();
+  }
+
+  /** Whether this source's database stores the empty string as NULL (design 93). */
+  private boolean emptyStringIsNull() {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.storesEmptyStringAsNull(dialect());
+  }
+
+  private static boolean isText(RexNode node) {
+    return org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(node.getType());
+  }
+
+  /** A string literal with no characters: {@code ''}. */
+  public static boolean isEmptyText(RexNode node) {
+    return node instanceof RexLiteral literal
+        && isText(literal)
+        && !literal.isNull()
+        && literal.getValueAs(String.class) != null
+        && literal.getValueAs(String.class).isEmpty();
+  }
+
+  /** A string parameter, whose value may be {@code ''}. */
+  public static boolean isTextParameter(RexNode node) {
+    return node instanceof RexDynamicParam && isText(node);
+  }
+
+  /**
+   * A comparison {@code SourceSql} writes for a database that stores {@code ''} as NULL: two
+   * operands, one of them a column or an expression and the other {@code ''} or a string parameter;
+   * for {@code LIKE}, that one is the pattern.
+   */
+  public static boolean comparedForEmptyStrings(RexCall call) {
+    if (!EMPTY_STRING_COMPARISONS.contains(call.getKind()) || call.getOperands().size() < 2) {
+      return false;
+    }
+    RexNode left = call.getOperands().get(0);
+    RexNode right = call.getOperands().get(1);
+    boolean leftSpecial = isEmptyText(left) || isTextParameter(left);
+    boolean rightSpecial = isEmptyText(right) || isTextParameter(right);
+    if (call.getKind() == SqlKind.LIKE) {
+      return rightSpecial && !leftSpecial && call.getOperands().size() == 2;
+    }
+    return leftSpecial != rightSpecial;
+  }
+
+  static final java.util.Set<SqlKind> EMPTY_STRING_COMPARISONS =
+      java.util.EnumSet.of(
+          SqlKind.EQUALS, SqlKind.NOT_EQUALS, SqlKind.LESS_THAN, SqlKind.LESS_THAN_OR_EQUAL,
+          SqlKind.GREATER_THAN, SqlKind.GREATER_THAN_OR_EQUAL, SqlKind.LIKE,
+          SqlKind.IS_DISTINCT_FROM, SqlKind.IS_NOT_DISTINCT_FROM);
+
+  /**
+   * What a database that stores {@code ''} as NULL answers otherwise even over values it holds:
+   * {@code ||} over an operand that may be NULL, which Oracle skips, and the functions that can
+   * produce {@code ''}, which give NULL there (design 93).
+   */
+  private static boolean answersAsChalkWithEmptyStringsNull(RexCall call) {
+    FunctionId id = FunctionMapping.tryFunctionOf(call);
+    if (id == null) {
+      return true;
+    }
+    return switch (id) {
+      case FUNCTION_ID_TRIM, FUNCTION_ID_LTRIM, FUNCTION_ID_RTRIM, FUNCTION_ID_SUBSTRING,
+              FUNCTION_ID_REPLACE ->
+          false;
+      case FUNCTION_ID_CONCAT -> call.getOperands().stream().noneMatch(o -> o.getType().isNullable());
+      default -> true;
     };
   }
 

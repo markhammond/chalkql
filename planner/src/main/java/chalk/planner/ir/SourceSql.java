@@ -9,6 +9,7 @@ import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
@@ -79,15 +80,32 @@ public final class SourceSql {
    * that spells a bound at the <em>front</em> of the statement puts that placeholder first, and
    * the parameter order the source binds has to say so.
    */
-  public record Generated(String sql, List<Integer> placeholders) {}
+  /**
+   * The SQL, the parameter index each placeholder in it is for, in the order the text writes them,
+   * and the placeholders that are computed from the statement's parameters rather than bound from
+   * one (design 93): each index there names the expression to compute, over the statement's own
+   * parameters.
+   */
+  public record Generated(String sql, List<Integer> placeholders, Map<Integer, RexNode> derived) {
+    public Generated(String sql, List<Integer> placeholders) {
+      this(sql, placeholders, Map.of());
+    }
+  }
+
+  /**
+   * Where a derived placeholder's index starts: past any statement's own parameters, so the two
+   * never meet. A flag for parameter {@code i} is {@code DERIVED_BASE + i}.
+   */
+  static final int DERIVED_BASE = 1 << 20;
 
   /** The SQL for {@code pushed}, in its source's dialect. */
   public static Generated generate(RelNode pushed, SourceConvention convention) {
     DialectProfile profile = convention.profile();
     SqlDialect dialect = SourceDialects.of(profile);
+    Map<Integer, RexNode> derived = new java.util.TreeMap<>();
     SqlImplementor.Result result =
         new SourceRelToSqlConverter(dialect)
-            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect));
+            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node = SelectStar.named(result.asStatement(), pushed);
 
@@ -105,7 +123,7 @@ public final class SourceSql {
     // Calcite hands back a null list rather than an empty one for a statement with no placeholder.
     List<Integer> placeholders = written.getDynamicParameters();
     return new Generated(
-        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders);
+        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
   }
 
   /**
@@ -286,6 +304,11 @@ public final class SourceSql {
      * whose wrong answer would therefore be silent — is evaluated the way Chalk evaluates it.
      */
     public static RelNode forDialect(RelNode pushed, SqlDialect dialect) {
+      return forDialect(pushed, dialect, new java.util.HashMap<>());
+    }
+
+    /** The same, putting each derived placeholder it writes into {@code derived}, by its index. */
+    public static RelNode forDialect(RelNode pushed, SqlDialect dialect, Map<Integer, RexNode> derived) {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
@@ -309,8 +332,149 @@ public final class SourceSql {
           dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle
               ? substitute(exact, rel -> new RoundedHalfEven(rel.getCluster().getRexBuilder()))
               : exact;
+      // Design 93: comparisons with an empty string, written to answer as Chalk does where the
+      // database stores '' as NULL.
+      RelNode emptied =
+          SourceDialects.storesEmptyStringAsNull(dialect)
+              ? substitute(rounded, rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived))
+              : rounded;
 
-      return substitute(rounded, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      return substitute(emptied, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * A comparison with an empty string, or with a string parameter that may be one, written for a
+     * database that stores {@code ''} as NULL so that it answers as Chalk does, NULLs included and
+     * under {@code NOT} too (design 93, decision d). No value the database holds is {@code ''}, so:
+     *
+     * <ul>
+     *   <li>{@code x = ''}, {@code x < ''}, {@code x <= ''} and {@code x LIKE ''} are {@code x <> x}:
+     *       unknown where {@code x} is NULL and false elsewhere;
+     *   <li>{@code x <> ''}, {@code x > ''} and {@code x >= ''} are {@code x = x}: unknown where it
+     *       is NULL and true elsewhere;
+     *   <li>{@code x IS DISTINCT FROM ''} is true, and {@code IS NOT DISTINCT FROM ''} false.
+     * </ul>
+     *
+     * <p>A parameter's value isn't known here, so the comparison is written beside a flag, a
+     * placeholder Chalk computes from the parameter as it binds, 1 when it is {@code ''}: {@code x =
+     * ?} as {@code (x = ? AND (f = 0 OR x IS NULL))}, which a flag of 1 makes false for every value
+     * {@code x} holds; {@code x > ?} as {@code (x > ? OR (f = 1 AND x IS NOT NULL))}, which a flag of
+     * 1 makes true for every one. Both keep the comparison itself as one side, so an index on
+     * {@code x} still answers it, a keyset page's cursor included. An {@code IN} list over strings is
+     * written as the comparisons it stands for first.
+     */
+    private static final class EmptyStrings extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final Map<Integer, RexNode> derived;
+
+      EmptyStrings(RexBuilder rexBuilder, Map<Integer, RexNode> derived) {
+        this.rexBuilder = rexBuilder;
+        this.derived = derived;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        if (call.getKind() == SqlKind.SEARCH
+            && org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(call.getOperands().get(0).getType())) {
+          return org.apache.calcite.rex.RexUtil.expandSearch(rexBuilder, null, call).accept(this);
+        }
+        RexNode visited = super.visitCall(call);
+        if (visited.getKind() == SqlKind.AND || visited.getKind() == SqlKind.OR) {
+          // A comparison written below is an AND or an OR itself; a condition stays flat.
+          return org.apache.calcite.rex.RexUtil.flatten(rexBuilder, visited);
+        }
+        if (!(visited instanceof RexCall comparison)
+            || !chalk.planner.plan.PushdownGate.comparedForEmptyStrings(comparison)) {
+          return visited;
+        }
+
+        SqlKind kind = comparison.getKind();
+        RexNode x = comparison.getOperands().get(0);
+        RexNode value = comparison.getOperands().get(1);
+        if (special(x)) {
+          // The value on the left: mirror the comparison so it is on the right.
+          RexNode swap = x;
+          x = value;
+          value = swap;
+          kind = kind.reverse();
+          comparison = (RexCall) rexBuilder.makeCall(
+              comparison.getType(), mirrored(comparison.getOperator(), kind), List.of(x, value));
+        }
+
+        boolean trueForEveryValue =
+            kind == SqlKind.NOT_EQUALS || kind == SqlKind.GREATER_THAN || kind == SqlKind.GREATER_THAN_OR_EQUAL;
+        if (chalk.planner.plan.PushdownGate.isEmptyText(value)) {
+          return switch (kind) {
+            case IS_DISTINCT_FROM -> rexBuilder.makeLiteral(true);
+            case IS_NOT_DISTINCT_FROM -> rexBuilder.makeLiteral(false);
+            default -> rexBuilder.makeCall(
+                trueForEveryValue ? SqlStdOperatorTable.EQUALS : SqlStdOperatorTable.NOT_EQUALS, x, x);
+          };
+        }
+
+        RexNode flag = flag((org.apache.calcite.rex.RexDynamicParam) value);
+        RexNode one = rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE);
+        RexNode zero = rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO);
+        return switch (kind) {
+          case IS_DISTINCT_FROM -> rexBuilder.makeCall(
+              SqlStdOperatorTable.OR, comparison, rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one));
+          case IS_NOT_DISTINCT_FROM -> rexBuilder.makeCall(
+              SqlStdOperatorTable.AND, comparison, rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, zero));
+          default -> trueForEveryValue
+              ? rexBuilder.makeCall(
+                  SqlStdOperatorTable.OR,
+                  comparison,
+                  rexBuilder.makeCall(
+                      SqlStdOperatorTable.AND,
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one),
+                      rexBuilder.makeCall(SqlStdOperatorTable.IS_NOT_NULL, x)))
+              : rexBuilder.makeCall(
+                  SqlStdOperatorTable.AND,
+                  comparison,
+                  rexBuilder.makeCall(
+                      SqlStdOperatorTable.OR,
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, zero),
+                      rexBuilder.makeCall(SqlStdOperatorTable.IS_NULL, x)));
+        };
+      }
+
+      private static boolean special(RexNode node) {
+        return chalk.planner.plan.PushdownGate.isEmptyText(node)
+            || chalk.planner.plan.PushdownGate.isTextParameter(node);
+      }
+
+      private static org.apache.calcite.sql.SqlOperator mirrored(
+          org.apache.calcite.sql.SqlOperator operator, SqlKind kind) {
+        return switch (kind) {
+          case LESS_THAN -> SqlStdOperatorTable.LESS_THAN;
+          case LESS_THAN_OR_EQUAL -> SqlStdOperatorTable.LESS_THAN_OR_EQUAL;
+          case GREATER_THAN -> SqlStdOperatorTable.GREATER_THAN;
+          case GREATER_THAN_OR_EQUAL -> SqlStdOperatorTable.GREATER_THAN_OR_EQUAL;
+          default -> operator;
+        };
+      }
+
+      /**
+       * The flag for {@code parameter}: a placeholder Chalk computes as it binds, {@code CASE WHEN
+       * CHAR_LENGTH(?) = 0 THEN 1 ELSE 0 END} over the parameter, 1 for {@code ''} and 0 for any other
+       * value or NULL.
+       */
+      private RexNode flag(org.apache.calcite.rex.RexDynamicParam parameter) {
+        int index = DERIVED_BASE + parameter.getIndex();
+        RelDataType integer =
+            rexBuilder.getTypeFactory().createSqlType(org.apache.calcite.sql.type.SqlTypeName.INTEGER);
+        derived.computeIfAbsent(
+            index,
+            i -> rexBuilder.makeCall(
+                SqlStdOperatorTable.CASE,
+                rexBuilder.makeCall(
+                    SqlStdOperatorTable.EQUALS,
+                    rexBuilder.makeCall(SqlStdOperatorTable.CHAR_LENGTH, parameter),
+                    rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO)),
+                rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE, integer),
+                rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO, integer)));
+        return rexBuilder.makeDynamicParam(integer, index);
+      }
     }
 
     /**

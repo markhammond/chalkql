@@ -358,6 +358,76 @@ class GeneratedSqlTest {
         .contains("MOD(\"volume\", 3)");
   }
 
+  /**
+   * Design 93: Oracle stores {@code ''} as NULL, so a comparison with an empty literal is written as
+   * the comparison of the column with itself that answers as Chalk does — {@code x = x} is unknown
+   * where {@code x} is NULL and true elsewhere — and an IN list holding one is written out first.
+   */
+  @Test
+  void oracle_is_sent_a_comparison_with_an_empty_string_as_one_that_answers_as_chalk() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol <> ''"))
+        .contains("\"symbol\" = \"symbol\"")
+        .doesNotContain("''");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol = '' OR volume > 5"))
+        .contains("\"symbol\" <> \"symbol\"")
+        .doesNotContain("''");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol IN ('', 'BTCUSDT')"))
+        .contains("\"symbol\" <> \"symbol\"")
+        .contains("'BTCUSDT'")
+        .doesNotContain("''");
+  }
+
+  /**
+   * Design 93: a string parameter, which may be {@code ''}, is compared beside a flag Chalk binds, 1
+   * when it is: {@code x > ?} becomes {@code x > ? OR (f = 1 AND x IS NOT NULL)} and {@code x = ?}
+   * becomes {@code x = ? AND (f = 0 OR x IS NULL)}. The flag is listed among the parameters as the
+   * expression Chalk computes, over the parameter it reads.
+   */
+  @Test
+  void oracle_is_sent_a_string_parameter_beside_its_empty_string_flag() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    RemoteQuery greater = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?");
+    assertThat(greater.getQueryText())
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL");
+    assertThat(greater.getParametersList()).hasSize(2);
+    assertThat(greater.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    assertThat(greater.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+
+    RemoteQuery equal = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol = ?");
+    assertThat(equal.getQueryText())
+        .contains("\"symbol\" = ? AND (? = 0 OR \"symbol\" IS NULL)");
+    assertThat(equal.getParametersList()).hasSize(2);
+  }
+
+  /**
+   * Design 93, at the owner's direction ("push down key set paging if at all possible"): a keyset page
+   * over a string cursor is sent whole, its comparisons beside their flags, its order and its fetch.
+   */
+  @Test
+  void oracle_is_sent_a_keyset_page_over_a_string_cursor_whole() {
+    String sql =
+        inDialect(
+            TestCatalogs.oracleProfile(23),
+            "SELECT symbol, ts FROM db.bars WHERE (symbol, ts) > (?, ?) ORDER BY symbol, ts LIMIT 10");
+    assertThat(sql)
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .contains("ORDER BY")
+        .contains("FETCH NEXT 10 ROWS ONLY");
+  }
+
+  /**
+   * Design 93: what would answer NULL in Oracle where Chalk answers {@code ''} stays with Chalk: an
+   * empty string or a string parameter as a value, and the functions that can produce one.
+   */
+  @Test
+  void oracle_keeps_what_could_produce_an_empty_string() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT symbol, COALESCE(symbol, '') AS c FROM db.bars")).doesNotContain("COALESCE");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE UPPER(CAST(? AS VARCHAR)) = symbol")).doesNotContain("?");
+    assertThat(inDialect(oracle, "SELECT TRIM(symbol) AS t FROM db.bars")).doesNotContain("TRIM");
+  }
+
   // -------------------------------------------------------- integer division (F27, ADR 0027)
 
   /**

@@ -918,6 +918,13 @@ public final class RelToIr {
     Set<Integer> bounds = boundIndexes(pushed);
     int position = 0;
     for (int index : generated.placeholders()) {
+      RexNode derived = generated.derived().get(index);
+      if (derived != null) {
+        // Design 93: computed from the statement's parameters as the executor binds them.
+        ir.addParameters(rex.convert(derived));
+        position++;
+        continue;
+      }
       RexDynamicParam parameter = byIndex.get(index);
       if (parameter == null) {
         throw new IllegalStateException(
