@@ -145,3 +145,52 @@ jobs:
       - name: the README quickstart still works
         run: ./scripts/quickstart.sh
 
+  oracle:
+    name: oracle (${{ matrix.oracle.name }})
+    runs-on: ubuntu-latest
+    needs: [planner, dotnet]
+    # The Oracle source against each release it supports (design 93, decision i): 18c and 21c
+    # Express Edition, which have images for x86 only, and the current Free release. The container
+    # publishes its listener on 127.0.0.1 only, with a password made for this run (D399);
+    # OracleFixture reuses it by name, and REQUIRED=1 turns a missing server into a failure.
+    strategy:
+      fail-fast: false
+      matrix:
+        oracle:
+          - { name: 18c XE, image: 'gvenzl/oracle-xe:18-slim', service: XEPDB1 }
+          - { name: 21c XE, image: 'gvenzl/oracle-xe:21-slim', service: XEPDB1 }
+          - { name: Free, image: 'gvenzl/oracle-free:slim', service: FREEPDB1 }
+    env:
+      CHALK_TEST_ORACLE_REQUIRED: '1'
+      CHALK_TEST_ORACLE_CONTAINER: chalk-oracle
+      CHALK_TEST_ORACLE_SERVICE: ${{ matrix.oracle.service }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: start Oracle
+        run: |
+          password="C$(openssl rand -hex 12)"
+          echo "::add-mask::$password"
+          echo "CHALK_TEST_ORACLE_PASSWORD=$password" >> "$GITHUB_ENV"
+          ORACLE_PASSWORD="$password" docker run -d --name chalk-oracle \
+            -p 127.0.0.1::1521 -e ORACLE_PASSWORD '${{ matrix.oracle.image }}'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: dotnet/global.json
+      - name: download shadow jar
+        uses: actions/download-artifact@v4
+        with:
+          name: chalk-planner-jar
+          path: planner/build/libs
+      - name: build
+        run: dotnet build dotnet/Chalk.slnx -c Release
+      - name: the Oracle tests
+        # OracleFixture waits for the database to open before the first test.
+        run: dotnet test dotnet/tests/Chalk.Integration.Tests -c Release --no-build --filter "FullyQualifiedName~Oracle"
+      - name: stop Oracle
+        if: always()
+        run: docker rm -f chalk-oracle
+
