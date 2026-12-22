@@ -223,7 +223,6 @@ jobs:
             ExtensionPaths = @("$env:PQ_EXTENSION")
             QueryFilePath = (Resolve-Path $tests).Path
             DiagnosticChannels = @('Odbc')
-            FailOnMissingOutputFile = $true
             IntermediateTestResultsFolder = "$results"
             PersistIntermediateTestResults = $true
           } | ConvertTo-Json | Set-Content -Path $settings
@@ -250,7 +249,28 @@ jobs:
             }
           }
           if ($failed.Count -gt 0) { throw "$($failed.Count) M tests differ from the recorded corpus." }
-          Write-Output "$($ended.Count) M tests match the recorded corpus."
+          # A test with no recording yet is recorded by this run, and printed: its result, then the SQL
+          # Power Query sent for it. It is uploaded for a maintainer to read and commit.
+          $new = @($ended | Where-Object { $_.reason -eq 'OutputFileGenerated' })
+          foreach ($test in $new) {
+            $name = (Split-Path $test.filePath -Leaf) -replace '\.query\.pq$', ''
+            foreach ($file in (Join-Path $tests "${name}.query.pqout"), (Join-Path $diagnostics "${name}.odbc.diagnostics")) {
+              Write-Output "::group::newly recorded: $(Split-Path $file -Leaf)"
+              if (Test-Path $file) {
+                $text = Get-Content $file -Raw
+                if ($text.Length -gt 6000) { $text = $text.Substring(0, 6000) + "`n... ($($text.Length) characters in all)" }
+                Write-Output $text
+              } else {
+                Write-Output 'PQTest wrote no such file: no SQL was sent for this test.'
+              }
+              Write-Output '::endgroup::'
+            }
+          }
+          if ($new.Count -gt 0) {
+            Write-Output "::warning::$($new.Count) M tests had no recording and were recorded by this run. Read them above and commit them from the artifact."
+            "NEW_RECORDED=1" >> $env:GITHUB_ENV
+          }
+          Write-Output "$($ended.Count - $new.Count) M tests match the recorded corpus."
           $global:LASTEXITCODE = 0
 
       - name: record the corpus
@@ -262,7 +282,7 @@ jobs:
 
       - name: upload the recording
         # Also when recording failed part-way: what it did write shows why.
-        if: ${{ !cancelled() && (inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1') }}
+        if: ${{ !cancelled() && (inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1' || env.NEW_RECORDED == '1') }}
         uses: actions/upload-artifact@v4
         with:
           name: excel-corpus
