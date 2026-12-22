@@ -6,12 +6,18 @@ section ChalkQLTest;
 
 // limitClause chooses the row reduction clause Power Query writes for Table.FirstN, as the ODBC connector's
 // "Supported row reduction clauses" option does in Excel: None, Top, Limit, LimitOffset or AnsiSql2008.
+//
+// literals, when true, has Power Query write a value into its SQL as a literal. Excel's own ODBC connector
+// cannot ask for that: without it Power Query sends each value as a bound parameter, which Apache's driver
+// has no way to take, so a filter is not sent to the server at all. Only a custom connector can set it,
+// which Power BI loads and Excel does not. The tests named "-literals" measure what such a connector gets.
 [DataSource.Kind = "ChalkQLTest"]
-shared ChalkQLTest.Contents = Value.ReplaceType(Contents, type function (optional limitClause as text) as table);
+shared ChalkQLTest.Contents = Value.ReplaceType(Contents, type function (optional limitClause as text, optional literals as logical) as table);
 
-Contents = (optional limitClause as text) as table =>
+Contents = (optional limitClause as text, optional literals as logical) as table =>
     let
         Credential = Extension.CurrentCredential(),
+        Inline = literals = true,
         Limit =
             if limitClause = "Top" then LimitClauseKind.Top
             else if limitClause = "Limit" then LimitClauseKind.Limit
@@ -23,7 +29,14 @@ Contents = (optional limitClause as text) as table =>
             [
                 HierarchicalNavigation = true,
                 CredentialConnectionString = [UID = Credential[Username], PWD = Credential[Password]],
-                SqlCapabilities = [LimitClauseKind = Limit]
+                SqlCapabilities = [
+                    LimitClauseKind = Limit,
+                    SupportsNumericLiterals = Inline,
+                    SupportsStringLiterals = Inline,
+                    SupportsOdbcDateLiterals = Inline,
+                    SupportsOdbcTimeLiterals = Inline,
+                    SupportsOdbcTimestampLiterals = Inline
+                ]
             ])
     in
         Source;
