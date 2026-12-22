@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <RootNamespace>Chalk.FlightSql.Windows.Tests</RootNamespace>
+    <!-- System.Data.Odbc's GetSchema reads its own table of collections as a DataSet with a locale, which
+         the repository's culture-invariant setting refuses ("1033 is an invalid culture identifier"). -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <!--

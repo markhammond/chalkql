@@ -88,13 +88,14 @@ public sealed class OdbcTests
     {
         using var connection = Open();
 
-        var row = Rows(connection, "SELECT Id, Symbol, Qty, Price, Day FROM trades WHERE Id = 1").Single();
+        // Trade 2 is on desk 1, Alice's. Trade 1 is on desk 2, which the policy does not show her.
+        var row = Rows(connection, "SELECT Id, Symbol, Qty, Price, Day FROM trades WHERE Id = 2").Single();
 
-        Assert.Equal(1, Convert.ToInt32(row[0], System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal("JPY", row[1]);
-        Assert.Equal(100L, Convert.ToInt64(row[2], System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal(1.3929m, Convert.ToDecimal(row[3], System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal(new DateTime(2026, 12, 2), Convert.ToDateTime(row[4], System.Globalization.CultureInfo.InvariantCulture).Date);
+        Assert.Equal(2, Convert.ToInt32(row[0], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("GBP", row[1]);
+        Assert.Equal(200L, Convert.ToInt64(row[2], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(1.5357m, Convert.ToDecimal(row[3], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(new DateTime(2026, 12, 3), Convert.ToDateTime(row[4], System.Globalization.CultureInfo.InvariantCulture).Date);
     }
 
     /// <summary>A wrong key is refused as an authentication failure, without the key in the message.</summary>
