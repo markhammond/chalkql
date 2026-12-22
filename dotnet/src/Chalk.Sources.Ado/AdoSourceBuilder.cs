@@ -423,6 +423,15 @@ public sealed class AdoSourceBuilder
     /// </remarks>
     public AdoSource Build()
     {
+        if (_traits?.ProfileForServer is { } forServer)
+        {
+            using var connection = _connect();
+            connection.Open();
+            _profile = forServer(connection, _profile)
+                ?? throw new InvalidOperationException(
+                    "AdoProviderTraits.ProfileForServer returned null; return the profile to use.");
+        }
+
         // A native function the source runs itself has to be in `native_functions` for the pushdown
         // gate to allow it; declaring it twice would be a way to get that wrong, so the builder
         // derives the list rather than asking for it.
@@ -506,6 +515,33 @@ public sealed class AdoSourceBuilder
         return source;
     }
 
+    /// <summary>A provider's discovered table as the registration the stock discovery would give.</summary>
+    private static TableRegistration Registration(AdoDiscoveredTable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        return new AdoTableBuilder(table.Name, table.Columns, table.RemoteName).Build() with
+        {
+            Refused = table.Refused,
+        };
+    }
+
+    /// <summary>
+    /// Refuses a discovered table with a column ChalkQL has no exact type for, once it is known to
+    /// be registered: a table the host registered by hand is skipped before this.
+    /// </summary>
+    private static void RefuseUnheld(TableRegistration table)
+    {
+        if (table.Refused.Count > 0)
+        {
+            throw new CatalogValidationException(
+                ChalkErrorCodes.UnsupportedType,
+                $"table '{table.RemoteName}'",
+                string.Join(" ", table.Refused)
+                    + " Register the table by hand with AddTable and explicit columns, leaving those "
+                    + "out or giving them a type the database converts to; discovery then skips it.");
+        }
+    }
+
     /// <summary>
     /// The tables as the database has them now: the hand-registered ones, the individually
     /// discovered-and-configured ones, then whatever broad discovery finds that neither already
@@ -536,13 +572,9 @@ public sealed class AdoSourceBuilder
             {
                 if (!discoveredBySchema.TryGetValue(schema, out var discovered))
                 {
-                    discovered =
-                    [
-                        .. AdoDiscovery.Tables(
-                            connection,
-                            schema,
-                            _profile),
-                    ];
+                    discovered = _traits?.Discover is { } discover
+                        ? [.. discover(connection, schema).Select(Registration)]
+                        : [.. AdoDiscovery.Tables(connection, schema, _profile)];
 
                     discoveredBySchema[schema] = discovered;
                 }
@@ -604,6 +636,8 @@ public sealed class AdoSourceBuilder
                             + $"to register as '{request.Name}'.");
                     }
 
+                    RefuseUnheld(match);
+
                     var builder = new AdoTableBuilder(
                         request.Name,
                         match,
@@ -631,6 +665,7 @@ public sealed class AdoSourceBuilder
 
                     if (!alreadyRegistered)
                     {
+                        RefuseUnheld(discovered);
                         registrations.Add(discovered);
                     }
                 }
@@ -865,7 +900,14 @@ internal sealed record DiscoveredTableRegistration(
 internal sealed record TableRegistration(
     TableDescriptor Descriptor,
     string RemoteName,
-    IReadOnlyList<DeclaredForeignKey> ForeignKeys);
+    IReadOnlyList<DeclaredForeignKey> ForeignKeys)
+{
+    /// <summary>
+    /// The columns a provider's own discovery found no exact type for
+    /// (<see cref="AdoDiscoveredTable.Refused"/>): registering the table refuses it with these.
+    /// </summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
+}
 
 /// <summary>A foreign key whose parent columns are still names, because the parent may come later.</summary>
 internal sealed record DeclaredForeignKey(
