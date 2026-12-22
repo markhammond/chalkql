@@ -227,21 +227,31 @@ jobs:
             IntermediateTestResultsFolder = "$results"
             PersistIntermediateTestResults = $true
           } | ConvertTo-Json | Set-Content -Path $settings
-          $out = & $env:PQTEST run-compare -sf $settings -dfp $diagnostics -p --format batch | Out-String
-          Set-Content (Join-Path $env:RUNNER_TEMP 'pqtest.json') $out
-          $failed = @(($out | ConvertFrom-Json) | Where-Object { $_.Status -ne 'Passed' })
-          foreach ($test in $failed) {
-            Write-Output "::error::$($test.Name): $($test.Status)"
-            foreach ($o in $test.Output) { Write-Output "  $($o.Status): $($o.OutputError) $($o.SourceError)" }
+          # PQTest prints one line for each test as it ends, "testEnd: " and a JSON object with the test's
+          # file, status and reason, as its recording runs showed.
+          $lines = @(& $env:PQTEST run-compare -sf $settings -dfp $diagnostics -p 2>&1 | ForEach-Object { "$_" })
+          $lines | Set-Content (Join-Path $env:RUNNER_TEMP 'pqtest.json')
+          $ended = @($lines | Where-Object { $_ -like 'testEnd: *' } | ForEach-Object { $_.Substring(9) | ConvertFrom-Json })
+          $queries = @(Get-ChildItem $tests -Filter '*.query.pq')
+          if ($ended.Count -ne $queries.Count) {
+            $lines | Write-Output
+            throw "PQTest reported $($ended.Count) tests of $($queries.Count): its output is above."
           }
-          if ($failed.Count -gt 0) {
-            # The SQL that differs: the recorded diagnostics against this run's.
-            foreach ($actual in Get-ChildItem $results -Filter '*.diagnostics' -Recurse) {
-              $expected = Join-Path $diagnostics ($actual.Name -replace '\.odbc\.diagnostics$', '.diagnostics')
+          $failed = @($ended | Where-Object { $_.status -ne 'Passed' })
+          foreach ($test in $failed) {
+            $name = (Split-Path $test.filePath -Leaf) -replace '\.query\.pq$', ''
+            Write-Output "::error::${name}: $($test.status) $($test.reason)"
+            Write-Output ($test | ConvertTo-Json -Depth 8)
+            # What differs: the recorded result and SQL against this run's, which PQTest keeps in its
+            # intermediate folder.
+            foreach ($actual in Get-ChildItem $results -Recurse -File | Where-Object { $_.Name -like "${name}.*" -and $_.Extension -in '.pqout', '.diagnostics' }) {
+              $expected = if ($actual.Extension -eq '.pqout') { Join-Path $tests "${name}.query.pqout" } else { Join-Path $diagnostics "${name}.odbc.diagnostics" }
               if (Test-Path $expected) { git diff --no-index -- $expected $actual.FullName }
             }
-            throw "$($failed.Count) M tests differ from the recorded corpus."
           }
+          if ($failed.Count -gt 0) { throw "$($failed.Count) M tests differ from the recorded corpus." }
+          Write-Output "$($ended.Count) M tests match the recorded corpus."
+          $global:LASTEXITCODE = 0
 
       - name: record the corpus
         if: ${{ inputs.record || env.RECORD == '1' }}
