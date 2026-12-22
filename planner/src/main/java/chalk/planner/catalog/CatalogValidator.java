@@ -780,6 +780,19 @@ public final class CatalogValidator {
                 + column.getPaddedLength()
                 + "; a padded length is a char(n)'s n, given with strings_differ_in_source");
       }
+      // Design 93: UTF-16 storage, a STRING's alone and never beside strings_differ_in_source.
+      // Mirrors Chalk.Catalog's check.
+      if (column.getUtf16InSource()
+          && (column.getType().getKind() != TypeKind.TYPE_KIND_STRING
+              || column.getStringsDifferInSource())) {
+        throw new InvalidCatalogException(
+            ErrorCode.UNSUPPORTED_TYPE,
+            columnPath + " (" + column.getName() + ")",
+            "column '"
+                + column.getName()
+                + "' says utf16_in_source; that says how the source holds a STRING column's values,"
+                + " and a STRING's alone, never with strings_differ_in_source");
+      }
       // D302: a composite column is a member of an in-process source's own records; a REMOTE source
       // would need its provider's reader for a STRUCT or a ROW. Mirrors Chalk.Catalog's check.
       if (column.getType().getKind() == TypeKind.TYPE_KIND_COMPOSITE

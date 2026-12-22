@@ -345,6 +345,7 @@ internal static class CatalogProtoMapping
             Statistics = ToProto(c.Statistics, c.Type, $"table '{table.Name}' column '{c.Name}'"),
             StringsDifferInSource = c.StringsDifferInSource,
             PaddedLength = (uint)Math.Max(c.PaddedLength, 0),
+            Utf16InSource = c.Utf16InSource,
         }));
         foreach (var key in table.UniqueKeys)
         {
@@ -538,6 +539,7 @@ internal static class CatalogProtoMapping
                     Statistics = FromProto(c.Statistics, type),
                     StringsDifferInSource = c.StringsDifferInSource,
                     PaddedLength = (int)Math.Min(c.PaddedLength, int.MaxValue),
+                    Utf16InSource = c.Utf16InSource,
                 };
             })
             .ToArray(),
