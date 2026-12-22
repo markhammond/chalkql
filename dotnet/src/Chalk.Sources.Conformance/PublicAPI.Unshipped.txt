@@ -186,3 +186,5 @@ static Chalk.Sources.Conformance.PolicyBattery.Check(Chalk.Sources.Conformance.B
 static Chalk.Sources.Conformance.PolicyConformance.Check(Chalk.Sources.Conformance.PolicyCase! claims) -> System.Collections.Generic.IReadOnlyList<Chalk.Sources.Conformance.ConformanceFinding!>!
 static Chalk.Sources.Conformance.SourceConformance.RunAsync(Chalk.Sources.ISourceRuntime! source, Chalk.Sources.Conformance.ConformanceOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.Sources.Conformance.ConformanceReport!>!
 static Chalk.Sources.Conformance.SourceConformance.VerifyAsync(Chalk.Sources.ISourceRuntime! source, Chalk.Sources.Conformance.ConformanceOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.Sources.Conformance.ConformanceReport!>!
+Chalk.Sources.Conformance.ConformanceReport.Incomplete.get -> bool
+Chalk.Sources.Conformance.ConformanceReport.Incomplete.init -> void

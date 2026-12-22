@@ -14,7 +14,7 @@ PASS PredicateShape.Like: declared pushable with Chalk's semantics, observed the
 PASS PredicateShape.LikePrefix: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
 PASS SupportsProject: declared the source projects columns, observed 16 rows of 2 columns, as the scan has
 PASS SupportsCase: declared the source evaluates CASE as Chalk does, observed the same 8 rows the scan gives
-PASS SupportsLimit: declared the source honours LIMIT, observed 3 rows for LIMIT 3
+PASS SupportsLimit: declared the source honours a row limit, observed 3 rows for LIMIT 3
 PASS SupportsGroupBy: declared the source groups as Chalk does, observed 4 groups, as the scan has
 PASS string collation: declared Locale, observed 'alpha' matched only itself, which is code-point comparison
 PASS string equality: declared EqualityMatchesCodePoints: strings equal only when their code points are, whatever the order, observed case, an accent's encoding and a trailing space all tell strings apart, and the text column groups into 15, as Chalk's

@@ -803,8 +803,9 @@ internal static class DialectProbes
         const string Value =
             "0123456789012345678901234567890123456789012345678901234567890123456789012345678901";
 
+        var text = KitSql.StringType(context.Profile);
         var sql =
-            $"SELECT CAST('{Value}' AS VARCHAR) AS {context.Column("v")} FROM {context.TableName()} "
+            $"SELECT CAST('{Value}' AS {text}) AS {context.Column("v")} FROM {context.TableName()} "
             + $"WHERE {context.Column("id")} = 1";
         IReadOnlyList<ColumnDescriptor> columns =
             [new() { Name = "v", Type = ChalkType.String(nullable: true) }];
@@ -821,7 +822,7 @@ internal static class DialectProbes
             {
                 Subject = "string cast truncation",
                 Declared = "an unbounded string cast keeps the value, as Chalk's does",
-                Observed = $"all {Value.Length} characters survived CAST(... AS VARCHAR)",
+                Observed = $"all {Value.Length} characters survived CAST(... AS {text})",
                 Outcome = ConformanceOutcome.Pass,
             }
             : new ConformanceFinding

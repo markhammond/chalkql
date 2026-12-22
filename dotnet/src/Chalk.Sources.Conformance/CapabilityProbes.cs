@@ -251,7 +251,8 @@ internal static class CapabilityProbes
     private static async Task<ConformanceFinding> LimitAsync(
         ConformanceContext context, CancellationToken ct)
     {
-        var sql = $"SELECT {context.Column("id")} FROM {context.TableName()} LIMIT 3";
+        var limit = KitSql.RowLimit(context.Profile, 3);
+        var sql = $"SELECT {context.Column("id")} FROM {context.TableName()} {limit}";
         try
         {
             var rows = await context.QueryAsync(sql, context.IdOnly, ct).ConfigureAwait(false);
@@ -259,14 +260,14 @@ internal static class CapabilityProbes
                 ? new ConformanceFinding
                 {
                     Subject = "SupportsLimit",
-                    Declared = "the source honours LIMIT",
-                    Observed = "3 rows for LIMIT 3",
+                    Declared = "the source honours a row limit",
+                    Observed = $"3 rows for {limit}",
                     Outcome = ConformanceOutcome.Pass,
                 }
                 : new ConformanceFinding
                 {
                     Subject = "SupportsLimit",
-                    Declared = "3 rows for LIMIT 3",
+                    Declared = $"3 rows for {limit}",
                     Observed = $"{rows.Count} rows",
                     Outcome = ConformanceOutcome.Fail,
                 };
