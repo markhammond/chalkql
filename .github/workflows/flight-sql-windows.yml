@@ -116,6 +116,8 @@ jobs:
       - name: start the sample host on loopback
         run: |
           $env:ASPNETCORE_ENVIRONMENT = 'Development'
+          # 127.0.0.1 alone, not localhost: every client then reaches the host over IPv4, so the address a
+          # person signed in from is the address the driver connects from, which the session rule compares.
           $env:Kestrel__Endpoints__Https__Url = 'https://127.0.0.1:5443'
           $env:Kestrel__Endpoints__Https__Protocols = 'Http1AndHttp2'
           $env:Kestrel__Endpoints__Https__Certificate__Path = $env:TLS_PFX
@@ -125,10 +127,16 @@ jobs:
           "KEYS_DB=$env:Keys__Database" >> $env:GITHUB_ENV
           $env:DataProtection__Keys = Join-Path $env:RUNNER_TEMP 'data-protection'
           $env:Logging__LogLevel__Chalk = 'Debug'
+          # Each request's first line, so that a failed step shows how far a sign-in got.
+          ${env:Logging__LogLevel__Microsoft.AspNetCore.Hosting.Diagnostics} = 'Information'
           $log = Join-Path $env:RUNNER_TEMP 'sample.log'
           $bin = Resolve-Path 'dotnet/samples/Chalk.Sample.FlightSql/bin/Release/net10.0'
-          $host_ = Start-Process dotnet -ArgumentList (Join-Path $bin 'Chalk.Sample.FlightSql.dll') -WorkingDirectory $bin `
-            -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+          # Started through cmd in a hidden window of its own, with cmd writing its output to the log: the host
+          # then shares neither this step's console nor its handles, and outlives the step. SAMPLE_PID is cmd's;
+          # stopping its tree stops the host and the planner it started.
+          $dll = Join-Path $bin 'Chalk.Sample.FlightSql.dll'
+          $host_ = Start-Process cmd -ArgumentList '/c', "dotnet `"$dll`" > `"$log`" 2> `"$log.err`"" `
+            -WorkingDirectory $bin -WindowStyle Hidden -PassThru
           "SAMPLE_PID=$($host_.Id)" >> $env:GITHUB_ENV
           for ($i = 0; $i -lt 120; $i++) {
             try { Invoke-WebRequest -Uri "$env:BASE_URL/" -UseBasicParsing | Out-Null; Write-Output 'the sample host answers'; exit 0 } catch { Start-Sleep -Seconds 1 }
@@ -222,11 +230,32 @@ jobs:
             dotnet/tests/Chalk.FlightSql.Windows.Tests/M/*.diagnostics
           if-no-files-found: error
 
+      - name: show the sample host's state and log
+        if: failure()
+        run: |
+          # What a failed step needs to be understood from the job's log alone. The host logs no key, no
+          # bearer and no statement's values.
+          if ($env:SAMPLE_PID) {
+            $running = Get-Process -Id $env:SAMPLE_PID -ErrorAction SilentlyContinue
+            Write-Output ("the sample host's process tree (cmd " + $env:SAMPLE_PID + "): " + $(if ($running) { 'running' } else { 'gone' }))
+          }
+          Write-Output 'listening on port 5443:'
+          netstat -ano | Select-String -Pattern ':5443\s' | ForEach-Object { $_.Line }
+          foreach ($file in (Join-Path $env:RUNNER_TEMP 'sample.log'), (Join-Path $env:RUNNER_TEMP 'sample.log.err')) {
+            if (Test-Path $file) {
+              Write-Output "::group::$(Split-Path $file -Leaf), its last 300 lines"
+              Get-Content $file -Tail 300
+              Write-Output '::endgroup::'
+            }
+          }
+          $global:LASTEXITCODE = 0
+
       - name: stop the sample host and remove the certificate
         if: always()
         run: |
-          # The host and what it started, its planner among them.
-          if ($env:SAMPLE_PID) { taskkill /PID $env:SAMPLE_PID /T /F 2>&1 | Out-Null }
+          # The host and what it started, its planner among them. A host that is already gone is not a failure
+          # of this step: the step that needed it has said so.
+          if ($env:SAMPLE_PID) { taskkill /PID $env:SAMPLE_PID /T /F 2>&1 | Out-Null; $global:LASTEXITCODE = 0 }
           if ($env:TLS_THUMBPRINT) {
             Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\My | Where-Object Thumbprint -eq $env:TLS_THUMBPRINT | Remove-Item
           }
