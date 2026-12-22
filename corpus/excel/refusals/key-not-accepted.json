@@ -1,0 +1,14 @@
+{
+  "errors": [
+    {
+      "sqlState": "28000",
+      "nativeError": 200,
+      "message": "[Apache Arrow][Flight SQL] (200) Failed to authenticate with user and password: IOError: Flight returned unauthenticated error, with message: The user name or connection key was not accepted.. Detail: Unauthenticated"
+    },
+    {
+      "sqlState": "28000",
+      "nativeError": 200,
+      "message": "[Apache Arrow][Flight SQL] (200) Failed to authenticate with user and password: IOError: Flight returned unauthenticated error, with message: The user name or connection key was not accepted.. Detail: Unauthenticated[Apache Arrow][Flight SQL] (200) Failed to authenticate with user and password: IOError: Flight returned unauthenticated error, with message: The user name or connection key was not accepted.. Detail: Unauthenticated"
+    }
+  ]
+}

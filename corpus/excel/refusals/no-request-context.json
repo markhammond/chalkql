@@ -1,0 +1,14 @@
+{
+  "errors": [
+    {
+      "sqlState": "HY000",
+      "nativeError": 100,
+      "message": "[Apache Arrow][Flight SQL] (100) Flight returned unauthorized error, with message: The server gives this caller no request context, so nothing can be run for it."
+    },
+    {
+      "sqlState": "HY000",
+      "nativeError": 100,
+      "message": "[Apache Arrow][Flight SQL] (100) Flight returned unauthorized error, with message: The server gives this caller no request context, so nothing can be run for it.[Apache Arrow][Flight SQL] (100) Flight returned unauthorized error, with message: The server gives this caller no request context, so nothing can be run for it."
+    }
+  ]
+}

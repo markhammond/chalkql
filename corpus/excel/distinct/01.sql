@@ -1,0 +1,1 @@
+select distinct "Symbol" from "main"."trades"

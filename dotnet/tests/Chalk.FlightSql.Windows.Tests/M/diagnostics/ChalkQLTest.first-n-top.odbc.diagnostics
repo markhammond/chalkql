@@ -1,0 +1,10 @@
+[
+  {
+    "Command": "select top 5 \"Id\", \"Symbol\", \"Qty\", \"Price\", \"Day\", \"Desk\" from \"main\".\"trades\" order by \"Id\"",
+    "IsRegex": false
+  },
+  {
+    "Command": "select \"Id\", \"Symbol\", \"Qty\", \"Price\", \"Day\", \"Desk\" from \"main\".\"trades\"",
+    "IsRegex": false
+  }
+]
