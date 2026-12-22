@@ -38,6 +38,8 @@ What Oracle answers differently, ChalkQL writes around:
 - **Division.** An integer division is sent as `TRUNC(a / b)`, and a decimal one as a cast to its
   scale.
 - **Rounding.** A double cast to an integer is sent as `ROUND(TO_BINARY_DOUBLE(x))`, half to even.
+- **Keyset pages.** A page over a string cursor is sent so that an index on its keys answers it, an
+  empty-string cursor included.
 
 Parameters are bound so Oracle gets them exactly. A `double` is bound as `BINARY_DOUBLE` and a
 `float` as `BINARY_FLOAT`, where ODP.NET would round either to 15 digits.

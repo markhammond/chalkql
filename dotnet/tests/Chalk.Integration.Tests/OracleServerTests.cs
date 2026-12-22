@@ -100,6 +100,13 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("a double parameter keeps its last digit", "SELECT id FROM ora.probe WHERE id = 1 AND ? > CAST(0.3 AS DOUBLE)", [0.1 + 0.2]),
         ("a timestamp parameter to the microsecond", "SELECT id FROM ora.probe WHERE ts = ?", [new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified).AddTicks(10)]),
         ("a keyset page from parameters", "SELECT id, i FROM ora.probe WHERE (i, id) > (?, ?) ORDER BY i, id FETCH FIRST 3 ROWS ONLY", [5L, 1L]),
+        ("a keyset page over a string cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", ["a", 0L]),
+        ("a keyset page from an empty-string cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", ["", 0L]),
+        ("a keyset page from a NULL cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", [null, 0L]),
+        ("at or above a string parameter", "SELECT id FROM ora.probe WHERE s >= ?", ["pad"]),
+        ("at or above an empty-string parameter", "SELECT id FROM ora.probe WHERE s >= ?", [""]),
+        ("at or above a NULL parameter", "SELECT id FROM ora.probe WHERE s >= ?", [null]),
+        ("at or above a NULL parameter, or id 1", "SELECT id FROM ora.probe WHERE s >= ? OR id = 1", [null]),
     ];
 
     /// <summary>
@@ -218,6 +225,57 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
             (server.Major >= 23 ? ChalkType.Bool(nullable: true) : ChalkType.Int16(nullable: true)).ToString(),
             Kind("flag"));
         Assert.Equal(4, typed.Columns.Single(c => c.Name == "c").PaddedLength);
+    }
+
+    /// <summary>
+    /// Design 95 (F412): a keyset page over a string cursor seeks. Its leading bound is written with
+    /// <c>NVL</c> rather than beside its flag in an OR, and Oracle runs the page as an index range
+    /// scan; with the OR it read the index from its start. The plan is read from
+    /// <c>V$SQL_PLAN</c> as SYSTEM.
+    /// </summary>
+    [Fact]
+    public async Task A_keyset_page_over_a_string_cursor_seeks()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_seek");
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"pages\" (\"w\" VARCHAR2(20) NOT NULL, \"id\" NUMBER(9) NOT NULL PRIMARY KEY)",
+            "INSERT INTO \"pages\" SELECT 'k' || TO_CHAR(level, 'FM0000000'), level FROM dual CONNECT BY level <= 50000",
+            "CREATE INDEX \"pages_w_id\" ON \"pages\" (\"w\", \"id\")",
+            "BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"chalk_seek\"', '\"pages\"'); END;");
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_seek").Build();
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, source);
+        var prepared = await engine.PrepareAsync(
+            "SELECT w, id FROM ora.pages WHERE (w, id) > (?, ?) ORDER BY w, id FETCH FIRST 10 ROWS ONLY",
+            new PrepareOptions { Pushdown = PushdownLevel.Full });
+        var batches = await RunAsync(engine, prepared, ["k0037500", 37500L]);
+        var ids = batches.SelectMany(BatchReader.ToRows).Select(r => Convert.ToInt64(r[1], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        DifferentialRunner.Dispose(batches);
+        Assert.Equal(Enumerable.Range(37501, 10).Select(i => (long)i), ids);
+
+        const string page =
+            "FROM v$sql s WHERE s.parsing_schema_name = 'chalk_seek' "
+            + "AND s.sql_text LIKE '%\"pages\"%FETCH NEXT 10 ROWS ONLY%' AND s.sql_text NOT LIKE '%v$sql%'";
+        var plan = server.Query(
+            "SELECT LISTAGG(p.operation || ' ' || p.options, ', ') WITHIN GROUP (ORDER BY p.id) "
+            + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + page + ")");
+        var gets = long.Parse(
+            server.Query("SELECT MAX(CEIL(s.buffer_gets / GREATEST(s.executions, 1))) " + page).Trim(),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
+        // every block before the cursor.
+        Assert.True(
+            plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal)
+                && !plan.Contains("FULL", StringComparison.Ordinal)
+                && !plan.Contains("UNION", StringComparison.Ordinal)
+                && !plan.Contains("SORT ORDER BY", StringComparison.Ordinal)
+                && gets < 50,
+            $"plan: {plan}; buffer gets per execution: {gets}");
     }
 
     /// <summary>
