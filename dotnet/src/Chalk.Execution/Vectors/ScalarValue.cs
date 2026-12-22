@@ -211,19 +211,14 @@ internal sealed class ScalarValue
     {
         TypeKind.Date => DateOnly.FromDayNumber((int)Integer + 719_162),
         TypeKind.Time => new TimeOnly(Integer * TimeSpan.TicksPerMicrosecond),
-        TypeKind.Timestamp => Epoch(Integer, Type),
-        TypeKind.TimestampTz => new DateTimeOffset(Epoch(Integer, Type), TimeSpan.Zero),
+        // In whole numbers: a nanosecond count of today is past 2^53, where a double cannot hold
+        // every tick, so .1234567 came back .1234568.
+        TypeKind.Timestamp => ClrStorage.DateTimeOf(Integer, Type.Precision),
+        TypeKind.TimestampTz => ClrStorage.InstantOf(Integer, Type.Precision),
         TypeKind.IntervalDay => new TimeSpan(Integer * TimeSpan.TicksPerMicrosecond),
         TypeKind.List => Elements.Select(e => e.ToHost()).ToArray(),
         _ => ToClr(),
     };
-
-    private static DateTime Epoch(long units, ChalkType type)
-    {
-        var perSecond = Ir.IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
-        var ticks = units * (TimeSpan.TicksPerSecond / (double)perSecond);
-        return new DateTime(DateTime.UnixEpoch.Ticks + (long)ticks, DateTimeKind.Unspecified);
-    }
 
     public override string ToString() => IsNull
         ? "NULL"

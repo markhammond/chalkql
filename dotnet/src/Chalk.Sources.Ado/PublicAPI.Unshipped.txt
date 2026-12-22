@@ -121,3 +121,5 @@ static Chalk.Sources.Ado.DbDataReaderFetch.Instance.get -> Chalk.Sources.Ado.DbD
 Chalk.Sources.Ado.AdoSourceBuilder.Zone(string! zone) -> Chalk.Sources.Ado.AdoSourceBuilder!
 Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.get -> System.Func<System.Data.Common.DbException!, bool>?
 Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.init -> void
+Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.get -> System.Action<System.Data.Common.DbParameter!, Chalk.Catalog.ChalkType>?
+Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.init -> void
