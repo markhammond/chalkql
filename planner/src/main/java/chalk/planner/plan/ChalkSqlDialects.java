@@ -585,6 +585,74 @@ public final class ChalkSqlDialects {
     }
   }
 
+  /**
+   * Oracle, 18c and later (design 93, D402): Calcite's stock dialect, which already writes by the
+   * server's major version — a boolean literal as a condition before 23, {@code OFFSET … FETCH}
+   * from 12 — with the spellings Oracle refuses or reads otherwise written its own way.
+   */
+  public static final class Oracle extends org.apache.calcite.sql.dialect.OracleSqlDialect {
+    /** The widest {@code VARCHAR2} every Oracle takes, under {@code MAX_STRING_SIZE = STANDARD}. */
+    static final int MAX_VARCHAR2 = 4000;
+
+    public Oracle(Context context) {
+      super(context);
+    }
+
+    /**
+     * {@code CHAR_LENGTH(s)} is written {@code LENGTH(s)} (F393): Oracle has no {@code CHAR_LENGTH}
+     * (ORA-00904), and its {@code LENGTH} counts characters ({@code LENGTH('café')} is 4, measured on
+     * 26ai).
+     */
+    @Override
+    public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (call.getKind() == SqlKind.CHAR_LENGTH) {
+        SqlWriter.Frame frame = writer.startFunCall("LENGTH");
+        call.operand(0).unparse(writer, 0, 0);
+        writer.endFunCall(frame);
+        return;
+      }
+
+      super.unparseCall(writer, call, leftPrec, rightPrec);
+    }
+
+    /**
+     * Casts in Oracle's own types (F393). A string is a {@code VARCHAR2} of at most 4,000 bytes:
+     * Calcite's {@code VARCHAR(65536)} is past every Oracle's limit (ORA-00910). A double is a
+     * {@code BINARY_DOUBLE} and a float a {@code BINARY_FLOAT}, Oracle's IEEE types: the stock
+     * dialect's {@code DOUBLE PRECISION} is a decimal {@code FLOAT(126)}, which would compute in
+     * decimal what Chalk computes in binary.
+     */
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      String spelled =
+          switch (type.getSqlTypeName()) {
+            case VARCHAR, CHAR -> "VARCHAR2("
+                + (type.getPrecision() > 0 && type.getPrecision() <= MAX_VARCHAR2 ? type.getPrecision() : MAX_VARCHAR2)
+                + ")";
+            case DOUBLE -> "BINARY_DOUBLE";
+            case REAL, FLOAT -> "BINARY_FLOAT";
+            default -> null;
+          };
+      if (spelled == null) {
+        return super.getCastSpec(type);
+      }
+      return new SqlDataTypeSpec(
+          new org.apache.calcite.sql.SqlAlienSystemTypeNameSpec(spelled, type.getSqlTypeName(), SqlParserPos.ZERO),
+          SqlParserPos.ZERO);
+    }
+
+    /** A cast is written as the plan has it (F303): see {@link Ansi#supportsImplicitTypeCoercion}. */
+    @Override
+    public boolean supportsImplicitTypeCoercion(RexCall call) {
+      return false;
+    }
+
+    @Override
+    public String toString() {
+      return "ChalkOracleSqlDialect";
+    }
+  }
+
   /** Whether a dialect is one Chalk defined, for diagnostics. */
   /** ANSI, keeping the plan's casts (F303). */
   public static final class Ansi extends org.apache.calcite.sql.dialect.AnsiSqlDialect {

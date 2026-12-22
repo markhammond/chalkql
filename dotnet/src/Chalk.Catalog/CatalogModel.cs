@@ -1041,4 +1041,11 @@ public sealed class DialectProfileDescriptor
     /// <c>REAL</c> is 4 bytes, as in PostgreSQL, DuckDB and SQL Server.
     /// </summary>
     public bool FloatsAreDoubles { get; init; }
+
+    /// <summary>
+    /// The server's major version, where a dialect writes differently by it: Oracle before 23 has no
+    /// SQL <c>BOOLEAN</c>, and its dialect writes a boolean literal as a condition there. 0, the
+    /// default, is unknown, and each dialect takes its own default.
+    /// </summary>
+    public uint DatabaseMajorVersion { get; init; }
 }

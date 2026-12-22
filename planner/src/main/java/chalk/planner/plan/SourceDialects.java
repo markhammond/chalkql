@@ -59,7 +59,8 @@ public final class SourceDialects {
       EnumSet.of(
           SqlDialect.DatabaseProduct.SQLITE,
           SqlDialect.DatabaseProduct.DUCKDB,
-          SqlDialect.DatabaseProduct.POSTGRESQL);
+          SqlDialect.DatabaseProduct.POSTGRESQL,
+          SqlDialect.DatabaseProduct.ORACLE);
 
   /** The dialect for one source. Never null; an unknown name is ANSI. */
   public static SqlDialect of(DialectProfile profile) {
@@ -75,6 +76,8 @@ public final class SourceDialects {
       case "ansi" -> new ChalkSqlDialects.Ansi(context);
       case "mysql" -> new ChalkSqlDialects.MySql(context.withDatabaseProduct(
           SqlDialect.DatabaseProduct.MYSQL));
+      case "oracle" -> new ChalkSqlDialects.Oracle(context.withDatabaseProduct(
+          SqlDialect.DatabaseProduct.ORACLE));
       default -> {
         SqlDialect.DatabaseProduct product = parseProduct(name);
         SqlDialect stock = product == null ? null : stockDialect(product, context);
@@ -102,6 +105,7 @@ public final class SourceDialects {
     presets.add(new DialectPreset("sqlite", "SQLITE", true, List.of()));
     presets.add(new DialectPreset("duckdb", "DUCKDB", true, List.of()));
     presets.add(new DialectPreset("postgresql", "POSTGRESQL", true, List.of("postgres")));
+    presets.add(new DialectPreset("oracle", "ORACLE", true, List.of()));
     presets.add(new DialectPreset("ansi", "", true, List.of()));
     for (SqlDialect.DatabaseProduct product : SqlDialect.DatabaseProduct.values()) {
       // The tuned three are already listed above, under the name the profile actually spells; an
@@ -558,6 +562,11 @@ public final class SourceDialects {
             .withCaseSensitive(profile.getCaseSensitiveIdentifiers())
             .withNullCollation(nullCollation(profile))
             .withDataTypeSystem(ChalkTypeSystem.INSTANCE);
+    // The server's major version, where the profile knows it: Calcite's Oracle dialect writes
+    // booleans, a boolean CASE and OFFSET … FETCH by it (design 93).
+    if (profile.getDatabaseMajorVersion() > 0) {
+      context = context.withDatabaseMajorVersion(profile.getDatabaseMajorVersion());
+    }
     SqlConformanceEnum conformance = conformance(profile);
     return conformance == null ? context : context.withConformance(conformance);
   }

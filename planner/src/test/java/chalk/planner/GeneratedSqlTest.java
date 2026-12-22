@@ -212,26 +212,72 @@ class GeneratedSqlTest {
 
   /**
    * D249: a source whose profile names a plain Calcite {@code DatabaseProduct} — not one of the
-   * four tuned presets — renders in that product's own spelling, over the same per-profile quoting
-   * the tuned ones get. Oracle spells a fetch {@code FETCH NEXT n ROWS ONLY} rather than SQLite's
-   * and DuckDB's {@code LIMIT n}, which is enough to show the dialect took.
+   * tuned presets — renders in that product's own spelling, over the same per-profile quoting the
+   * tuned ones get. Db2 spells a fetch {@code FETCH … ROWS ONLY} rather than SQLite's and DuckDB's
+   * {@code LIMIT n}, which is enough to show the dialect took.
    */
   @Test
   void an_untuned_product_dialect_renders_in_its_own_spelling() {
-    DialectProfile oracle =
+    DialectProfile db2 =
         DialectProfile.newBuilder()
-            .setDialect("oracle")
+            .setDialect("db2")
             .setQuoting(chalk.ir.v1.IdentifierQuoting.IDENTIFIER_QUOTING_DOUBLE_QUOTE)
             .setQuotedCasing(chalk.ir.v1.IdentifierCasing.IDENTIFIER_CASING_UNCHANGED)
             .setCaseSensitiveIdentifiers(true)
             .build();
 
     String sql =
-        remoteQuery(oracle, "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 LIMIT 5")
+        remoteQuery(db2, "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 LIMIT 5")
             .getQueryText();
 
-    assertThat(sql).containsIgnoringCase("FETCH NEXT 5 ROWS ONLY").doesNotContainIgnoringCase("LIMIT");
+    assertThat(sql).containsIgnoringCase("5 ROWS ONLY").doesNotContainIgnoringCase("LIMIT");
     assertThat(sql).contains("\"l_orderkey\"").contains("\"lineitem\"");
+  }
+
+  // -------------------------------------------------------- Oracle (design 93, D402)
+
+  /**
+   * Oracle is sent {@code LENGTH} for {@code CHAR_LENGTH}, which it doesn't have (ORA-00904), and
+   * casts in its own types (F393): a string as {@code VARCHAR2(4000)}, past which Calcite's
+   * {@code VARCHAR(65536)} failed (ORA-00910), and a double as {@code BINARY_DOUBLE}, Oracle's IEEE
+   * type, where the stock dialect's {@code DOUBLE PRECISION} is a decimal {@code FLOAT(126)}.
+   */
+  @Test
+  void oracle_is_sent_length_and_its_own_cast_types() {
+    SourceCapabilities lengths =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_CHAR_LENGTH).build();
+    String length =
+        remoteQuery(lengths, TestCatalogs.oracleProfile(23), "SELECT symbol FROM db.bars WHERE CHAR_LENGTH(symbol) = 7")
+            .getQueryText();
+    String casts =
+        remoteQuery(
+                TestCatalogs.oracleProfile(23),
+                "SELECT symbol, CAST(volume AS DOUBLE) AS d, CAST(volume AS VARCHAR) AS v FROM db.bars")
+            .getQueryText();
+
+    assertThat(length).contains("LENGTH(\"symbol\") = 7").doesNotContain("CHAR_LENGTH");
+    assertThat(casts)
+        .contains("AS BINARY_DOUBLE")
+        .contains("AS VARCHAR2(4000)")
+        .doesNotContain("DOUBLE PRECISION")
+        .doesNotContain("VARCHAR(65536)");
+  }
+
+  /**
+   * The profile's server version reaches Calcite's Oracle dialect, which writes by it: a row limit
+   * as {@code FETCH NEXT} on 18c as on 23, and a table alias without {@code AS} on both.
+   */
+  @Test
+  void oracle_writes_a_fetch_and_bare_aliases_from_18c() {
+    for (int version : new int[] {18, 23}) {
+      String sql =
+          remoteQuery(
+                  TestCatalogs.oracleProfile(version),
+                  "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 ORDER BY l_orderkey LIMIT 5")
+              .getQueryText();
+
+      assertThat(sql).as("Oracle %d", version).contains("FETCH NEXT 5 ROWS ONLY").doesNotContain(" AS \"t\"");
+    }
   }
 
   // -------------------------------------------------------- integer division (F27, ADR 0027)
