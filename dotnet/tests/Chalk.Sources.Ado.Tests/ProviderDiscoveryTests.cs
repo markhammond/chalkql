@@ -51,7 +51,7 @@ public sealed class ProviderDiscoveryTests
 
         Assert.Equal(ChalkErrorCodes.UnsupportedType, refusal.Code);
         Assert.Contains("SALES.NOTES", refusal.Message, StringComparison.Ordinal);
-        Assert.Contains("column 'BODY' is a CLOB", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("Column 'BODY' is declared CLOB", refusal.Message, StringComparison.Ordinal);
     }
 
     /// <summary>The host's own registration of that table is what discovery then skips, so it is not refused.</summary>
@@ -132,7 +132,7 @@ public sealed class ProviderDiscoveryTests
         Name = "NOTES",
         RemoteName = "SALES.NOTES",
         Columns = [Column("ID", ChalkType.Int64(nullable: false))],
-        Refused = ["column 'BODY' is a CLOB, which can't be compared."],
+        Refused = ["Column 'BODY' is declared CLOB, which can't be compared."],
     };
 
     private static ColumnDescriptor Column(string name, ChalkType type) => new() { Name = name, Type = type };

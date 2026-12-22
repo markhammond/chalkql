@@ -28,7 +28,7 @@ internal sealed class FakeConnection : DbConnection
 
     public override string DataSource => "fake";
 
-    public override string ServerVersion => "1.0";
+    public override string ServerVersion => _provider.ServerVersion;
 
     public override ConnectionState State => _state;
 
@@ -138,6 +138,9 @@ internal sealed class FakeProvider
 
     /// <summary>The parameters each command was run with, in order.</summary>
     public System.Collections.Concurrent.ConcurrentQueue<(string Name, object? Value, DbType DbType)[]> Bound { get; } = new();
+
+    /// <summary>What the connection reports as <see cref="DbConnection.ServerVersion"/>.</summary>
+    public string ServerVersion { get; init; } = "1.0";
 
     public DbConnection Connect() => new FakeConnection(this);
 }

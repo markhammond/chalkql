@@ -26,6 +26,7 @@
     <ProjectReference Include="../../src/Chalk.Sources.Poco/Chalk.Sources.Poco.csproj" />
     <ProjectReference Include="../../src/Chalk.Sources.Ado/Chalk.Sources.Ado.csproj" />
     <ProjectReference Include="../../src/Chalk.Sources.DuckDb/Chalk.Sources.DuckDb.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Oracle/Chalk.Sources.Oracle.csproj" />
     <ProjectReference Include="../../src/Chalk.Execution/Chalk.Execution.csproj" />
     <ProjectReference Include="../../src/Chalk.Client/Chalk.Client.csproj" />
     <ProjectReference Include="../../src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
