@@ -21,6 +21,8 @@ $corpus = Join-Path $root 'corpus/excel'
 Get-ChildItem $tests -Include '*.pqout', '*.diagnostics' -Recurse | Remove-Item
 Get-ChildItem $corpus -Directory | Where-Object Name -ne 'refusals' | Remove-Item -Recurse
 
+# PQTest's folder for intermediate results, which also takes what it printed: made here, since nothing else has.
+New-Item -ItemType Directory -Force -Path $Results | Out-Null
 & $PQTest run-compare -e $Extension -q $tests -dc Odbc -p -itrf $Results -pitr | Tee-Object -FilePath (Join-Path $Results 'record.json')
 if ($LASTEXITCODE -ne 0) { Write-Output "::warning::PQTest exited $LASTEXITCODE while recording; read record.json" }
 
