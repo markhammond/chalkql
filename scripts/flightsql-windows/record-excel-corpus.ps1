@@ -23,7 +23,20 @@ Get-ChildItem $corpus -Directory | Where-Object Name -ne 'refusals' | Remove-Ite
 
 # PQTest's folder for intermediate results, which also takes what it printed: made here, since nothing else has.
 New-Item -ItemType Directory -Force -Path $Results | Out-Null
-& $PQTest run-compare -e $Extension -q $tests -dc Odbc -p -itrf $Results -pitr | Tee-Object -FilePath (Join-Path $Results 'record.json')
+# What this version of PQTest takes, for the job's log: its options have changed between versions, and
+# 2.160.2 refused the documented -dc on the command line.
+& $PQTest run-compare --help
+
+# The run's settings go in a file, the one form the documentation gives for every option.
+$settings = Join-Path $Results 'record.settings.json'
+@{
+    ExtensionPaths = @("$Extension")
+    QueryFilePath = "$tests"
+    DiagnosticChannels = @('Odbc')
+    IntermediateTestResultsFolder = "$Results"
+    PersistIntermediateTestResults = $true
+} | ConvertTo-Json | Set-Content -Path $settings
+& $PQTest run-compare -sf $settings -p | Tee-Object -FilePath (Join-Path $Results 'record.json')
 if ($LASTEXITCODE -ne 0) { Write-Output "::warning::PQTest exited $LASTEXITCODE while recording; read record.json" }
 
 # PQTest writes the outputs of a first run beside the queries; its intermediate folder holds them too.

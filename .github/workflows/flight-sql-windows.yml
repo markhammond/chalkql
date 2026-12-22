@@ -214,7 +214,18 @@ jobs:
             exit 0
           }
           $results = Join-Path $env:RUNNER_TEMP 'pqtest'
-          $out = & $env:PQTEST run-compare -e $env:PQ_EXTENSION -q $tests -dc Odbc -fomof -p -itrf $results -pitr | Out-String
+          # The settings go in a file: PQTest 2.160.2 refused the documented -dc on the command line.
+          New-Item -ItemType Directory -Force -Path $results | Out-Null
+          $settings = Join-Path $results 'compare.settings.json'
+          @{
+            ExtensionPaths = @("$env:PQ_EXTENSION")
+            QueryFilePath = (Resolve-Path $tests).Path
+            DiagnosticChannels = @('Odbc')
+            FailOnMissingOutputFile = $true
+            IntermediateTestResultsFolder = "$results"
+            PersistIntermediateTestResults = $true
+          } | ConvertTo-Json | Set-Content -Path $settings
+          $out = & $env:PQTEST run-compare -sf $settings -p | Out-String
           Set-Content (Join-Path $env:RUNNER_TEMP 'pqtest.json') $out
           $failed = @(($out | ConvertFrom-Json) | Where-Object { $_.Status -ne 'Passed' })
           foreach ($test in $failed) {
