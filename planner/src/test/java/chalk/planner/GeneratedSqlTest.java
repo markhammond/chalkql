@@ -428,6 +428,21 @@ class GeneratedSqlTest {
     assertThat(inDialect(oracle, "SELECT TRIM(symbol) AS t FROM db.bars")).doesNotContain("TRIM");
   }
 
+  /**
+   * Design 93: before 23, Oracle's SQL has no boolean value, so a condition in a select list — a
+   * comparison, or {@code TRUE}, which Calcite writes {@code (1 = 1)} there — stays with Chalk; from
+   * 23 it is sent.
+   */
+  @Test
+  void oracle_before_23_keeps_a_condition_out_of_the_select_list() {
+    String compared = "SELECT symbol, volume > 5 AS big FROM db.bars";
+    String literal = "SELECT symbol, TRUE AS t FROM db.bars";
+    assertThat(inDialect(TestCatalogs.oracleProfile(21), compared)).doesNotContain("> 5");
+    assertThat(inDialect(TestCatalogs.oracleProfile(21), literal)).doesNotContain("1 = 1");
+    assertThat(inDialect(TestCatalogs.oracleProfile(23), compared)).contains("\"volume\" > 5");
+    assertThat(inDialect(TestCatalogs.oracleProfile(23), literal)).contains("TRUE");
+  }
+
   // -------------------------------------------------------- integer division (F27, ADR 0027)
 
   /**

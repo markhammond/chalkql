@@ -339,7 +339,71 @@ public final class SourceSql {
               ? substitute(rounded, rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived))
               : rounded;
 
-      return substitute(emptied, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      // Design 93: before 23, Oracle tests a column of booleans, a NUMBER(1), by comparing it.
+      RelNode tested =
+          SourceDialects.takesAConditionAsAValue(dialect)
+              ? emptied
+              : substitute(
+                  emptied,
+                  rel -> new BooleanConditions(
+                      rel.getCluster().getRexBuilder(),
+                      rel instanceof org.apache.calcite.rel.core.Filter
+                          || rel instanceof org.apache.calcite.rel.core.Join));
+
+      return substitute(tested, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * A column of booleans tested as a condition, written {@code flag <> 0} for a database whose SQL
+     * has no {@code BOOLEAN} (Oracle before 23, design 93), where the column is a {@code NUMBER(1)}
+     * and a bare {@code WHERE flag} is refused. {@code <> 0} reads the column as the reader does, any
+     * value but 0 true; a NULL is unknown either way. A condition is a filter's or a join's, an
+     * operand of {@code AND}, {@code OR} or {@code NOT} in one, or a {@code CASE}'s {@code WHEN}.
+     */
+    private static final class BooleanConditions extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      /** Whether the expression being visited stands where a condition goes. */
+      private boolean condition;
+
+      BooleanConditions(RexBuilder rexBuilder, boolean conditions) {
+        this.rexBuilder = rexBuilder;
+        this.condition = conditions;
+      }
+
+      @Override
+      public RexNode visitInputRef(org.apache.calcite.rex.RexInputRef ref) {
+        if (condition && ref.getType().getSqlTypeName() == org.apache.calcite.sql.type.SqlTypeName.BOOLEAN) {
+          return rexBuilder.makeCall(
+              SqlStdOperatorTable.NOT_EQUALS, ref, rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO));
+        }
+        return ref;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean outer = condition;
+        boolean logical =
+            call.getKind() == SqlKind.AND || call.getKind() == SqlKind.OR || call.getKind() == SqlKind.NOT;
+        int last = call.getOperands().size() - 1;
+        List<RexNode> operands = new ArrayList<>(call.getOperands().size());
+        boolean changed = false;
+        try {
+          for (int i = 0; i < call.getOperands().size(); i++) {
+            condition =
+                logical
+                    ? outer
+                    : call.getKind() == SqlKind.CASE && i < last && i % 2 == 0;
+            RexNode operand = call.getOperands().get(i);
+            RexNode visited = operand.accept(this);
+            changed |= visited != operand;
+            operands.add(visited);
+          }
+        } finally {
+          condition = outer;
+        }
+        return changed ? call.clone(call.getType(), operands) : call;
+      }
     }
 
     /**

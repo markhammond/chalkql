@@ -491,6 +491,16 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Oracle;
   }
 
+  /**
+   * Whether a condition may stand as a value — a boolean in a select list, or a column of booleans
+   * tested bare (design 93): false for Oracle before 23, whose SQL has no {@code BOOLEAN}, so a
+   * projected comparison and a bare {@code WHERE flag} are both refused there. Calcite's Oracle
+   * dialect answers the same question by the server's version.
+   */
+  public static boolean takesAConditionAsAValue(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Oracle oracle) || oracle.supportBooleanCaseWhen();
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }

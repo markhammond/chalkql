@@ -656,6 +656,21 @@ public final class PushdownGate {
 
   // ---------------------------------------------------------------- expressions
 
+  /**
+   * Whether every projected expression may be evaluated by the source: each pushable, and none a
+   * condition where the source's SQL has no boolean value to hold it in (Oracle before 23, design
+   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one.
+   */
+  public boolean canPushProjection(List<RexNode> projects) {
+    if (!allPushable(projects)) {
+      return false;
+    }
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
+        || SourceDialects.takesAConditionAsAValue(dialect())
+        || projects.stream()
+            .noneMatch(p -> p.getType().getSqlTypeName() == SqlTypeName.BOOLEAN && !(p instanceof RexInputRef));
+  }
+
   /** Whether every scalar expression in {@code nodes} may be evaluated by the source. */
   public boolean allPushable(Iterable<? extends RexNode> nodes) {
     for (RexNode node : nodes) {

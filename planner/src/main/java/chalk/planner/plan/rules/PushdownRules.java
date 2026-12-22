@@ -217,7 +217,7 @@ public final class PushdownRules {
     @Override
     public @Nullable RelNode convert(RelNode rel) {
       LogicalProject project = (LogicalProject) rel;
-      if (!gate.supportsProject() || !gate.allPushable(project.getProjects())) {
+      if (!gate.supportsProject() || !gate.canPushProjection(project.getProjects())) {
         return null;
       }
       // Design 88, F326: nothing done to a column whose source treats its strings otherwise.
