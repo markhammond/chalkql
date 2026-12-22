@@ -152,8 +152,26 @@ jobs:
 
       - name: create the DSN
         run: |
-          Add-OdbcDsn -Name ChalkQL -DriverName $env:ODBC_DRIVER -DsnType System -Platform 64-bit -SetPropertyValue @(
-            'host=localhost', 'port=5443', 'useEncryption=true', 'useSystemTrustStore=false', "trustedCerts=$env:TLS_PEM")
+          # Written to the registry, where the driver manager and the driver read a data source, and not with
+          # Add-OdbcDsn. At 27.0.0 the driver's own setup routine, called with no window, keeps only the first
+          # attribute it is handed and then replaces the name with its default: a scripted add reports success
+          # and registers "Apache Arrow Flight SQL", with no host, and no data source of the name asked for.
+          $library = (Get-OdbcDriver -Name $env:ODBC_DRIVER -Platform 64-bit).Attribute['Driver']
+          if (-not $library -or -not (Test-Path $library)) { throw "The driver's library was not found: '$library'." }
+          $root = 'HKLM:\SOFTWARE\ODBC\ODBC.INI'
+          if (-not (Test-Path "$root\ODBC Data Sources")) { New-Item -Path "$root\ODBC Data Sources" | Out-Null }
+          New-ItemProperty -Path "$root\ODBC Data Sources" -Name ChalkQL -Value $env:ODBC_DRIVER -PropertyType String -Force | Out-Null
+          if (Test-Path "$root\ChalkQL") { Remove-Item -Path "$root\ChalkQL" -Recurse }
+          New-Item -Path "$root\ChalkQL" | Out-Null
+          $settings = [ordered]@{
+            Driver = $library; host = 'localhost'; port = '5443'
+            useEncryption = 'true'; useSystemTrustStore = 'false'; trustedCerts = $env:TLS_PEM
+          }
+          foreach ($name in $settings.Keys) {
+            New-ItemProperty -Path "$root\ChalkQL" -Name $name -Value $settings[$name] -PropertyType String | Out-Null
+          }
+          # The data source as Windows now lists it: a failure here is the registration's, not a test's.
+          Get-OdbcDsn -Name ChalkQL -DsnType System -Platform 64-bit | Format-List Name, DriverName, Attribute
 
       - name: the ODBC tests
         # The refusal tests compare what the driver reports with corpus/excel/refusals. With none recorded

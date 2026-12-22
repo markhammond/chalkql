@@ -26,6 +26,7 @@ internal sealed partial record DriverRefusal(IReadOnlyList<DriverError> Errors)
     /// <summary>The refusal <paramref name="refused"/> carries, once it is shown not to repeat <paramref name="key"/>.</summary>
     public static DriverRefusal Of(OdbcException refused, string key)
     {
+        ReachedTheDriver(refused);
         Assert.DoesNotContain(key, refused.Message, StringComparison.Ordinal);
         Assert.All(refused.Errors.Cast<OdbcError>(), e =>
         {
@@ -35,6 +36,22 @@ internal sealed partial record DriverRefusal(IReadOnlyList<DriverError> Errors)
         TestContext.Current.SendDiagnosticMessage(
             $"the driver said: {string.Join(" | ", refused.Errors.Cast<OdbcError>().Select(e => $"[{e.SQLState}] ({e.NativeError}) {e.Message}"))}");
         return new DriverRefusal([.. refused.Errors.Cast<OdbcError>().Select(e => new DriverError(e.SQLState, e.NativeError, Steady(e.Message)))]);
+    }
+
+    /// <summary>
+    /// Fails when the error is the ODBC driver manager's own, such as a data source it could not find: the
+    /// driver was never reached, so nothing was refused by the server, and a test of a refusal would
+    /// otherwise pass on it, or record it.
+    /// </summary>
+    public static void ReachedTheDriver(OdbcException refused)
+    {
+        var managers = refused.Errors.Cast<OdbcError>()
+            .Where(e => e.Message.Contains("[ODBC Driver Manager]", StringComparison.Ordinal))
+            .Select(e => $"[{e.SQLState}] {e.Message}")
+            .ToList();
+        Assert.True(
+            managers.Count == 0,
+            "The ODBC driver manager failed before the driver was reached, so the server refused nothing: " + string.Join(" | ", managers));
     }
 
     /// <summary>

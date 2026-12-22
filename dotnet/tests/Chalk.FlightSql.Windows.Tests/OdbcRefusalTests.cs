@@ -133,6 +133,7 @@ public sealed class OdbcRefusalTests
 
         var refused = Assert.ThrowsAny<OdbcException>(() => Open($"DSN={Dsn};token={key}"));
 
+        DriverRefusal.ReachedTheDriver(refused);
         Assert.True(
             refused.Errors.Cast<OdbcError>().Any(e => e.Message.Contains("has been revoked", StringComparison.Ordinal)),
             "The refusal did not say that the key has been revoked. What the driver said is not printed, since it may hold the key.");
