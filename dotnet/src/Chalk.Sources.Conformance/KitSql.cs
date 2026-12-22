@@ -22,6 +22,19 @@ internal static class KitSql
     public static string StringType(DialectProfileDescriptor profile) =>
         IsOracle(profile) ? "VARCHAR2(4000)" : "VARCHAR";
 
+    /// <summary>
+    /// Whether the source's database stores <c>''</c> as NULL, for which ChalkQL writes comparisons
+    /// with <c>''</c> to answer as it does (design 93): Oracle.
+    /// </summary>
+    public static bool StoresEmptyStringAsNull(DialectProfileDescriptor profile) => IsOracle(profile);
+
+    /// <summary>
+    /// An integer quotient as the planner writes it for this dialect: <c>TRUNC(a / b)</c> for Oracle,
+    /// whose <c>/</c> divides exactly, and <c>a op b</c> elsewhere, with the dialect's own operator.
+    /// </summary>
+    public static string IntegerQuotient(DialectProfileDescriptor profile, string dividend, string divisor, string divide) =>
+        IsOracle(profile) ? $"TRUNC({dividend} / {divisor})" : $"{dividend} {divide} {divisor}";
+
     private static bool IsOracle(DialectProfileDescriptor profile) =>
         profile.Dialect.Equals("oracle", StringComparison.OrdinalIgnoreCase);
 }
