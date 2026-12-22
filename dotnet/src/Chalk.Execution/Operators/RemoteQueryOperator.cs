@@ -97,7 +97,8 @@ internal sealed class RemoteQueryOperator : OperatorBase
         IReadOnlyList<ChalkType> columnTypes,
         string? redactedQueryText = null,
         string? quarantine = null,
-        OperatorFactory? fallback = null)
+        OperatorFactory? fallback = null,
+        IReadOnlyDictionary<int, Expressions.IVectorExpr>? derived = null)
         : base(context, schema, columnTypes, path)
     {
         _source = source;
@@ -127,6 +128,8 @@ internal sealed class RemoteQueryOperator : OperatorBase
         _parameterIndexes = new int[bound];
         _parameterTypes = new ChalkType[bound];
         _bound = new object?[bound];
+        _derived = derived is null ? null : new Expressions.IVectorExpr?[bound];
+        _eval = derived is null ? null : context.NewEvalContext();
         var next = 0;
         var rendered = 0;
         for (var i = 0; i < parameterIndexes.Count; i++)
@@ -139,9 +142,23 @@ internal sealed class RemoteQueryOperator : OperatorBase
 
             _parameterIndexes[next] = parameterIndexes[i];
             _parameterTypes[next] = ChalkType.FromProto(query.Parameters[i].Type);
+            if (derived is not null && derived.TryGetValue(i, out var expression))
+            {
+                _derived![next] = expression;
+            }
+
             next++;
         }
     }
+
+    /// <summary>
+    /// Each placeholder computed from the statement's parameters rather than bound from one, by its
+    /// position among those the provider binds; null where there is none (design 93).
+    /// </summary>
+    private readonly Expressions.IVectorExpr?[]? _derived;
+
+    /// <summary>Where a derived placeholder is computed: one per operator, only when there is one.</summary>
+    private readonly Expressions.EvalContext? _eval;
 
     /// <summary>One pushed bound the executor renders: where it is, what it reads, what to call it.</summary>
     internal readonly record struct RenderedBound(int Position, RowBound Bound, string Clause);
@@ -333,6 +350,17 @@ internal sealed class RemoteQueryOperator : OperatorBase
     {
         for (var i = 0; i < _parameterIndexes.Length; i++)
         {
+            if (_derived?[i] is { } derived)
+            {
+                // Computed from this execution's parameters, once (design 93).
+                var answer = _eval!.EvaluateOnce(derived);
+                var value = answer.IsScalar
+                    ? answer.Scalar
+                    : Vectors.ScalarValue.FromLane(answer.View, 0, derived.Type);
+                _bound[i] = value.ToHost();
+                continue;
+            }
+
             var index = _parameterIndexes[i];
             _bound[i] = index >= 0 && index < Context.Parameters.Count
                 ? Context.Parameters[index].ToHost()
