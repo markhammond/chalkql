@@ -68,6 +68,34 @@ public sealed class ExcelCorpusReplayTests(SampleFixture fixture) : IClassFixtur
         }
     }
 
+    /// <summary>
+    /// A statement recorded as refused replays clean while the endpoint refuses it, and is a difference the
+    /// replayer names once the endpoint runs it.
+    /// </summary>
+    [Fact]
+    public async Task The_replayer_holds_a_refused_statement_to_its_refusal()
+    {
+        await using var app = await fixture.StartAsync();
+        var folder = Directory.CreateTempSubdirectory("chalk-replay-").FullName;
+        try
+        {
+            var refused = Path.Combine(folder, "self", "01.sql");
+            Directory.CreateDirectory(Path.GetDirectoryName(refused)!);
+            await File.WriteAllTextAsync(refused, "select top 5 \"Id\" from \"main\".\"trades\" order by \"Id\"", Ct);
+            await File.WriteAllTextAsync(Path.ChangeExtension(refused, ".refused.json"), """{ "SqlStates": ["HY000"] }""", Ct);
+
+            Assert.Empty(await ReplayAsync(app, folder));
+
+            await File.WriteAllTextAsync(refused, "SELECT Id FROM trades WHERE Id <= 6", Ct);
+            var difference = Assert.Single(await ReplayAsync(app, folder));
+            Assert.Contains("recorded as refused", difference, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     // ------------------------------------------------------------------
 
     private static async Task<List<string>> ReplayAsync(WebApplication app, string corpus)
@@ -77,6 +105,21 @@ public sealed class ExcelCorpusReplayTests(SampleFixture fixture) : IClassFixtur
         foreach (var statement in Directory.GetFiles(corpus, "*.sql", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             var recordedFile = Path.ChangeExtension(statement, ".rows.json");
+            if (File.Exists(Path.ChangeExtension(statement, ".refused.json")))
+            {
+                // A statement Power Query sent to find out what the server takes, and the endpoint refused.
+                try
+                {
+                    await RunAsync(app, bearer, await File.ReadAllTextAsync(statement, Ct));
+                    differences.Add($"{statement}: recorded as refused, and the endpoint now runs it: record the corpus again");
+                }
+                catch (Exception failure) when (IsRefusal(failure))
+                {
+                }
+
+                continue;
+            }
+
             if (!File.Exists(recordedFile))
             {
                 differences.Add($"{statement}: no rows were recorded for it");
@@ -153,6 +196,20 @@ public sealed class ExcelCorpusReplayTests(SampleFixture fixture) : IClassFixtur
     }
 
     private static string Line(string?[] row) => string.Join(" | ", row.Select(c => c ?? "NULL"));
+
+    /// <summary>Whether a call failed with the endpoint's own status, which the client may wrap in an exception of its own.</summary>
+    private static bool IsRefusal(Exception failure)
+    {
+        for (Exception? e = failure; e is not null; e = e.InnerException)
+        {
+            if (e is Grpc.Core.RpcException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static string Repository()
     {

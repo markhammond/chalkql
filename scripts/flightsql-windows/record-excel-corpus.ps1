@@ -81,4 +81,9 @@ foreach ($file in $found) {
 $env:CHALK_FLIGHTSQL_RECORD = '1'
 dotnet test (Join-Path $root 'dotnet/tests/Chalk.FlightSql.Windows.Tests') -c Release --no-build --filter 'FullyQualifiedName~CorpusRecorder'
 if ($LASTEXITCODE -ne 0) { throw 'Recording the rows failed.' }
-Write-Output "recorded $((Get-ChildItem $corpus -Filter '*.sql' -Recurse).Count) statements into corpus/excel"
+foreach ($file in Get-ChildItem $corpus -Filter '*.refused.json' -Recurse) {
+    Write-Output "refused: $($file.Directory.Name)/$($file.BaseName -replace '\.refused$', '').sql $((Get-Content $file.FullName -Raw) -replace '\s+', ' ')"
+}
+$statements = @(Get-ChildItem $corpus -Filter '*.sql' -Recurse)
+$rows = @(Get-ChildItem $corpus -Filter '*.rows.json' -Recurse)
+Write-Output "recorded $($statements.Count) statements into corpus/excel: $($rows.Count) with their rows, $($statements.Count - $rows.Count) as refused"

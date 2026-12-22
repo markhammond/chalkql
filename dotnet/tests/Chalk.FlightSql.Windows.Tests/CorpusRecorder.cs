@@ -10,6 +10,11 @@ namespace Chalk.FlightSql.Windows.Tests;
 /// the ODBC driver, written beside the statement as <c>.rows.json</c>, so that every other run replays the
 /// statement through the endpoint and compares its rows.
 /// </summary>
+/// <remarks>
+/// Power Query also sends statements to find out what a server takes: the row-limit clause it was told to
+/// write, above all. One the endpoint refuses is recorded as refused, in <c>.refused.json</c>, with the
+/// SQLSTATE the driver gave, and every other run checks that the endpoint still refuses it.
+/// </remarks>
 /// <remarks>Runs only when the recorder script asks, with <c>CHALK_FLIGHTSQL_RECORD=1</c>.</remarks>
 public sealed class CorpusRecorder
 {
@@ -21,10 +26,28 @@ public sealed class CorpusRecorder
         var corpus = Path.Combine(Repository(), "corpus", "excel");
         using var connection = Open(connectionString);
         var recorded = 0;
+        var refused = 0;
         foreach (var file in Directory.EnumerateFiles(corpus, "*.sql", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             using var command = new OdbcCommand(File.ReadAllText(file), connection);
-            using var reader = command.ExecuteReader();
+            OdbcDataReader reader;
+            try
+            {
+                reader = command.ExecuteReader();
+            }
+            catch (OdbcException failure)
+            {
+                // The statement's own refusal. The message is the parser's, and changes with it: only the
+                // SQLSTATE is kept.
+                File.WriteAllText(
+                    Path.ChangeExtension(file, ".refused.json"),
+                    JsonSerializer.Serialize(new Refusal { SqlStates = [.. failure.Errors.Cast<OdbcError>().Select(e => e.SQLState)] }, Indented));
+                TestContext.Current.SendDiagnosticMessage($"{Path.GetRelativePath(corpus, file)} is refused: {failure.Message.Split('\n')[0]}");
+                refused++;
+                continue;
+            }
+
+            using var open = reader;
             var schema = reader.GetSchemaTable()!;
             var kinds = Enumerable.Range(0, reader.FieldCount)
                 .Select(i => KindOf(reader.GetFieldType(i), (OdbcType)(int)schema.Rows[i]["ProviderType"]))
@@ -41,7 +64,8 @@ public sealed class CorpusRecorder
             recorded++;
         }
 
-        TestContext.Current.SendDiagnosticMessage($"recorded the rows of {recorded} statements");
+        TestContext.Current.SendDiagnosticMessage($"recorded the rows of {recorded} statements, and {refused} as refused");
+        Assert.True(recorded > 0, "No recorded statement ran: every one was refused.");
     }
 
     private static CanonicalCells.Kind KindOf(Type type, OdbcType odbc) => odbc switch
@@ -58,6 +82,12 @@ public sealed class CorpusRecorder
     };
 
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    /// <summary>A statement the endpoint refused: the SQLSTATE of each error the driver gave.</summary>
+    public sealed class Refusal
+    {
+        public required IReadOnlyList<string> SqlStates { get; init; }
+    }
 
     /// <summary>A statement's rows as the driver read them, each cell in its canonical text.</summary>
     public sealed class Recording
