@@ -214,7 +214,9 @@ jobs:
             exit 0
           }
           $results = Join-Path $env:RUNNER_TEMP 'pqtest'
-          # The settings go in a file: PQTest 2.160.2 refused the documented -dc on the command line.
+          $diagnostics = Join-Path (Resolve-Path $tests).Path 'diagnostics'
+          # The settings go in a file: PQTest 2.160.2 refused the documented -dc on the command line. The
+          # recorded SQL is compared because its folder is named, with -dfp.
           New-Item -ItemType Directory -Force -Path $results | Out-Null
           $settings = Join-Path $results 'compare.settings.json'
           @{
@@ -225,7 +227,7 @@ jobs:
             IntermediateTestResultsFolder = "$results"
             PersistIntermediateTestResults = $true
           } | ConvertTo-Json | Set-Content -Path $settings
-          $out = & $env:PQTEST run-compare -sf $settings -p | Out-String
+          $out = & $env:PQTEST run-compare -sf $settings -dfp $diagnostics -p --format batch | Out-String
           Set-Content (Join-Path $env:RUNNER_TEMP 'pqtest.json') $out
           $failed = @(($out | ConvertFrom-Json) | Where-Object { $_.Status -ne 'Passed' })
           foreach ($test in $failed) {
@@ -235,7 +237,7 @@ jobs:
           if ($failed.Count -gt 0) {
             # The SQL that differs: the recorded diagnostics against this run's.
             foreach ($actual in Get-ChildItem $results -Filter '*.diagnostics' -Recurse) {
-              $expected = Join-Path $tests $actual.Name
+              $expected = Join-Path $diagnostics ($actual.Name -replace '\.odbc\.diagnostics$', '.diagnostics')
               if (Test-Path $expected) { git diff --no-index -- $expected $actual.FullName }
             }
             throw "$($failed.Count) M tests differ from the recorded corpus."
@@ -249,15 +251,16 @@ jobs:
           ./scripts/flightsql-windows/record-excel-corpus.ps1 -PQTest $env:PQTEST -Extension $env:PQ_EXTENSION -Results (Join-Path $env:RUNNER_TEMP 'pqtest')
 
       - name: upload the recording
-        if: ${{ inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1' }}
+        # Also when recording failed part-way: what it did write shows why.
+        if: ${{ !cancelled() && (inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1') }}
         uses: actions/upload-artifact@v4
         with:
           name: excel-corpus
           path: |
             corpus/excel/**
             dotnet/tests/Chalk.FlightSql.Windows.Tests/M/*.pqout
-            dotnet/tests/Chalk.FlightSql.Windows.Tests/M/*.diagnostics
-          if-no-files-found: error
+            dotnet/tests/Chalk.FlightSql.Windows.Tests/M/diagnostics/**
+          if-no-files-found: warn
 
       - name: show the sample host's state and log
         if: failure()
