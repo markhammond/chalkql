@@ -481,6 +481,26 @@ public final class SourceDialects {
    * above its scan where it pushes the first value's bound into it, so both are sent the
    * comparisons of values; a dialect ChalkQL has not measured is too.
    */
+  /**
+   * Whether the source's database stores the empty string as NULL (design 93): Oracle, where {@code
+   * ''} is NULL, {@code s <> ''} matches no row, and {@code 'x' || NULL} is {@code 'x'}. The gate
+   * then sends an empty string or a string parameter only as a comparison's operand, which {@code
+   * SourceSql} writes so that it answers as Chalk does, and keeps what could produce one.
+   */
+  public static boolean storesEmptyStringAsNull(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether a condition may stand as a value — a boolean in a select list, or a column of booleans
+   * tested bare (design 93): false for Oracle before 23, whose SQL has no {@code BOOLEAN}, so a
+   * projected comparison and a bare {@code WHERE flag} are both refused there. Calcite's Oracle
+   * dialect answers the same question by the server's version.
+   */
+  public static boolean takesAConditionAsAValue(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Oracle oracle) || oracle.supportBooleanCaseWhen();
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }

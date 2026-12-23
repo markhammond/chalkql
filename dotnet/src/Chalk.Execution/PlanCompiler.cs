@@ -426,27 +426,51 @@ internal static class PlanCompiler
             }
 
             // The plan's parameter expressions are DynamicParams, in placeholder order; what the
-            // operator needs is their indexes into this execution's bound values.
+            // operator needs is their indexes into this execution's bound values. An entry may also be
+            // an expression over the statement's parameters alone (design 93: the flag that says an
+            // Oracle parameter is the empty string), which the operator computes once per execution,
+            // as a lookup computes a bound (D337); its index is -1.
             var indexes = new int[query.Parameters.Count];
+            Dictionary<int, Expr>? derived = null;
             for (var i = 0; i < indexes.Length; i++)
             {
                 var parameter = query.Parameters[i];
-                if (parameter.KindCase != Expr.KindOneofCase.Param)
+                if (parameter.KindCase == Expr.KindOneofCase.Param)
+                {
+                    indexes[i] = BoundSlots.Of(parameter.Param, _boundSlots);
+                    continue;
+                }
+
+                if (parameter.KindCase is Expr.KindOneofCase.KeySet or Expr.KindOneofCase.KeySetMatch
+                    || ReadsAColumn(parameter))
                 {
                     throw new InvalidPlanException(
                         "I-IR-4",
                         path,
                         $"RemoteQuery.parameters[{i}] is a {parameter.KindCase}; every entry must be a "
-                        + "DynamicParam naming one of the statement's parameters");
+                        + "DynamicParam naming one of the statement's parameters, or an expression over "
+                        + "them alone");
                 }
 
-                indexes[i] = BoundSlots.Of(parameter.Param, _boundSlots);
+                indexes[i] = -1;
+                (derived ??= [])[i] = parameter;
             }
 
             var schema = ArrowTypeMapping.ToArrowSchema(rel.RowType);
             var rendered = RenderedBounds(query, indexes, path);
             var quarantine = _quarantine;
             var fallback = quarantine is null ? null : Fallback(query, path);
+            IReadOnlyDictionary<int, IVectorExpr>? Derived()
+            {
+                if (derived is null)
+                {
+                    return null;
+                }
+
+                var compiler = Expressions(path);
+                return derived.ToDictionary(e => e.Key, e => compiler.Compile(e.Value));
+            }
+
             return context => new RemoteQueryOperator(
                 context,
                 path,
@@ -459,7 +483,8 @@ internal static class PlanCompiler
                 Types(rel.RowType),
                 Redacted(query.QueryText),
                 quarantine,
-                fallback);
+                fallback,
+                Derived());
         }
 
         /// <summary>

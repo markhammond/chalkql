@@ -36,8 +36,9 @@ public sealed class ConformanceKitOracleTests
     }
 
     /// <summary>
-    /// Oracle refuses <c>LIMIT</c> (ORA-03047) and a <c>VARCHAR</c> with no length (ORA-00906); the kit
-    /// writes what it takes there, and what it always wrote everywhere else.
+    /// Oracle refuses <c>LIMIT</c> (ORA-03047) and a <c>VARCHAR</c> with no length (ORA-00906), divides
+    /// integers exactly, and stores <c>''</c> as NULL; the kit writes and judges what the planner does
+    /// there, and what it always did everywhere else.
     /// </summary>
     [Fact]
     public void The_kit_spells_a_row_limit_and_a_string_cast_as_each_database_takes_them()
@@ -46,10 +47,14 @@ public sealed class ConformanceKitOracleTests
 
         Assert.Equal("FETCH FIRST 3 ROWS ONLY", KitSql.RowLimit(oracle, 3));
         Assert.Equal("VARCHAR2(4000)", KitSql.StringType(oracle));
+        Assert.Equal("TRUNC(\"n\" / 3)", KitSql.IntegerQuotient(oracle, "\"n\"", "3", "/"));
+        Assert.True(KitSql.StoresEmptyStringAsNull(oracle));
         foreach (var other in new[] { DialectProfiles.Sqlite, DialectProfiles.DuckDb, DialectProfiles.PostgreSql })
         {
             Assert.Equal("LIMIT 3", KitSql.RowLimit(other, 3));
             Assert.Equal("VARCHAR", KitSql.StringType(other));
+            Assert.Equal("\"n\" / 3", KitSql.IntegerQuotient(other, "\"n\"", "3", "/"));
+            Assert.False(KitSql.StoresEmptyStringAsNull(other));
         }
     }
 }

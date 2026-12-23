@@ -171,28 +171,39 @@ internal static class FunctionProbes
     /// <summary>
     /// D388: <c>TRUNCATE</c> towards zero, over a decimal to a digit count, none and a negative one,
     /// and over a double to none, which is what the planner sends. PostgreSQL and DuckDB spell it
-    /// <c>trunc</c>.
+    /// <c>trunc</c>, and so does Oracle, where the planner sends it over a decimal only (design 93),
+    /// so only those cases are asked, read back through a <c>BINARY_DOUBLE</c>.
     /// </summary>
     private static Task<ConformanceFinding> TruncateAsync(ConformanceContext context, CancellationToken ct)
     {
         var number = context.Column("int_value");
-        var trunc = Is(context, "postgresql") || Is(context, "postgres") || Is(context, "duckdb");
+        var oracle = Is(context, "oracle");
+        var trunc = oracle || Is(context, "postgresql") || Is(context, "postgres") || Is(context, "duckdb");
         string Truncate(string operands) => trunc ? $"TRUNC({operands})" : $"TRUNCATE({operands})";
         var decimalValue = $"CAST({number} AS DECIMAL(10,4))";
+        var asDouble = oracle ? "BINARY_DOUBLE" : "DOUBLE PRECISION";
+        List<Case> cases =
+        [
+            // -7 * 0.25 is -1.75, and -7 * -1000 - 250 is 6750; read as doubles, so a decimal's
+            // scale does not show.
+            new($"CAST({Truncate($"{decimalValue} * 0.25, 1")} AS {asDouble})", ChalkType.Float64(true), "-1.7"),
+            new($"CAST({Truncate($"{decimalValue} * 0.25")} AS {asDouble})", ChalkType.Float64(true), "-1"),
+            new($"CAST({Truncate($"{decimalValue} * -1000 - 250, -2")} AS {asDouble})", ChalkType.Float64(true), "6700"),
+        ];
+        if (!oracle)
+        {
+            cases.Add(new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 4"), ChalkType.Float64(true), "-1"));
+            cases.Add(new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 14"), ChalkType.Float64(true), "-0"));
+        }
+
         return CheckAsync(
             context,
             "TRUNCATE towards zero",
             [FunctionId.Truncate],
-            "drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does",
-            [
-                // -7 * 0.25 is -1.75, and -7 * -1000 - 250 is 6750; read as doubles, so a decimal's
-                // scale does not show.
-                new($"CAST({Truncate($"{decimalValue} * 0.25, 1")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "-1.7"),
-                new($"CAST({Truncate($"{decimalValue} * 0.25")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "-1"),
-                new($"CAST({Truncate($"{decimalValue} * -1000 - 250, -2")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "6700"),
-                new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 4"), ChalkType.Float64(true), "-1"),
-                new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 14"), ChalkType.Float64(true), "-0"),
-            ],
+            oracle
+                ? "drops a decimal's digits past the count towards zero, as Chalk does"
+                : "drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does",
+            cases,
             ct);
     }
 

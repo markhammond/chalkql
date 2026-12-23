@@ -91,4 +91,22 @@ public sealed class AdoCapabilitiesTests
         Assert.Equal(
             AdoCapabilities.For(Preset(dialect)).PushableFunctions,
             AdoCapabilities.FiltersOnly(Preset(dialect)).PushableFunctions);
+
+    /// <summary>
+    /// Oracle (design 93) is claimed TRUNCATE, measured on 26ai and 21c, and none of the searches and
+    /// trims the other presets are: Oracle stores <c>''</c> as NULL, and nothing beyond TRUNCATE is
+    /// measured there yet.
+    /// </summary>
+    [Fact]
+    public void Oracle_is_claimed_truncate_and_none_of_the_unmeasured_functions()
+    {
+        var functions = AdoCapabilities.For(DialectProfiles.Oracle).PushableFunctions;
+
+        Assert.Contains(FunctionId.Truncate, functions);
+        Assert.DoesNotContain(FunctionId.Ltrim, functions);
+        Assert.DoesNotContain(FunctionId.Rtrim, functions);
+        Assert.DoesNotContain(FunctionId.Position, functions);
+        Assert.DoesNotContain(FunctionId.Replace, functions);
+        Assert.DoesNotContain(FunctionId.Power, functions);
+    }
 }

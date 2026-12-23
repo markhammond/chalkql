@@ -90,8 +90,8 @@ public static class AdoCapabilities
     }
 
     /// <summary>
-    /// The scalar functions claimed beyond <see cref="ScalarFunctions"/> for the three dialects Chalk
-    /// ships a profile for, each on a measurement rather than a manual: every one was run in all
+    /// The scalar functions claimed beyond <see cref="ScalarFunctions"/> for the dialects Chalk ships a
+    /// profile for, each on a measurement rather than a manual (Oracle's, design 93, is TRUNCATE alone): every one was run in all
     /// three databases against Chalk's own answer, at its edges, on 2026-12-15 (SQLite through
     /// Microsoft.Data.Sqlite, DuckDB 1.5.1, PostgreSQL 16), and the conformance kit asks each again
     /// of the database a host points it at. A dialect outside the three gets none of them.
@@ -139,6 +139,14 @@ public static class AdoCapabilities
         var duckdb = profile.Dialect.Equals("duckdb", StringComparison.OrdinalIgnoreCase);
         var postgres = profile.Dialect.Equals("postgresql", StringComparison.OrdinalIgnoreCase)
             || profile.Dialect.Equals("postgres", StringComparison.OrdinalIgnoreCase);
+        if (profile.Dialect.Equals("oracle", StringComparison.OrdinalIgnoreCase))
+        {
+            // Design 93: TRUNC of a NUMBER cuts towards zero as Chalk does, measured on 26ai and 21c;
+            // the planner keeps a double's. Nothing else is claimed until it is measured.
+            yield return FunctionId.Truncate;
+            yield break;
+        }
+
         if (!sqlite && !duckdb && !postgres)
         {
             yield break;
