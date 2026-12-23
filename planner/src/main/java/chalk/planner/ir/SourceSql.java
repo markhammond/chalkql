@@ -292,9 +292,10 @@ public final class SourceSql {
      * The subtree this converter is given, with the dialect's own operator substituted wherever the
      * standard one would mean something else there (F27, ADR 0027).
      *
-     * <p>Four substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
+     * <p>Five substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
      * dialect whose {@code /} is real division; one whose result type is a DECIMAL, on a dialect
-     * whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}); what a dialect
+     * whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}); DECIMAL arithmetic
+     * ChalkQL rounds (F340, {@link chalk.planner.plan.DecimalResults}); what a dialect
      * would read in its session's time zone (F426, {@link chalk.planner.plan.UtcTimestamps}); and a
      * timestamp's digits it would round (F430, {@link chalk.planner.plan.TimestampDigits}). They are made here rather than in the dialect because only the rel tree knows the type — a
      * {@code SqlCall} carries none — and on the way in rather than by overriding a visit method
@@ -321,12 +322,21 @@ public final class SourceSql {
               : substitute(
                   unguarded,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
+      // F340, F377: a DECIMAL result cast into its declared scale, and a division by such a constant
+      // multiplied by its reciprocal. Before the exact division, which writes every other.
+      RelNode scaled =
+          SourceDialects.writesRoundedDecimals(dialect)
+              ? substitute(
+                  divided,
+                  rel ->
+                      chalk.planner.plan.DecimalResults.shuttle(rel.getCluster().getRexBuilder(), dialect))
+              : divided;
       // F377: a DECIMAL quotient written to be computed exactly and rounded once into its scale.
       RelNode exact =
           SourceDialects.writesDecimalDivisionExactly(dialect)
               ? substitute(
-                  divided, rel -> ExactDecimalDivision.shuttle(rel.getCluster().getRexBuilder()))
-              : divided;
+                  scaled, rel -> ExactDecimalDivision.shuttle(rel.getCluster().getRexBuilder()))
+              : scaled;
 
       // Design 93: Oracle rounds a double cast to an integer half to even only through ROUND of a
       // binary double, so the cast is written over it.

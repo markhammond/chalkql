@@ -933,8 +933,23 @@ public final class PushdownGate {
         && !unsupportedFunctions.contains(id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
         && !divisorMayBeZeroThere(call)
+        && !answersADecimalOtherwise(call)
         && !dividesAnInterval(call)
         && !readsTheSessionsZone(call);
+  }
+
+  /**
+   * F340, F377, F379: DECIMAL arithmetic a database would answer with other digits, which ChalkQL does
+   * instead: one that ChalkQL rounds, or a division, where the dialect is not measured to do it as ChalkQL
+   * does ({@link SourceDialects#answersDecimalArithmeticAsChalkDoes}); and any with more digits than the
+   * source computes exactly, which for SQLite's doubles is fifteen. A source that interprets the pushed
+   * plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean answersADecimalOtherwise(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && call.getType().getSqlTypeName() == SqlTypeName.DECIMAL
+        && (truncates(call.getType())
+            || !SourceDialects.answersDecimalArithmeticAsChalkDoes(dialect(), call));
   }
 
   /**

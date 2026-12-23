@@ -185,7 +185,11 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | A cast to `REAL`, or a comparison of one | sent | sent | kept: a double there | sent, unless its profile says its floats are doubles |
 | Integer division | sent, as `/` | sent, as `//` | sent, as `/` | sent: as `DIV` to MySQL, as `/` elsewhere |
 | A division or `MOD` whose divisor may be zero | sent for an integer or a DECIMAL; kept for a double | sent for a double; kept for an integer or a DECIMAL | kept | kept |
-| A division by a constant other than zero, or by `NULLIF(x, 0)` | sent | sent | sent | sent |
+| A division of integers or doubles by a constant other than zero, or by `NULLIF(x, 0)` | sent | sent | sent | sent |
+| A DECIMAL sum, difference or product that is rounded | sent, rounded there | a product: sent, rounded there; a sum: kept | kept | kept; sent to MySQL, rounded there |
+| A DECIMAL division by a constant such as `4` or `0.8` | sent, as a product | sent, as a product | kept | kept; sent to MySQL, as a product |
+| Any other DECIMAL division | sent, as `DIV` | kept | kept | kept |
+| DECIMAL arithmetic of more than 15 digits | sent | sent | kept: computed as a double | sent |
 | `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
 
 Why each is sent or kept:
@@ -201,7 +205,8 @@ Why each is sent or kept:
   answer a zero divisor their own way. ChalkQL sends such a division only where a zero divisor
   is answered as ChalkQL answers it: PostgreSQL raises an error for an integer or a DECIMAL,
   as ChalkQL does, and DuckDB gives an infinity or NaN for a double. A constant other than
-  zero cannot be zero, nor can `NULLIF(x, 0)`, so a division by either is sent anywhere. See
+  zero cannot be zero, nor can `NULLIF(x, 0)`, so a division of integers or doubles by either is
+  sent anywhere. See
   [Division by zero](#division-by-zero).
 - **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a
   digit count, and DuckDB multiplies by a power of ten first. So `trunc(0.3, 1)` is `0.3` in
@@ -219,6 +224,21 @@ Why each is sent or kept:
   either with a constant is sent all the same, as the range it stands for: see
   [Sending FLOOR and CEIL](#sending-floor-and-ceil).
 
+**DECIMAL results that are rounded.** A sum, a difference or a product past 38 digits is
+rounded to fewer places (see [Decimal arithmetic](#decimal-arithmetic)): `a * 2` over a
+`DECIMAL(28,10)` column is a `DECIMAL(38,9)`. A database keeps the tenth place, so it is sent
+`CAST(a * 2 AS DECIMAL(38, 9))`, wherever the product is and at each step of a longer one.
+DuckDB refuses a product of more than 38 places for any values, so ChalkQL computes that one. A
+value past the DECIMAL raises an error in each. MySQL's cast would answer the largest DECIMAL
+there is instead, so it is sent a further term, which is zero for a value that fits and raises
+an error for one that does not.
+
+**DECIMAL division by a constant.** Dividing by 4 is multiplying by 0.25, which a database
+computes exactly where its own division would round. So a division by a constant whose
+reciprocal ends, such as `2`, `4`, `5`, `8`, `10`, `100` or `0.8`, is sent as
+`CAST(a * 0.25 AS DECIMAL(p, s))`. The reciprocal of `3` never ends, so that one stays a
+division.
+
 **DECIMAL division in PostgreSQL.** PostgreSQL's `/` over DECIMALs keeps a number of places
 of its own choosing, enough for at least 16 significant digits, and rounds there. That is
 seldom the scale ChalkQL gives the quotient (see [Decimal arithmetic](#decimal-arithmetic)),
@@ -228,7 +248,9 @@ as numbers. `DIV` divides exactly and drops the rest, so this is the quotient cu
 past the scale `s`. The cast then rounds it to `s` places, half away from zero. A division gets
 this form wherever it is: in a select list, a `WHERE`, a `GROUP BY`, a join condition, an
 aggregate's argument, and the sum over a count an average is sent as. `DIV` raises an error on
-a zero divisor, as `/` does. Other databases are still sent `/` for a DECIMAL division.
+a zero divisor, as `/` does. No other database divides a DECIMAL as ChalkQL does: DuckDB and
+SQLite divide as doubles, and MySQL keeps four places more than the dividend has. ChalkQL
+divides for them, over the columns they send.
 
 ### Comparing a column with a constant
 
@@ -329,7 +351,8 @@ Where consistency comes first, write `a / NULLIF(b, 0)`. It divides by NULL wher
 so it answers NULL alike in ChalkQL and in every database, whether ChalkQL runs it or the
 database runs it alone, and an aggregate over it agrees everywhere, as the table's last row
 shows. Since its divisor cannot be zero, ChalkQL sends it to every database, so the division
-also runs where the data is.
+also runs where the data is. A DECIMAL's goes to PostgreSQL alone, the only one that divides a
+DECIMAL as ChalkQL does.
 
 ChalkQL does not rewrite a division so itself: a NULL in place of an error would drop rows
 from a sum, an average or a count without saying so.
@@ -429,8 +452,9 @@ significant digits, still fewer than 38, and ADO.NET has no getter for it.
 A database without a ChalkQL preset, such as MySQL or SQL Server, is not sent a cast that
 rounds, a `TRUNCATE`, a cast into a DECIMAL that drops digits, or a division or `MOD` whose
 divisor may be zero: ChalkQL computes those for it, so those answers are ChalkQL's, though
-more rows may come back to be computed. Each is sent once that database has been measured to
-answer as ChalkQL does.
+more rows may come back to be computed. Nor is it sent a DECIMAL division, or a DECIMAL result
+that is rounded, unless it is MySQL and the table above says so. Each is sent once that
+database has been measured to answer as ChalkQL does.
 
 Two things can still differ until such a database has a preset. A cast to `REAL` is sent to it
 unless its profile says its floats are doubles, which a MySQL profile should. And integer
