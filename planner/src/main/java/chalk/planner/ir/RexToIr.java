@@ -454,12 +454,12 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
     List<RexNode> conditions = new ArrayList<>();
     for (; i + 1 < operands.size(); i += 2) {
       conditions.add(operands.get(i));
-      results.add(convert(operands.get(i + 1)));
+      results.add(branch(operands.get(i + 1), type));
     }
     // Calcite's CASE always carries an ELSE as the odd trailing operand.
     Expr elseBranch =
         i < operands.size()
-            ? convert(operands.get(i))
+            ? branch(operands.get(i), type)
             : nullLiteral(type);
     results.add(elseBranch);
 
@@ -472,6 +472,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
     }
     ifThen.setElseBranch(harmonised.get(harmonised.size() - 1));
     return Expr.newBuilder().setType(type).setIfThen(ifThen).build();
+  }
+
+  /** One result of a CASE. An UNPIVOT ends its own in a NULL of no type, which is a NULL of the CASE's. */
+  private Expr branch(RexNode result, Type type) {
+    return result.getType().getSqlTypeName() == SqlTypeName.NULL ? nullLiteral(type) : convert(result);
   }
 
   private Expr inList(RexCall call, Type type) {
