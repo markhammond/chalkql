@@ -69,4 +69,17 @@ class ExecutablePlanTest {
       assertThat(text).doesNotContain("-2147483648", "i64_value: -2");
     }
   }
+
+  /** An UNPIVOT is a CASE that ends in a NULL of no type. */
+  @Test
+  void an_unpivot_is_a_plan_an_executor_runs() throws Exception {
+    for (String nulls : new String[] {"", "INCLUDE NULLS "}) {
+      String sql =
+          "SELECT * FROM (SELECT o_orderkey, o_clerk, o_comment FROM orders) UNPIVOT "
+              + nulls
+              + "(v FOR k IN (o_clerk AS 'clerk', o_comment AS 'a comment'))";
+
+      assertThat(plan(SqlConformanceEnum.DEFAULT, sql).hasRoot()).isTrue();
+    }
+  }
 }
