@@ -33,6 +33,9 @@ import org.apache.calcite.rex.RexVisitorImpl;
  * up, so {@code CAST(1.5 AS INTEGER)} folded to 1 and {@code ROUND(655.925E0, 2)} to 655.93, where
  * the same over a column gave 2 and 655.92. What Chalk's rule cannot fold here is left unreduced, and
  * the executor evaluates it.
+ *
+ * <p>A timestamp and an interval are folded by {@link ChalkDatetimes}, to the digit: Calcite evaluates
+ * both as whole milliseconds.
  */
 public final class ChalkRexExecutor implements RexExecutor {
   private final RexExecutor delegate;
@@ -50,7 +53,10 @@ public final class ChalkRexExecutor implements RexExecutor {
     // (NULL, 3) > ('M', 0), which is unknown, came out TRUE.
     List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
-      rounded.add(RowComparisons.expandAll(rexBuilder, ChalkRounding.fold(rexBuilder, expression)));
+      rounded.add(
+          RowComparisons.expandAll(
+              rexBuilder,
+              ChalkDatetimes.fold(rexBuilder, ChalkRounding.fold(rexBuilder, expression))));
     }
 
     List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());
@@ -75,12 +81,14 @@ public final class ChalkRexExecutor implements RexExecutor {
   }
 
   /**
-   * Whether {@code expression} must not be folded: it calls a declared function, or it still rounds
-   * something {@link ChalkRounding} could not fold, which Calcite's evaluation would round its own
-   * way.
+   * Whether {@code expression} must not be folded: it calls a declared function, or it still does
+   * something {@link ChalkRounding} or {@link ChalkDatetimes} could not fold, which Calcite's
+   * evaluation would round its own way.
    */
   private static boolean keptAsWritten(RexNode expression) {
-    return callsUserFunction(expression) || ChalkRounding.roundsSomething(expression);
+    return callsUserFunction(expression)
+        || ChalkRounding.roundsSomething(expression)
+        || ChalkDatetimes.losesDigits(expression);
   }
 
   /** Whether anything under {@code expression} is a call to a function the catalog declared. */
