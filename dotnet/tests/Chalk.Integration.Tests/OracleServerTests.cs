@@ -263,9 +263,15 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         var plan = server.Query(
             "SELECT LISTAGG(p.operation || ' ' || p.options, ', ') WITHIN GROUP (ORDER BY p.id) "
             + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + page + ")");
-        var gets = long.Parse(
-            server.Query("SELECT MAX(CEIL(s.buffer_gets / GREATEST(s.executions, 1))) " + page).Trim(),
+        long Gets() => long.Parse(
+            server.Query("SELECT SUM(s.buffer_gets) " + page).Trim(),
             System.Globalization.CultureInfo.InvariantCulture);
+
+        // The first run's count includes what Oracle reads to parse the statement, which depends on what
+        // ran before it, so the page is read again and only that is counted.
+        var first = Gets();
+        DifferentialRunner.Dispose(await RunAsync(engine, prepared, ["k0037500", 37500L]));
+        var gets = Gets() - first;
 
         // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
         // every block before the cursor.
@@ -275,7 +281,7 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
                 && !plan.Contains("UNION", StringComparison.Ordinal)
                 && !plan.Contains("SORT ORDER BY", StringComparison.Ordinal)
                 && gets < 50,
-            $"plan: {plan}; buffer gets per execution: {gets}");
+            $"plan: {plan}; buffer gets: {first} for the first run, {gets} for the second");
     }
 
     /// <summary>
