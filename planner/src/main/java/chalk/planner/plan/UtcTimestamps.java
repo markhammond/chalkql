@@ -109,22 +109,6 @@ public final class UtcTimestamps {
     return movesByTheCalendar(call) || mixesTheTwo(call);
   }
 
-  /**
-   * Whether this cast reads or makes an instant and gives it fewer digits of a second than it had, {@code
-   * CAST(zoned AS TIMESTAMP(0))}. ChalkQL cuts the digits; PostgreSQL rounds them, and DuckDB rounds a
-   * wall clock's and keeps an instant's. So no database is sent one.
-   */
-  static boolean cutsAnInstantsDigits(RexCall cast) {
-    RelDataType from = cast.getOperands().get(0).getType();
-    RelDataType to = cast.getType();
-    return (isInstant(from) || isInstant(to))
-        && SqlTypeUtil.isDatetime(from)
-        && SqlTypeUtil.isDatetime(to)
-        && from.getSqlTypeName() != SqlTypeName.DATE
-        && to.getSqlTypeName() != SqlTypeName.DATE
-        && to.getPrecision() < from.getPrecision();
-  }
-
   /** An instant plus or minus an interval that counts days, months or years. Hours are the same anywhere. */
   private static boolean movesByTheCalendar(RexCall call) {
     return isInstant(call.getType())
@@ -162,7 +146,8 @@ public final class UtcTimestamps {
   }
 
   /**
-   * Rewrites every call {@link #readsAZone} names to read UTC. Each keeps the type it had, so nothing
+   * Rewrites every call {@link #readsAZone} names to read UTC, and an instant cut to fewer digits as its
+   * wall clock is, for {@link TimestampDigits#shuttle} to cut. Each keeps the type it had, so nothing
    * above it moves.
    */
   public static RexShuttle shuttle(RexBuilder rexBuilder) {
@@ -170,7 +155,13 @@ public final class UtcTimestamps {
       @Override
       public RexNode visitCall(RexCall call) {
         RexNode visited = super.visitCall(call);
-        if (!(visited instanceof RexCall read) || !readsAZone(read)) {
+        if (!(visited instanceof RexCall read)) {
+          return visited;
+        }
+        if (isCutInstant(read)) {
+          return instant(wallClock(read.getOperands().get(0), rexBuilder), read.getType(), rexBuilder);
+        }
+        if (!readsAZone(read)) {
           return visited;
         }
         if (read.getKind() == SqlKind.CAST) {
@@ -179,6 +170,17 @@ public final class UtcTimestamps {
         return movesByTheCalendar(read) ? moved(read, rexBuilder) : aligned(read, rexBuilder);
       }
     };
+  }
+
+  /**
+   * An instant cast to one of fewer digits, which is written as its wall clock is ({@link
+   * TimestampDigits}): cut in UTC, though every zone's seconds are the same.
+   */
+  private static boolean isCutInstant(RexCall call) {
+    return call.getKind() == SqlKind.CAST
+        && isInstant(call.getType())
+        && isInstant(call.getOperands().get(0).getType())
+        && TimestampDigits.isCut(call);
   }
 
   private static RexNode cast(RexCall cast, RexBuilder rexBuilder) {

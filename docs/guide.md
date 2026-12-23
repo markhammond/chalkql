@@ -2239,10 +2239,6 @@ Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at A
 CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
 ```
 
-Write `CAST(placed_at AS TIMESTAMP(6))` to have the database read the wall clock.
-`TIMESTAMP` alone keeps whole seconds. ChalkQL cuts the fraction where a database would
-round it, so it makes that cast itself.
-
 ### Dates and times as text
 
 `CAST` of a `DATE`, a `TIME` or a `TIMESTAMP` to `VARCHAR` writes it as PostgreSQL and
@@ -2258,6 +2254,12 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
+
+`CAST` of a timestamp to fewer digits of a second cuts them and never rounds: 12:00:00.99 is
+12:00:00. `TIMESTAMP` with no precision written has none, so `CAST(ts AS TIMESTAMP)` keeps
+whole seconds, and `CAST(ts AS TIMESTAMP(6))` the microseconds. PostgreSQL and DuckDB would
+round, so they are sent `DATE_TRUNC` for seconds and milliseconds. ChalkQL makes a cast to 1,
+2, 4 or 5 digits itself.
 
 `CAST` of text to a timestamp reads it as PostgreSQL and DuckDB do, whatever the machine's
 time zone. A zone the text writes, an offset such as `+02:00` or a `Z`, names an instant:

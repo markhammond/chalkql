@@ -441,6 +441,21 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether a cast of a timestamp to fewer digits of a second is cut by this dialect as ChalkQL cuts it
+   * (F430), once written as {@link TimestampDigits} writes it: PostgreSQL's and DuckDB's to whole
+   * seconds, to milliseconds, and to the six digits they keep. Both round the cast itself, and so may a
+   * dialect ChalkQL has not measured, so ChalkQL makes any other.
+   */
+  public static boolean cutsDigitsAsChalkDoes(SqlDialect dialect, RexCall cast) {
+    return cutsDigits(dialect) && TimestampDigits.isWritten(cast);
+  }
+
+  /** Whether {@link TimestampDigits} writes this dialect's casts of a timestamp to fewer digits. */
+  public static boolean cutsDigits(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
    * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
    * {@link #castsADoubleToDecimal}'s.

@@ -794,7 +794,7 @@ public final class PushdownGate {
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
               && !readsTheSessionsZone(call)
-              && !cutsAnInstantsDigits(call)
+              && !roundsDigitsOfASecond(call)
               && !castsToATypeItHasNot(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
@@ -976,10 +976,19 @@ public final class PushdownGate {
         && !SourceDialects.readsInstantsInUtc(dialect());
   }
 
-  /** F426: see {@link UtcTimestamps#cutsAnInstantsDigits}. A source sent a plan cuts as the IR says. */
-  private boolean cutsAnInstantsDigits(RexCall cast) {
+  /**
+   * F430: a time or a timestamp cast to fewer digits of a second, which ChalkQL cuts and a database
+   * rounds, goes to a SQL source only where its dialect is written the cut ({@link
+   * SourceDialects#cutsDigitsAsChalkDoes}). A cast to as many digits as the source ever stores drops none
+   * there, whatever the column's type says. A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean roundsDigitsOfASecond(RexCall cast) {
+    int stored = profile.getMaxTimestampPrecision();
     return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
-        && UtcTimestamps.cutsAnInstantsDigits(cast);
+        && TimestampDigits.drops(cast)
+        && (stored <= 0 || cast.getType().getPrecision() < stored)
+        && !SourceDialects.cutsDigitsAsChalkDoes(dialect(), cast);
   }
 
   /**

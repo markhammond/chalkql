@@ -74,17 +74,33 @@ class ZonedTimestampPushdownTest {
     }
   }
 
-  /** ChalkQL cuts the digits a cast drops, and the databases round them, so it does those casts itself. */
+  /**
+   * F430: the databases round the digits a cast drops, and are asked to cut them where they have a unit
+   * for it. ChalkQL makes the other casts, and every one for a dialect it has not measured.
+   */
   @Test
-  void a_cast_that_drops_digits_is_not_sent() {
-    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
-      for (String type : List.of("TIMESTAMP(0)", "TIMESTAMP(3) WITH LOCAL TIME ZONE", "TIME(0)")) {
-        assertThat(remoteSql(profile, "SELECT CAST(" + ZONED + " AS " + type + ") FROM db.bars"))
-            .as(profile.getDialect() + ": " + type)
-            .doesNotContain("(0)")
-            .doesNotContain("(3)");
+  void a_cast_to_fewer_digits_is_sent_as_a_cut_or_not_at_all() {
+    List<DialectProfile> both = List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile());
+    for (DialectProfile profile : both) {
+      assertThat(cut(profile, WALL, "TIMESTAMP(0)")).contains("DATE_TRUNC('second', CAST(");
+      assertThat(cut(profile, WALL, "TIMESTAMP(3)")).contains("DATE_TRUNC('milliseconds', CAST(");
+      assertThat(cut(profile, ZONED, "TIMESTAMP(3) WITH LOCAL TIME ZONE"))
+          .contains("(DATE_TRUNC('milliseconds', (")
+          .contains(") AT TIME ZONE 'UTC')");
+      // A column of nine digits holds six there, so this drops none.
+      assertThat(cut(profile, "ts", "TIMESTAMP(6)")).contains("CAST(\"ts\" AS TIMESTAMP(6))");
+      for (String type : List.of("TIMESTAMP(1)", "TIMESTAMP(5)", "TIME(0)")) {
+        assertThat(cut(profile, WALL, type)).as(type).doesNotContain("CAST(").doesNotContain("DATE_TRUNC");
       }
     }
+    for (String dialect : List.of("mysql", "ansi", "sqlite")) {
+      DialectProfile other = TestCatalogs.postgresProfile().toBuilder().setDialect(dialect).build();
+      assertThat(cut(other, WALL, "TIMESTAMP(0)")).as(dialect).doesNotContain("CAST(");
+    }
+  }
+
+  private static String cut(DialectProfile profile, String value, String type) {
+    return remoteSql(profile, "SELECT CAST(" + value + " AS " + type + ") FROM db.bars");
   }
 
   /** A comparison leaves the instant as it is and converts what stands beside it, so an index is read. */
