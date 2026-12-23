@@ -2261,6 +2261,9 @@ whole seconds, and `CAST(ts AS TIMESTAMP(6))` the microseconds. PostgreSQL and D
 round, so they are sent `DATE_TRUNC` for seconds and milliseconds. ChalkQL makes a cast to 1,
 2, 4 or 5 digits itself.
 
+> **Known exception:** over DuckDB, a `TIMESTAMP_NS` from before 1970 can come back a unit late
+> when cast to fewer digits, because DuckDB drops its nanoseconds towards 1970 first.
+
 `CAST` of text to a timestamp reads it as PostgreSQL and DuckDB do, whatever the machine's
 time zone. A zone the text writes, an offset such as `+02:00` or a `Z`, names an instant:
 
