@@ -795,6 +795,7 @@ public final class PushdownGate {
               && !readsDatetimeFromText(call)
               && !readsTheSessionsZone(call)
               && !cutsAnInstantsDigits(call)
+              && !castsToATypeItHasNot(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
               && !roundsIntoADecimalOtherwise(call);
@@ -979,6 +980,17 @@ public final class PushdownGate {
   private boolean cutsAnInstantsDigits(RexCall cast) {
     return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
         && UtcTimestamps.cutsAnInstantsDigits(cast);
+  }
+
+  /**
+   * F431: a cast to a date, a time or a timestamp, sent to a database that has no such type. SQLite reads
+   * the type's name as a number's: {@code CAST(ts AS DATE)} of 7 March 2026 is 2026 there, equal to no
+   * date, so a filter on it kept no row and said nothing. ChalkQL makes the cast.
+   */
+  private boolean castsToATypeItHasNot(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && org.apache.calcite.sql.type.SqlTypeUtil.isDatetime(cast.getType())
+        && !SourceDialects.hasDatetimeTypes(dialect());
   }
 
   /**

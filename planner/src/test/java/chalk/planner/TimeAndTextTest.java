@@ -102,13 +102,12 @@ class TimeAndTextTest {
 
   /**
    * A timestamp written as text in the statement is a value before any source sees it, so a
-   * comparison with it is still sent, as is one with a timestamp literal. At a precision of 3, which
-   * every one of these dialects holds.
+   * comparison with it is still sent, as is one with a timestamp literal, to a database that has
+   * timestamps.
    */
   @Test
   void a_comparison_with_a_timestamp_written_in_the_statement_is_still_sent() {
-    for (DialectProfile profile :
-        List.of(TestCatalogs.sqliteProfile(), TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
       for (String bound :
           List.of("CAST('2026-01-01 08:00:00' AS TIMESTAMP(3))", "TIMESTAMP '2026-01-01 08:00:00.000'")) {
         assertThat(
@@ -125,6 +124,23 @@ class TimeAndTextTest {
           .as(profile.getDialect() + " a date")
           .contains("WHERE")
           .contains("2026-01-01");
+    }
+  }
+
+  /**
+   * F431: SQLite has no date or timestamp to cast to, and reads one as the number its text begins with. A
+   * filter on such a cast kept no row there, so ChalkQL makes it.
+   */
+  @Test
+  void sqlite_is_sent_no_cast_to_a_date_or_a_timestamp() {
+    for (String type : List.of("DATE", "TIME", "TIMESTAMP(0)", "TIMESTAMP(3)", "TIMESTAMP(3) WITH LOCAL TIME ZONE")) {
+      assertThat(
+              remoteSql(
+                  TestCatalogs.sqliteProfile(),
+                  "SELECT symbol FROM db.bars WHERE CAST(ts AS " + type + ") IS NOT NULL"
+                      + " AND CAST(ts AS " + type + ") >= CAST(TIMESTAMP '2026-01-01 08:00:00' AS " + type + ")"))
+          .as(type)
+          .doesNotContain("CAST");
     }
   }
 

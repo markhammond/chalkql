@@ -432,6 +432,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect has dates, times and timestamps to cast to (F431). SQLite has not: it takes any
+   * name for a type, reads {@code DATE} and {@code TIMESTAMP(3)} as a number's, and answers the number a
+   * text begins with. Every other dialect ChalkQL writes has them.
+   */
+  public static boolean hasDatetimeTypes(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Sqlite);
+  }
+
+  /**
    * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
    * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
    * {@link #castsADoubleToDecimal}'s.
