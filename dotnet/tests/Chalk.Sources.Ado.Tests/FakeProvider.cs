@@ -34,6 +34,17 @@ internal sealed class FakeConnection : DbConnection
 
     public override void ChangeDatabase(string databaseName) => throw new NotSupportedException();
 
+    public override System.Data.DataTable GetSchema(string collectionName) => Schema(collectionName, null);
+
+    public override System.Data.DataTable GetSchema(string collectionName, string?[] restrictionValues) =>
+        Schema(collectionName, restrictionValues);
+
+    private System.Data.DataTable Schema(string collection, string?[]? restrictions)
+    {
+        _provider.SchemaAsked.Enqueue((collection, restrictions));
+        return _provider.Schema is { } schema ? schema(collection, restrictions) : throw new NotSupportedException();
+    }
+
     public override void Close() => _state = ConnectionState.Closed;
 
     public override void Open()
@@ -104,6 +115,15 @@ internal sealed class FakeProvider
 
     /// <summary>The <c>CommandTimeout</c> each command was run with, in order.</summary>
     public System.Collections.Concurrent.ConcurrentQueue<int> CommandTimeouts { get; } = new();
+
+    /// <summary>
+    /// Answers <c>GetSchema</c> when set, with the collection and the restrictions asked for (null for
+    /// none); unset, the connection has no collections, as <see cref="DbConnection"/>'s own default.
+    /// </summary>
+    public Func<string, string?[]?, System.Data.DataTable>? Schema { get; init; }
+
+    /// <summary>Every <c>GetSchema</c> call, in order: the collection and the restrictions.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<(string Collection, string?[]? Restrictions)> SchemaAsked { get; } = new();
 
     /// <summary>
     /// When set, parameters refuse what ODP.NET's refuse (measured on <c>OracleParameter</c>,
@@ -191,7 +211,9 @@ internal sealed class FakeReader : DbDataReader
 
     public override int GetOrdinal(string name) => string.Equals(name, "id", StringComparison.Ordinal) ? 0 : 1;
 
-    public override Type GetFieldType(int ordinal) => typeof(long);
+    /// <summary>The first row's value's type, so a test can have the provider report another; else a long.</summary>
+    public override Type GetFieldType(int ordinal) =>
+        _provider.Rows.Count > 0 && _provider.Rows[0][ordinal] is { } value ? value.GetType() : typeof(long);
 
     public override string GetDataTypeName(int ordinal) => "BIGINT";
 

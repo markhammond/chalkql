@@ -57,8 +57,9 @@ public enum ConformanceOutcome
 }
 
 /// <summary>
-/// Everything one run found. A run <see cref="Passed"/> when nothing failed; a skipped check is not
-/// a failure, and it is not a pass either, which is why <see cref="Skipped"/> is worth reading.
+/// Everything one run found. A run <see cref="Passed"/> when it could read its dataset and nothing
+/// failed; a skipped check is not a failure, and it is not a pass either, which is why
+/// <see cref="Skipped"/> is worth reading.
 /// </summary>
 public sealed class ConformanceReport
 {
@@ -72,8 +73,15 @@ public sealed class ConformanceReport
 
     public required IReadOnlyList<ConformanceFinding> Findings { get; init; }
 
-    /// <summary>Whether every check that ran agreed with the descriptor.</summary>
-    public bool Passed => Findings.All(f => f.Outcome != ConformanceOutcome.Fail);
+    /// <summary>
+    /// Whether the kit couldn't read its dataset, so no check against the source ran at all. Such a
+    /// run has not <see cref="Passed"/>: it is reported <c>INCOMPLETE</c>, and
+    /// <see cref="SourceConformance.VerifyAsync"/> throws for it.
+    /// </summary>
+    public bool Incomplete { get; init; }
+
+    /// <summary>Whether the checks ran, and every one agreed with the descriptor.</summary>
+    public bool Passed => !Incomplete && Findings.All(f => f.Outcome != ConformanceOutcome.Fail);
 
     public int Failures => Findings.Count(f => f.Outcome == ConformanceOutcome.Fail);
 
@@ -92,7 +100,7 @@ public sealed class ConformanceReport
             text.Append("server: ").Append(Server).Append('\n');
         }
 
-        text.Append(Passed ? "PASSED" : "FAILED")
+        text.Append(Incomplete ? "INCOMPLETE" : Passed ? "PASSED" : "FAILED")
             .Append(" — ")
             .Append(Findings.Count.ToString(CultureInfo.InvariantCulture))
             .Append(" checks, ")

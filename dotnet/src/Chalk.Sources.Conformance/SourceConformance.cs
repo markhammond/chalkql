@@ -69,7 +69,10 @@ public static class SourceConformance
                 Advice = "Supply ConformanceOptions.Seed, or point Table at one that matches "
                     + "ConformanceDataset.Columns.",
             });
-            return new ConformanceReport { SourceId = source.SourceId, Server = options.Server, Findings = findings };
+            return new ConformanceReport
+            {
+                SourceId = source.SourceId, Server = options.Server, Findings = findings, Incomplete = true,
+            };
         }
 
         // D263 (ADR 0046 §3): reporting, not a check — it never fails, so it runs whatever

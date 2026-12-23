@@ -118,6 +118,8 @@ enum ParameterPlaceholder {
   PARAMETER_PLACEHOLDER_NAMED_DOLLAR = 3;
   // `$1`, `$2`, … — PostgreSQL's own positional form.
   PARAMETER_PLACEHOLDER_ORDINAL_DOLLAR = 4;
+  // `:1`, `:2`, … — Oracle's positional form, which ODP.NET binds by position by default.
+  PARAMETER_PLACEHOLDER_ORDINAL_COLON = 5;
 }
 
 // How the source spells a quoted identifier.

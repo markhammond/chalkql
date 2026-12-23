@@ -52,6 +52,7 @@ internal sealed class AdoBatchReader : IDisposable
     private readonly ExecutionArena _arena;
     private readonly int _capacity;
     private readonly bool _dynamic;
+    private readonly bool _wholeDecimals;
     private readonly ColumnStaging[] _columns;
     private bool _disposed;
     private bool _namesChecked;
@@ -74,6 +75,7 @@ internal sealed class AdoBatchReader : IDisposable
         _arena = arena;
         _capacity = capacity;
         _dynamic = profile?.DynamicallyTyped ?? false;
+        _wholeDecimals = traits?.WholeDecimalsAsIntegers == true;
         _columns = new ColumnStaging[_types.Length];
         for (var i = 0; i < _types.Length; i++)
         {
@@ -217,6 +219,11 @@ internal sealed class AdoBatchReader : IDisposable
     private object Check(DbDataReader reader, int column, object value)
     {
         var type = _types[column];
+        if (_wholeDecimals && value is decimal number && IsInteger(type.Kind))
+        {
+            return Whole(column, number, type.Kind);
+        }
+
         if (_columns[column].Checked || AdoTypeMapping.IsCompatible(value, type))
         {
             _columns[column].Checked = true;
@@ -224,6 +231,39 @@ internal sealed class AdoBatchReader : IDisposable
         }
 
         throw Mismatch(reader, column, value);
+    }
+
+    private static bool IsInteger(TypeKind kind) =>
+        kind is TypeKind.I8 or TypeKind.I16 or TypeKind.I32 or TypeKind.I64;
+
+    /// <summary>
+    /// A decimal the provider reported for a declared integer, as that integer, when the provider
+    /// says it reports integers so (<see cref="AdoProviderTraits.WholeDecimalsAsIntegers"/>). Checked:
+    /// a fraction, or a value the integer can't hold, is a contract error naming both.
+    /// </summary>
+    private object Whole(int column, decimal number, TypeKind kind)
+    {
+        if (number == decimal.Truncate(number))
+        {
+            switch (kind)
+            {
+                case TypeKind.I64 when number is >= long.MinValue and <= long.MaxValue:
+                    return (long)number;
+                case TypeKind.I32 when number is >= int.MinValue and <= int.MaxValue:
+                    return (int)number;
+                case TypeKind.I16 when number is >= short.MinValue and <= short.MaxValue:
+                    return (short)number;
+                case TypeKind.I8 when number is >= sbyte.MinValue and <= sbyte.MaxValue:
+                    return (sbyte)number;
+            }
+        }
+
+        throw new SourceContractException(
+            _sourceId,
+            _subject,
+            $"column '{_schema.FieldsList[column].Name}' is declared {_types[column]} in the catalog, and the "
+            + $"provider read {number.ToString(System.Globalization.CultureInfo.InvariantCulture)}, which "
+            + "is not a whole number that type holds. Correct the declared type, or cast the column in the source.");
     }
 
     /// <summary>

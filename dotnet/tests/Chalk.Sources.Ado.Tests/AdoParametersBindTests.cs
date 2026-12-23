@@ -100,6 +100,7 @@ public sealed class AdoParametersBindTests
     [InlineData(ParameterPlaceholder.NamedAt)]
     [InlineData(ParameterPlaceholder.NamedDollar)]
     [InlineData(ParameterPlaceholder.OrdinalDollar)]
+    [InlineData(ParameterPlaceholder.OrdinalColon)]
     [InlineData(ParameterPlaceholder.Question)]
     public void A_rendered_bound_leaves_the_placeholders_and_the_values_lined_up(
         ParameterPlaceholder style)

@@ -123,3 +123,5 @@ Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.get -> System.Func<System.Data.Com
 Chalk.Sources.Ado.AdoProviderTraits.IsTimeout.init -> void
 Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.get -> System.Action<System.Data.Common.DbParameter!, Chalk.Catalog.ChalkType>?
 Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.init -> void
+Chalk.Sources.Ado.AdoProviderTraits.WholeDecimalsAsIntegers.get -> bool?
+Chalk.Sources.Ado.AdoProviderTraits.WholeDecimalsAsIntegers.init -> void
