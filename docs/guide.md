@@ -1130,8 +1130,10 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - asks each function your source declares beyond the shared list where databases were
   found to differ: `POSITION`, `REPLACE`, `STARTS_WITH` and `ENDS_WITH`, the one-sided
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
-- when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
-  case, in how an accent is encoded, or in a trailing space compare and group as different;
+- when the profile says its collation is binary, or says `EqualityMatchesCodePoints`, checks
+  that strings differing only in case, in how an accent is encoded, or in a trailing space
+  compare and group as different. Many collations called binary ignore trailing spaces, such
+  as MySQL's `utf8mb4_bin`; its `utf8mb4_0900_bin` does not;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.
