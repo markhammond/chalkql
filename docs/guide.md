@@ -2249,6 +2249,17 @@ text, dates or timestamps. A NULL argument is skipped, as PostgreSQL and DuckDB 
 `LEAST(5, NULL)` is 5, and the result is NULL only when every argument is. Text compares by
 code point, as `ORDER BY` does.
 
+### `BOOL_OR` and `BOOL_AND`
+
+`BOOL_OR(x)` is true when any row's `x` is, and `BOOL_AND(x)` when every row's is. `SOME` and
+`EVERY` are the SQL standard's names for the same two. A NULL is skipped, so the answer is NULL
+only where the group holds nothing else.
+
+Where the source takes `MIN` and `MAX`, the aggregate runs in the database: as `BOOL_OR` and
+`BOOL_AND` in PostgreSQL, and as `MAX` and `MIN` of the boolean in DuckDB, MySQL and SQLite. For any
+other dialect ChalkQL computes it from the rows. An access policy may allow all four names over a
+column that may only be aggregated. It may not allow `MIN` or `MAX`, which report one row's value.
+
 ### Keyset paging: comparing rows
 
 Frontends page by key: infinite scrolls, data grids and, above all, GraphQL Relay cursor

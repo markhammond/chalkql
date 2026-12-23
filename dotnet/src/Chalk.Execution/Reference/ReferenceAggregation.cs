@@ -208,6 +208,8 @@ internal static class ReferenceAggregation
 
                 case AggregateFunctionId.Min:
                 case AggregateFunctionId.Max:
+                case AggregateFunctionId.BoolAnd:
+                case AggregateFunctionId.BoolOr:
                     if (value is null)
                     {
                         return;
@@ -221,7 +223,9 @@ internal static class ReferenceAggregation
                     }
 
                     var comparison = ReferenceValues.Compare(value, _extreme);
-                    if (measure.Function == AggregateFunctionId.Max ? comparison > 0 : comparison < 0)
+                    if (measure.Function is AggregateFunctionId.Max or AggregateFunctionId.BoolOr
+                        ? comparison > 0
+                        : comparison < 0)
                     {
                         _extreme = value;
                     }
@@ -275,6 +279,8 @@ internal static class ReferenceAggregation
 
                 case AggregateFunctionId.Min:
                 case AggregateFunctionId.Max:
+                case AggregateFunctionId.BoolAnd:
+                case AggregateFunctionId.BoolOr:
                     return _any ? _extreme : null;
 
                 case AggregateFunctionId.Sum when !_any:
@@ -294,7 +300,7 @@ internal static class ReferenceAggregation
                     throw new UnsupportedFeatureException(
                         ChalkErrorCodes.UnsupportedFunction,
                         measure.Function.ToString(),
-                        "The reference executor implements COUNT, SUM, SUM0, MIN and MAX.");
+                        "The reference executor implements COUNT, SUM, SUM0, MIN, MAX, BOOL_AND and BOOL_OR.");
             }
         }
 

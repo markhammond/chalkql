@@ -70,7 +70,8 @@ internal abstract class MaintainedMeasure
             AggregateFunctionId.Count => new MaintainedCount(resultType),
             AggregateFunctionId.Sum or AggregateFunctionId.Sum0 =>
                 SumOf(resultType, argumentType ?? resultType, measure.Function == AggregateFunctionId.Sum0),
-            _ => new MaintainedExtremum(resultType, measure.Function == AggregateFunctionId.Max),
+            _ => new MaintainedExtremum(
+                resultType, measure.Function is AggregateFunctionId.Max or AggregateFunctionId.BoolOr),
         };
     }
 
@@ -100,7 +101,8 @@ internal abstract class MaintainedMeasure
         }
 
         if (measure.Function is not (AggregateFunctionId.Count or AggregateFunctionId.Sum or AggregateFunctionId.Sum0
-            or AggregateFunctionId.Min or AggregateFunctionId.Max or AggregateFunctionId.Grouping))
+            or AggregateFunctionId.Min or AggregateFunctionId.Max or AggregateFunctionId.BoolAnd
+            or AggregateFunctionId.BoolOr or AggregateFunctionId.Grouping))
         {
             throw new NotMaintainedException(
                 $"the aggregate {SqlName(measure.Function)} is not maintained: a maintained view keeps "

@@ -156,7 +156,10 @@ public final class ChalkOperatorTable {
           org.apache.calcite.sql.fun.SqlLibraryOperators.LTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.RTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH,
-          org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH);
+          org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH,
+          // F265: likewise the executors' own. The standard's EVERY and SOME are the same two.
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR);
 
   /** The precision of {@code CURRENT_TIMESTAMP} and {@code LOCALTIMESTAMP} when none is written. */
   public static final int DEFAULT_TIMESTAMP_PRECISION = 6;
@@ -294,6 +297,6 @@ public final class ChalkOperatorTable {
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR";
   }
 }

@@ -139,6 +139,11 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
             [0]
         },
         {
+            "whether any trade, and every trade, is a buy",
+            "SELECT book, BOOL_OR(qty > 0) AS any_buy, BOOL_AND(qty > 0) AS all_buys FROM trades GROUP BY ROLLUP(book)",
+            [0]
+        },
+        {
             "the clock in a constant, crossed with a table",
             """
             WITH d AS (SELECT CAST(@now AS TIMESTAMP(9)) AS now FROM (VALUES (1)) AS x (k))
