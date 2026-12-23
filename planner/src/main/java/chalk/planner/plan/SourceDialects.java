@@ -421,6 +421,17 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether a {@code TIMESTAMP WITH TIME ZONE} is read in UTC by this dialect once {@code AT TIME ZONE
+   * 'UTC'} is written beside it (F426, {@link UtcTimestamps}). PostgreSQL and DuckDB both turn an
+   * instant into its wall clock there and a wall clock into its instant, measured on 2026-12-23 with
+   * sessions in New York on either side of a change of the clocks. Every other dialect is left to
+   * read its session's time zone, so nothing that would is sent to it.
+   */
+  public static boolean readsInstantsInUtc(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
    * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
    * {@link #castsADoubleToDecimal}'s.

@@ -516,7 +516,10 @@ public final class PushdownGate {
    */
   private boolean comparison(RexCall call) {
     boolean equality = call.getKind() == SqlKind.EQUALS || call.getKind() == SqlKind.NOT_EQUALS;
-    return allPushable(call) && !comparesStrings(call, equality) && !truncates(call);
+    return allPushable(call)
+        && !comparesStrings(call, equality)
+        && !truncates(call)
+        && !readsTheSessionsZone(call);
   }
 
   /**
@@ -790,6 +793,8 @@ public final class PushdownGate {
           !truncates(call.getType())
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
+              && !readsTheSessionsZone(call)
+              && !cutsAnInstantsDigits(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
               && !roundsIntoADecimalOtherwise(call);
@@ -927,7 +932,8 @@ public final class PushdownGate {
         && !unsupportedFunctions.contains(id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
         && !divisorMayBeZeroThere(call)
-        && !dividesAnInterval(call);
+        && !dividesAnInterval(call)
+        && !readsTheSessionsZone(call);
   }
 
   /**
@@ -954,6 +960,25 @@ public final class PushdownGate {
         && (call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.DIVIDE_INTEGER
             || call.getOperator()
                 == org.apache.calcite.sql.fun.SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER);
+  }
+
+  /**
+   * F426: what a database would answer in its session's time zone and ChalkQL answers in UTC, a
+   * {@code TIMESTAMP WITH TIME ZONE} read as a date for one ({@link UtcTimestamps#readsAZone}), goes
+   * to a SQL source only where its dialect is written the zone ({@link
+   * SourceDialects#readsInstantsInUtc}). A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean readsTheSessionsZone(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && UtcTimestamps.readsAZone(call)
+        && !SourceDialects.readsInstantsInUtc(dialect());
+  }
+
+  /** F426: see {@link UtcTimestamps#cutsAnInstantsDigits}. A source sent a plan cuts as the IR says. */
+  private boolean cutsAnInstantsDigits(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && UtcTimestamps.cutsAnInstantsDigits(cast);
   }
 
   /**

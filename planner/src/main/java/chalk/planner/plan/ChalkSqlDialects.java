@@ -446,8 +446,9 @@ public final class ChalkSqlDialects {
    * QUARTER} in months and still writes the unit as {@code QUARTER}: {@code '9' QUARTER}, which PostgreSQL
    * refuses and DuckDB reads as 27 months, and {@code INTERVAL '2' WEEK} the same way as 14 weeks. So the
    * unit is taken from the interval's type, which is what the text counts, and an interval of several
-   * fields is written in months or in seconds. The length is the same. Measured
-   * on both on 2026-12-23.
+   * fields is written in months or in seconds. The length is the same: no interval written here is added
+   * where a day is not 24 hours, since a timestamp with a time zone is moved in UTC ({@link
+   * UtcTimestamps}). Measured on both on 2026-12-23.
    */
   private static void unparseInterval(SqlWriter writer, SqlIntervalLiteral literal) {
     SqlIntervalLiteral.IntervalValue value =
@@ -483,6 +484,37 @@ public final class ChalkSqlDialects {
       case HOUR -> TimeUnit.MINUTE;
       default -> TimeUnit.SECOND;
     };
+  }
+
+  /**
+   * {@code TIMESTAMP WITH TIME ZONE} in a cast, for PostgreSQL and DuckDB (F427). Calcite spells the
+   * type {@code TIMESTAMP(p) WITH LOCAL TIME ZONE}, a syntax error in both. PostgreSQL takes the
+   * precision, and DuckDB, which keeps six digits, refuses one. Null for any other type.
+   */
+  private static @Nullable SqlNode zonedCastSpec(RelDataType type, boolean withPrecision) {
+    if (!UtcTimestamps.isInstant(type)) {
+      return null;
+    }
+    return new SqlDataTypeSpec(
+        new SqlBasicTypeNameSpec(
+            org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_TZ,
+            withPrecision ? type.getPrecision() : RelDataType.PRECISION_NOT_SPECIFIED,
+            SqlParserPos.ZERO),
+        SqlParserPos.ZERO);
+  }
+
+  /**
+   * An instant's literal with its zone, {@code TIMESTAMP WITH TIME ZONE '2026-02-01 01:00:00+00:00'}
+   * (F427), or false for any other literal. Calcite writes {@code WITH LOCAL TIME ZONE}, which neither
+   * PostgreSQL nor DuckDB parses, and no zone, which both would read in the session's.
+   */
+  private static boolean unparseInstant(SqlWriter writer, SqlAbstractDateTimeLiteral literal) {
+    if (literal.getTypeName()
+        != org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE) {
+      return false;
+    }
+    writer.literal("TIMESTAMP WITH TIME ZONE '" + literal.toFormattedString() + "+00:00'");
+    return true;
   }
 
   /** DuckDB, with the fetch spelled the way DuckDB documents it. */
@@ -552,8 +584,17 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      SqlNode zoned = zonedCastSpec(type, false);
+      SqlNode chalk = zoned != null ? zoned : castSpec(this, type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseDateTimeLiteral(
+        SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
+      if (!unparseInstant(writer, literal)) {
+        super.unparseDateTimeLiteral(writer, literal, leftPrec, rightPrec);
+      }
     }
 
     @Override
@@ -637,8 +678,17 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      SqlNode zoned = zonedCastSpec(type, true);
+      SqlNode chalk = zoned != null ? zoned : castSpec(this, type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseDateTimeLiteral(
+        SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
+      if (!unparseInstant(writer, literal)) {
+        super.unparseDateTimeLiteral(writer, literal, leftPrec, rightPrec);
+      }
     }
 
     @Override

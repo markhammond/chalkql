@@ -46,6 +46,32 @@ class IntervalPushdownTest {
   }
 
   /**
+   * Months are sent as days are, and beside a timestamp with a time zone in UTC: a database moves that
+   * one in its session's time zone, where the month and its last day can be others.
+   */
+  @Test
+  void months_and_days_are_added_to_a_timestamp_with_a_time_zone_in_utc() {
+    for (String unit : List.of("DAY", "MONTH", "YEAR")) {
+      String sql =
+          "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) + INTERVAL '1' " + unit + " >= ?";
+      String zoned =
+          "SELECT symbol FROM db.bars"
+              + " WHERE CAST(CAST(ts AS TIMESTAMP(6)) AS TIMESTAMP(6) WITH LOCAL TIME ZONE) + INTERVAL '1' "
+              + unit
+              + " >= ?";
+
+      assertThat(remoteSql(TestCatalogs.sqliteProfile(), sql)).doesNotContain("INTERVAL");
+      assertThat(remoteSql(TestCatalogs.sqliteProfile(), zoned)).doesNotContain("INTERVAL");
+      for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+        assertThat(remoteSql(profile, sql))
+            .contains("INTERVAL '1' " + unit)
+            .doesNotContain("TIME ZONE");
+        assertThat(remoteSql(profile, zoned)).contains(" + INTERVAL '1' " + unit + ") AT TIME ZONE 'UTC')");
+      }
+    }
+  }
+
+  /**
    * F429: the unit written is the one the text counts, with the sign inside the text and in one field,
    * which is what DuckDB and PostgreSQL both read. Calcite writes three quarters as {@code '9' QUARTER}.
    */

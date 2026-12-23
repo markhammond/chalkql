@@ -2216,6 +2216,33 @@ for a timestamp, `CURRENT_TIMESTAMP(9)`, and up to 6 for a time, `CURRENT_TIME(0
 source is never sent the current time, so it cannot use a "now" of its own. A comparison
 with it is made in the host.
 
+### The date of a timestamp with a time zone
+
+A `TIMESTAMP WITH TIME ZONE` is read in UTC, wherever its table is: its date, its time of
+day, and the day or the month after it. `CAST(placed_at AS DATE)` for 1 February 02:30 UTC
+is 1 February, also over a database whose session is in New York. Compared with a
+`TIMESTAMP` or a `DATE`, that side is read as UTC too.
+
+PostgreSQL and DuckDB are told the zone in the statement, `AT TIME ZONE 'UTC'`, so they
+still do the work, and their `TimeZone` setting changes nothing. Any other database would
+read its session's zone, so ChalkQL reads the timestamp itself.
+
+To find one day's rows, compare the column with two bounds, which can use an index on it:
+
+```sql
+WHERE placed_at >= DATE '2026-02-01' AND placed_at < DATE '2026-02-02'
+```
+
+Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at AS DATE)`:
+
+```sql
+CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
+```
+
+Write `CAST(placed_at AS TIMESTAMP(6))` to have the database read the wall clock.
+`TIMESTAMP` alone keeps whole seconds. ChalkQL cuts the fraction where a database would
+round it, so it makes that cast itself.
+
 ### Dates and times as text
 
 `CAST` of a `DATE`, a `TIME` or a `TIMESTAMP` to `VARCHAR` writes it as PostgreSQL and
