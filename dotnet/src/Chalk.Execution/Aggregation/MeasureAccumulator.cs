@@ -120,6 +120,9 @@ internal abstract class MeasureAccumulator : ArenaScratch
             case AggregateFunctionId.Max:
             case AggregateFunctionId.BoolOr:
                 return new MinMaxAccumulator(resultType, max: true);
+            case AggregateFunctionId.MaxBy:
+            case AggregateFunctionId.MinBy:
+                return new ExtremumByAccumulator(resultType, keyType!.Value, measure.Function == AggregateFunctionId.MaxBy);
             case AggregateFunctionId.Avg:
                 throw new UnsupportedFeatureException(
                     ChalkErrorCodes.UnsupportedFunction,
@@ -130,7 +133,7 @@ internal abstract class MeasureAccumulator : ArenaScratch
                 throw new UnsupportedFeatureException(
                     ChalkErrorCodes.UnsupportedFunction,
                     measure.Function.ToString().ToUpperInvariant(),
-                    "The engine implements COUNT, SUM, SUM0, MIN, MAX, BOOL_AND, BOOL_OR and the holistic family.");
+                    "The engine implements COUNT, SUM, SUM0, MIN, MAX, BOOL_AND, BOOL_OR, MAX_BY, MIN_BY and the holistic family.");
         }
     }
 

@@ -43,6 +43,11 @@ internal abstract class MaintainedMeasure
     /// <summary>Folds a value in <paramref name="weight"/> times; <paramref name="valid"/> is false for NULL.</summary>
     public abstract void Add(int group, ReadOnlySpan<byte> lane, bool valid, long weight);
 
+    /// <summary>Folds a value and the key beside it in, for a measure that takes one (F255).</summary>
+    public virtual void Add(
+        int group, ReadOnlySpan<byte> lane, bool valid, ReadOnlySpan<byte> key, bool keyValid, long weight) =>
+        throw new InvalidOperationException("this measure takes no key beside its value.");
+
     /// <summary>Forgets a group, for its id to be reused.</summary>
     public abstract void Clear(int group);
 
@@ -60,9 +65,11 @@ internal abstract class MaintainedMeasure
 
     /// <summary>
     /// The state for <paramref name="measure"/>, or a refusal naming it: <c>COUNT</c>, <c>SUM</c>,
-    /// <c>SUM0</c>, <c>MIN</c> and <c>MAX</c>, without <c>DISTINCT</c> or an ordering (design 68 §8).
+    /// <c>SUM0</c>, <c>MIN</c>, <c>MAX</c> and what is made of them, without <c>DISTINCT</c> or an ordering
+    /// (design 68 §8).
     /// </summary>
-    public static MaintainedMeasure Create(Measure measure, ChalkType resultType, ChalkType? argumentType)
+    public static MaintainedMeasure Create(
+        Measure measure, ChalkType resultType, ChalkType? argumentType, ChalkType? keyType)
     {
         Admit(measure);
         return measure.Function switch
@@ -70,6 +77,8 @@ internal abstract class MaintainedMeasure
             AggregateFunctionId.Count => new MaintainedCount(resultType),
             AggregateFunctionId.Sum or AggregateFunctionId.Sum0 =>
                 SumOf(resultType, argumentType ?? resultType, measure.Function == AggregateFunctionId.Sum0),
+            AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy =>
+                new MaintainedExtremumBy(resultType, keyType!.Value, measure.Function == AggregateFunctionId.MaxBy),
             _ => new MaintainedExtremum(
                 resultType, measure.Function is AggregateFunctionId.Max or AggregateFunctionId.BoolOr),
         };
@@ -77,7 +86,8 @@ internal abstract class MaintainedMeasure
 
     /// <summary>
     /// Refuses a measure no maintained aggregate keeps, naming it: anything but <c>COUNT</c>, <c>SUM</c>,
-    /// <c>SUM0</c>, <c>MIN</c>, <c>MAX</c> and <c>GROUPING</c>, and any of them <c>DISTINCT</c> or ordered.
+    /// <c>SUM0</c>, <c>MIN</c>, <c>MAX</c>, <c>BOOL_AND</c>, <c>BOOL_OR</c>, <c>MAX_BY</c>, <c>MIN_BY</c> and
+    /// <c>GROUPING</c>, and any of them <c>DISTINCT</c> or ordered.
     /// </summary>
     public static void Admit(Measure measure)
     {
@@ -102,7 +112,8 @@ internal abstract class MaintainedMeasure
 
         if (measure.Function is not (AggregateFunctionId.Count or AggregateFunctionId.Sum or AggregateFunctionId.Sum0
             or AggregateFunctionId.Min or AggregateFunctionId.Max or AggregateFunctionId.BoolAnd
-            or AggregateFunctionId.BoolOr or AggregateFunctionId.Grouping))
+            or AggregateFunctionId.BoolOr or AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy
+            or AggregateFunctionId.Grouping))
         {
             throw new NotMaintainedException(
                 $"the aggregate {SqlName(measure.Function)} is not maintained: a maintained view keeps "
@@ -116,6 +127,8 @@ internal abstract class MaintainedMeasure
         AggregateFunctionId.AnyValue => "ANY_VALUE",
         AggregateFunctionId.BoolAnd => "BOOL_AND",
         AggregateFunctionId.BoolOr => "BOOL_OR",
+        AggregateFunctionId.MaxBy => "MAX_BY",
+        AggregateFunctionId.MinBy => "MIN_BY",
         AggregateFunctionId.PercentileCont => "PERCENTILE_CONT",
         AggregateFunctionId.PercentileDisc => "PERCENTILE_DISC",
         AggregateFunctionId.Listagg => "LISTAGG",
@@ -421,11 +434,11 @@ internal sealed class MaintainedFloatSum(ChalkType resultType, ChalkType argumen
 /// <c>MIN</c> and <c>MAX</c>: a count for each value a group holds, so that taking the extreme out
 /// leaves the next one (design 68 §2). NULL for a group with no value.
 /// </summary>
-internal sealed class MaintainedExtremum : MaintainedMeasure
+internal class MaintainedExtremum : MaintainedMeasure
 {
     private readonly bool _max;
     private readonly bool _signed;
-    private readonly LaneOrder _order;
+    private readonly IComparer<byte[]> _order;
     private Values?[] _values = [];
 
     // Every group's values, at their size (F223): kept as each group's values change, so that Bytes does not walk them.
@@ -438,12 +451,15 @@ internal sealed class MaintainedExtremum : MaintainedMeasure
     /// arrive in the same update.
     /// </param>
     public MaintainedExtremum(ChalkType resultType, bool max, bool signed = false)
+        : this(resultType, max, signed, new LaneOrder(ColumnKinds.Of(resultType))) =>
+        Kinds.Of(resultType, $"{(max ? "MAX" : "MIN")}'s value");
+
+    protected MaintainedExtremum(ChalkType resultType, bool max, bool signed, IComparer<byte[]> order)
         : base(resultType)
     {
         _max = max;
         _signed = signed;
-        _order = new LaneOrder(ResultKind);
-        Kinds.Of(resultType, $"{(max ? "MAX" : "MIN")}'s value");
+        _order = order;
     }
 
     public override long Bytes => HeapSizes.Array(_values.Length, HeapSizes.Reference) + _valueBytes;
@@ -507,7 +523,12 @@ internal sealed class MaintainedExtremum : MaintainedMeasure
             return;
         }
 
-        var extreme = _max ? values.Max : values.Min;
+        Write(_max ? values.Max : values.Min, into);
+    }
+
+    /// <summary>Writes the extreme a group holds.</summary>
+    protected virtual void Write(ReadOnlySpan<byte> extreme, ChangeColumn into)
+    {
         if (ColumnKinds.IsVariableLength(ResultKind))
         {
             into.AppendBytes(extreme);
@@ -523,7 +544,7 @@ internal sealed class MaintainedExtremum : MaintainedMeasure
     /// its MIN or MAX, each value's bytes held once; an update's changes are only counted, and merge
     /// into the group a value at a time, so an update allocates nothing for a value it already holds.
     /// </summary>
-    private sealed class Values(LaneOrder order, bool signed)
+    private sealed class Values(IComparer<byte[]> order, bool signed)
     {
         private readonly SortedSet<byte[]>? _ordered = signed ? null : new(order);
         private readonly ByteMap _ids = new();
@@ -632,6 +653,59 @@ internal sealed class MaintainedExtremum : MaintainedMeasure
             _ids.Clear();
             _freeCount = 0;
             _used = 0;
+        }
+    }
+}
+
+/// <summary>
+/// <c>MAX_BY</c> and <c>MIN_BY</c> (F255): a count for each pair of a key and a value a group holds, in the
+/// order the aggregate prefers them, so that taking the best pair out leaves the next.
+/// </summary>
+internal sealed class MaintainedExtremumBy : MaintainedExtremum
+{
+    private readonly ChalkType _keyType;
+    private readonly bool _greatest;
+    private byte[] _pair = new byte[64];
+
+    public MaintainedExtremumBy(ChalkType resultType, ChalkType keyType, bool greatest, bool signed = false)
+        : base(resultType, max: true, signed, new LanePairOrder(new ExtremumBy(ColumnKinds.Of(keyType), ColumnKinds.Of(resultType), greatest)))
+    {
+        var name = greatest ? "MAX_BY" : "MIN_BY";
+        Kinds.Of(resultType, $"{name}'s value");
+        Kinds.Of(keyType, $"{name}'s key");
+        _keyType = keyType;
+        _greatest = greatest;
+    }
+
+    public override void Add(
+        int group, ReadOnlySpan<byte> lane, bool valid, ReadOnlySpan<byte> key, bool keyValid, long weight)
+    {
+        if (!keyValid)
+        {
+            return;
+        }
+
+        var length = LanePair.Length(key.Length, lane.Length);
+        if (_pair.Length < length)
+        {
+            _pair = new byte[Math.Max(length, _pair.Length * 2)];
+        }
+
+        LanePair.Write(_pair, key, lane, valid);
+        Add(group, _pair.AsSpan(0, length), valid: true, weight);
+    }
+
+    public override MaintainedMeasure Twin() => new MaintainedExtremumBy(ResultType, _keyType, _greatest, signed: true);
+
+    protected override void Write(ReadOnlySpan<byte> extreme, ChangeColumn into)
+    {
+        if (LanePair.IsValid(extreme))
+        {
+            base.Write(LanePair.Value(extreme), into);
+        }
+        else
+        {
+            into.AppendNull();
         }
     }
 }

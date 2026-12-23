@@ -9,11 +9,18 @@ internal static class Aggregates
     public static bool IsPercentile(AggregateFunctionId function) =>
         function is AggregateFunctionId.PercentileCont or AggregateFunctionId.PercentileDisc;
 
+    /// <summary>Whether this takes a key beside the value: <c>MAX_BY</c> and <c>MIN_BY</c> (F255).</summary>
+    public static bool IsExtremumBy(AggregateFunctionId function) =>
+        function is AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy;
+
     /// <summary>How many arguments a measure of this function may carry.</summary>
     public static int MaximumArguments(AggregateFunctionId function) => function switch
     {
         // LISTAGG and STRING_AGG take the value and the separator.
         AggregateFunctionId.Listagg or AggregateFunctionId.StringAgg => 2,
+
+        // MAX_BY and MIN_BY take the value and the key (F255).
+        AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy => 2,
         _ => 1,
     };
 

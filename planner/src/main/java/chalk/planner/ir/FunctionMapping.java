@@ -230,6 +230,9 @@ public final class FunctionMapping {
       case LISTAGG, STRING_AGG -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_LISTAGG;
       case ARRAY_AGG -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_ARRAY_AGG;
       case MODE -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MODE;
+      // MAX_BY and MIN_BY, and the standard table's ARG_MAX and ARG_MIN (F255).
+      case ARG_MAX -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX_BY;
+      case ARG_MIN -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN_BY;
       // GROUPING_ID is GROUPING under another name, as Calcite defines both (D338). GROUP_ID never
       // arrives: Calcite numbers a repeated set itself, as a literal in a union of aggregates.
       case GROUPING, GROUPING_ID -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_GROUPING;

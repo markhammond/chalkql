@@ -403,4 +403,12 @@ enum AggregateFunctionId {
   // name that key, so a subtotal's rolled-up key is told apart from a key that is NULL. Every
   // argument is a FieldRef to one of the aggregate's keys. Under one grouping it is 0.
   AGGREGATE_FUNCTION_ID_GROUPING = 21;
+
+  // (value, key) -> value, always nullable: the value beside the greatest key, or the least. A row whose
+  // key is NULL is passed over; a value is taken as it is, NULL included. Rows tied on the key are told
+  // apart by the value: MAX_BY takes the greatest and MIN_BY the least, and a NULL only where every tied
+  // value is NULL, so the answer never depends on the order the rows are read in. Both arguments are
+  // comparable scalars. DISTINCT changes nothing and is never set.
+  AGGREGATE_FUNCTION_ID_MAX_BY = 22;
+  AGGREGATE_FUNCTION_ID_MIN_BY = 23;
 }

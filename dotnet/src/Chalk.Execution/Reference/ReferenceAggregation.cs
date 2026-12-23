@@ -1,4 +1,5 @@
 using Chalk.Catalog;
+using Chalk.Execution.Aggregation;
 using Chalk.Ir;
 using Chalk.Sources;
 
@@ -104,7 +105,9 @@ internal static class ReferenceAggregation
                     ? measure.OrderBy[0].Expr
                     : measure.Args.Count > 0 ? measure.Args[0] : null;
                 var value = valueExpr is null ? null : interpreter.Evaluate(valueExpr, row);
-                var sortKey = Holistic.IsOrdered(measure) && !Holistic.IsPercentile(measure.Function)
+                var sortKey = Aggregates.IsExtremumBy(measure.Function)
+                    ? interpreter.Evaluate(measure.Args[1], row)
+                    : Holistic.IsOrdered(measure) && !Holistic.IsPercentile(measure.Function)
                     ? interpreter.Evaluate(measure.OrderBy[0].Expr, row)
                     : value;
                 state[m].Add(measure, value, sortKey);
@@ -144,12 +147,33 @@ internal static class ReferenceAggregation
         return states;
     }
 
+    /// <summary>
+    /// Whether a pair is the one <c>MAX_BY</c>, or <c>MIN_BY</c>, prefers (F255): by its key, then by its
+    /// value, and a value before none.
+    /// </summary>
+    internal static bool BetterBy(bool max, object key, object? value, object heldKey, object? held)
+    {
+        var compared = ReferenceValues.Compare(key, heldKey);
+        if (compared == 0)
+        {
+            if (value is null || held is null)
+            {
+                return value is not null && held is null;
+            }
+
+            compared = ReferenceValues.Compare(value, held);
+        }
+
+        return max ? compared > 0 : compared < 0;
+    }
+
     /// <summary>One measure's running state for one group.</summary>
     private sealed class MeasureState
     {
         private readonly List<object?>? _seen;
         private long _count;
         private object? _extreme;
+        private object? _extremeKey;
         private long _integerSum;
         private double _doubleSum;
         private float _singleSum;
@@ -180,6 +204,17 @@ internal static class ReferenceAggregation
             if (Holistic.Applies(measure.Function))
             {
                 _holistic.Add((value, key));
+                return;
+            }
+
+            if (Aggregates.IsExtremumBy(measure.Function))
+            {
+                if (key is not null
+                    && (!_any || BetterBy(measure.Function == AggregateFunctionId.MaxBy, key, value, _extremeKey!, _extreme)))
+                {
+                    (_any, _extremeKey, _extreme) = (true, key, value);
+                }
+
                 return;
             }
 
@@ -281,6 +316,8 @@ internal static class ReferenceAggregation
                 case AggregateFunctionId.Max:
                 case AggregateFunctionId.BoolAnd:
                 case AggregateFunctionId.BoolOr:
+                case AggregateFunctionId.MaxBy:
+                case AggregateFunctionId.MinBy:
                     return _any ? _extreme : null;
 
                 case AggregateFunctionId.Sum when !_any:
@@ -300,7 +337,7 @@ internal static class ReferenceAggregation
                     throw new UnsupportedFeatureException(
                         ChalkErrorCodes.UnsupportedFunction,
                         measure.Function.ToString(),
-                        "The reference executor implements COUNT, SUM, SUM0, MIN, MAX, BOOL_AND and BOOL_OR.");
+                        "The reference executor implements COUNT, SUM, SUM0, MIN, MAX, BOOL_AND, BOOL_OR, MAX_BY and MIN_BY.");
             }
         }
 

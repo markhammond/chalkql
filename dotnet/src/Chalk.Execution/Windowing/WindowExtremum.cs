@@ -6,8 +6,8 @@ using Chalk.Sources;
 namespace Chalk.Execution.Windowing;
 
 /// <summary>
-/// <c>MIN</c> and <c>MAX</c> over a frame — and therefore <c>EVERY</c> and <c>SOME</c>, which Calcite
-/// spells as MIN and MAX over a boolean.
+/// <c>MIN</c> and <c>MAX</c> over a frame, <c>BOOL_AND</c> and <c>BOOL_OR</c>, which are the same two over a
+/// boolean, and <c>MAX_BY</c> and <c>MIN_BY</c>, which choose a row by a key and report its value (F255).
 ///
 /// <para>
 /// Neither is invertible, so a sliding accumulator cannot remove a row that leaves the frame. Two
@@ -23,16 +23,22 @@ namespace Chalk.Execution.Windowing;
 /// </summary>
 internal sealed class WindowExtremumEvaluator : WindowRowEvaluator
 {
-    private readonly bool _max;
+    private readonly int _keyColumn;
+    private readonly WindowExtremumOrder _order;
     private readonly WindowExtremumTree _tree;
     private int[] _deque = [];
     private ExecutionArena? _arena;
 
-    public WindowExtremumEvaluator(ChalkType resultType, int valueColumn, bool max)
+    /// <param name="resultType">The value's type.</param>
+    /// <param name="valueColumn">The column reported.</param>
+    /// <param name="max">The greatest rather than the least.</param>
+    /// <param name="keyColumn">The column a row is chosen by, for <c>MAX_BY</c> and <c>MIN_BY</c>; -1 where it is the value.</param>
+    public WindowExtremumEvaluator(ChalkType resultType, int valueColumn, bool max, int keyColumn = -1)
         : base(resultType, valueColumn, defaultValue: null)
     {
-        _max = max;
-        _tree = new WindowExtremumTree(max);
+        _keyColumn = keyColumn;
+        _order = new WindowExtremumOrder(max);
+        _tree = new WindowExtremumTree(_order);
     }
 
     public override void Begin(ExecutionArena arena, int rows)
@@ -53,11 +59,11 @@ internal sealed class WindowExtremumEvaluator : WindowRowEvaluator
 
     public override void Compute(WindowRun run, int start, int end)
     {
-        var column = run.Columns[ValueColumn];
+        _order.Attach(run.Columns[ValueColumn], _keyColumn < 0 ? null : run.Columns[_keyColumn]);
         if (!run.NoExclusion || WindowFrames.ForceSegmentTree)
         {
             // D59: the general frame engine, in place of step 18's O(frame) recomputation.
-            ThroughTree(run, column, start, end);
+            ThroughTree(run, start, end);
             return;
         }
 
@@ -86,12 +92,14 @@ internal sealed class WindowExtremumEvaluator : WindowRowEvaluator
             while (filled < hi)
             {
                 filled++;
-                if (!column.IsValid(filled))
+                if (!_order.IsCandidate(filled))
                 {
                     continue;
                 }
 
-                while (tail > head && !Better(column, _deque[tail - 1], filled))
+                // An equal row replaces the one held, which keeps the deque short: which of two equal
+                // rows the front names cannot change the value the call reports.
+                while (tail > head && _order.Compare(_deque[tail - 1], filled) <= 0)
                 {
                     tail--;
                 }
@@ -108,13 +116,11 @@ internal sealed class WindowExtremumEvaluator : WindowRowEvaluator
         }
     }
 
-    /// <summary>The O(frame) path an EXCLUDE forces, and the only one that has to skip rows.</summary>
     /// <summary>Every frame answered through the extremum segment tree of D59.</summary>
-    private void ThroughTree(WindowRun run, WindowColumn column, int start, int end)
+    private void ThroughTree(WindowRun run, int start, int end)
     {
         var arena = _arena
             ?? throw new InvalidOperationException("the window extremum is not attached to an arena.");
-        _tree.Attach(column);
         _tree.Build(arena, start, end);
 
         for (var i = start; i < end; i++)
@@ -149,50 +155,53 @@ internal sealed class WindowExtremumEvaluator : WindowRowEvaluator
             Source[i] = _tree.Winner < 0 ? NullRow : _tree.Winner;
         }
     }
+}
 
-    private void Recompute(WindowRun run, WindowColumn column, int start, int end)
+/// <summary>
+/// Which of a frame's rows a <c>MIN</c>, <c>MAX</c>, <c>MIN_BY</c> or <c>MAX_BY</c> prefers: by the value, or
+/// by the key where there is one and then by the value (F255).
+/// </summary>
+internal sealed class WindowExtremumOrder(bool max)
+{
+    private readonly byte[] _key1 = new byte[16];
+    private readonly byte[] _key2 = new byte[16];
+    private readonly byte[] _value1 = new byte[16];
+    private readonly byte[] _value2 = new byte[16];
+    private WindowColumn? _value;
+    private WindowColumn? _key;
+    private ExtremumBy _by;
+
+    /// <summary>Points the order at a run's columns; <paramref name="key"/> is null where the value is its own.</summary>
+    public void Attach(WindowColumn value, WindowColumn? key)
     {
-        Span<byte> best = stackalloc byte[16];
-        Span<byte> candidate = stackalloc byte[16];
-        for (var i = start; i < end; i++)
+        _value = value;
+        _key = key;
+        if (key is not null)
         {
-            var winner = NullRow;
-            for (var r = run.FrameLo[i]; r <= run.FrameHi[i]; r++)
-            {
-                if (run.Excluded(i, r) || !column.IsValid(r))
-                {
-                    continue;
-                }
-
-                if (winner < 0)
-                {
-                    winner = r;
-                    continue;
-                }
-
-                var comparison = LaneComparer.Compare(
-                    column.Kind, column.Lane(r, candidate), column.Lane(winner, best));
-                if (_max ? comparison > 0 : comparison < 0)
-                {
-                    winner = r;
-                }
-            }
-
-            Source[i] = winner;
+            _by = new ExtremumBy(key.Kind, value.Kind, max);
         }
     }
 
-    /// <summary>
-    /// Whether <paramref name="held"/> should stay in the deque when <paramref name="arriving"/>
-    /// joins it: only if it is strictly better. An equal row is dropped, which keeps the deque short;
-    /// which of two equal rows the front names cannot change the value the call reports.
-    /// </summary>
-    private bool Better(WindowColumn column, int held, int arriving)
+    /// <summary>Whether a row can be the answer: one whose key, or value where it has none, is not NULL.</summary>
+    public bool IsCandidate(int row) => (_key ?? _value!).IsValid(row);
+
+    /// <summary>Compares two candidates: positive where the first is the better, zero where nothing tells them apart.</summary>
+    public int Compare(int left, int right)
     {
-        Span<byte> left = stackalloc byte[16];
-        Span<byte> right = stackalloc byte[16];
-        var comparison = LaneComparer.Compare(
-            column.Kind, column.Lane(held, left), column.Lane(arriving, right));
-        return _max ? comparison > 0 : comparison < 0;
+        var value = _value!;
+        if (_key is not { } key)
+        {
+            var compared = LaneComparer.Compare(value.Kind, value.Lane(left, _value1), value.Lane(right, _value2));
+            return max ? compared : -compared;
+        }
+
+        var (valid1, valid2) = (value.IsValid(left), value.IsValid(right));
+        return _by.Compare(
+            key.Lane(left, _key1),
+            valid1 ? value.Lane(left, _value1) : default,
+            valid1,
+            key.Lane(right, _key2),
+            valid2 ? value.Lane(right, _value2) : default,
+            valid2);
     }
 }
