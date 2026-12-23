@@ -2402,6 +2402,10 @@ await engine.PrepareAsync(
     new PrepareOptions { Conformance = SqlConformance.Babel });
 ```
 
+A library's function means what it means there. `CONCAT` skips a NULL in PostgreSQL's and SQL
+Server's libraries, so `CONCAT(symbol, NULL, '!')` is `BTCUSDT!`, and is NULL if any argument
+is in MySQL's and BigQuery's. Oracle's takes two arguments and is NULL only where both are.
+
 `SELECT * EXCLUDE (col)`, `SELECT * EXCEPT (col)` and `SELECT * REPLACE (expr AS col)`
 need none of this. They are in the core parser, and work at every level, `Default`
 included.
