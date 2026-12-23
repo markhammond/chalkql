@@ -104,6 +104,11 @@ message DialectProfile {
   // sent as a cast or a comparison the source would answer in a double. False — the default — is a
   // source whose REAL is a 4-byte float, as in PostgreSQL, DuckDB and SQL Server.
   bool floats_are_doubles = 24;
+
+  // The server's major version, where a dialect writes differently by it: Oracle before 23 has no SQL
+  // BOOLEAN, and Calcite's Oracle dialect writes a boolean literal as a condition there. 0, the
+  // default, is unknown, and each dialect takes its own default.
+  uint32 database_major_version = 25;
 }
 
 // How a driver spells a bound parameter. Distinct from Chalk.Client's own ParameterStyle,

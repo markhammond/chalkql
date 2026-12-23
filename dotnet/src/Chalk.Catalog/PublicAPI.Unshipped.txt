@@ -704,3 +704,7 @@ Chalk.Catalog.DialectProfileDescriptor.FloatsAreDoubles.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.FloatsAreDoubles.init -> void
 Chalk.Catalog.IndexDescriptor.LexicographicRanges.get -> bool
 Chalk.Catalog.IndexDescriptor.LexicographicRanges.init -> void
+Chalk.Catalog.DialectProfileDescriptor.DatabaseMajorVersion.get -> uint
+Chalk.Catalog.DialectProfileDescriptor.DatabaseMajorVersion.init -> void
+static Chalk.Catalog.DialectProfiles.Oracle.get -> Chalk.Catalog.DialectProfileDescriptor!
+static Chalk.Catalog.DialectProfiles.WithDatabaseMajorVersion(this Chalk.Catalog.DialectProfileDescriptor! profile, uint majorVersion) -> Chalk.Catalog.DialectProfileDescriptor!

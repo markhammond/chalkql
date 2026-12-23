@@ -59,7 +59,8 @@ public final class SourceDialects {
       EnumSet.of(
           SqlDialect.DatabaseProduct.SQLITE,
           SqlDialect.DatabaseProduct.DUCKDB,
-          SqlDialect.DatabaseProduct.POSTGRESQL);
+          SqlDialect.DatabaseProduct.POSTGRESQL,
+          SqlDialect.DatabaseProduct.ORACLE);
 
   /** The dialect for one source. Never null; an unknown name is ANSI. */
   public static SqlDialect of(DialectProfile profile) {
@@ -75,6 +76,8 @@ public final class SourceDialects {
       case "ansi" -> new ChalkSqlDialects.Ansi(context);
       case "mysql" -> new ChalkSqlDialects.MySql(context.withDatabaseProduct(
           SqlDialect.DatabaseProduct.MYSQL));
+      case "oracle" -> new ChalkSqlDialects.Oracle(context.withDatabaseProduct(
+          SqlDialect.DatabaseProduct.ORACLE));
       default -> {
         SqlDialect.DatabaseProduct product = parseProduct(name);
         SqlDialect stock = product == null ? null : stockDialect(product, context);
@@ -102,6 +105,7 @@ public final class SourceDialects {
     presets.add(new DialectPreset("sqlite", "SQLITE", true, List.of()));
     presets.add(new DialectPreset("duckdb", "DUCKDB", true, List.of()));
     presets.add(new DialectPreset("postgresql", "POSTGRESQL", true, List.of("postgres")));
+    presets.add(new DialectPreset("oracle", "ORACLE", true, List.of()));
     presets.add(new DialectPreset("ansi", "", true, List.of()));
     for (SqlDialect.DatabaseProduct product : SqlDialect.DatabaseProduct.values()) {
       // The tuned three are already listed above, under the name the profile actually spells; an
@@ -263,6 +267,10 @@ public final class SourceDialects {
     if (dialect instanceof ChalkSqlDialects.DuckDb) {
       return ChalkSqlDialects.INTEGER_DIVIDE;
     }
+    // F391: Oracle's `/` divides two integers exactly; TRUNC of the quotient is Chalk's division.
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      return ChalkSqlDialects.ORACLE_INTEGER_DIVIDE;
+    }
     // F334: MySQL's `/` divides two integers as decimals; its DIV truncates as Chalk's division does.
     return dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect ? ChalkSqlDialects.MYSQL_DIV : null;
   }
@@ -292,7 +300,11 @@ public final class SourceDialects {
    * dialect Chalk has not measured.
    */
   public static boolean castsToIntegerAsChalkDoes(SqlDialect dialect, RelDataType from) {
-    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+    // Oracle casts a NUMBER half away from zero, as Chalk does a decimal, and is sent a double's cast
+    // over ROUND of a binary double, half to even, as Chalk does a double (design 93).
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**
@@ -377,6 +389,10 @@ public final class SourceDialects {
     if (dialect instanceof ChalkSqlDialects.Postgres) {
       return !approximate;
     }
+    // Oracle raises ORA-01476 on a NUMBER divided by zero, as Chalk raises; its MOD(x, 0) is x.
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      return !approximate && call.getKind() == SqlKind.DIVIDE;
+    }
     return dialect instanceof ChalkSqlDialects.DuckDb && approximate && call.getKind() == SqlKind.DIVIDE;
   }
 
@@ -392,7 +408,7 @@ public final class SourceDialects {
    * sent {@code /} as before.
    */
   public static boolean writesDecimalDivisionExactly(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres;
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**
@@ -420,7 +436,9 @@ public final class SourceDialects {
    * otherwise.
    */
   public static boolean roundsIntoADecimalAsChalkDoes(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**
@@ -435,10 +453,16 @@ public final class SourceDialects {
    * {@code trunc}, and a dialect Chalk has not measured may spell or answer it otherwise.
    */
   public static boolean truncatesAsChalkDoes(SqlDialect dialect, RexCall call) {
+    RelDataType value = call.getOperands().get(0).getType();
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      // Oracle's TRUNC of a NUMBER cuts towards zero; a double's isn't measured.
+      return SqlTypeUtil.isDecimal(value)
+          && (call.getOperands().size() == 1
+              || call.getOperands().get(1).getType().getSqlTypeName() == SqlTypeName.INTEGER);
+    }
     if (!(dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb)) {
       return false;
     }
-    RelDataType value = call.getOperands().get(0).getType();
     if (call.getOperands().size() == 1) {
       return SqlTypeUtil.isDecimal(value) || value.getSqlTypeName() == SqlTypeName.DOUBLE;
     }
@@ -558,6 +582,11 @@ public final class SourceDialects {
             .withCaseSensitive(profile.getCaseSensitiveIdentifiers())
             .withNullCollation(nullCollation(profile))
             .withDataTypeSystem(ChalkTypeSystem.INSTANCE);
+    // The server's major version, where the profile knows it: Calcite's Oracle dialect writes
+    // booleans, a boolean CASE and OFFSET … FETCH by it (design 93).
+    if (profile.getDatabaseMajorVersion() > 0) {
+      context = context.withDatabaseMajorVersion(profile.getDatabaseMajorVersion());
+    }
     SqlConformanceEnum conformance = conformance(profile);
     return conformance == null ? context : context.withConformance(conformance);
   }

@@ -303,7 +303,43 @@ public final class SourceSql {
                   divided, rel -> ExactDecimalDivision.shuttle(rel.getCluster().getRexBuilder()))
               : divided;
 
-      return substitute(exact, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      // Design 93: Oracle rounds a double cast to an integer half to even only through ROUND of a
+      // binary double, so the cast is written over it.
+      RelNode rounded =
+          dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle
+              ? substitute(exact, rel -> new RoundedHalfEven(rel.getCluster().getRexBuilder()))
+              : exact;
+
+      return substitute(rounded, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * A cast of a double or a float to an integer, over {@link
+     * chalk.planner.plan.ChalkSqlDialects#ORACLE_ROUND_HALF_EVEN}: the cast then finds a whole number,
+     * rounded half to even as Chalk rounds it.
+     */
+    private static final class RoundedHalfEven extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      RoundedHalfEven(RexBuilder rexBuilder) {
+        this.rexBuilder = rexBuilder;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!(visited instanceof RexCall cast)
+            || cast.getKind() != SqlKind.CAST
+            || cast.getOperands().size() != 1
+            || !SqlTypeUtil.isIntType(cast.getType())
+            || !SqlTypeUtil.isApproximateNumeric(cast.getOperands().get(0).getType())) {
+          return visited;
+        }
+        RexNode operand = cast.getOperands().get(0);
+        return rexBuilder.makeCast(
+            cast.getType(),
+            rexBuilder.makeCall(operand.getType(), chalk.planner.plan.ChalkSqlDialects.ORACLE_ROUND_HALF_EVEN, List.of(operand)));
+      }
     }
 
     /**

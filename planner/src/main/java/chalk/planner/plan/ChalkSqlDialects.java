@@ -6,6 +6,8 @@ import org.apache.calcite.sql.SqlAbstractDateTimeLiteral;
 import org.apache.calcite.sql.SqlBasicTypeNameSpec;
 import org.apache.calcite.sql.SqlBinaryOperator;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlFunction;
+import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDialect;
@@ -92,6 +94,59 @@ public final class ChalkSqlDialects {
           ReturnTypes.ARG0_NULLABLE,
           InferTypes.FIRST_KNOWN,
           OperandTypes.NUMERIC_NUMERIC);
+
+  /**
+   * Oracle's integer division, written {@code TRUNC(a / b)} (F391, design 93). Oracle's {@code /}
+   * divides two integers exactly, so {@code WHERE o_custkey / 3 = 2} matched 9 rows there where
+   * Chalk matches 23, and a projected quotient came back with 40 digits; {@code TRUNC} cuts it
+   * towards zero as Chalk's division does ({@code TRUNC(-7 / 3)} is -2, {@code TRUNC(7 / -3)} -2,
+   * {@code TRUNC(-7 / -3)} 2, measured on 26ai). A function, so it is bracketed whatever surrounds
+   * it. The substitution is {@link SourceDialects#integerDivision}'s.
+   */
+  public static final SqlFunction ORACLE_INTEGER_DIVIDE =
+      new SqlFunction(
+          "$chalk$oracle_integer_divide",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0_NULLABLE,
+          InferTypes.FIRST_KNOWN,
+          OperandTypes.NUMERIC_NUMERIC,
+          SqlFunctionCategory.NUMERIC) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          SqlWriter.Frame frame = writer.startFunCall("TRUNC");
+          SqlStdOperatorTable.DIVIDE
+              .createCall(SqlParserPos.ZERO, call.operand(0), call.operand(1))
+              .unparse(writer, 0, 0);
+          writer.endFunCall(frame);
+        }
+      };
+
+  /**
+   * A double rounded half to even, as Chalk rounds one cast to an integer (D388 c), written {@code
+   * ROUND(TO_BINARY_DOUBLE(x))} for Oracle (design 93, decision e). Oracle's {@code ROUND} of a binary
+   * double to a whole number rounds half to even on the exact value: over 25,054 doubles it matched
+   * Chalk on every one, where {@code CAST(x AS NUMBER(38, 0))} rounds half away from zero. {@code
+   * TO_BINARY_DOUBLE} makes a float, or a double Oracle holds as a NUMBER, the binary double the cast
+   * reads. Reached through {@code SourceSql}, which wraps a cast of a double or a float to an
+   * integer in it.
+   */
+  public static final SqlFunction ORACLE_ROUND_HALF_EVEN =
+      new SqlFunction(
+          "$chalk$oracle_round_half_even",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0_NULLABLE,
+          null,
+          OperandTypes.NUMERIC,
+          SqlFunctionCategory.NUMERIC) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          SqlWriter.Frame round = writer.startFunCall("ROUND");
+          SqlWriter.Frame binary = writer.startFunCall("TO_BINARY_DOUBLE");
+          call.operand(0).unparse(writer, 0, 0);
+          writer.endFunCall(binary);
+          writer.endFunCall(round);
+        }
+      };
 
   /**
    * A cast to a character type, without the character set.
@@ -582,6 +637,80 @@ public final class ChalkSqlDialects {
     @Override
     public String toString() {
       return "ChalkMysqlSqlDialect";
+    }
+  }
+
+  /**
+   * Oracle, 18c and later (design 93, D402): Calcite's stock dialect, which already writes by the
+   * server's major version — a boolean literal as a condition before 23, {@code OFFSET … FETCH}
+   * from 12 — with the spellings Oracle refuses or reads otherwise written its own way.
+   */
+  public static final class Oracle extends org.apache.calcite.sql.dialect.OracleSqlDialect {
+    /** The widest {@code VARCHAR2} every Oracle takes, under {@code MAX_STRING_SIZE = STANDARD}. */
+    static final int MAX_VARCHAR2 = 4000;
+
+    public Oracle(Context context) {
+      super(context);
+    }
+
+    /**
+     * {@code CHAR_LENGTH(s)} is written {@code LENGTH(s)} (F393): Oracle has no {@code CHAR_LENGTH}
+     * (ORA-00904), and its {@code LENGTH} counts characters ({@code LENGTH('café')} is 4, measured on
+     * 26ai).
+     */
+    @Override
+    public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      // TRUNCATE is Oracle's TRUNC, which cuts a NUMBER towards zero as Chalk does.
+      if (call.getOperator() == SqlStdOperatorTable.TRUNCATE) {
+        unparseTrunc(writer, call);
+        return;
+      }
+
+      if (call.getKind() == SqlKind.CHAR_LENGTH) {
+        SqlWriter.Frame frame = writer.startFunCall("LENGTH");
+        call.operand(0).unparse(writer, 0, 0);
+        writer.endFunCall(frame);
+        return;
+      }
+
+      super.unparseCall(writer, call, leftPrec, rightPrec);
+    }
+
+    /**
+     * Casts in Oracle's own types (F393). A string is a {@code VARCHAR2} of at most 4,000 bytes:
+     * Calcite's {@code VARCHAR(65536)} is past every Oracle's limit (ORA-00910). A double is a
+     * {@code BINARY_DOUBLE} and a float a {@code BINARY_FLOAT}, Oracle's IEEE types: the stock
+     * dialect's {@code DOUBLE PRECISION} is a decimal {@code FLOAT(126)}, which would compute in
+     * decimal what Chalk computes in binary.
+     */
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      String spelled =
+          switch (type.getSqlTypeName()) {
+            case VARCHAR, CHAR -> "VARCHAR2("
+                + (type.getPrecision() > 0 && type.getPrecision() <= MAX_VARCHAR2 ? type.getPrecision() : MAX_VARCHAR2)
+                + ")";
+            case DOUBLE -> "BINARY_DOUBLE";
+            case REAL, FLOAT -> "BINARY_FLOAT";
+            default -> null;
+          };
+      if (spelled == null) {
+        return super.getCastSpec(type);
+      }
+      return new SqlDataTypeSpec(
+          new org.apache.calcite.sql.SqlAlienSystemTypeNameSpec(spelled, type.getSqlTypeName(), SqlParserPos.ZERO),
+          SqlParserPos.ZERO);
+    }
+
+    /** A cast is written as the plan has it (F303): see {@link Ansi#supportsImplicitTypeCoercion}. */
+    @Override
+    public boolean supportsImplicitTypeCoercion(RexCall call) {
+      return false;
+    }
+
+    @Override
+    public String toString() {
+      return "ChalkOracleSqlDialect";
     }
   }
 
