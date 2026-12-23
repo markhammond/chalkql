@@ -525,13 +525,21 @@ internal sealed class MaintainedCompiler
         Expr.KindOneofCase.Call => cut.Call.Function switch
         {
             FunctionId.CurrentTimestamp or FunctionId.CurrentDate => true,
-            FunctionId.Add or FunctionId.Subtract or FunctionId.TimestampAdd when cut.Call.Args.Count == 2 =>
+            FunctionId.Add or FunctionId.Subtract or FunctionId.TimestampAdd when cut.Call.Args.Count == 2 && !SlipsBack(cut) =>
                 (RisesWithTheClock(cut.Call.Args[0]) && Constant(cut.Call.Args[1]))
                 || (cut.Call.Function != FunctionId.Subtract && Constant(cut.Call.Args[0]) && RisesWithTheClock(cut.Call.Args[1])),
             _ => false,
         },
         _ => false,
     };
+
+    /// <summary>
+    /// Whether a sum with the clock can fall as the clock rises: a timestamp moved by months. A month
+    /// before 30 March 23:00 is 28 February 23:00, and before 31 March 01:00 it is 28 February 01:00. A
+    /// date has no time of day to fall back to.
+    /// </summary>
+    private static bool SlipsBack(Expr sum) =>
+        sum.Type.Kind != TypeKind.Date && sum.Call.Args.Any(a => a.Type.Kind == TypeKind.IntervalYear);
 
     /// <summary>A literal, or one under a cast.</summary>
     private static bool Constant(Expr expr) => expr.KindCase switch

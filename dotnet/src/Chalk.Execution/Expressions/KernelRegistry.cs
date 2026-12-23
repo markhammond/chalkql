@@ -247,8 +247,8 @@ internal static class KernelRegistry
             return new TemporalDifferenceExpr(result, left, right);
         }
 
-        // The one heterogeneous arithmetic 02-ir.md §6 defines: a temporal moved by a day-time
-        // interval. TUMBLE's window_end is exactly this (D52), so the window step implements it.
+        // The one heterogeneous arithmetic 02-ir.md §6 defines: a temporal moved by an interval.
+        // TUMBLE's window_end is exactly this (D52), so the window step implements it.
         if (IrTypes.IsTemporal(result.Kind)
             && call.Function is FunctionId.Add or FunctionId.Subtract)
         {
@@ -301,10 +301,6 @@ internal static class KernelRegistry
             };
     }
 
-    /// <summary>
-    /// <c>temporal ± INTERVAL_DAY</c>. The interval may be written either side of a <c>+</c>; a
-    /// <c>-</c> only makes sense with the temporal on the left, which is the only form SQL builds.
-    /// </summary>
     /// <summary>
     /// Interval arithmetic (D337, design 63 §6): an interval plus or minus one of its kind, an
     /// interval times a number either way round, and an interval divided by a number. An
@@ -375,6 +371,11 @@ internal static class KernelRegistry
         return new TimestampDiffExpr(result, unit, from, to);
     }
 
+    /// <summary>
+    /// <c>temporal ± INTERVAL_DAY</c>, and <c>± INTERVAL_YEAR</c>, which counts months. The interval may
+    /// be written either side of a <c>+</c>; a <c>-</c> only makes sense with the temporal on the left,
+    /// which is the only form SQL builds.
+    /// </summary>
     private static IVectorExpr TemporalInterval(
         ScalarCall call, ChalkType result, IVectorExpr left, IVectorExpr right)
     {
@@ -383,13 +384,18 @@ internal static class KernelRegistry
             ? (right, left)
             : (left, right);
 
+        if (IsInstant(temporal.Type.Kind) && interval.Type.Kind == TypeKind.IntervalYear)
+        {
+            return new TemporalMonthsExpr(result, temporal, interval, subtract);
+        }
+
         if (!IrTypes.IsTemporal(temporal.Type.Kind) || interval.Type.Kind != TypeKind.IntervalDay)
         {
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
                 $"{call.Function}({left.Type}, {right.Type})",
-                "This executor moves a DATE, TIMESTAMP or TIMESTAMP_TZ by an INTERVAL_DAY; month "
-                + "arithmetic is not implemented.");
+                "An INTERVAL_DAY moves a DATE, TIME, TIMESTAMP or TIMESTAMP_TZ, and an INTERVAL_YEAR a "
+                + "DATE, TIMESTAMP or TIMESTAMP_TZ.");
         }
 
         return new TemporalIntervalExpr(result, temporal, interval, subtract);
