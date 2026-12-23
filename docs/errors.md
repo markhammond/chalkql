@@ -405,9 +405,11 @@ not allow, or writes a LIKE pattern that is malformed under its escape.
 
 SQLSTATE `0A000` (feature not supported).
 
-A statement that is not a query: one that changes a schema, a transaction or a session.
+A statement that is not a query: one that changes data, such as an `INSERT`, `UPDATE`, `DELETE`
+or `MERGE`, or one that changes a schema, a transaction or a session. ChalkQL runs queries and
+never changes data. It is refused by name before the tables it names are looked up.
 
-**What to do:** Run it against the source directly.
+**What to do:** Run it on the database that holds the table.
 
 ### UnsupportedSql
 
