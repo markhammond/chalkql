@@ -2687,6 +2687,17 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
 
+### Months, quarters and years added to a date
+
+`placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
+to the same day of the next month, or to that month's last day where it has no such day: a
+month after 31 January is 28 February, or the 29th in a leap year. The time of day is kept.
+To move by a number each row holds, write `TIMESTAMPADD(MONTH, term_months, placed_on)`.
+`QUARTER` and `YEAR` work the same way.
+
+Going there and back need not end where it started: 31 January, a month on and a month back,
+is 28 January. A timestamp with a time zone moves in UTC.
+
 ### `Babel` also changes the parser
 
 `Babel` is the one level that swaps the parser itself. The sidecar ships Calcite's

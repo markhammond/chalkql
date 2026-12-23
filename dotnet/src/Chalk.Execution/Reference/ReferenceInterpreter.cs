@@ -499,8 +499,8 @@ internal sealed class ReferenceInterpreter
                 type,
                 operands.Length > 2 ? operands[2]! : null),
 
-            // A temporal moved by a day-time interval is the one heterogeneous arithmetic
-            // 02-ir.md §6 defines; TUMBLE's window_end needs it (D52).
+            // A temporal moved by an interval is the one heterogeneous arithmetic 02-ir.md §6
+            // defines; TUMBLE's window_end needs it (D52).
             FunctionId.Add or FunctionId.Subtract when IrTypes.IsTemporal(type.Kind) =>
                 Temporal.Shift(call.Function, call, operands, type),
 
@@ -1238,19 +1238,16 @@ internal sealed class ReferenceInterpreter
             return type.Kind == TypeKind.Date ? (object)(long)bucket : bucket;
         }
 
-        /// <summary>A temporal moved by a day-time interval, in the temporal's own units.</summary>
+        /// <summary>A temporal moved by an interval, in the temporal's own units.</summary>
         public static object Shift(
             FunctionId function, ScalarCall call, object?[] operands, ChalkType type)
         {
             var temporalIndex =
                 IrTypes.IsInterval(ChalkType.FromProto(call.Args[0].Type).Kind) ? 1 : 0;
             var intervalIndex = 1 - temporalIndex;
-            if (ChalkType.FromProto(call.Args[intervalIndex].Type).Kind != TypeKind.IntervalDay)
+            if (ChalkType.FromProto(call.Args[intervalIndex].Type).Kind == TypeKind.IntervalYear)
             {
-                throw new UnsupportedFeatureException(
-                    ChalkErrorCodes.UnsupportedFunction,
-                    $"{function} over {type}",
-                    "The reference executor moves a temporal by an INTERVAL_DAY only.");
+                return Months(function, (long)operands[temporalIndex]!, (long)operands[intervalIndex]!, type);
             }
 
             var current = Convert.ToInt64(
@@ -1259,6 +1256,29 @@ internal sealed class ReferenceInterpreter
                 Convert.ToInt64(operands[intervalIndex], System.Globalization.CultureInfo.InvariantCulture),
                 type);
             return function == FunctionId.Subtract ? current - units : current + units;
+        }
+
+        /// <summary>
+        /// A DATE, TIMESTAMP or TIMESTAMP_TZ moved by whole months, as .NET moves one: written
+        /// independently of the kernel, over <see cref="DateOnly.AddMonths"/>.
+        /// </summary>
+        private static object Months(FunctionId function, long value, long months, ChalkType type)
+        {
+            if (type.Kind is not (TypeKind.Date or TypeKind.Timestamp or TypeKind.TimestampTz))
+            {
+                throw new UnsupportedFeatureException(
+                    ChalkErrorCodes.UnsupportedFunction,
+                    $"{function} over {type}",
+                    "The reference executor moves a DATE, TIMESTAMP or TIMESTAMP_TZ by months.");
+            }
+
+            var (days, secondOfDay, subSecond, unitsPerSecond) = Split(value, type);
+            var moved = DateOnly.FromDayNumber((int)days + 719_162)
+                .AddMonths(checked((int)(function == FunctionId.Subtract ? -months : months)));
+            var toDays = moved.DayNumber - 719_162L;
+            return type.Kind == TypeKind.Date
+                ? toDays
+                : checked((((toDays * 86_400L) + secondOfDay) * unitsPerSecond) + subSecond);
         }
 
         /// <summary>Microseconds in the temporal's own units; days for a DATE.</summary>
