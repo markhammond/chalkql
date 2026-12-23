@@ -1,5 +1,7 @@
 package chalk.planner.plan;
 
+import java.math.BigDecimal;
+import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.sql.SqlAbstractDateTimeLiteral;
@@ -11,6 +13,7 @@ import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDialect;
+import org.apache.calcite.sql.SqlIntervalLiteral;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
@@ -434,6 +437,54 @@ public final class ChalkSqlDialects {
     writer.endFunCall(frame);
   }
 
+  /**
+   * An interval's literal as PostgreSQL and DuckDB both read one (F429): {@code INTERVAL '-3' MONTH}, its
+   * sign inside the text and one plain unit after it.
+   *
+   * <p>Calcite writes the sign before the text, {@code INTERVAL -'3' MONTH}, a syntax error in both, and
+   * {@code '1-2' YEAR TO MONTH}, which DuckDB has not. Worse, it counts the text of {@code INTERVAL '3'
+   * QUARTER} in months and still writes the unit as {@code QUARTER}: {@code '9' QUARTER}, which PostgreSQL
+   * refuses and DuckDB reads as 27 months, and {@code INTERVAL '2' WEEK} the same way as 14 weeks. So the
+   * unit is taken from the interval's type, which is what the text counts, and an interval of several
+   * fields is written in months or in seconds. The length is the same. Measured
+   * on both on 2026-12-23.
+   */
+  private static void unparseInterval(SqlWriter writer, SqlIntervalLiteral literal) {
+    SqlIntervalLiteral.IntervalValue value =
+        literal.getValueAs(SqlIntervalLiteral.IntervalValue.class);
+    org.apache.calcite.sql.type.SqlTypeName type = value.getIntervalQualifier().typeName();
+    String text = value.getIntervalLiteral().trim();
+    TimeUnit unit = type.getStartUnit();
+    BigDecimal length;
+    if (type.getStartUnit() == type.getEndUnit()) {
+      length = new BigDecimal(text);
+    } else {
+      unit = type.getEndUnit() == TimeUnit.MONTH ? TimeUnit.MONTH : TimeUnit.SECOND;
+      // A unit's multiplier counts months for a year, and milliseconds for a day and what is shorter.
+      length = BigDecimal.ZERO;
+      TimeUnit field = type.getStartUnit();
+      for (String part : text.split("[ :-]")) {
+        length = length.add(new BigDecimal(part).multiply(field.multiplier));
+        field = next(field);
+      }
+      length = length.divide(unit.multiplier);
+    }
+
+    writer.keyword("INTERVAL");
+    writer.literal("'" + (value.getSign() < 0 ? length.negate() : length).toPlainString() + "'");
+    writer.keyword(unit.name());
+  }
+
+  /** The unit of the field after one of this, in an interval of several: {@code DAY TO SECOND}. */
+  private static TimeUnit next(TimeUnit unit) {
+    return switch (unit) {
+      case YEAR -> TimeUnit.MONTH;
+      case DAY -> TimeUnit.HOUR;
+      case HOUR -> TimeUnit.MINUTE;
+      default -> TimeUnit.SECOND;
+    };
+  }
+
   /** DuckDB, with the fetch spelled the way DuckDB documents it. */
   public static final class DuckDb extends DuckDBSqlDialect {
     public DuckDb(Context context) {
@@ -503,6 +554,12 @@ public final class ChalkSqlDialects {
     public @Nullable SqlNode getCastSpec(RelDataType type) {
       SqlNode chalk = castSpec(this, type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseSqlIntervalLiteral(
+        SqlWriter writer, SqlIntervalLiteral literal, int leftPrec, int rightPrec) {
+      unparseInterval(writer, literal);
     }
 
     @Override
@@ -582,6 +639,12 @@ public final class ChalkSqlDialects {
     public @Nullable SqlNode getCastSpec(RelDataType type) {
       SqlNode chalk = castSpec(this, type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseSqlIntervalLiteral(
+        SqlWriter writer, SqlIntervalLiteral literal, int leftPrec, int rightPrec) {
+      unparseInterval(writer, literal);
     }
 
     @Override

@@ -412,6 +412,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect writes an interval's literal in the unit its text counts (F429): {@code INTERVAL
+   * '9' MONTH} for three quarters, where Calcite writes {@code '9' QUARTER}. PostgreSQL's and DuckDB's
+   * do, and are measured to read every interval written so.
+   */
+  public static boolean writesTheUnitAnIntervalCounts(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether this call is a cast to a DECIMAL that may drop digits, which must be rounded into the
    * DECIMAL's scale (F355): from a DECIMAL of a larger scale, or from text. A double's is
    * {@link #castsADoubleToDecimal}'s.

@@ -719,7 +719,10 @@ public final class PushdownGate {
       // would answer NULL where Chalk answers ''.
       return false;
     }
-    if (node instanceof RexInputRef || node instanceof RexLiteral) {
+    if (node instanceof RexLiteral literal) {
+      return !miscountsItsUnit(literal);
+    }
+    if (node instanceof RexInputRef) {
       return true;
     }
     if (node instanceof RexDynamicParam) {
@@ -923,7 +926,34 @@ public final class PushdownGate {
     return pushableFunctions.contains(id)
         && !unsupportedFunctions.contains(id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
-        && !divisorMayBeZeroThere(call);
+        && !divisorMayBeZeroThere(call)
+        && !dividesAnInterval(call);
+  }
+
+  /**
+   * F429: an interval in quarters, weeks or parts of a second, whose text Calcite counts in months, days
+   * or seconds beside the unit it was written in: {@code '9' QUARTER} for three of them. It goes to a SQL
+   * source only where its dialect writes the unit the text counts ({@link
+   * SourceDialects#writesTheUnitAnIntervalCounts}); a dialect that has the unit would add another length.
+   */
+  private boolean miscountsItsUnit(RexLiteral literal) {
+    org.apache.calcite.sql.SqlIntervalQualifier qualifier = literal.getType().getIntervalQualifier();
+    return qualifier != null
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && qualifier.timeUnitRange.startUnit != qualifier.typeName().getStartUnit()
+        && !SourceDialects.writesTheUnitAnIntervalCounts(dialect());
+  }
+
+  /**
+   * F429: Calcite's own division of an interval, which {@code TIMESTAMPADD(MICROSECOND, n, ts)} is
+   * planned with and which it writes {@code /INT}: no database reads that, so ChalkQL divides. A source
+   * that interprets the pushed plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean dividesAnInterval(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && (call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.DIVIDE_INTEGER
+            || call.getOperator()
+                == org.apache.calcite.sql.fun.SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER);
   }
 
   /**
