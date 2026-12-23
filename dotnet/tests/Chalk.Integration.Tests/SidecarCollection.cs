@@ -71,10 +71,44 @@ public sealed class SharedPostgres : IDisposable
     }
 }
 
+/// <summary>
+/// One Oracle server for the whole run, started on first use and removed when the collection ends —
+/// or the container <c>CHALK_TEST_ORACLE_CONTAINER</c> names, left running (D399: 127.0.0.1 only).
+/// </summary>
+public sealed class SharedOracle : IDisposable
+{
+    private readonly Lock _gate = new();
+    private OracleFixture? _oracle;
+    private bool _disposed;
+
+    public OracleFixture Fixture
+    {
+        get
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                return _oracle ??= OracleFixture.Start();
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _disposed = true;
+            _oracle?.Dispose();
+            _oracle = null;
+        }
+    }
+}
+
 [CollectionDefinition(Name)]
 public sealed class SidecarCollection
     : ICollectionFixture<SharedSidecar>,
       ICollectionFixture<SharedPostgres>,
+      ICollectionFixture<SharedOracle>,
       ICollectionFixture<PolicyEngines>
 {
     public const string Name = "sidecar";

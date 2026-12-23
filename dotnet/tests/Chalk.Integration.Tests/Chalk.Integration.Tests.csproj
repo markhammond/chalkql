@@ -23,6 +23,7 @@
     <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />
     <ProjectReference Include="../../src/Chalk.Sources.Conformance/Chalk.Sources.Conformance.csproj" />
     <ProjectReference Include="../../src/Chalk.Sources.DuckDb/Chalk.Sources.DuckDb.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Oracle/Chalk.Sources.Oracle.csproj" />
   </ItemGroup>
 
   <!--

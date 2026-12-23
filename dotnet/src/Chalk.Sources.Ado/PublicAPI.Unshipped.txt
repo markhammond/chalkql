@@ -125,3 +125,17 @@ Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.get -> System.Action<Syst
 Chalk.Sources.Ado.AdoProviderTraits.ConfigureParameter.init -> void
 Chalk.Sources.Ado.AdoProviderTraits.WholeDecimalsAsIntegers.get -> bool?
 Chalk.Sources.Ado.AdoProviderTraits.WholeDecimalsAsIntegers.init -> void
+Chalk.Sources.Ado.AdoProviderTraits.Discover.get -> System.Func<System.Data.Common.DbConnection!, string!, System.Collections.Generic.IReadOnlyList<Chalk.Sources.Ado.AdoDiscoveredTable!>!>?
+Chalk.Sources.Ado.AdoProviderTraits.Discover.init -> void
+Chalk.Sources.Ado.AdoProviderTraits.ProfileForServer.get -> System.Func<System.Data.Common.DbConnection!, Chalk.Catalog.DialectProfileDescriptor!, Chalk.Catalog.DialectProfileDescriptor!>?
+Chalk.Sources.Ado.AdoProviderTraits.ProfileForServer.init -> void
+Chalk.Sources.Ado.AdoDiscoveredTable
+Chalk.Sources.Ado.AdoDiscoveredTable.AdoDiscoveredTable() -> void
+Chalk.Sources.Ado.AdoDiscoveredTable.Columns.get -> System.Collections.Generic.IReadOnlyList<Chalk.Catalog.ColumnDescriptor!>!
+Chalk.Sources.Ado.AdoDiscoveredTable.Columns.init -> void
+Chalk.Sources.Ado.AdoDiscoveredTable.Name.get -> string!
+Chalk.Sources.Ado.AdoDiscoveredTable.Name.init -> void
+Chalk.Sources.Ado.AdoDiscoveredTable.Refused.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Sources.Ado.AdoDiscoveredTable.Refused.init -> void
+Chalk.Sources.Ado.AdoDiscoveredTable.RemoteName.get -> string!
+Chalk.Sources.Ado.AdoDiscoveredTable.RemoteName.init -> void

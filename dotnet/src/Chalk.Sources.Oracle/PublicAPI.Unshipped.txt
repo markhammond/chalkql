@@ -1,0 +1,4 @@
+#nullable enable
+Chalk.Sources.Oracle.OracleSources
+static Chalk.Sources.Oracle.OracleSources.Builder(string! sourceId, string! connectionString, string! schemaName = "main") -> Chalk.Sources.Ado.AdoSourceBuilder!
+static Chalk.Sources.Oracle.OracleSources.Builder(string! sourceId, System.Func<Oracle.ManagedDataAccess.Client.OracleConnection!>! connect, string! schemaName = "main") -> Chalk.Sources.Ado.AdoSourceBuilder!

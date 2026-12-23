@@ -16,7 +16,13 @@ namespace Chalk.Sources.Ado.Tests;
 /// Against a fake rather than against SQLite or PostgreSQL because what is under test is the
 /// <em>choice</em>, and a real provider only ever demonstrates its own. The real providers are
 /// covered by the corpora, which run the same text through all three paths and compare.
+/// <para>
+/// In <see cref="TypeMatrixCollection"/> with <see cref="ProviderTraitsTests"/>, never beside it:
+/// both count <c>AdoBatchReader.MeasurementRuns</c>, which is the process's, and a measurement here
+/// would count in a test there.
+/// </para>
 /// </remarks>
+[Collection(TypeMatrixCollection.Name)]
 public sealed class TextStrategyTests
 {
     /// <summary>

@@ -10,9 +10,9 @@ namespace Chalk.Sources.Ado;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Four traits today: D149's text strategy, D397's classifier for a provider's time limits,
-/// whether a provider reports a computed integer as a decimal, and a hook that sets a provider's
-/// own type on each parameter.
+/// Six traits today: D149's text strategy, D397's classifier for a provider's time limits,
+/// whether a provider reports a computed integer as a decimal, a hook that sets a provider's own
+/// type on each parameter, a provider's own discovery, and the profile adjusted to the server.
 /// <c>Chalk.Sources.Ado</c> otherwise names
 /// no provider (D263): the reader decides the synchronous null check by reflection over the type
 /// itself, and decides the text strategy from this declaration when there is one, or measures it
@@ -23,8 +23,8 @@ namespace Chalk.Sources.Ado;
 /// Extensible on purpose: a nullable property here says nothing about the others, so a future trait
 /// — a batch-size hint, a native-array capability — is another nullable property added the same
 /// way, and a host that declared only <see cref="Text"/> keeps compiling and keeps meaning the same
-/// thing. Nothing beyond <see cref="Text"/> is declared here yet; ADR 0046 §2 says what else was
-/// considered and set aside for a case that asks for it.
+/// thing. Each trait after <see cref="Text"/> was added that way, for a provider that asked for it;
+/// ADR 0046 §2 says what else was considered and set aside.
 /// </para>
 /// </remarks>
 public sealed class AdoProviderTraits
@@ -89,4 +89,63 @@ public sealed class AdoProviderTraits
     /// </para>
     /// </summary>
     public Action<DbParameter, ChalkType>? ConfigureParameter { get; init; }
+
+    /// <summary>
+    /// <para>
+    /// The provider's own discovery, for a database whose <c>GetSchema</c> collections don't say
+    /// what ChalkQL needs: given an open connection and the schema a host named (empty for the
+    /// connection's own), the tables in it. It replaces the stock discovery for
+    /// <see cref="AdoSourceBuilder.DiscoverTables"/> and the discovered
+    /// <see cref="AdoSourceBuilder.AddTable(string, string?, Action{AdoTableBuilder}?)"/>, and runs
+    /// again on every refresh. Null, the default, leaves discovery to <c>GetSchema</c>.
+    /// </para>
+    /// <para>
+    /// A table with a column ChalkQL has no exact type for comes back with that column in
+    /// <see cref="AdoDiscoveredTable.Refused"/>: registering the table refuses it, naming the column,
+    /// and a host that registers the table by hand with explicit columns is not refused, since
+    /// discovery then skips it.
+    /// </para>
+    /// </summary>
+    public Func<DbConnection, string, IReadOnlyList<AdoDiscoveredTable>>? Discover { get; init; }
+
+    /// <summary>
+    /// <para>
+    /// The profile for the server the source connects to, worked out once as the source is built:
+    /// given an open connection and the profile the host set, the profile to use. A vendor package
+    /// reads the server's version here, for a dialect whose SQL depends on it, and checks a session
+    /// setting the profile claims, throwing to refuse a server it can't serve. Null, the default,
+    /// keeps the host's profile and opens no connection for it.
+    /// </para>
+    /// <para>
+    /// Called by <see cref="AdoSourceBuilder.Build"/> before discovery, which then reads the profile
+    /// it returns. A refresh doesn't call it again: a server upgraded under a running source is
+    /// built again.
+    /// </para>
+    /// </summary>
+    public Func<DbConnection, DialectProfileDescriptor, DialectProfileDescriptor>? ProfileForServer { get; init; }
+}
+
+/// <summary>
+/// A table a provider's own discovery found (<see cref="AdoProviderTraits.Discover"/>).
+/// </summary>
+public sealed class AdoDiscoveredTable
+{
+    /// <summary>The name ChalkQL addresses the table by.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// The name the database knows it by, schema-qualified with a dot where the connection's own
+    /// schema isn't the table's.
+    /// </summary>
+    public required string RemoteName { get; init; }
+
+    /// <summary>The columns ChalkQL has an exact type for, in the table's order.</summary>
+    public required IReadOnlyList<ColumnDescriptor> Columns { get; init; }
+
+    /// <summary>
+    /// The columns it has none for, each as a sentence naming the column, its type and why:
+    /// registering the table refuses it with these. Empty, the default, for a table ChalkQL holds
+    /// whole.
+    /// </summary>
+    public IReadOnlyList<string> Refused { get; init; } = [];
 }

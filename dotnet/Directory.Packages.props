@@ -53,6 +53,9 @@
          rather than a 2.1.11 provider over a pinned newer library. -->
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageVersion Include="Npgsql" Version="10.0.1" />
+    <!-- Oracle's own driver (Oracle Free Use Terms), referenced by the Oracle source and its tests;
+         a dependency of ChalkQL.Sources.Oracle, never redistributed in it. -->
+    <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
     <!-- EF Core's relational specification tests (design 83 §5), MIT, used as a package. They are built
          on xUnit v2, so their project takes xunit.core and xunit.assert 2.x and not xunit.v3. -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" Version="10.0.16" />
