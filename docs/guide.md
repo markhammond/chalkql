@@ -830,6 +830,11 @@ var source = new AdoSourceBuilder("sales", SqliteFactory.Instance, connectionStr
     .Build();
 ```
 
+Name a table's schema where it is not the database's default. Discover the schema with
+`.DiscoverTables("risk")`, or register one table by hand with
+`.AddTable("limits", columns, remoteName: "risk.limits")`. ChalkQL names the table in full
+in every query it sends.
+
 Presets ship for **SQLite**, **DuckDB**, **PostgreSQL** and **ANSI**. Each has its own
 dialect subclass, and a conformance-kit run behind it. SQLite has no interval type, so
 arithmetic with an interval, such as `ts + INTERVAL '6' HOUR`, is never sent to it: Chalk

@@ -264,6 +264,13 @@ public sealed class TableDescriptor
 {
     public required string Name { get; init; }
 
+    /// <summary>
+    /// The name the source knows this table by, its schema first where it has one: <c>sales.deals</c>.
+    /// SQL sent to the source names the table so, with each part quoted. Null means
+    /// <see cref="Name"/>.
+    /// </summary>
+    public string? RemoteName { get; init; }
+
     public required IReadOnlyList<ColumnDescriptor> Columns { get; init; }
 
     /// <summary>Exact or estimated. Negative means unknown.</summary>

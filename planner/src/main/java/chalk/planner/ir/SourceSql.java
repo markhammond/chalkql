@@ -1,6 +1,7 @@
 package chalk.planner.ir;
 
 import chalk.ir.v1.DialectProfile;
+import chalk.planner.catalog.ChalkTable;
 import chalk.planner.plan.SourceConvention;
 import chalk.planner.plan.SourceDialects;
 import chalk.planner.plan.rel.ProjectedRelOptTable;
@@ -282,9 +283,8 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
-      SqlIdentifier identifier =
-          new SqlIdentifier(remoteName(scan.getTable()), SqlParserPos.ZERO);
-      return result(identifier, ImmutableList.of(Clause.FROM), scan, null);
+      return result(
+          new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }
 
     /**
@@ -959,7 +959,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !from.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !from.equals(identifier.names.get(0))) {
           return identifier;
         }
         return new SqlIdentifier(
@@ -1079,7 +1081,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !qualifier.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !qualifier.equals(identifier.names.get(0))) {
           return identifier;
         }
         // A star stands for the whole row and has no per-field expression to put in its place: the
@@ -1132,17 +1136,20 @@ public final class SourceSql {
       }
     }
 
-    /**
-     * The name the source knows this table by: its own table name, unqualified. Chalk's schema is a
-     * federation-level name (A4) and the source's catalog and schema — where it has them — belong to
-     * the connection the adapter opened, not to the query text.
-     */
-    private static List<String> remoteName(RelOptTable table) {
-      List<String> qualified = table.getQualifiedName();
-      List<String> name = new ArrayList<>(1);
-      name.add(qualified.get(qualified.size() - 1));
-      return name;
+  }
+
+  /**
+   * The name the source knows this table by. Chalk's schema is a federation-level name (A4) and is
+   * never written. The source's own schema is written where the catalog says it, as the scan writes
+   * it (F273): without it, a table of the same name in the connection's default schema answered.
+   */
+  static List<String> remoteName(RelOptTable table) {
+    ChalkTable known = table.unwrap(ChalkTable.class);
+    if (known != null) {
+      return known.remoteName();
     }
+    List<String> qualified = table.getQualifiedName();
+    return List.of(qualified.get(qualified.size() - 1));
   }
 
   /** Whether this subtree reads only one table — the shape the corpus's simplest goldens have. */

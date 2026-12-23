@@ -454,6 +454,8 @@ Chalk.Catalog.TableDescriptor.Name.get -> string!
 Chalk.Catalog.TableDescriptor.Name.init -> void
 Chalk.Catalog.TableDescriptor.Partitioning.get -> Chalk.Catalog.PartitioningDescriptor?
 Chalk.Catalog.TableDescriptor.Partitioning.init -> void
+Chalk.Catalog.TableDescriptor.RemoteName.get -> string?
+Chalk.Catalog.TableDescriptor.RemoteName.init -> void
 Chalk.Catalog.TableDescriptor.RowCount.get -> long
 Chalk.Catalog.TableDescriptor.RowCount.init -> void
 Chalk.Catalog.TableDescriptor.RowCountKind.get -> Chalk.Ir.RowCountKind
