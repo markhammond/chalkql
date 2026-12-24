@@ -447,10 +447,11 @@ an index key, a set operation that compares rows.
 
 SQLSTATE `0A000` (feature not supported).
 
-An argument that has to be a literal or a parameter is computed: a LIKE pattern or escape, a
-percentile fraction, a LISTAGG separator, a window's size or slide.
+An argument that has to be a literal or a parameter is computed: a LIKE escape, a percentile
+fraction, a LISTAGG separator, a window's size or slide. Or a LIKE pattern reads a column.
 
-**What to do:** Pass a literal or a parameter.
+**What to do:** Pass a literal or a parameter. A LIKE pattern may also be computed from them, as
+`@name || '%'` is.
 
 ### CrossSourceJoinRefused
 

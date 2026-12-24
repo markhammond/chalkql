@@ -13,8 +13,12 @@ namespace Chalk.Execution.Expressions;
 /// </summary>
 internal static class KernelRegistry
 {
-    /// <summary>Binds one call. <paramref name="compile"/> compiles a non-enum argument.</summary>
-    public static IVectorExpr Bind(Expr expr, Func<Expr, IVectorExpr> compile)
+    /// <summary>
+    /// Binds one call. <paramref name="compile"/> compiles a non-enum argument, and
+    /// <paramref name="constant"/> says the call is inside an expression that is the same for every row
+    /// of an execution.
+    /// </summary>
+    public static IVectorExpr Bind(Expr expr, Func<Expr, IVectorExpr> compile, bool constant)
     {
         var call = expr.Call;
         var result = ChalkType.FromProto(expr.Type);
@@ -76,8 +80,8 @@ internal static class KernelRegistry
                 new ReplaceExpr(result, compile(call.Args[0]), compile(call.Args[1]), compile(call.Args[2])),
             FunctionId.StartsWith or FunctionId.EndsWith =>
                 new AffixExpr(result, compile(call.Args[0]), compile(call.Args[1]), ends: call.Function == FunctionId.EndsWith),
-            FunctionId.Like => Like(call, result, compile, fold: false),
-            FunctionId.Ilike => Like(call, result, compile, fold: true),
+            FunctionId.Like => Like(call, result, compile, constant, fold: false),
+            FunctionId.Ilike => Like(call, result, compile, constant, fold: true),
 
             FunctionId.Coalesce => new CoalesceExpr(result, Map(call.Args, compile)),
 
@@ -511,13 +515,14 @@ internal static class KernelRegistry
     }
 
     /// <summary>
-    /// A literal pattern is compiled once, here (§6.4); a parameter pattern once per execution, when
-    /// its value is known (D314). The escape is always a literal — the planner refuses anything else
+    /// A literal pattern is compiled once, here (§6.4); a parameter, or an expression that reads no
+    /// column such as <c>? || '%'</c>, once per execution, when its value is known (D314, F451). The
+    /// escape is always a literal — the planner refuses anything else
     /// (D312) — and both are held to the escape rules of <see cref="LikePattern"/>. ILIKE is the same
     /// with <paramref name="fold"/>: the value and the pattern's literals lowered as LOWER lowers (D316).
     /// </summary>
     private static IVectorExpr Like(
-        ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile, bool fold)
+        ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile, bool constant, bool fold)
     {
         var escape = call.Args.Count > 2 ? ConstantText(call.Args[2], "LIKE escape") : null;
         var defect = LikePattern.EscapeDefect(escape);
@@ -542,16 +547,18 @@ internal static class KernelRegistry
                 fold);
         }
 
-        if (pattern.KindCase == Expr.KindOneofCase.Param && compile(pattern) is ParameterExpr parameter)
+        var computed = compile(pattern);
+        if (constant || computed is ParameterExpr or ConstantExpr)
         {
-            return new ParameterLikeExpr(result, value, parameter.Index, escape, fold);
+            return new ExecutionLikeExpr(result, value, computed, escape, fold);
         }
 
         throw new UnsupportedFeatureException(
             ChalkErrorCodes.NonConstantArgument,
-            "LIKE with a pattern that is neither a literal nor a parameter",
-            "A pattern is compiled once per plan when it is a literal and once per execution when it "
-            + "is a parameter; one that could differ from row to row is not implemented.");
+            "LIKE with a pattern that may differ from row to row",
+            "A pattern is compiled once per plan when it is a literal, and once per execution when it is "
+            + "a parameter or computed from parameters and literals alone; one that reads a column is not "
+            + "implemented.");
     }
 
     /// <summary>The text of a string literal, which is what a LIKE escape has to be.</summary>
