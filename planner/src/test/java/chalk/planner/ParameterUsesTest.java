@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 /**
  * F447: a use that gives a parameter no type takes one from beside it. {@code ? IS NULL} takes the
  * type of the parameter's other uses, a parameter left of {@code IN} the type of the list, and one in
- * {@code COALESCE} the type of the other values. Before, {@code @id IS NULL OR id = @id} took text
+ * {@code COALESCE} the type of the other values; one in a text function is text (F451). Before, {@code @id IS NULL OR id = @id} took text
  * for its first use and refused a number.
  *
  * <p>Each statement is written as the client renders it, one {@code ?} for each place a name stands,
@@ -148,6 +148,67 @@ class ParameterUsesTest {
         .containsExactly("I32", "I32");
     assertThat(types("SELECT symbol FROM bars WHERE symbol = COALESCE(?, ?, symbol) AND ts > ?"))
         .containsExactly("STRING", "STRING", "TIMESTAMP");
+  }
+
+  // ---- text functions and NULLIF ----
+
+  /** F451: a text function gives its parameter text, wherever the function stands. */
+  @Test
+  void a_parameter_in_a_text_function_is_text() {
+    for (String where :
+        List.of(
+            "symbol = UPPER(?)",
+            "symbol = LOWER(TRIM(?))",
+            "UPPER(?) = symbol",
+            "symbol = TRIM(BOTH ? FROM symbol)",
+            "symbol = LTRIM(RTRIM(?))",
+            "CHAR_LENGTH(?) = 3",
+            "symbol = REPLACE(symbol, ?, '')",
+            "POSITION(? IN symbol) > 0",
+            "STARTS_WITH(symbol, ?)",
+            "symbol = ? || 'USDT'",
+            "symbol LIKE ? || '%'",
+            "symbol NOT LIKE '%' || LOWER(?) || '%'",
+            "symbol = COALESCE(UPPER(?), 'BTCUSDT')")) {
+      assertThat(types("SELECT ts FROM bars WHERE " + where)).as(where).containsExactly("STRING");
+    }
+
+    assertThat(types("SELECT UPPER(?) AS x FROM bars")).containsExactly("STRING");
+    assertThat(types("SELECT ts FROM bars WHERE ? LIKE ?")).containsExactly("STRING", "STRING");
+  }
+
+  /** Where a text function counts characters, the parameter is a whole number. */
+  @Test
+  void a_parameter_that_counts_characters_is_a_whole_number() {
+    assertThat(types("SELECT ts FROM bars WHERE SUBSTRING(?, ?, ?) = symbol"))
+        .containsExactly("STRING", "I32", "I32");
+  }
+
+  /** {@code NULLIF} types its parameter as its comparison does, under arithmetic too. */
+  @Test
+  void a_parameter_in_nullif_takes_the_type_it_is_compared_with() {
+    assertThat(types("SELECT ts FROM bars WHERE trade_count = NULLIF(?, 0)")).containsExactly("I32");
+    assertThat(types("SELECT ts FROM bars WHERE symbol = NULLIF(?, '')")).containsExactly("STRING");
+    assertThat(types("SELECT ts FROM bars WHERE \"close\" / NULLIF(?, 0) > 1"))
+        .containsExactly("I32");
+    assertThat(types("SELECT ts FROM bars WHERE COALESCE(NULLIF(?, 0e0), 1) > \"close\""))
+        .containsExactly("FP64");
+    assertThat(types("SELECT ts FROM bars WHERE \"close\" / CASE WHEN ? = 0 THEN 1 ELSE 2 END > 1"))
+        .containsExactly("I32");
+  }
+
+  /** A test for NULL takes text from a text function, as from any other use. */
+  @Test
+  void a_test_takes_its_type_from_a_text_function() {
+    assertThat(types("SELECT ts FROM bars WHERE ? IS NULL OR symbol LIKE ? || '%'", 0, 0))
+        .containsExactly("STRING", "STRING");
+  }
+
+  /** A function over numbers takes any of them, so it says nothing of its parameter. */
+  @Test
+  void a_function_over_numbers_gives_no_type() {
+    assertThatThrownBy(() -> types("SELECT ts FROM bars WHERE trade_count = ABS(?)"))
+        .hasStackTraceContaining("Illegal use of dynamic parameter");
   }
 
   // ---- helpers ----

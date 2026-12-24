@@ -126,6 +126,18 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("a date or the column's own", "SELECT id FROM ora.probe WHERE d = COALESCE(?, d)", [new DateOnly(2026, 3, 1)]),
         ("a date or the column's own, left out", "SELECT id FROM ora.probe WHERE d = COALESCE(?, d)", [null]),
         ("a parameter among numbers", "SELECT id FROM ora.probe WHERE $1 IN (7, 8) AND i = $1", [7L]),
+        ("a parameter in UPPER", "SELECT id FROM ora.probe WHERE UPPER(s) = UPPER(?)", ["Pad"]),
+        ("an empty string in UPPER", "SELECT id FROM ora.probe WHERE UPPER(s) = UPPER(?)", [""]),
+        ("a NULL in UPPER", "SELECT id FROM ora.probe WHERE UPPER(s) = UPPER(?)", [null]),
+        ("a prefix made of a parameter", "SELECT id FROM ora.probe WHERE s LIKE ? || '%'", ["pa"]),
+        ("a prefix made of an empty string", "SELECT id FROM ora.probe WHERE s LIKE ? || '%'", [""]),
+        ("a prefix made of a NULL", "SELECT id FROM ora.probe WHERE s LIKE ? || '%'", [null]),
+        ("a parameter trimmed", "SELECT id FROM ora.probe WHERE s = TRIM(?)", [" pad "]),
+        ("a parameter trimmed to nothing", "SELECT id FROM ora.probe WHERE s = TRIM(?)", ["  "]),
+        ("a parameter's length", "SELECT id FROM ora.probe WHERE CHAR_LENGTH(?) = 0", [""]),
+        ("a string or none", "SELECT id FROM ora.probe WHERE s = COALESCE(NULLIF(?, ''), 'pad')", [""]),
+        ("a number or none", "SELECT id FROM ora.probe WHERE i = COALESCE(NULLIF(?, 0), 7)", [0]),
+        ("a division by a number or none", "SELECT id FROM ora.probe WHERE i / NULLIF(?, 0) = 1", [7]),
     ];
 
     /// <summary>

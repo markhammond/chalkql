@@ -1425,6 +1425,11 @@ works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a 
 the type of the list, or of the subquery's column. Where the list is parameters alone, as in
 `@me IN @names`, nothing says what any of them is: write `CAST(@me AS VARCHAR) IN @names`.
 
+A parameter passed to a text function is text, as in `code = UPPER(@code)` and
+`code LIKE @prefix || '%'`, or a whole number where the function counts characters, as in
+`SUBSTRING(code FROM @start)`. In `NULLIF(@x, 0)` a parameter takes the type it is compared
+with. A function over numbers takes any of them, so say which: `ABS(CAST(@x AS DOUBLE))`.
+
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
 column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
