@@ -1404,14 +1404,29 @@ is compared with: in `ts >= ? - INTERVAL '60' SECOND` the parameter is `ts`'s ty
 nothing to compare with, as in `SELECT ? - INTERVAL '1' HOUR`, it could as well be an
 interval, and is typed as one. Or you declare it, in `PrepareOptions.ParameterTypes`, one
 type for each parameter, in order: `@name` parameters in the order they first appear, `$n`
-ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is one
-parameter and takes one type, and a list after `IN` is declared by its element type, which
-holds for every element, however many you bind. Any other count is refused when the
-statement is prepared. A declared type holds when the statement is checked, over whatever
+ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is
+declared once, and a list after `IN` is declared by its element type, which holds for
+every element, however many you bind. Any other count is refused when the statement is
+prepared. A declared type holds when the statement is checked, over whatever
 the statement would give it. A declared type's nullability holds too, except for the NULL
 that stands for an empty list, so an empty list still gives no rows for `IN`. A row count
 in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
 type.
+
+A parameter written twice and not declared takes a type at each use, and its value must
+suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
+column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
+binds and `-2.5` is refused. ChalkQL does not widen an integer to a floating-point type for
+you, since a double does not hold every integer. Give the parameter its type where it is
+used, or when you prepare:
+
+```sql
+CASE WHEN CAST(@trigger AS DOUBLE) < 0 THEN drawdown / CAST(@trigger AS DOUBLE) END
+```
+
+```csharp
+new PrepareOptions { ParameterTypes = [ChalkType.Float64()] }
+```
 
 A value binds only if the parameter's type holds it
 **exactly**. Anything else is refused by `ExecuteAsync` with a `ParameterBindingException`,
@@ -1422,7 +1437,7 @@ code `ParameterBinding`, before anything reaches a source. The error names the p
 |---|---|
 | `TINYINT` … `BIGINT` (`I8` … `I64`) | any integer type, and an enum as its number, when the value is in range |
 | `DECIMAL(p, s)` | an integer, a `decimal`, or a `float`/`double` read as its shortest round-trip decimal (`0.1` is 0.1), when it fits `p` and `s` without rounding |
-| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer or a `decimal` (at the nearest double) |
+| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer a double holds exactly, or a `decimal` (at the nearest double) |
 | `REAL` (`FP32`) | a `float`, or any number a float holds exactly |
 | `VARCHAR` (`STRING`) | a `string`, a `Utf8String` or a `char` |
 | `BOOLEAN` (`BOOL`) | a `bool` |
@@ -1438,6 +1453,7 @@ So all of these are refused:
 - `3.5` for an `INTEGER` (and so is `3.0`: a type with fractions never binds to an
   integer);
 - `25.555m` for a `DECIMAL(10, 2)`;
+- `9007199254740993` for a `DOUBLE`, which holds every integer only up to 2^53;
 - `42` for a `VARCHAR`;
 - `"2026-01-03"` for a `DATE`.
 
