@@ -1,0 +1,39 @@
+#nullable enable
+Chalk.Tds.ChalkTdsExtensions
+Chalk.Tds.ChalkTdsOptions
+Chalk.Tds.ChalkTdsOptions.Authentication.get -> Chalk.Sessions.ConnectionAuthentication!
+Chalk.Tds.ChalkTdsOptions.Authentication.init -> void
+Chalk.Tds.ChalkTdsOptions.Certificate.get -> System.Security.Cryptography.X509Certificates.X509Certificate2!
+Chalk.Tds.ChalkTdsOptions.Certificate.init -> void
+Chalk.Tds.ChalkTdsOptions.ChalkTdsOptions() -> void
+Chalk.Tds.ChalkTdsOptions.ContextFor.get -> System.Func<Chalk.Tds.TdsCaller!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Chalk.Client.RequestContext?>>?
+Chalk.Tds.ChalkTdsOptions.ContextFor.init -> void
+Chalk.Tds.ChalkTdsOptions.DataSource.get -> Chalk.Data.ChalkDataSourceOptions?
+Chalk.Tds.ChalkTdsOptions.DataSource.init -> void
+Chalk.Tds.ChalkTdsOptions.Environment.get -> string!
+Chalk.Tds.ChalkTdsOptions.Environment.init -> void
+Chalk.Tds.ChalkTdsOptions.LoginTimeout.get -> System.TimeSpan
+Chalk.Tds.ChalkTdsOptions.LoginTimeout.init -> void
+Chalk.Tds.ChalkTdsOptions.ReportedVersion.get -> System.Version!
+Chalk.Tds.ChalkTdsOptions.ReportedVersion.init -> void
+Chalk.Tds.ChalkTdsOptions.ServerName.get -> string!
+Chalk.Tds.ChalkTdsOptions.ServerName.init -> void
+Chalk.Tds.ChalkTdsOptions.StatementTimeout.get -> System.TimeSpan?
+Chalk.Tds.ChalkTdsOptions.StatementTimeout.init -> void
+Chalk.Tds.TdsCaller
+Chalk.Tds.TdsCaller.Address.get -> System.Net.IPAddress?
+Chalk.Tds.TdsCaller.Address.init -> void
+Chalk.Tds.TdsCaller.Database.get -> string!
+Chalk.Tds.TdsCaller.Database.init -> void
+Chalk.Tds.TdsCaller.Environment.get -> string!
+Chalk.Tds.TdsCaller.Environment.init -> void
+Chalk.Tds.TdsCaller.ServerName.get -> string?
+Chalk.Tds.TdsCaller.ServerName.init -> void
+Chalk.Tds.TdsCaller.Subject.get -> string!
+Chalk.Tds.TdsCaller.Subject.init -> void
+Chalk.Tds.TdsCaller.TdsCaller() -> void
+Chalk.Tds.TdsCaller.User.get -> System.Security.Claims.ClaimsPrincipal!
+Chalk.Tds.TdsCaller.User.init -> void
+static Chalk.Tds.ChalkTdsExtensions.AddChalkTds(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine, Chalk.Tds.ChalkTdsOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.Tds.ChalkTdsExtensions.AddChalkTds(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Entitlements.EntitledEngine! entitled, Chalk.Tds.ChalkTdsOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.Tds.ChalkTdsExtensions.UseChalkTds(this Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions! listen) -> Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions!

@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Tds</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>ChalkQL over SQL Server's protocol (TDS): an endpoint an ASP.NET Core host listens with, so that a client with SQL Server support built in needs nothing installed.</Description>
+  </PropertyGroup>
+
+  <!--
+    The SQL Server protocol endpoint. It sits on the ADO.NET provider and the entitled engine, and adds
+    ASP.NET Core's connection handling, which is why it is a package of its own: nothing below it knows
+    it exists.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Chalk.Data/Chalk.Data.csproj" />
+    <ProjectReference Include="../Chalk.Entitlements/Chalk.Entitlements.csproj" />
+    <ProjectReference Include="../Chalk.Sessions/Chalk.Sessions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Apache.Arrow" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The statements a client's connector was recorded sending, each as it arrived. -->
+    <EmbeddedResource Include="Recorded/*.sql" LogicalName="Chalk.Tds.Recorded.%(Filename).sql" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The text an interval, a list or a composite is sent as. -->
+    <Compile Include="../Shared/TextValues.cs" Link="Shared/TextValues.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Tds.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+</Project>

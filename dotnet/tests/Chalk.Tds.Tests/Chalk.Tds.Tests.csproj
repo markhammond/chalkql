@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Tds.Tests</RootNamespace>
+    <!-- Microsoft's SQL Server client refuses to open a connection in invariant-globalization mode. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- The Windows sign-in module is experimental, and SignInTests signs in with it. -->
+    <NoWarn>$(NoWarn);CHALK004</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    The SQL Server protocol endpoint's host-level tests: the endpoint in an ASP.NET Core host, driven by
+    Microsoft's own SQL Server client. That client speaks TCP and nothing else to a server off Windows, so
+    the host listens on 127.0.0.1, on a port the system picks, for as long as a test runs: the one
+    exception these tests make to listening on a Unix socket alone.
+    Statements need a planner, so these run after the jar is built, as the integration suite does.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Chalk.Tds/Chalk.Tds.csproj" />
+    <ProjectReference Include="../../src/Chalk.Entitlements.Tenancy/Chalk.Entitlements.Tenancy.csproj" />
+    <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/KerberosRealm.cs" Link="Shared/KerberosRealm.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+  </ItemGroup>
+
+</Project>

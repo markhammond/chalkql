@@ -1,0 +1,782 @@
+using System.Data;
+using System.Net;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Claims;
+using Chalk.Catalog;
+using Chalk.Client;
+using Chalk.Data;
+using Chalk.Sessions;
+using Microsoft.Extensions.Logging;
+
+namespace Chalk.Tds;
+
+/// <summary>What every connection of the endpoint shares: the data source statements run through, and the options.</summary>
+internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions options, ILoggerFactory loggers, IServiceProvider services) : IAsyncDisposable
+{
+    public ChalkDataSource DataSource { get; } = dataSource;
+
+    public ChalkTdsOptions Options { get; } = options;
+
+    public ILogger Log { get; } = loggers.CreateLogger(TdsErrors.Log.Category);
+
+    private readonly CallerListing? _listing = dataSource.IsEntitled
+        ? new CallerListing(dataSource, (schema, table, reason) => TdsErrors.Log.TableNotListed(loggers.CreateLogger(TdsErrors.Log.Category), schema, table, reason))
+        : null;
+
+    /// <summary>Where statements are logged, redacted.</summary>
+    public ILogger StatementLog { get; } = loggers.CreateLogger(TdsErrors.Log.Statements);
+
+    public IServiceProvider Services { get; } = services;
+
+    /// <summary>
+    /// The tables a caller may see, by schema then name, or the one named: the catalog's, and under an access
+    /// policy only the tables and columns they may use, as a value or in an aggregate.
+    /// </summary>
+    public async Task<IReadOnlyList<CallerTable>> TablesAsync(RequestContext? caller, (string Schema, string Table)? named, CancellationToken ct)
+    {
+        var tables = DataSource.Engine.Catalog.Schemas
+            .SelectMany(schema => schema.Tables.Select(table => (Schema: schema, Table: table)))
+            .Where(t => named is not { } one || (t.Schema.Name == one.Schema && t.Table.Name == one.Table))
+            .OrderBy(t => t.Schema.Name, StringComparer.Ordinal)
+            .ThenBy(t => t.Table.Name, StringComparer.Ordinal)
+            .ToList();
+        if (_listing is null)
+        {
+            return
+            [
+                .. tables.Select(t => new CallerTable(
+                    t.Schema.Name,
+                    t.Table.Name,
+                    [.. t.Table.Columns.Select(c => new CallerColumn(c.Name, c.Type, Disclosure: null))],
+                    [.. t.Table.UniqueKeys.Select((key, i) => new CallerKey(i == 0, [.. key.Columns.Select(c => t.Table.Columns[c].Name)]))])),
+            ];
+        }
+
+        return await _listing.ListAsync(caller, tables, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// How many rows the catalog says a table has. Zero, which also says that nobody counted, under an access
+    /// policy: the number is of every caller's rows, and not this one's.
+    /// </summary>
+    public long RowCountFor(string schema, string table) =>
+        _listing is not null
+            ? 0
+            : DataSource.Engine.Catalog.Schemas.First(s => s.Name == schema).Tables.First(t => t.Name == table).RowCount;
+
+    /// <summary>
+    /// A statement's text as it may be logged, for one that never was prepared: most often one that does not
+    /// parse, which is when a person asks for help with it. When the text cannot be redacted it is not logged.
+    /// </summary>
+    public async Task<string> RedactedAsync(string sql)
+    {
+        var prepare = DataSource.Options.Prepare;
+        if (prepare.IncludeRedactedSql is false)
+        {
+            return "(its text is not logged: the host asked for none)";
+        }
+
+        try
+        {
+            // The statement is over, and its own time limit with it.
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            return (await DataSource.Engine.RedactSqlAsync(sql, prepare.Conformance, prepare.Dialect, limit.Token).ConfigureAwait(false)).Sql;
+        }
+        catch (Exception)
+        {
+            return "(its text could not be redacted, and is not logged)";
+        }
+    }
+
+    /// <summary>Decides each login, and each request after it, by the host's modules.</summary>
+    public ConnectionAuthenticator Authenticator { get; } = new(options.Authentication, options.Environment, services);
+
+    /// <summary>
+    /// The host's data source options, for statements a client of this protocol wrote: in SQL Server's SQL,
+    /// with its function library. The host's own conformance level stands when it chose one.
+    /// </summary>
+    internal static ChalkDataSourceOptions Reading(ChalkDataSourceOptions? options)
+    {
+        options ??= new ChalkDataSourceOptions();
+        var prepare = options.Prepare;
+        return options with
+        {
+            Prepare = prepare with
+            {
+                Dialect = StatementDialect.SqlServer,
+                // Asked for unless the host says no: a statement is logged in no other form.
+                IncludeRedactedSql = prepare.IncludeRedactedSql ?? true,
+                Conformance = prepare.Conformance == SqlConformance.Default ? SqlConformance.SqlServer2008 : prepare.Conformance,
+                Libraries = prepare.Libraries.Contains(SqlLibrary.Mssql) ? prepare.Libraries : [.. prepare.Libraries, SqlLibrary.Mssql],
+            },
+        };
+    }
+
+    /// <summary>For tests and for recording what a client sends: each request as it arrived. Never set in a deployment.</summary>
+    internal Action<string, string>? Observe { get; set; }
+
+    public ValueTask DisposeAsync() => DataSource.DisposeAsync();
+}
+
+/// <summary>
+/// One client's connection: the pre-login exchange, TLS, the login, and then its requests, one at a time,
+/// until it closes.
+/// </summary>
+internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? address)
+{
+    private const uint Tds74 = 0x7400_0004;
+
+    private readonly PrefixedStream _socket = new(socket);
+    private readonly TdsTransport _transport = new(Stream.Null);
+    private readonly Dictionary<int, string> _prepared = [];
+    private int _nextHandle = 1;
+    private SslStream? _tls;
+    private string _subject = string.Empty;
+    private string _database = "chalk";
+    private RequestContext? _context;
+    private AuthenticatedConnection? _connection;
+    private string _serverName = string.Empty;
+
+    /// <summary>The client may still answer the sign-in token its login was accepted with: some always do.</summary>
+    private bool _tokenMayFollow;
+
+    public async Task RunAsync(CancellationToken stopping)
+    {
+        try
+        {
+            // The login has a time limit of its own: a connection that sends nothing is not kept.
+            using (var login = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+            {
+                login.CancelAfter(server.Options.LoginTimeout);
+                try
+                {
+                    if (!await LogInAsync(login.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                {
+                    TdsErrors.Log.Closed(server.Log, address, "it did not log in in time");
+                    return;
+                }
+            }
+
+            _transport.MaxMessageLength = TdsTransport.AfterLogin;
+            await ServeAsync(stopping).ConfigureAwait(false);
+            TdsErrors.Log.Closed(server.Log, address, "the client closed it");
+        }
+        catch (Exception e) when (e is TdsProtocolException or IOException or AuthenticationException or OperationCanceledException or ObjectDisposedException)
+        {
+            TdsErrors.Log.Closed(server.Log, address, e is TdsProtocolException ? e.Message : e.GetType().Name);
+        }
+        catch (TdsStreamBroken broken)
+        {
+            var correlation = Guid.NewGuid();
+            TdsErrors.Log.Internal(server.Log, correlation, broken.InnerException!);
+            TdsErrors.Log.Closed(server.Log, address, "a row could not be written");
+        }
+        finally
+        {
+            if (_tls is not null)
+            {
+                await _tls.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ logging in
+
+    private async Task<bool> LogInAsync(CancellationToken ct)
+    {
+        // The first byte says which way the client encrypts: a TLS handshake record at once (TDS 8.0,
+        // "strict"), or a pre-login message, with the TLS handshake inside TDS packets after it (TDS 7.x).
+        var opening = await _socket.PeekAsync(ct).ConfigureAwait(false);
+        if (opening is null)
+        {
+            return false;
+        }
+
+        if (ProxyHeader.Begins([opening.Value]))
+        {
+            throw new TdsProtocolException(
+                "It began with a PROXY protocol header, which is believed only from a balancer the endpoint was told of: name this address in UseProxyProtocol.");
+        }
+
+        var tls = opening == TlsHandshakeRecord
+            ? await TlsFirstAsync(ct).ConfigureAwait(false)
+            : await TlsAfterPreLoginAsync(ct).ConfigureAwait(false);
+        if (tls is null)
+        {
+            return false;
+        }
+
+        var message = await _transport.ReadMessageAsync(ct).ConfigureAwait(false);
+        if (message is null)
+        {
+            return false;
+        }
+
+        if (message.Type != TdsMessageType.Login)
+        {
+            throw new TdsProtocolException("The client did not log in after the TLS handshake.");
+        }
+
+        var login = Login7.Parse(message.Payload);
+        var writer = new TdsWriter();
+        _serverName = login.ServerName;
+        _database = login.Database.Length == 0 ? _database : login.Database;
+        string? refusal = null;
+        // The number a client knows a failed login by, and asks its user for other credentials on. A refusal
+        // the person can put right without other credentials has a number of its own, so that they are shown
+        // what it says and not asked for a password that was right.
+        var number = CredentialsRefused;
+        NegotiateCredential? signIn = null;
+        if (login.Federated)
+        {
+            refusal = "This server does not take a Microsoft account: choose another authentication kind in the client.";
+        }
+        else
+        {
+            ConnectionCredential credential = login.Integrated
+                ? signIn = new NegotiateCredential(login.Sspi)
+                : new PasswordCredential(login.UserName, login.Password);
+            var decision = await server.Authenticator.LogInAsync(
+                new ConnectionAttempt
+                {
+                    Credential = credential,
+                    Address = address,
+                    Environment = server.Options.Environment,
+                    ServerName = login.ServerName,
+                    TlsServerName = string.IsNullOrEmpty(tls.TargetHostName) ? null : tls.TargetHostName,
+                    Database = login.Database,
+                    Application = login.AppName,
+                    Services = server.Services,
+                },
+                AdmitAsync,
+                ct).ConfigureAwait(false);
+            refusal = decision.Message;
+            number = decision.Refusal is LoginRefusal.NotIdentified ? CredentialsRefused : TdsErrors.Number;
+            _connection = decision.Connection;
+            _subject = decision.Connection?.Subject ?? string.Empty;
+        }
+
+        if (refusal is not null || _connection is null)
+        {
+            TdsErrors.Log.LoginRefused(server.Log, address, refusal ?? "no decision");
+            writer.Error(number, 1, 14, refusal ?? SessionMessages.KeyNotAccepted, server.Options.ServerName);
+            writer.Done(TdsWriter.DoneError);
+            await _transport.WriteResponseAsync(writer.Buffer, final: true, ct).ConfigureAwait(false);
+            return false;
+        }
+
+        if (signIn is not null)
+        {
+            _tokenMayFollow = true;
+            if (!signIn.Last.IsEmpty)
+            {
+                writer.SignInToken(signIn.Last.Span);
+            }
+        }
+
+        var packetSize = Math.Clamp(login.PacketSize, 512, 32_767);
+        writer.EnvironmentChange(1, _database, "master");
+        writer.CollationChange();
+        writer.EnvironmentChange(2, "us_english", string.Empty);
+        writer.LoginAcknowledged(Math.Min(login.TdsVersion, Tds74), server.Options.ServerName, server.Options.ReportedVersion);
+        writer.EnvironmentChange(4, packetSize.ToString(System.Globalization.CultureInfo.InvariantCulture), "4096");
+        if (login.HasExtension)
+        {
+            writer.NoFeatures();
+        }
+
+        writer.Done(TdsWriter.DoneFinal);
+        await _transport.WriteResponseAsync(writer.Buffer, final: true, ct).ConfigureAwait(false);
+        _transport.PacketSize = packetSize;
+        TdsErrors.Log.LoginAccepted(server.Log, _subject, address, login.ServerName);
+        return true;
+    }
+
+    private const int CredentialsRefused = 18456;
+
+    /// <summary>The request context a caller runs with, as the host has it now; or the refusal of a caller it gives none.</summary>
+    private async ValueTask<string?> AdmitAsync(ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (server.Options.ContextFor is not { } contextFor)
+        {
+            return null;
+        }
+
+        _context = await contextFor(
+            new TdsCaller
+            {
+                User = user,
+                Subject = user.FindFirst("sub")!.Value,
+                Address = address,
+                Environment = server.Options.Environment,
+                ServerName = _serverName,
+                Database = _database,
+            },
+            ct).ConfigureAwait(false);
+        return _context is null ? SessionMessages.NoRequestContext : null;
+    }
+
+    private const byte TlsHandshakeRecord = 0x16;
+
+    /// <summary>TDS 7.x: the pre-login exchange in the clear, then TLS, its handshake inside TDS packets.</summary>
+    private async Task<SslStream?> TlsAfterPreLoginAsync(CancellationToken ct)
+    {
+        _transport.Stream = _socket;
+        var first = await _transport.ReadMessageAsync(ct).ConfigureAwait(false);
+        if (first is null)
+        {
+            return null;
+        }
+
+        if (first.Type != TdsMessageType.PreLogin)
+        {
+            throw new TdsProtocolException("The connection did not begin with a pre-login message.");
+        }
+
+        // Encryption is always used. A client that offered it gets "on"; one that did not is told it is
+        // required, and one that cannot encrypt closes the connection itself on hearing so.
+        var client = PreLogin.Parse(first.Payload);
+        var answer = client.Encryption == PreLogin.EncryptOn ? PreLogin.EncryptOn : PreLogin.EncryptRequired;
+        await _transport.WriteMessageAsync(
+            TdsMessageType.Response, PreLogin.Response(answer, server.Options.ReportedVersion), ct).ConfigureAwait(false);
+        if (client.Encryption == PreLogin.EncryptNotSupported)
+        {
+            TdsErrors.Log.LoginRefused(server.Log, address, "the client does not encrypt");
+            return null;
+        }
+
+        var handshake = new TdsHandshakeStream(_socket);
+        var tls = new SslStream(handshake, leaveInnerStreamOpen: false);
+        _tls = tls;
+        await tls.AuthenticateAsServerAsync(
+            new SslServerAuthenticationOptions
+            {
+                ServerCertificate = server.Options.Certificate,
+                ClientCertificateRequired = false,
+                // TDS 7.x carries the handshake inside its own packets, which TLS 1.2 suits and TLS 1.3 does not.
+                EnabledSslProtocols = SslProtocols.Tls12,
+            },
+            ct).ConfigureAwait(false);
+        handshake.Complete();
+        _transport.Stream = tls;
+        server.Observe?.Invoke("tls", $"after the pre-login exchange, {tls.SslProtocol}");
+        return tls;
+    }
+
+    /// <summary>TDS 8.0: TLS from the first byte, and the pre-login exchange inside it.</summary>
+    private async Task<SslStream?> TlsFirstAsync(CancellationToken ct)
+    {
+        var tls = new SslStream(_socket, leaveInnerStreamOpen: false);
+        _tls = tls;
+        await tls.AuthenticateAsServerAsync(
+            new SslServerAuthenticationOptions
+            {
+                ServerCertificate = server.Options.Certificate,
+                ClientCertificateRequired = false,
+                ApplicationProtocols = [new SslApplicationProtocol("tds/8.0")],
+            },
+            ct).ConfigureAwait(false);
+        _transport.Stream = tls;
+
+        var first = await _transport.ReadMessageAsync(ct).ConfigureAwait(false);
+        if (first is null)
+        {
+            return null;
+        }
+
+        if (first.Type != TdsMessageType.PreLogin)
+        {
+            throw new TdsProtocolException("The connection did not begin with a pre-login message.");
+        }
+
+        // Nothing is left to negotiate: the connection is encrypted already, and the answer says the
+        // protocol's own encryption is not in use.
+        await _transport.WriteMessageAsync(
+            TdsMessageType.Response,
+            PreLogin.Response(PreLogin.EncryptNotSupported, server.Options.ReportedVersion),
+            ct).ConfigureAwait(false);
+        server.Observe?.Invoke("tls", $"from the first byte, {tls.SslProtocol}");
+        return tls;
+    }
+
+    // ------------------------------------------------------------------ requests
+
+    private async Task ServeAsync(CancellationToken stopping)
+    {
+        var reading = _transport.ReadMessageAsync(stopping).AsTask();
+        while (true)
+        {
+            var request = await reading.ConfigureAwait(false);
+            if (request is null)
+            {
+                return;
+            }
+
+            if (_tokenMayFollow)
+            {
+                _tokenMayFollow = false;
+                if (request.Type == TdsMessageType.Sspi)
+                {
+                    // The client's answer to the last token, which holds nothing: the login is done.
+                    reading = _transport.ReadMessageAsync(stopping).AsTask();
+                    continue;
+                }
+            }
+
+            if (request.Type == TdsMessageType.Attention)
+            {
+                // Nothing was running: acknowledge, as a client that cancels late expects.
+                var idle = new TdsWriter();
+                idle.Done(TdsWriter.DoneAttention);
+                await _transport.WriteResponseAsync(idle.Buffer, final: true, stopping).ConfigureAwait(false);
+                reading = _transport.ReadMessageAsync(stopping).AsTask();
+                continue;
+            }
+
+            // While the request runs, the client may send one thing: an attention, to cancel it.
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            var writer = new TdsWriter();
+            // On another thread: a source may block the thread that reads it, and this one has to read on.
+            var work = Task.Run(() => AnswerAsync(request, writer, cancel.Token), CancellationToken.None);
+            reading = _transport.ReadMessageAsync(stopping).AsTask();
+            var attention = false;
+            if (await Task.WhenAny(work, reading).ConfigureAwait(false) == reading)
+            {
+                TdsMessage? interrupting;
+                try
+                {
+                    interrupting = await reading.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // The connection failed under the statement, as when its client is closed: the
+                    // statement is stopped before the failure goes on, so that nothing runs for nobody.
+                    await cancel.CancelAsync().ConfigureAwait(false);
+                    server.Observe?.Invoke("dropped", "the connection failed");
+                    await Abandoned(work).ConfigureAwait(false);
+                    throw;
+                }
+
+                await cancel.CancelAsync().ConfigureAwait(false);
+                if (interrupting is null)
+                {
+                    server.Observe?.Invoke("dropped", "the client closed the connection");
+                    await Abandoned(work).ConfigureAwait(false);
+                    return;
+                }
+
+                if (interrupting.Type != TdsMessageType.Attention)
+                {
+                    server.Observe?.Invoke("dropped", "a second request while one was running");
+                    await Abandoned(work).ConfigureAwait(false);
+                    throw new TdsProtocolException("The client sent a second request while one was running.");
+                }
+
+                attention = true;
+                server.Observe?.Invoke("attention", string.Empty);
+                reading = _transport.ReadMessageAsync(stopping).AsTask();
+            }
+
+            await Quietly(work).ConfigureAwait(false);
+            if (attention)
+            {
+                writer.Done(TdsWriter.DoneAttention);
+            }
+
+            await _transport.WriteResponseAsync(writer.Buffer, final: true, stopping).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Waits for a statement nobody will read the answer of, whatever it ends with.</summary>
+    private static async Task Abandoned(Task work)
+    {
+        try
+        {
+            await work.ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is OperationCanceledException or IOException or TdsStreamBroken or TdsProtocolException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private static async Task Quietly(Task work)
+    {
+        try
+        {
+            await work.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    /// <summary>Answers one request into <paramref name="writer"/>, sending whole packets as they fill; the caller sends what is left.</summary>
+    private async Task AnswerAsync(TdsMessage request, TdsWriter writer, CancellationToken ct)
+    {
+        if (request.ResetsConnection)
+        {
+            _prepared.Clear();
+            writer.ResetAcknowledged();
+        }
+
+        try
+        {
+            // The login is checked again before anything runs: a key revoked or a sign-in ended since.
+            if (await server.Authenticator.AgainAsync(_connection!, address, AdmitAsync, ct).ConfigureAwait(false) is { } unwelcome)
+            {
+                TdsErrors.Log.RequestRefused(server.Log, _subject, address, unwelcome);
+                throw new TdsRefusal(unwelcome);
+            }
+
+            switch (request.Type)
+            {
+                case TdsMessageType.Batch:
+                    var sql = TdsRequests.Batch(request.Payload);
+                    server.Observe?.Invoke("batch", sql);
+                    await RunAsync(sql, [], writer, inProcedure: false, ct).ConfigureAwait(false);
+                    break;
+
+                case TdsMessageType.Rpc:
+                    await CallAsync(TdsRequests.Rpc(request.Payload), writer, ct).ConfigureAwait(false);
+                    break;
+
+                case TdsMessageType.TransactionManager:
+                    throw new TdsRefusal("Transactions are not supported: ChalkQL has no statements that change data, and each statement reads the tables as they stand when it starts.");
+
+                case TdsMessageType.BulkLoad:
+                    throw new TdsRefusal("Bulk load is not supported: ChalkQL has no statements that change data.");
+
+                default:
+                    throw new TdsProtocolException($"A request of type 0x{request.Type:X2} is not one this server reads.");
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // An attention, or the connection going away: the caller finishes the response.
+        }
+        catch (Exception failure) when (failure is not TdsProtocolException and not IOException and not TdsStreamBroken)
+        {
+            var message = TdsErrors.MessageFor(failure, server.Log);
+            server.Observe?.Invoke("error", message);
+            writer.Error(TdsErrors.Number, 1, 16, message, server.Options.ServerName);
+            writer.Done(TdsWriter.DoneError, token: request.Type == TdsMessageType.Rpc ? (byte)0xFE : (byte)0xFD);
+        }
+    }
+
+    private async Task CallAsync(TdsRpc call, TdsWriter writer, CancellationToken ct)
+    {
+        var parameters = call.Parameters;
+        server.Observe?.Invoke("call", call.Name ?? $"procedure {call.Number}");
+        // A statement's handle goes back through the call's first parameter, after any rows.
+        int? handle = null;
+        switch (call.Procedure)
+        {
+            case TdsRpc.ExecuteSql:
+                await RunAsync(Text(parameters, 0, "statement"), Values(parameters, 2), writer, inProcedure: true, ct).ConfigureAwait(false);
+                break;
+
+            case TdsRpc.PrepareAndExecute:
+            {
+                var statement = Text(parameters, 2, "statement");
+                handle = Keep(statement);
+                await RunAsync(statement, Values(parameters, 3), writer, inProcedure: true, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case TdsRpc.Prepare:
+                handle = Keep(Text(parameters, 2, "statement"));
+                break;
+
+            case TdsRpc.Execute:
+            {
+                if (parameters.Count == 0 || parameters[0].Value is not int held || !_prepared.TryGetValue(held, out var statement))
+                {
+                    throw new TdsRefusal("The prepared statement's handle is not one this connection holds. Prepare the statement again.");
+                }
+
+                await RunAsync(statement, Values(parameters, 1), writer, inProcedure: true, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case TdsRpc.Unprepare:
+                if (parameters.Count > 0 && parameters[0].Value is int closing)
+                {
+                    _prepared.Remove(closing);
+                }
+
+                break;
+
+            default:
+                throw new TdsRefusal(
+                    $"The procedure {call.Name ?? "number " + call.Number} is not one this server has: it runs statements, "
+                    + "and has no stored procedures.");
+        }
+
+        writer.ReturnStatus(0);
+        if (handle is { } issued)
+        {
+            writer.ReturnedInt(parameters[0].Name, issued);
+        }
+
+        writer.Done(TdsWriter.DoneFinal, token: 0xFE);
+    }
+
+    private int Keep(string statement)
+    {
+        if (_prepared.Count >= 256)
+        {
+            throw new TdsRefusal("This connection holds 256 prepared statements, the most it may. Close one first.");
+        }
+
+        var handle = _nextHandle++;
+        _prepared[handle] = statement;
+        server.Observe?.Invoke("prepare", statement);
+        return handle;
+    }
+
+    private static string Text(IReadOnlyList<TdsParameter> parameters, int at, string what) =>
+        parameters.Count > at && parameters[at].Value is string text
+            ? text
+            : throw new TdsRefusal($"The procedure call carries no {what}.");
+
+    private static IReadOnlyList<TdsParameter> Values(IReadOnlyList<TdsParameter> parameters, int from) =>
+        parameters.Count > from ? [.. parameters.Skip(from)] : [];
+
+    /// <summary>Runs one statement and writes its result: its columns, its rows as they are produced, and how many there were.</summary>
+    private async Task RunAsync(string sql, IReadOnlyList<TdsParameter> values, TdsWriter writer, bool inProcedure, CancellationToken ct)
+    {
+        if (inProcedure)
+        {
+            server.Observe?.Invoke("statement", sql);
+        }
+
+        // A statement a client's connector sends by itself is answered as it was recorded, by the endpoint.
+        if (values.Count == 0 && await ConnectorStatements.AnswerAsync(sql, new ConnectorContext(server, _database, _context), ct).ConfigureAwait(false) is { } answer)
+        {
+            server.Observe?.Invoke("answered", "as recorded");
+            if (server.StatementLog.IsEnabled(LogLevel.Debug))
+            {
+                TdsErrors.Log.ConnectorAnswered(server.StatementLog, _subject, _connection!.Id, ConnectorStatements.NameOf(sql));
+            }
+
+            using var recorded = answer.Rows;
+            TdsTypes.WriteColumns(writer, answer.Columns);
+            for (var row = 0; row < recorded.Length; row++)
+            {
+                TdsTypes.WriteRow(writer, answer.Columns, recorded, row);
+            }
+
+            if (inProcedure)
+            {
+                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), recorded.Length, token: 0xFF);
+            }
+            else
+            {
+                writer.Done(TdsWriter.DoneCount, recorded.Length);
+            }
+
+            return;
+        }
+
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long rows = 0;
+        string? redacted = null;
+        long Elapsed() => (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        try
+        {
+            await using var connection = server.DataSource.CreateConnection();
+            connection.Open();
+            connection.Context = _context;
+            await using var command = new ChalkCommand(sql, connection)
+            {
+                CommandTimeout = server.Options.StatementTimeout is { } limit ? (int)Math.Max(1, Math.Ceiling(limit.TotalSeconds)) : 0,
+            };
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new ChalkParameter(value.Name, value.Value));
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.Default, ct).ConfigureAwait(false);
+            redacted = reader.RedactedSql;
+            var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>().Select(c => TdsTypes.Column(c.ColumnName, c.ChalkType)).ToList();
+            TdsTypes.WriteColumns(writer, columns);
+            while (await reader.ReadBatchAsync(ct).ConfigureAwait(false) is { } batch)
+            {
+                try
+                {
+                    for (var row = 0; row < batch.Length; row++)
+                    {
+                        try
+                        {
+                            TdsTypes.WriteRow(writer, columns, batch, row);
+                        }
+                        catch (Exception failure)
+                        {
+                            // Part of a row is written, and nothing a client could read can follow it.
+                            throw new TdsStreamBroken(failure);
+                        }
+
+                        rows++;
+                        if (writer.Buffer.WrittenCount >= _transport.PacketSize)
+                        {
+                            // The socket's back-pressure is the reader's pace. A packet once begun is finished,
+                            // so that a cancel never leaves half a packet behind.
+                            await _transport.WriteResponseAsync(writer.Buffer, final: false, CancellationToken.None).ConfigureAwait(false);
+                            ct.ThrowIfCancellationRequested();
+                        }
+                    }
+                }
+                finally
+                {
+                    batch.Dispose();
+                }
+            }
+
+            if (inProcedure)
+            {
+                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), rows, token: 0xFF);
+            }
+            else
+            {
+                writer.Done(TdsWriter.DoneCount, rows);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            if (server.StatementLog.IsEnabled(LogLevel.Information))
+            {
+                TdsErrors.Log.StatementStopped(
+                    server.StatementLog, _subject, _connection!.Id, Elapsed(), rows, redacted ?? await server.RedactedAsync(sql).ConfigureAwait(false));
+            }
+
+            throw;
+        }
+        catch (Exception failure)
+        {
+            if (server.StatementLog.IsEnabled(LogLevel.Warning))
+            {
+                // The code and not the message, which can quote a value the statement holds.
+                TdsErrors.Log.StatementFailed(
+                    server.StatementLog, _subject, _connection!.Id, (failure as ChalkException)?.Code ?? failure.GetType().Name,
+                    Elapsed(), redacted ?? await server.RedactedAsync(sql).ConfigureAwait(false));
+            }
+
+            throw;
+        }
+
+        if (server.StatementLog.IsEnabled(LogLevel.Information))
+        {
+            TdsErrors.Log.StatementRan(
+                server.StatementLog, _subject, _connection!.Id, rows, Elapsed(), redacted ?? await server.RedactedAsync(sql).ConfigureAwait(false));
+        }
+    }
+}
+
+/// <summary>A row failed part-way through being written: the response cannot go on, and the connection is closed.</summary>
+internal sealed class TdsStreamBroken(Exception inner) : Exception("A row could not be written.", inner);

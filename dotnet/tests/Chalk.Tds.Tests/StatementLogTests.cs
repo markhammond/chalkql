@@ -1,0 +1,90 @@
+using Microsoft.Data.SqlClient;
+using static Chalk.Tds.Tests.Desk;
+
+namespace Chalk.Tds.Tests;
+
+/// <summary>
+/// The statement log: who ran what, for support and audit, with every value a client wrote into a statement
+/// replaced by a pseudonym. No value is in any line of the host's log, whether the statement ran, failed or
+/// never parsed.
+/// </summary>
+[Collection(SidecarCollection.Name)]
+public sealed class StatementLogTests(SharedSidecar sidecar)
+{
+    private const string Category = "Chalk.Tds.Statements";
+
+    [Fact]
+    public async Task A_statement_is_logged_with_its_values_replaced()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        await TdsHost.QueryAsync(connection, "select top 5 [_].[Id] from [main].[trades] as [_] where [_].[Symbol] = 'ACME-4711' and [_].[Qty] > 90210");
+        await TdsHost.QueryAsync(connection, "select top 5 [_].[Id] from [main].[trades] as [_] where [_].[Symbol] = 'ACME-4711' and [_].[Qty] > 90210");
+        await TdsHost.QueryAsync(connection, "select [Id] from [main].[trades] where [Symbol] = @symbol", ("@symbol", "BOLT-0815"));
+
+        var lines = Lines(host);
+        Assert.Equal(3, lines.Count);
+        Assert.StartsWith("subject alice on connection ", lines[0], StringComparison.Ordinal);
+        Assert.Contains("ran a statement: 0 rows in ", lines[0], StringComparison.Ordinal);
+        Assert.Contains("trades", lines[0], StringComparison.Ordinal);
+        Assert.Contains("Symbol", lines[0], StringComparison.Ordinal);
+        Assert.Contains("REDACTED", lines[0], StringComparison.Ordinal);
+        Assert.Contains("5 ROWS ONLY", lines[0], StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Text(lines[0]), Text(lines[1]));
+        Assert.Contains("@symbol", lines[2], StringComparison.Ordinal);
+        AssertHolds(host, none: ["ACME-4711", "90210", "BOLT-0815"]);
+    }
+
+    /// <summary>One that fails is logged with its code, redacted too: even one that no parser reads, and whose message quotes it.</summary>
+    [Theory]
+    [InlineData("select [nope] from [main].[trades] where [Symbol] = 'ACME-4711'", "SqlValidation")]
+    [InlineData("select from where [Symbol] = 'ACME-4711'", "SqlSyntax")]
+    [InlineData("select top (5) [Id] from [main].[trades] where [Symbol] = 'ACME-4711' 'BOLT-0815'", "SqlSyntax")]
+    public async Task A_statement_that_fails_is_logged_with_its_code_and_no_value(string sql, string code)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, sql));
+
+        var line = Assert.Single(Lines(host));
+        Assert.Contains($"failed with {code} after", line, StringComparison.Ordinal);
+        Assert.Contains("Symbol", line, StringComparison.Ordinal);
+        AssertHolds(host, none: ["ACME-4711", "BOLT-0815"]);
+    }
+
+    /// <summary>A value is one however SQL Server's SQL lets it be written, and none is in the log.</summary>
+    [Fact]
+    public async Task A_value_written_in_sql_servers_own_ways_is_replaced_too()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        await TdsHost.QueryAsync(
+            connection,
+            "select distinct top 5 [_].[Id], 0xC0FFEE as [b], nchar(9733) + 'ACME' + '-4711' as [c], concat('BOLT', '-0815', [_].[Note]) as [d],"
+                + " dateadd(\"d\", 90210, [_].[Day]) as [e], left('KESTREL', 6) as [f], [_].[Qty] % 31337 as [g]"
+                + " from [main].[trades] as [_] where [_].[At] < convert(datetime2, '2031-07-19 10:00:00')");
+
+        var line = Assert.Single(Lines(host));
+        Assert.Contains("ran a statement", line, StringComparison.Ordinal);
+        AssertHolds(host, none: ["C0FFEE", "c0ffee", "\u2605", "9733", "ACME", "4711", "BOLT", "0815", "90210", "KESTREL", "31337", "2031"]);
+    }
+
+    private static List<string> Lines(TdsHost host) => [.. host.Log.Lines.Where(l => l.Category == Category).Select(l => l.Text)];
+
+    /// <summary>The statement in a line, after its time, which differs.</summary>
+    private static string Text(string line) => line[(line.IndexOf(" ms: ", StringComparison.Ordinal) + 5)..];
+
+    private static void AssertHolds(TdsHost host, string[] none)
+    {
+        foreach (var value in none)
+        {
+            Assert.DoesNotContain(value, host.Log.All, StringComparison.Ordinal);
+        }
+    }
+}

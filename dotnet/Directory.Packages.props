@@ -70,6 +70,9 @@
     <!-- Sample only: samples/Chalk.Sample.Blotter's grid; the sample also takes Npgsql, above, for
          its database. No Chalk.* package references either. -->
     <PackageVersion Include="Microsoft.AspNetCore.Components.QuickGrid" Version="10.0.11" />
+    <!-- Test-only: the SQL Server protocol endpoint's tests drive it with Microsoft's own client (MIT).
+         No Chalk.* package references it. -->
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
   </ItemGroup>
 
   <!-- bench-only -->
