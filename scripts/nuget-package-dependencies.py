@@ -56,6 +56,9 @@ GROUPS = {
     "ChalkQL.Sources.Oracle": [
         "Chalk.Sources.Oracle",
     ],
+    "ChalkQL.Tds": [
+        "Chalk.Tds",
+    ],
 }
 
 
