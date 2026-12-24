@@ -1404,14 +1404,29 @@ is compared with: in `ts >= ? - INTERVAL '60' SECOND` the parameter is `ts`'s ty
 nothing to compare with, as in `SELECT ? - INTERVAL '1' HOUR`, it could as well be an
 interval, and is typed as one. Or you declare it, in `PrepareOptions.ParameterTypes`, one
 type for each parameter, in order: `@name` parameters in the order they first appear, `$n`
-ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is one
-parameter and takes one type, and a list after `IN` is declared by its element type, which
-holds for every element, however many you bind. Any other count is refused when the
-statement is prepared. A declared type holds when the statement is checked, over whatever
+ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is
+declared once, and a list after `IN` is declared by its element type, which holds for
+every element, however many you bind. Any other count is refused when the statement is
+prepared. A declared type holds when the statement is checked, over whatever
 the statement would give it. A declared type's nullability holds too, except for the NULL
 that stands for an empty list, so an empty list still gives no rows for `IN`. A row count
 in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
 type.
+
+A parameter written twice and not declared takes a type at each use, and its value must
+suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
+column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
+binds and `-2.5` is refused. ChalkQL does not widen an integer to a floating-point type for
+you, since a double does not hold every integer. Give the parameter its type where it is
+used, or when you prepare:
+
+```sql
+CASE WHEN CAST(@trigger AS DOUBLE) < 0 THEN drawdown / CAST(@trigger AS DOUBLE) END
+```
+
+```csharp
+new PrepareOptions { ParameterTypes = [ChalkType.Float64()] }
+```
 
 A value binds only if the parameter's type holds it
 **exactly**. Anything else is refused by `ExecuteAsync` with a `ParameterBindingException`,

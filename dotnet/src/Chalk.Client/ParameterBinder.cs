@@ -496,10 +496,47 @@ internal static class ParameterBinder
                     break;
             }
 
-            flat[i] = Convert(value, type, parameter, binding);
+            try
+            {
+                flat[i] = Convert(value, type, parameter, binding);
+            }
+            catch (ParameterBindingException refusal) when (ReadAsSeveralTypes(slots, placeholderTypes, slot.ParameterIndex) is { } types)
+            {
+                // A list has no CAST: it is declared, by its element type.
+                var cast = slot.ElementIndex == PlaceholderSlot.Scalar
+                    ? $"write CAST({parameter} AS …) at each use, or "
+                    : string.Empty;
+                throw new ParameterBindingException(
+                    parameter.Subject,
+                    $"{WithoutCode(refusal)} The statement reads {parameter} as {types}, and a value must suit "
+                    + $"every use. To give it one type, {cast}declare it in PrepareOptions.ParameterTypes.",
+                    refusal.InnerException);
+            }
         }
 
         return flat;
+    }
+
+    /// <summary>A refusal's sentence without the code it ends with, for one that says more.</summary>
+    private static string WithoutCode(ParameterBindingException refusal)
+    {
+        var code = $" [{refusal.Code}]";
+        return refusal.Message.EndsWith(code, StringComparison.Ordinal) ? refusal.Message[..^code.Length] : refusal.Message;
+    }
+
+    /// <summary>
+    /// The types a statement reads one parameter as, <c>I32 and FP64</c>, or null when it is one. Each use
+    /// takes its type from where it stands, unless the host declared one.
+    /// </summary>
+    private static string? ReadAsSeveralTypes(IReadOnlyList<PlaceholderSlot> slots, IReadOnlyList<ChalkType> placeholderTypes, int parameter)
+    {
+        var types = slots
+            .Select((slot, i) => (slot.ParameterIndex, Type: placeholderTypes[i].WithNullable(false)))
+            .Where(use => use.ParameterIndex == parameter)
+            .Select(use => use.Type.ToString())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        return types.Length < 2 ? null : string.Join(" and ", types);
     }
 
     /// <summary>

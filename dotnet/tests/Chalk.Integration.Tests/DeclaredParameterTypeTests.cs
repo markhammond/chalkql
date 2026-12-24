@@ -199,6 +199,60 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
     }
 
     /// <summary>
+    /// A parameter written twice is typed at each use: beside <c>0</c> an INTEGER, dividing a DOUBLE a
+    /// DOUBLE. A whole number suits both and a fraction does not, so its refusal names both types and
+    /// how to give the parameter one (F254); each of those ways then takes the fraction.
+    /// </summary>
+    [Fact]
+    public async Task A_parameter_read_as_two_types_is_refused_naming_both_and_takes_one_when_given_it()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+        const string Ratio =
+            "SELECT id FROM (SELECT id, CASE WHEN @trigger < 0 THEN drawdown / @trigger END AS ratio FROM trades) AS t "
+            + "WHERE ratio >= 1 ORDER BY id";
+
+        var inferred = await engine.PrepareAsync(Ratio);
+        var declared = await engine.PrepareAsync(Ratio, new PrepareOptions { ParameterTypes = [ChalkType.Float64()] });
+        var cast = await engine.PrepareAsync(Ratio.Replace("@trigger", "CAST(@trigger AS DOUBLE)", StringComparison.Ordinal));
+
+        Assert.Equal([TypeKind.I32, TypeKind.Fp64], inferred.ParameterTypes.Select(t => t.Kind));
+        Assert.Equal([4L, 5L, 6L, 7L, 8L, 9L], await RowsAsync(engine, inferred, new { trigger = -2 }));
+        var refused = await Assert.ThrowsAsync<ParameterBindingException>(
+            () => RowsAsync(engine, inferred, new { trigger = -2.5 }));
+        Assert.Contains("an integer type holds no fraction", refused.Message, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "The statement reads @trigger as I32 and FP64, and a value must suit every use. To give it one type, "
+            + "write CAST(@trigger AS …) at each use, or declare it in PrepareOptions.ParameterTypes. [ParameterBinding]",
+            refused.Message,
+            StringComparison.Ordinal);
+
+        Assert.Equal([5L, 6L, 7L, 8L, 9L], await RowsAsync(engine, declared, new { trigger = -2.5 }));
+        Assert.Equal([5L, 6L, 7L, 8L, 9L], await RowsAsync(engine, cast, new { trigger = -2.5 }));
+    }
+
+    /// <summary>A list read as two types is given one by declaring it, which is all its refusal offers.</summary>
+    [Fact]
+    public async Task A_list_read_as_two_types_is_told_to_be_declared()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+        const string Either = "SELECT id FROM trades WHERE id IN @values OR drawdown IN @values ORDER BY id";
+
+        var inferred = await engine.PrepareAsync(Either);
+        var declared = await engine.PrepareAsync(Either, new PrepareOptions { ParameterTypes = [ChalkType.Float64()] });
+
+        Assert.Equal([2L, 3L], await RowsAsync(engine, inferred, new { values = new[] { 2, 3 } }));
+        var refused = await Assert.ThrowsAsync<ParameterBindingException>(
+            () => RowsAsync(engine, inferred, new { values = new[] { 2, -1.5 } }));
+        Assert.EndsWith(
+            "To give it one type, declare it in PrepareOptions.ParameterTypes. [ParameterBinding]",
+            refused.Message,
+            StringComparison.Ordinal);
+        Assert.Equal([2L, 3L], await RowsAsync(engine, declared, new { values = new[] { 2, -1.5 } }));
+    }
+
+    /// <summary>
     /// A DOUBLE takes an integer it holds exactly and refuses the next one: 2^53 + 1 would be rounded to
     /// 2^53, and the statement would answer for a value nobody bound.
     /// </summary>
