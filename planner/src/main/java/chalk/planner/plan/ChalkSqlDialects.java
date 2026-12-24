@@ -184,8 +184,20 @@ public final class ChalkSqlDialects {
    *
    * <p>It is reached most often by an entitlement's placeholder, which is a typed NULL of a string
    * column (D161), and by any statement that casts to a string.
+   *
+   * <p>A binary type is written by its own database's name, since none of these has {@code VARBINARY}
+   * by that meaning: PostgreSQL has no such type, and SQLite reads the name as a number's. The gate
+   * sends such a cast of a NULL or of bytes only, and a length is cut by {@link TextCut} as above.
    */
   private static @Nullable SqlNode castSpec(SqlDialect dialect, RelDataType type) {
+    if (SqlTypeUtil.isBinary(type)) {
+      return new SqlDataTypeSpec(
+          new org.apache.calcite.sql.SqlAlienSystemTypeNameSpec(
+              dialect instanceof Sqlite ? "BLOB" : dialect instanceof MySql ? "BINARY" : "BYTEA",
+              type.getSqlTypeName(),
+              SqlParserPos.ZERO),
+          SqlParserPos.ZERO);
+    }
     if (!SqlTypeUtil.inCharFamily(type)) {
       return null;
     }
@@ -381,6 +393,14 @@ public final class ChalkSqlDialects {
         SqlWriter.Frame frame = writer.startList("(", ")");
         range.unparse(writer, 0, 0);
         writer.endList(frame);
+        return;
+      }
+
+      // OCTET_LENGTH is only in SQLite 3.43 and later; LENGTH of a blob is its bytes in every version.
+      if (call.getOperator() == SqlStdOperatorTable.OCTET_LENGTH) {
+        SqlWriter.Frame bytes = writer.startFunCall("LENGTH");
+        call.operand(0).unparse(writer, 0, 0);
+        writer.endFunCall(bytes);
         return;
       }
 
@@ -657,6 +677,12 @@ public final class ChalkSqlDialects {
       }
 
       parts.add(node);
+    }
+
+    /** A binary type is {@code BINARY} in a MySQL cast, which has no {@code VARBINARY}. */
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      return SqlTypeUtil.isBinary(type) ? castSpec(this, type) : super.getCastSpec(type);
     }
 
     @Override

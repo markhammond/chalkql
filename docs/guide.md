@@ -2086,8 +2086,8 @@ SQL's own functions, these need none:
 
 | Function | What it gives |
 |---|---|
-| `LENGTH(x)` | The number of characters, as `CHAR_LENGTH(x)`. MySQL alone counts bytes. |
-| `LEFT(x, n)`, `RIGHT(x, n)` | The first and last characters ([below](#text-cut-to-a-length)). |
+| `LENGTH(x)` | The number of characters, as `CHAR_LENGTH(x)`, where MySQL alone counts bytes. Of [bytes](#bytes), how many there are. |
+| `LEFT(x, n)`, `RIGHT(x, n)` | The first and last characters ([below](#text-cut-to-a-length)), or [bytes](#bytes). |
 | `ILIKE`, `STARTS_WITH`, `ENDS_WITH`, `LTRIM`, `RTRIM` | As PostgreSQL and DuckDB have them. |
 | `IFNULL(x, y)`, `NVL(x, y)` | `y` where `x` is NULL, as `COALESCE(x, y)`. |
 | `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
@@ -2261,6 +2261,36 @@ library, and `n` may be a number, a parameter or a column. A shorter text comes 
 negative `n` is refused, because databases disagree on what it means. With `n` written as a
 number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
 Oracle too.
+
+### Bytes
+
+`X'ABCDEF'` is three bytes, written as pairs of hexadecimal digits, and `X''` is none. It is the
+same three bytes to every source. Databases do not agree on that spelling, so ChalkQL sends each
+its own: `'\xABCDEF'` as a `BYTEA` to PostgreSQL, `'\xAB\xCD\xEF'` to DuckDB, `HEXTORAW('ABCDEF')`
+to Oracle, `0xABCDEF` to SQL Server.
+
+These count and join bytes, over a column or a constant:
+
+| Expression | What it gives |
+|---|---|
+| `LENGTH(b)`, `OCTET_LENGTH(b)` | How many bytes there are: 3 for `X'ABCDEF'`. |
+| `LEFT(b, n)`, `RIGHT(b, n)` | The first and last `n` bytes. |
+| `SUBSTRING(b FROM i FOR n)` | `n` bytes from the `i`th. |
+| `POSITION(X'CD' IN b)` | The byte where the first match starts, or 0. |
+| `b \|\| X'01'` | The bytes of both. |
+| `OVERLAY(b PLACING X'01' FROM i)` | `b` with new bytes in place of its own. |
+| `STARTS_WITH(b, X'AB')`, `ENDS_WITH(b, X'EF')` | Whether `b` starts or ends with those bytes. |
+| `CAST(b AS VARBINARY(n))` | The first `n` bytes. |
+
+A database is sent the ones it has and answers as ChalkQL does, and the rest are worked out in the
+host. Bytes compare byte by byte, and a shorter value comes before a longer one it starts.
+
+A parameter takes a `byte[]`. Beside a binary column, as in `b = @key`, that is all it needs. In a
+function, write `LEFT(CAST(@key AS VARBINARY), 2)`, so that ChalkQL knows it is bytes.
+
+Bytes are never read as text. `CHAR_LENGTH(b)`, `UPPER(b)`, `b = 'abc'`, `b || 'abc'` and
+`CAST(b AS VARCHAR)` are refused, because databases disagree on what text the bytes are: the same
+three are `\xabcdef` to PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
 
 ### Dates and times as text
 
@@ -4724,8 +4754,9 @@ principal is not shown, and whether a statement fails says nothing about such a 
 The conditions that cannot leak still reach the source and its indexes. They are written
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
-`TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`, `LEFT` and
-`RIGHT` with a literal length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
+`TRIM`, concatenation, `CHAR_LENGTH`, `OCTET_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`,
+`LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and
+`CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

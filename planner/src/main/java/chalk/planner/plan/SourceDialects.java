@@ -322,6 +322,34 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
+   * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. SQLite's {@code ||} of two blobs is a text, and
+   * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
+   * and is sent anywhere.
+   */
+  public static boolean answersOverBytesAsChalkDoes(
+      SqlDialect dialect, chalk.ir.v1.FunctionId id) {
+    boolean postgres = dialect instanceof ChalkSqlDialects.Postgres;
+    boolean mysql = dialect instanceof ChalkSqlDialects.MySql;
+    boolean sqlite = dialect instanceof ChalkSqlDialects.Sqlite;
+    boolean duckdb = dialect instanceof ChalkSqlDialects.DuckDb;
+    return switch (id) {
+      case FUNCTION_ID_COALESCE, FUNCTION_ID_NULLIF -> true;
+      case FUNCTION_ID_OCTET_LENGTH -> postgres || mysql || sqlite || duckdb;
+      case FUNCTION_ID_CONCAT -> postgres || mysql || duckdb;
+      case FUNCTION_ID_POSITION -> postgres || mysql || sqlite;
+      case FUNCTION_ID_SUBSTRING -> postgres || mysql;
+      default -> false;
+    };
+  }
+
+  /** Whether this dialect has {@code MIN} and {@code MAX} of binary values: PostgreSQL 16 has not. */
+  public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
    * Whether this dialect can be sent the last {@code length} characters of a text (D414), as {@code
    * RIGHT(x, n)} or SQLite's {@code SUBSTR(x, -n)}. Measured on 2026-12-24 as {@link
    * #cutsTextAsChalkDoes} was. In SQLite {@code SUBSTR(x, -0)} is the whole text, and an {@code n}

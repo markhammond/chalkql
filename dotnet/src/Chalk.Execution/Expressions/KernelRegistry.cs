@@ -62,6 +62,7 @@ internal static class KernelRegistry
             FunctionId.Upper => new CaseMapExpr(result, compile(call.Args[0]), upper: true),
             FunctionId.Lower => new CaseMapExpr(result, compile(call.Args[0]), upper: false),
             FunctionId.CharLength => new CharLengthExpr(result, compile(call.Args[0])),
+            FunctionId.OctetLength => new CharLengthExpr(result, compile(call.Args[0]), bytes: true),
             FunctionId.Substring => new SubstringExpr(
                 result,
                 compile(call.Args[0]),

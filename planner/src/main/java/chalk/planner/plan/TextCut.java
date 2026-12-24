@@ -3,6 +3,7 @@ package chalk.planner.plan;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.calcite.avatica.util.ByteString;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
@@ -19,11 +20,13 @@ import org.apache.calcite.sql.SqlWriter;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
+import org.apache.calcite.sql.type.SqlTypeUtil;
 
 /**
  * {@code $chalk$cut(text, 1, n)}, the first {@code n} characters of a text: what {@code
  * CAST(x AS VARCHAR(n))} does after it casts (F465). A character is a code point, as it is for {@code
- * CHAR_LENGTH}.
+ * CHAR_LENGTH}. Of a binary value it is the first {@code n} bytes, and what is said here of characters
+ * is so of its bytes.
  *
  * <p>It is {@code SUBSTRING(text, 1, n)} in the IR and wherever it is written as SQL. It is an operator
  * of its own because the planner knows more of it than of a {@code SUBSTRING}: it cannot raise, and
@@ -119,10 +122,23 @@ public final class TextCut {
     RexNode start =
         rex.makeCall(
             SqlStdOperatorTable.PLUS,
-            rex.makeCall(SqlStdOperatorTable.CHAR_LENGTH, text),
+            rex.makeCall(lengthOf(text.getType()), text),
             rex.makeExactLiteral(BigDecimal.valueOf(1L - length(last))));
     return rex.makeCall(
         last.getType(), SqlStdOperatorTable.SUBSTRING, List.of(text, start, last.getOperands().get(1)));
+  }
+
+  /** What counts a value of {@code type} as a cut does: its characters, or a binary value's bytes. */
+  public static SqlFunction lengthOf(RelDataType type) {
+    return SqlTypeUtil.isBinary(type)
+        ? SqlStdOperatorTable.OCTET_LENGTH
+        : SqlStdOperatorTable.CHAR_LENGTH;
+  }
+
+  /** The bytes of {@code value} that {@code cut} keeps. */
+  private static ByteString kept(RexCall cut, ByteString value) {
+    int length = Math.min(length(cut), value.length());
+    return isLast(cut) ? value.substring(value.length() - length) : value.substring(0, length);
   }
 
   /** The code points of {@code text} that {@code cut} keeps. */
@@ -163,6 +179,9 @@ public final class TextCut {
             }
             if (constant.isNull()) {
               return rex.makeNullLiteral(cut.getType());
+            }
+            if (SqlTypeUtil.isBinary(constant.getType())) {
+              return rex.makeLiteral(kept(cut, constant.getValueAs(ByteString.class)), cut.getType(), true);
             }
             String kept = kept(cut, constant.getValueAs(String.class));
             int room = cut.getType().getPrecision();

@@ -121,22 +121,6 @@ public sealed class LeftRightTests(SharedSidecar sidecar, SharedPostgres postgre
         Assert.Contains("a length of -1", bound.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// A binary value is not text. It is refused on every source, rather than read as its hexadecimal
-    /// digits, which made X'ABCDEF' give <c>a</c>.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(Sources))]
-    public async Task A_binary_value_is_refused(string source)
-    {
-        await using var engine = await _people.EngineAsync(source);
-        foreach (var function in new[] { "LEFT", "RIGHT" })
-        {
-            var refused = await Assert.ThrowsAnyAsync<Exception>(async () => await engine.PrepareAsync($"SELECT {function}(X'ABCDEF', 1) AS v FROM db.people", ct: Ct));
-            Assert.Contains($"Cannot apply '{function}'", refused.ToString(), StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>With a library that has them too, they are still ChalkQL's.</summary>
     [Fact]
     public async Task A_library_with_its_own_changes_nothing()
@@ -147,6 +131,9 @@ public sealed class LeftRightTests(SharedSidecar sidecar, SharedPostgres postgre
             var statement = await engine.PrepareAsync(
                 "SELECT LEFT(name, 2) || RIGHT(name, 1) FROM db.people WHERE id = 1", new PrepareOptions { Libraries = [library] }, Ct);
             Assert.Equal("SMH", Assert.Single(await PeopleSources.RowsAsync(engine, statement))[0]);
+
+            var bytes = await engine.PrepareAsync("SELECT LEFT(code, 1) FROM db.people WHERE id = 1", new PrepareOptions { Libraries = [library] }, Ct);
+            Assert.Equal(new byte[] { 0xAB }, Assert.Single(await PeopleSources.RowsAsync(engine, bytes))[0]);
         }
     }
 

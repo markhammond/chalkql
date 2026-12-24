@@ -32,9 +32,6 @@ public sealed class ConstantAndColumnTests(SharedSidecar sidecar)
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string> KnownDefects = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        // A cast to BINARY(n) does not cut a column.
-        ["CAST(X'abcdef' AS BINARY(2))"] = "F465",
-
         // Over a column, neither answers as its own database does.
         ["CONCAT('a', CAST(NULL AS VARCHAR))"] = "F466",
         ["DAYOFWEEK(DATE '2008-02-24')"] = "F466",
@@ -62,12 +59,8 @@ public sealed class ConstantAndColumnTests(SharedSidecar sidecar)
         ["SUBSTRING('a\U0001F600b' FROM 1 FOR 2)"] = "F467",
         ["SAFE_CAST(1.5 AS INTEGER)"] = "F467",
 
-        // The start is past the text's end, or the text is bytes.
-        ["POSITION(X'bb' IN X'aabbcc')"] = "F470",
+        // The start is past what an INTEGER holds.
         ["SUBSTRING('abc' FROM 2147483650)"] = "F470",
-
-        // The reference executor joins no bytes.
-        ["X'fe' || X'df'"] = "F474",
     };
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
