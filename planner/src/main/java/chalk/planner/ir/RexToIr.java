@@ -19,7 +19,9 @@ import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import chalk.planner.types.TypeMapper;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexCorrelVariable;
@@ -156,7 +158,10 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       }
       case OR -> {
         Expr folded = foldOrIntoInList(call, type);
-        return folded != null ? folded : scalarCall(call, type);
+        return folded != null ? folded : withLists(call, type, SqlKind.EQUALS);
+      }
+      case AND -> {
+        return withLists(call, type, SqlKind.NOT_EQUALS);
       }
       case ARRAY_VALUE_CONSTRUCTOR -> {
         return arrayLiteral(call, type);
@@ -497,6 +502,111 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
         .setType(type)
         .setInList(InList.newBuilder().setValue(value).addAllOptions(harmonised))
         .build();
+  }
+
+  /**
+   * An {@code AND} with each {@code x <> a AND x <> b} in it as {@code NOT (x IN (a, b))}, and an {@code
+   * OR} with each {@code x = a OR x = b} as {@code x IN (a, b)}: the executor looks a value up in a list
+   * once, however long the list, and compares it with each of several conditions in turn. The two mean the
+   * same, NULLs and NaN included.
+   *
+   * <p>Only what ChalkQL evaluates itself: a source that reads the plan is sent the conditions it said it
+   * takes. A value that may differ from one call to the next is compared as written.
+   */
+  private Expr withLists(RexCall call, Type type, SqlKind comparison) {
+    if (pushedDepth > 0) {
+      return scalarCall(call, type);
+    }
+
+    Map<RexNode, Listed> lists = new HashMap<>();
+    List<Object> conditions = new ArrayList<>(call.getOperands().size());
+    for (RexNode operand : call.getOperands()) {
+      Expr constant = constantCompared(operand, comparison);
+      if (constant == null) {
+        conditions.add(operand);
+        continue;
+      }
+      Listed list = lists.get(((RexCall) operand).getOperands().get(0));
+      if (list == null) {
+        list = new Listed((RexCall) operand);
+        lists.put(list.first.getOperands().get(0), list);
+        conditions.add(list);
+      }
+      list.nullable |= operand.getType().isNullable();
+      list.options.add(constant);
+    }
+    if (conditions.size() == call.getOperands().size()) {
+      return scalarCall(call, type);
+    }
+
+    List<Expr> args = new ArrayList<>(conditions.size());
+    for (Object condition : conditions) {
+      args.add(
+          condition instanceof Listed list
+              ? listed(list, type, comparison == SqlKind.NOT_EQUALS)
+              : convert((RexNode) condition));
+    }
+    return args.size() == 1
+        ? args.get(0)
+        : Expr.newBuilder()
+            .setType(type)
+            .setCall(
+                ScalarCall.newBuilder()
+                    .setFunction(FunctionMapping.scalar(call.getOperator(), false))
+                    .addAllArgs(args))
+            .build();
+  }
+
+  /** One value and the constants a condition compares it with, in the order written. */
+  private static final class Listed {
+    private final RexCall first;
+    private final List<Expr> options = new ArrayList<>();
+    private boolean nullable;
+
+    Listed(RexCall first) {
+      this.first = first;
+    }
+  }
+
+  private Expr listed(Listed list, Type type, boolean negated) {
+    if (list.options.size() == 1) {
+      return convert(list.first);
+    }
+    Type answer = type.toBuilder().setNullable(list.nullable).build();
+    Expr in =
+        Expr.newBuilder()
+            .setType(answer)
+            .setInList(
+                InList.newBuilder()
+                    .setValue(convert(list.first.getOperands().get(0)))
+                    .addAllOptions(list.options))
+            .build();
+    return negated
+        ? Expr.newBuilder()
+            .setType(answer)
+            .setCall(ScalarCall.newBuilder().setFunction(FunctionId.FUNCTION_ID_NOT).addArgs(in))
+            .build()
+        : in;
+  }
+
+  /**
+   * The constant {@code condition} compares a value with, where a list of the value's own type can hold
+   * it, or null.
+   */
+  private Expr constantCompared(RexNode condition, SqlKind comparison) {
+    if (condition.getKind() != comparison) {
+      return null;
+    }
+    RexNode value = ((RexCall) condition).getOperands().get(0);
+    RexNode constant = ((RexCall) condition).getOperands().get(1);
+    if (!(constant instanceof RexLiteral || constant instanceof RexDynamicParam)
+        || value instanceof RexLiteral
+        || value instanceof RexDynamicParam
+        || !RexUtil.isDeterministic(value)) {
+      return null;
+    }
+    Expr option = convert(constant);
+    return OperandCoercion.compatible(types.toIr(value.getType()), option.getType()) ? option : null;
   }
 
   private static Expr nullLiteral(Type type) {
