@@ -269,6 +269,52 @@ public sealed class TimingTests
     }
 
     [Fact]
+    public async Task Count_alerts_count_an_order_once_a_refresh_at_its_newest_version()
+    {
+        await using var house = await SteppedAsync(sync: CurrentSync.Trigger, written: 1, clockEvery: Micro);
+        await house.GoLiveAsync();
+        await house.ClockSetAsync();
+        AlertRule AtLeast(int matches) =>
+            Rule($"{matches}", Tabs.Orders, "client = 'CEDAR' AND qty = 987", count: new AlertCount(CountKind.AtLeast, matches, TimeSpan.FromMinutes(1)));
+        var (session, fired) = await house.AlertsAsync(AtLeast(1), AtLeast(2), AtLeast(3), AtLeast(4));
+        var order = Order(1, house.Now) with { Qty = 987 };
+
+        await ArriveAsync(order);
+        Assert.Equal(["1"], Fired());
+
+        // A newer version, in a refresh of its own: another match.
+        await ArriveAsync(order with { Version = 2 });
+        Assert.Equal(["1", "2"], Fired());
+
+        // Two newer versions in one refresh: one match, the newest's.
+        await ArriveAsync(order with { Version = 3 }, order with { Version = 4 });
+        Assert.Equal(["1", "2", "3"], Fired());
+
+        // An older version, late: none.
+        await ArriveAsync(order with { Version = 2 });
+        Assert.Equal(["1", "2", "3"], Fired());
+        GC.KeepAlive(session);
+
+        // The refresh that takes them in; the next, which adds what the views counted; and one to spare.
+        async Task ArriveAsync(params Order[] versions)
+        {
+            house.Host.Exchange.Orders.Publish(versions);
+            for (var turn = 0; turn < 3; turn++)
+            {
+                await house.AtAsync(house.Now + Micro);
+            }
+        }
+
+        string[] Fired()
+        {
+            lock (fired)
+            {
+                return [.. fired.Select(a => a.RuleId).Order()];
+            }
+        }
+    }
+
+    [Fact]
     public async Task Count_alerts_added_before_the_host_first_refreshes_run()
     {
         // A quiet market: going live takes nothing, so nothing has refreshed the engine yet.

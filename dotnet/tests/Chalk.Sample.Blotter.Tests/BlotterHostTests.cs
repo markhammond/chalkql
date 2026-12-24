@@ -527,7 +527,7 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task Counts_slide_with_the_clock_counting_each_newer_order_version_and_none_fires_in_an_outage()
+    public async Task Counts_slide_with_the_clock_and_none_fires_in_an_outage()
     {
         await using var host = await StartAsync(new BlotterOptions { Orders = 20_000, Exchange = Quiet() });
         using var desk = new AlertDesk(host);
@@ -539,10 +539,11 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
 
         // An outage: the house takes no orders but those the test makes it.
         const int Changes = 200;
+        const int Enough = Changes / 2;
         host.Exchange.Pause();
         session.SetRules(
         [
-            Rule("versions", Tabs.Orders, "qty > 0", new AlertCount(CountKind.AtLeast, Changes + 1, TimeSpan.FromMinutes(1))),
+            Rule("orders", Tabs.Orders, "qty > 0", new AlertCount(CountKind.AtLeast, Enough, TimeSpan.FromMinutes(1))),
             Rule("fills", Tabs.Fills, "qty > 0", new AlertCount(CountKind.AtLeast, 3, TimeSpan.FromMinutes(1))),
             Rule("quiet", Tabs.Fills, "qty > 0", new AlertCount(CountKind.None, 0, TimeSpan.FromSeconds(5))),
             Rule("nobody", Tabs.Orders, "client = 'NOBODY'", new AlertCount(CountKind.AtLeast, 1, TimeSpan.FromMinutes(1))),
@@ -555,14 +556,14 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
         // In the outage, no fill in the last 5 s: the count of none fires, a window after it began.
         await UntilAsync(() => Fired("quiet"), TimeSpan.FromSeconds(20));
 
-        // Two hundred changes at once, each to one order, so to two hundred orders at most; but a new order
-        // filled at once is two versions of it, so counted by version they pass a number the orders could
-        // not reach (F358: whether two changes met the same order was left to chance, and in about one
-        // batch in a hundred none did). All 200 changes would have to be without such an order to fail.
+        // Two hundred changes at once, each order they touch counted once at least. How many more depends on
+        // which versions a refresh falls between, so the rule asks for far fewer (F439: it asked for more
+        // than there were changes, and got them from orders held over from before the pause, when it opened
+        // in time to see those). TimingTests counts versions exactly, a refresh at a time.
         var (versions, _) = host.Exchange.Send(Changes);
         var orders = versions.Select(v => v.OrderId).Distinct().Count();
-        Assert.True(versions.Length > Changes && orders <= Changes, $"{versions.Length} versions of {orders} orders");
-        await UntilAsync(() => Fired("versions") && Fired("fills"), TimeSpan.FromSeconds(15));
+        Assert.True(orders >= Enough, $"{versions.Length} versions of {orders} orders");
+        await UntilAsync(() => Fired("orders") && Fired("fills"), TimeSpan.FromSeconds(15));
 
         // The fills stop again: the count of none, which left its view as they came, fires again.
         await UntilAsync(() => Fires("quiet") == 2, TimeSpan.FromSeconds(20));
@@ -570,7 +571,7 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
         {
             Assert.DoesNotContain(fired, a => a.RuleId == "nobody");
             Assert.Equal("none in the last 5 s", fired.Last(a => a.RuleId == "quiet").Latest);
-            Assert.Single(fired, a => a.RuleId == "versions");
+            Assert.Single(fired, a => a.RuleId == "orders");
             output.WriteLine(string.Join("\n", fired.Select(a => $"{a.RuleId}: {a.Latest}")));
         }
 

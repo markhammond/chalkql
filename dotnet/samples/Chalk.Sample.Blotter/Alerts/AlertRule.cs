@@ -54,7 +54,8 @@ public enum CountKind
 /// <summary>
 ///     A count of a condition's matches over a sliding window: at least <see cref="Matches" /> of them, or
 ///     none, within the last <see cref="Window" />. A match is a fill that passes the condition as it
-///     arrives, or an order's newest version that passes it: each version, not only the first to pass.
+///     arrives, or an order's newest version that passes it: each newer version a refresh brings, not only the
+///     first to pass. The versions of one order that arrive between two refreshes count once, as the newest.
 /// </summary>
 public sealed record AlertCount(CountKind Kind, int Matches, TimeSpan Window)
 {
