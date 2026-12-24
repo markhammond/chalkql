@@ -99,6 +99,9 @@ public final class SourceSql {
    */
   static final int DERIVED_BASE = 1 << 20;
 
+  /** Where the index of a condition computed from the parameters starts (F443), past every flag. */
+  private static final int COMPUTED_BASE = 2 * DERIVED_BASE;
+
   /**
    * The SQL for {@code pushed}, in its source's dialect. {@code sendsLists} is whether a value
    * compared with a list of parameters may be written as an {@code IN} list ({@link ParameterLists}).
@@ -604,6 +607,10 @@ public final class SourceSql {
      * Under a {@code NOT} or as a value the two differ, and the flag stays. So a list of string
      * parameters in a filter is one {@code IN} list, as a list of numbers is, and so is a list of
      * literals anywhere, unless one of them is {@code ''}.
+     *
+     * <p>A condition over the parameters alone, such as {@code ? IS NULL} or {@code ? = ''}, is
+     * computed by Chalk as it binds and sent as {@code ? = 1} (F443), so an optional filter, {@code ?
+     * IS NULL OR x = ?}, is the database's to answer.
      */
     private static final class EmptyStrings extends RexShuttle {
       private final RexBuilder rexBuilder;
@@ -624,6 +631,12 @@ public final class SourceSql {
 
       @Override
       public RexNode visitCall(RexCall call) {
+        if (chalk.planner.plan.PushdownGate.answeredByParameters(call)) {
+          return rexBuilder.makeCall(
+              SqlStdOperatorTable.EQUALS,
+              computed(call),
+              rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE));
+        }
         boolean standsAlone = topLevel.contains(call);
         if (call.getKind() == SqlKind.SEARCH
             && org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(call.getOperands().get(0).getType())) {
@@ -672,11 +685,13 @@ public final class SourceSql {
 
         RexNode flag = flag((org.apache.calcite.rex.RexDynamicParam) value);
         RexNode one = rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE);
-        if (standsAlone && kind == SqlKind.GREATER_THAN_OR_EQUAL) {
+        if (standsAlone && (kind == SqlKind.GREATER_THAN_OR_EQUAL || kind == SqlKind.GREATER_THAN)) {
           // Design 95 (F412): a top-level x >= ? drives an index, and the flag's OR would stop it. Written
           // x >= NVL(?, CASE WHEN f = 1 THEN CHR(0) END): the parameter when it is set; U+0000, below
           // every non-null string, when it is '' (bound as NULL, flag 1), as Chalk's x >= '' holds for
           // every non-null x; and NULL, unknown as in Chalk, when it is NULL (flag 0). Measured to seek.
+          // F445: x > ? is that bound and (x <> ? OR f = 1), which takes the parameter itself out again.
+          // Beside x > ? OR f = 1 instead, Oracle runs the two sides apart and sorts every row past it.
           RelDataType text = rexBuilder.getTypeFactory().createTypeWithNullability(value.getType(), true);
           RexNode floor =
               rexBuilder.makeCall(
@@ -689,13 +704,23 @@ public final class SourceSql {
                           org.apache.calcite.sql.fun.SqlLibraryOperators.CHR,
                           List.of(rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO))),
                       rexBuilder.makeNullLiteral(text)));
-          return rexBuilder.makeCall(
-              comparison.getType(),
-              SqlStdOperatorTable.GREATER_THAN_OR_EQUAL,
-              List.of(
-                  x,
+          RexNode bound =
+              rexBuilder.makeCall(
+                  comparison.getType(),
+                  SqlStdOperatorTable.GREATER_THAN_OR_EQUAL,
+                  List.of(
+                      x,
+                      rexBuilder.makeCall(
+                          text, org.apache.calcite.sql.fun.SqlLibraryOperators.NVL, List.of(value, floor))));
+          return kind == SqlKind.GREATER_THAN_OR_EQUAL
+              ? bound
+              : rexBuilder.makeCall(
+                  SqlStdOperatorTable.AND,
+                  bound,
                   rexBuilder.makeCall(
-                      text, org.apache.calcite.sql.fun.SqlLibraryOperators.NVL, List.of(value, floor))));
+                      SqlStdOperatorTable.OR,
+                      rexBuilder.makeCall(SqlStdOperatorTable.NOT_EQUALS, x, value),
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one)));
         }
         RexNode zero = rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO);
         return switch (kind) {
@@ -764,6 +789,32 @@ public final class SourceSql {
           case GREATER_THAN_OR_EQUAL -> SqlStdOperatorTable.GREATER_THAN_OR_EQUAL;
           default -> operator;
         };
+      }
+
+      /**
+       * The answer to {@code condition}, which reads parameters alone: a placeholder Chalk computes as it
+       * binds, 1 where it is true, 0 where it is false and NULL where it is unknown.
+       */
+      private RexNode computed(RexCall condition) {
+        RelDataType integer =
+            rexBuilder.getTypeFactory().createTypeWithNullability(
+                rexBuilder.getTypeFactory().createSqlType(org.apache.calcite.sql.type.SqlTypeName.INTEGER), true);
+        RexNode answer =
+            rexBuilder.makeCall(
+                integer,
+                SqlStdOperatorTable.CASE,
+                List.of(
+                    condition,
+                    rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE, integer),
+                    rexBuilder.makeCall(SqlStdOperatorTable.NOT, condition),
+                    rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO, integer),
+                    rexBuilder.makeNullLiteral(integer)));
+        int index = COMPUTED_BASE;
+        while (derived.containsKey(index) && !derived.get(index).equals(answer)) {
+          index++;
+        }
+        derived.put(index, answer);
+        return rexBuilder.makeDynamicParam(integer, index);
       }
 
       /**

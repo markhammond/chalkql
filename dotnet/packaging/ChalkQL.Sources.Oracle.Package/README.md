@@ -34,13 +34,15 @@ What Oracle answers differently, ChalkQL writes around:
 
 - **The empty string.** Oracle stores `''` as NULL. A comparison with `''`, or with a string
   parameter that may be empty, is sent in a form that answers as ChalkQL does. In a filter or a
-  join, `=`, `IN`, `LIKE`, `<` and `<=` answer alike and are sent as written. `TRIM`, `SUBSTRING`
+  join, `=`, `IN`, `LIKE`, `<` and `<=` answer alike and are sent as written. A condition over
+  parameters alone, such as `@code IS NULL` or `@code = ''`, is computed by ChalkQL and sent as its
+  answer, so Oracle answers an optional filter: `@code IS NULL OR code = @code`. `TRIM`, `SUBSTRING`
   and `REPLACE`, which can make an empty string, stay in ChalkQL.
 - **Division.** An integer division is sent as `TRUNC(a / b)`, and a decimal one as a cast to its
   scale.
 - **Rounding.** A double cast to an integer is sent as `ROUND(TO_BINARY_DOUBLE(x))`, half to even.
-- **Keyset pages.** A page over a string cursor is sent so that an index on its keys answers it, an
-  empty-string cursor included. Oracle 18c may still read and sort every row past the cursor, since
+- **Keyset pages.** A page after a string cursor, `code > @last` or `(code, id) > (@code, @id)`, is
+  sent so that an index on its keys answers it, an empty-string cursor included. Oracle 18c may still read and sort every row past the cursor, since
   its optimizer doesn't allow for the page's row limit; the rows are the same. Oracle states that
   [19c and later include the fix](https://blogs.oracle.com/optimizer/post/fetch-first-rows-just-got-faster).
 - **`NVARCHAR2`.** Equality, `IN` and joins are sent over the column as stored. A sort, a range or a

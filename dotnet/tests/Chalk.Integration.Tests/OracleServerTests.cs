@@ -117,6 +117,35 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("at or below an empty-string parameter, or id 1", "SELECT id FROM ora.probe WHERE s <= ? OR id = 1", [""]),
         ("an outer join on an empty-string parameter", "SELECT a.id, b.id AS bid FROM ora.probe a LEFT JOIN ora.probe b ON a.id = b.id AND b.s = ?", [""]),
         ("an outer join on a string parameter", "SELECT a.id, b.id AS bid FROM ora.probe a LEFT JOIN ora.probe b ON a.id = b.id AND b.s = ?", ["a"]),
+        ("an optional filter switched off by NULL, a value", "SELECT id FROM ora.probe WHERE ? IS NULL OR s = ?", ["a", "a"]),
+        ("an optional filter switched off by NULL, NULL", "SELECT id FROM ora.probe WHERE ? IS NULL OR s = ?", [null, null]),
+        ("an optional filter switched off by NULL, an empty string", "SELECT id FROM ora.probe WHERE ? IS NULL OR s = ?", ["", ""]),
+        ("an optional filter switched off by an empty string, a value", "SELECT id FROM ora.probe WHERE ? = '' OR s = ?", ["a", "a"]),
+        ("an optional filter switched off by an empty string, NULL", "SELECT id FROM ora.probe WHERE ? = '' OR s = ?", [null, null]),
+        ("an optional filter switched off by an empty string, an empty string", "SELECT id FROM ora.probe WHERE ? = '' OR s = ?", ["", ""]),
+        ("an optional filter switched off by either, a value", "SELECT id FROM ora.probe WHERE COALESCE(CAST(? AS VARCHAR), '') = '' OR s LIKE ?", ["a", "a%"]),
+        ("an optional filter switched off by either, NULL", "SELECT id FROM ora.probe WHERE COALESCE(CAST(? AS VARCHAR), '') = '' OR s LIKE ?", [null, null]),
+        ("an optional filter switched off by either, an empty string", "SELECT id FROM ora.probe WHERE COALESCE(CAST(? AS VARCHAR), '') = '' OR s LIKE ?", ["", ""]),
+        ("NOT an optional filter, a value", "SELECT id FROM ora.probe WHERE NOT (? = '' OR i > 5)", ["a"]),
+        ("NOT an optional filter, NULL", "SELECT id FROM ora.probe WHERE NOT (? = '' OR i > 5)", [null]),
+        ("NOT an optional filter, an empty string", "SELECT id FROM ora.probe WHERE NOT (? = '' OR i > 5)", [""]),
+        ("a filter on a parameter alone, a value", "SELECT id FROM ora.probe WHERE ? <> ''", ["a"]),
+        ("a filter on a parameter alone, NULL", "SELECT id FROM ora.probe WHERE ? <> ''", [null]),
+        ("a filter on a parameter alone, an empty string", "SELECT id FROM ora.probe WHERE ? <> ''", [""]),
+        ("a filter on a parameter in CASE, a value", "SELECT id FROM ora.probe WHERE CASE WHEN ? = '' THEN i > 5 ELSE s = 'a' END", ["a"]),
+        ("a filter on a parameter in CASE, NULL", "SELECT id FROM ora.probe WHERE CASE WHEN ? = '' THEN i > 5 ELSE s = 'a' END", [null]),
+        ("a filter on a parameter in CASE, an empty string", "SELECT id FROM ora.probe WHERE CASE WHEN ? = '' THEN i > 5 ELSE s = 'a' END", [""]),
+        ("above a string parameter, a value", "SELECT id FROM ora.probe WHERE s > ?", ["pad"]),
+        ("above a string parameter, NULL", "SELECT id FROM ora.probe WHERE s > ?", [null]),
+        ("above a string parameter, an empty string", "SELECT id FROM ora.probe WHERE s > ?", [""]),
+        ("above a string parameter, or id 1, NULL", "SELECT id FROM ora.probe WHERE s > ? OR id = 1", [null]),
+        ("above a string parameter, or id 1, an empty string", "SELECT id FROM ora.probe WHERE s > ? OR id = 1", [""]),
+        ("NOT above a string parameter, a value", "SELECT id FROM ora.probe WHERE NOT (s > ?)", ["pad"]),
+        ("NOT above a string parameter, NULL", "SELECT id FROM ora.probe WHERE NOT (s > ?)", [null]),
+        ("NOT above a string parameter, an empty string", "SELECT id FROM ora.probe WHERE NOT (s > ?)", [""]),
+        ("a keyset page after one string, a value", "SELECT id, s FROM ora.probe WHERE s > ? ORDER BY s, id FETCH FIRST 3 ROWS ONLY", ["a"]),
+        ("a keyset page after one string, NULL", "SELECT id, s FROM ora.probe WHERE s > ? ORDER BY s, id FETCH FIRST 3 ROWS ONLY", [null]),
+        ("a keyset page after one string, an empty string", "SELECT id, s FROM ora.probe WHERE s > ? ORDER BY s, id FETCH FIRST 3 ROWS ONLY", [""]),
         ("no match for an empty-string parameter", "SELECT a.id FROM ora.probe a WHERE NOT EXISTS (SELECT 1 FROM ora.probe b WHERE b.id = a.id AND b.s = ?)", [""]),
         ("a boolean parameter", "SELECT id FROM ora.probe WHERE flag = ?", [true]),
         ("NOT a boolean column", "SELECT id FROM ora.probe WHERE NOT flag", null),
@@ -372,10 +401,10 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     }
 
     /// <summary>
-    /// Design 95 (F412): a keyset page over a string cursor seeks. Its leading bound is written with
-    /// <c>NVL</c> rather than beside its flag in an OR, and Oracle runs the page as an index range
-    /// scan; with the OR it read the index from its start. The plan is read from
-    /// <c>V$SQL_PLAN</c> as SYSTEM.
+    /// Design 95 (F412, F445): a page after a string cursor seeks, over one key or two, and whether or
+    /// not it reads a column outside the index. Its leading bound is written with <c>NVL</c> rather than
+    /// beside its flag in an OR, and Oracle runs the page as an index range scan; with the OR it read
+    /// every row past the cursor or before it. The plan is read from <c>V$SQL_PLAN</c> as SYSTEM.
     /// </summary>
     /// <remarks>
     /// From 19c. An earlier release runs <c>FETCH NEXT n ROWS ONLY</c> as a filter on
@@ -383,59 +412,164 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     /// to its estimate of all the rows past the cursor (F435). Oracle states that 19c includes the
     /// optimizer fix, 22174392. The rows are asked of every release.
     /// </remarks>
-    [Fact]
-    public async Task A_keyset_page_over_a_string_cursor_seeks()
+    [Theory]
+    [InlineData("SELECT w, id FROM ora.pages WHERE (w, id) > (?, ?) ORDER BY w, id FETCH FIRST 10 ROWS ONLY", 10)]
+    [InlineData("SELECT w, id, qty FROM ora.pages WHERE (w, id) > (?, ?) ORDER BY w, id FETCH FIRST 11 ROWS ONLY", 11)]
+    [InlineData("SELECT w, id FROM ora.pages WHERE w > ? ORDER BY w FETCH FIRST 12 ROWS ONLY", 12)]
+    [InlineData("SELECT w, id, qty FROM ora.pages WHERE w > ? ORDER BY w FETCH FIRST 13 ROWS ONLY", 13)]
+    public async Task A_page_after_a_string_cursor_seeks(string sql, int rows)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
-        var server = oracle.Fixture;
-        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
-        var ct = TestContext.Current.CancellationToken;
-        var connectionString = server.CreateSchema("chalk_seek");
-        await ExecuteAsync(connectionString, ct,
-            "CREATE TABLE \"pages\" (\"w\" VARCHAR2(20) NOT NULL, \"id\" NUMBER(9) NOT NULL PRIMARY KEY)",
-            "INSERT INTO \"pages\" SELECT 'k' || TO_CHAR(level, 'FM0000000'), level FROM dual CONNECT BY level <= 50000",
-            "CREATE INDEX \"pages_w_id\" ON \"pages\" (\"w\", \"id\")",
-            "BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"chalk_seek\"', '\"pages\"'); END;");
+        var (server, connectionString) = await PagesAsync($"chalk_seek{rows}");
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, Pages(connectionString, $"chalk_seek{rows}"));
+        var prepared = await engine.PrepareAsync(sql, new PrepareOptions { Pushdown = PushdownLevel.Full });
+        var two = sql.Contains("(w, id)", StringComparison.Ordinal);
 
-        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_seek").Build();
-        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, source);
-        var prepared = await engine.PrepareAsync(
-            "SELECT w, id FROM ora.pages WHERE (w, id) > (?, ?) ORDER BY w, id FETCH FIRST 10 ROWS ONLY",
-            new PrepareOptions { Pushdown = PushdownLevel.Full });
-        var batches = await RunAsync(engine, prepared, ["k0037500", 37500L]);
-        var ids = batches.SelectMany(BatchReader.ToRows).Select(r => Convert.ToInt64(r[1], System.Globalization.CultureInfo.InvariantCulture)).ToList();
-        DifferentialRunner.Dispose(batches);
-        Assert.Equal(Enumerable.Range(37501, 10).Select(i => (long)i), ids);
-        if (server.Major < FirstRowsCostedFrom)
+        // Near the start and further in: what is read must not follow the cursor's depth either way.
+        foreach (var cursor in new[] { 500, 37_500 })
         {
-            return;
+            object?[] parameters = two ? ["k" + cursor.ToString("D7", Invariant), (long)cursor] : ["k" + cursor.ToString("D7", Invariant)];
+            Assert.Equal(Enumerable.Range(cursor + 1, rows).Select(i => (long)i), await IdsAsync(engine, prepared, parameters, at: 1));
+            if (server.Major < FirstRowsCostedFrom)
+            {
+                continue;
+            }
+
+            var (plan, gets) = await ReadAgainAsync(
+                server, $"chalk_seek{rows}", $"FETCH NEXT {rows} ROWS ONLY", () => IdsAsync(engine, prepared, parameters, at: 1));
+
+            // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
+            // every block to one side of the cursor.
+            Assert.True(
+                plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal)
+                    && !plan.Contains("FULL", StringComparison.Ordinal)
+                    && !plan.Contains("UNION", StringComparison.Ordinal)
+                    && !plan.Contains("SORT ORDER BY", StringComparison.Ordinal)
+                    && gets < 50,
+                $"cursor {cursor}; plan: {plan}; buffer gets: {gets}");
+        }
+    }
+
+    /// <summary>
+    /// F443: an optional filter over a string is Oracle's to answer. ChalkQL computes the half that
+    /// switches it off, so Oracle reads the rows asked for through the index and not the whole table.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT id, qty FROM ora.pages WHERE @w IS NULL OR w = @w", "chalk_opt1")]
+    [InlineData("SELECT id, qty FROM ora.pages WHERE @w = '' OR w = @w", "chalk_opt2")]
+    [InlineData("SELECT id, qty FROM ora.pages WHERE COALESCE(CAST(@w AS VARCHAR), '') = '' OR w = @w", "chalk_opt3")]
+    public async Task An_optional_filter_reads_only_its_rows(string sql, string schema)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var (server, connectionString) = await PagesAsync(schema);
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, Pages(connectionString, schema));
+        var ct = TestContext.Current.CancellationToken;
+        var prepared = await engine.PrepareAsync(sql, new { w = "k0000007" }, ct: ct);
+
+        async Task<List<long>> With(string? w)
+        {
+            await using var execution = await engine.ExecuteAsync(prepared, new { w }, ct: ct);
+            Assert.Contains(
+                "? = 1 OR",
+                Assert.Single(PlanWalker.Rels(execution.Plan), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText,
+                StringComparison.Ordinal);
+            return await IdsOfAsync(execution, at: 0);
         }
 
-        const string page =
-            "FROM v$sql s WHERE s.parsing_schema_name = 'chalk_seek' "
-            + "AND s.sql_text LIKE '%\"pages\"%FETCH NEXT 10 ROWS ONLY%' AND s.sql_text NOT LIKE '%v$sql%'";
+        Assert.Equal([37_500L], await With("k0037500"));
+        Assert.Equal([], await With("none"));
+        var (plan, gets) = await ReadAgainAsync(server, schema, "OR \"w\" =", () => With("k0037500"));
+        Assert.True(gets < 50, $"plan: {plan}; buffer gets: {gets}");
+
+        // Switched off, or left on by a value that is not the switch, as ChalkQL answers for each.
+        Assert.Equal(sql.Contains("= '' OR", StringComparison.Ordinal) ? 50_000 : 0, (await With("")).Count);
+        Assert.Equal(sql.Contains("@w = ''", StringComparison.Ordinal) ? 0 : 50_000, (await With(null)).Count);
+    }
+
+    /// <summary>
+    /// F443 with a list: a condition over a list of parameters alone is computed too, and a plan made for
+    /// one length of the list answers for the others.
+    /// </summary>
+    [Fact]
+    public async Task A_condition_over_a_list_of_parameters_is_computed_for_every_length()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var (_, connectionString) = await PagesAsync("chalk_optlist");
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, Pages(connectionString, "chalk_optlist"));
+        var ct = TestContext.Current.CancellationToken;
+        var prepared = await engine.PrepareAsync(
+            "SELECT id FROM ora.pages WHERE id <= 60 AND (CAST(@me AS VARCHAR) IN @names OR w = @me)",
+            new { me = "k0000007", names = new[] { "a", "b", "c" } }, ct: ct);
+
+        foreach (var length in new[] { 1, 2, 3, 25, 60 })
+        {
+            string?[] names = [.. Enumerable.Range(0, length).Select(i => i == 1 ? "" : "n" + i)];
+            foreach (var (me, expected) in new (string?, int)[] { ("n0", 60), ("k0000007", 1), ("", length > 1 ? 60 : 0), (null, 0) })
+            {
+                await using var execution = await engine.ExecuteAsync(prepared, new { me, names }, ct: ct);
+                Assert.True(
+                    expected == (await IdsOfAsync(execution, at: 0)).Count,
+                    $"{length} names, me {me ?? "NULL"}: expected {expected}");
+            }
+        }
+    }
+
+    private static readonly System.Globalization.CultureInfo Invariant = System.Globalization.CultureInfo.InvariantCulture;
+
+    /// <summary>50,000 rows under an index on <c>(w, id)</c>, with <c>qty</c> outside it.</summary>
+    private async Task<(OracleFixture Server, string ConnectionString)> PagesAsync(string schema)
+    {
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var connectionString = server.CreateSchema(schema);
+        await ExecuteAsync(connectionString, TestContext.Current.CancellationToken,
+            "CREATE TABLE \"pages\" (\"w\" VARCHAR2(20) NOT NULL, \"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"qty\" NUMBER(9) NOT NULL)",
+            "INSERT INTO \"pages\" SELECT 'k' || TO_CHAR(level, 'FM0000000'), level, MOD(level, 97) FROM dual CONNECT BY level <= 50000",
+            "CREATE INDEX \"pages_w_id\" ON \"pages\" (\"w\", \"id\")",
+            $"BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"{schema}\"', '\"pages\"'); END;");
+        return (server, connectionString);
+    }
+
+    private static AdoSource Pages(string connectionString, string schema) =>
+        OracleSources.Builder("ora", connectionString, "ora").DiscoverTables(schema).Build();
+
+    private static async Task<List<long>> IdsAsync(ChalkEngine engine, PreparedQuery prepared, object?[] parameters, int at)
+    {
+        await using var execution = await engine.ExecuteAsync(prepared, parameters);
+        return await IdsOfAsync(execution, at);
+    }
+
+    private static async Task<List<long>> IdsOfAsync(QueryExecution execution, int at)
+    {
+        var ids = new List<long>();
+        await foreach (var batch in execution.Batches)
+        {
+            ids.AddRange(BatchReader.ToRows(batch).Select(r => Convert.ToInt64(r[at], Invariant)));
+            batch.Dispose();
+        }
+
+        return ids;
+    }
+
+    /// <summary>
+    /// The plan of the schema's statement whose text holds <paramref name="text"/>, and the blocks one
+    /// more run of it reads. The first run's count includes what Oracle reads to parse the statement,
+    /// which depends on what ran before it, so only a later run is counted.
+    /// </summary>
+    private static async Task<(string Plan, long Gets)> ReadAgainAsync(
+        OracleFixture server, string schema, string text, Func<Task> run)
+    {
+        var statement =
+            $"FROM v$sql s WHERE s.parsing_schema_name = '{schema}' "
+            + $"AND s.sql_text LIKE '%\"pages\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
+        long Gets() => long.Parse(server.Query("SELECT SUM(s.buffer_gets) " + statement).Trim(), Invariant);
+        var first = Gets();
+        await run();
+        var gets = Gets() - first;
         var plan = server.Query(
             "SELECT LISTAGG(p.operation || ' ' || p.options, ', ') WITHIN GROUP (ORDER BY p.id) "
-            + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + page + ")");
-        long Gets() => long.Parse(
-            server.Query("SELECT SUM(s.buffer_gets) " + page).Trim(),
-            System.Globalization.CultureInfo.InvariantCulture);
-
-        // The first run's count includes what Oracle reads to parse the statement, which depends on what
-        // ran before it, so the page is read again and only that is counted.
-        var first = Gets();
-        DifferentialRunner.Dispose(await RunAsync(engine, prepared, ["k0037500", 37500L]));
-        var gets = Gets() - first;
-
-        // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
-        // every block before the cursor.
-        Assert.True(
-            plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal)
-                && !plan.Contains("FULL", StringComparison.Ordinal)
-                && !plan.Contains("UNION", StringComparison.Ordinal)
-                && !plan.Contains("SORT ORDER BY", StringComparison.Ordinal)
-                && gets < 50,
-            $"plan: {plan}; buffer gets: {first} for the first run, {gets} for the second");
+            + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + statement + ")");
+        return (plan, gets);
     }
 
     /// <summary>
