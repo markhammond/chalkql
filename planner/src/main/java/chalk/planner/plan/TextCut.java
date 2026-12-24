@@ -51,7 +51,34 @@ public final class TextCut {
         }
       };
 
-  /** The first {@code length} characters of {@code text}, as a value of the cast's {@code type}. */
+  /**
+   * {@code $chalk$last(text, n)}, the last {@code n} characters: {@code RIGHT(text, n)} of a length
+   * known while planning. The IR has no such function, and it is given as {@link #expandLast} says. A
+   * database is sent its own form, which counts back from the end and reads the text once.
+   */
+  public static final SqlFunction LAST =
+      new SqlFunction(
+          "$chalk$last",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.VARCHAR_NULLABLE,
+          null,
+          OperandTypes.VARIADIC,
+          SqlFunctionCategory.STRING) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          boolean fromTheEnd = writer.getDialect() instanceof ChalkSqlDialects.Sqlite;
+          SqlWriter.Frame arguments = writer.startFunCall(fromTheEnd ? "SUBSTR" : "RIGHT");
+          call.operand(0).unparse(writer, 0, 0);
+          writer.sep(",", true);
+          if (fromTheEnd) {
+            writer.print("-");
+          }
+          call.operand(1).unparse(writer, 0, 0);
+          writer.endFunCall(arguments);
+        }
+      };
+
+  /** The first {@code length} characters of {@code text}, as a value of {@code type}. */
   public static RexNode make(RexBuilder rex, RelDataType type, RexNode text, int length) {
     return rex.makeCall(
         type,
@@ -62,26 +89,57 @@ public final class TextCut {
             rex.makeExactLiteral(BigDecimal.valueOf(length))));
   }
 
+  /** The last {@code length} characters of {@code text}, as a value of {@code type}. */
+  public static RexNode makeLast(RexBuilder rex, RelDataType type, RexNode text, int length) {
+    return rex.makeCall(
+        type, LAST, List.of(text, rex.makeExactLiteral(BigDecimal.valueOf(length))));
+  }
+
+  /** Whether {@code node} keeps the first or the last characters of a text. */
   public static boolean is(RexNode node) {
-    return node instanceof RexCall call && call.getOperator() == OPERATOR;
+    return node instanceof RexCall call && (call.getOperator() == OPERATOR || isLast(call));
+  }
+
+  public static boolean isLast(RexCall call) {
+    return call.getOperator() == LAST;
   }
 
   /** How many characters {@code cut} keeps. */
   static int length(RexCall cut) {
-    return ((RexLiteral) cut.getOperands().get(2)).getValueAs(Integer.class);
+    return ((RexLiteral) cut.getOperands().get(cut.getOperands().size() - 1))
+        .getValueAs(Integer.class);
   }
 
-  /** The first {@code length} code points of {@code text}. */
-  public static String cut(String text, int length) {
-    return text.codePointCount(0, text.length()) <= length
-        ? text
+  /**
+   * {@code SUBSTRING(text, CHAR_LENGTH(text) + 1 - n, n)}. A start before the first character counts
+   * against the length, so a text shorter than {@code n} is whole.
+   */
+  public static RexNode expandLast(RexBuilder rex, RexCall last) {
+    RexNode text = last.getOperands().get(0);
+    RexNode start =
+        rex.makeCall(
+            SqlStdOperatorTable.PLUS,
+            rex.makeCall(SqlStdOperatorTable.CHAR_LENGTH, text),
+            rex.makeExactLiteral(BigDecimal.valueOf(1L - length(last))));
+    return rex.makeCall(
+        last.getType(), SqlStdOperatorTable.SUBSTRING, List.of(text, start, last.getOperands().get(1)));
+  }
+
+  /** The code points of {@code text} that {@code cut} keeps. */
+  private static String kept(RexCall cut, String text) {
+    int length = length(cut);
+    if (text.codePointCount(0, text.length()) <= length) {
+      return text;
+    }
+    return isLast(cut)
+        ? text.substring(text.offsetByCodePoints(text.length(), -length))
         : text.substring(0, text.offsetByCodePoints(0, length));
   }
 
   /**
    * {@code expression} with each cut of a constant worked out, its text first by {@code executor}.
    * Calcite has no function for a cut, and it counts UTF-16 units: it would cut {@code 'a😀'} again
-   * as a literal of {@code VARCHAR(2)}, to half a character. So a text that is longer than {@code n}
+   * as a literal of {@code VARCHAR(2)}, to half a character. So a text that is longer than its type
    * by that count is left for the executor.
    */
   static RexNode fold(RexBuilder rex, RexNode expression, RexExecutor executor) {
@@ -106,8 +164,9 @@ public final class TextCut {
             if (constant.isNull()) {
               return rex.makeNullLiteral(cut.getType());
             }
-            String kept = cut(constant.getValueAs(String.class), length(cut));
-            return kept.length() <= length(cut)
+            String kept = kept(cut, constant.getValueAs(String.class));
+            int room = cut.getType().getPrecision();
+            return room == RelDataType.PRECISION_NOT_SPECIFIED || kept.length() <= room
                 ? rex.makeLiteral(kept, cut.getType(), true)
                 : visited;
           }

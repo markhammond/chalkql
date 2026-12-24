@@ -126,6 +126,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       return rowComparison(call, type);
     }
 
+    // The last characters of a text, which the IR says as a SUBSTRING from there (D414).
+    if (chalk.planner.plan.TextCut.isLast(call)) {
+      return convert(chalk.planner.plan.TextCut.expandLast(rexBuilder, call));
+    }
+
     switch (call.getKind()) {
       case CAST, SAFE_CAST -> {
         Expr count = intervalCount(call, type);
