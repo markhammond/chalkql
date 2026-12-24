@@ -24,6 +24,9 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 {
     private const string Table = "probe";
 
+    /// <summary>The first release Oracle states costs <c>FETCH NEXT n ROWS ONLY</c> for its first rows.</summary>
+    private const int FirstRowsCostedFrom = 19;
+
     /// <summary>
     /// The statements, each named for the difference it looks for, with its parameters. Two of the
     /// MySQL probes are left out as not about Oracle's answers: <c>CONCAT</c> in a predicate, which
@@ -233,6 +236,12 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     /// scan; with the OR it read the index from its start. The plan is read from
     /// <c>V$SQL_PLAN</c> as SYSTEM.
     /// </summary>
+    /// <remarks>
+    /// From 19c. An earlier release runs <c>FETCH NEXT n ROWS ONLY</c> as a filter on
+    /// <c>ROW_NUMBER()</c> and doesn't cost the statement for its first rows, so whether it seeks is up
+    /// to its estimate of all the rows past the cursor (F435). Oracle states that 19c includes the
+    /// optimizer fix, 22174392. The rows are asked of every release.
+    /// </remarks>
     [Fact]
     public async Task A_keyset_page_over_a_string_cursor_seeks()
     {
@@ -256,6 +265,10 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         var ids = batches.SelectMany(BatchReader.ToRows).Select(r => Convert.ToInt64(r[1], System.Globalization.CultureInfo.InvariantCulture)).ToList();
         DifferentialRunner.Dispose(batches);
         Assert.Equal(Enumerable.Range(37501, 10).Select(i => (long)i), ids);
+        if (server.Major < FirstRowsCostedFrom)
+        {
+            return;
+        }
 
         const string page =
             "FROM v$sql s WHERE s.parsing_schema_name = 'chalk_seek' "

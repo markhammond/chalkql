@@ -39,7 +39,9 @@ What Oracle answers differently, ChalkQL writes around:
   scale.
 - **Rounding.** A double cast to an integer is sent as `ROUND(TO_BINARY_DOUBLE(x))`, half to even.
 - **Keyset pages.** A page over a string cursor is sent so that an index on its keys answers it, an
-  empty-string cursor included.
+  empty-string cursor included. Oracle 18c may still read and sort every row past the cursor, since
+  its optimizer doesn't allow for the page's row limit; the rows are the same. Oracle states that
+  [19c and later include the fix](https://blogs.oracle.com/optimizer/post/fetch-first-rows-just-got-faster).
 
 Parameters are bound so Oracle gets them exactly. A `double` is bound as `BINARY_DOUBLE` and a
 `float` as `BINARY_FLOAT`, where ODP.NET would round either to 15 digits.
