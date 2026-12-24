@@ -198,6 +198,27 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
             StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A DOUBLE takes an integer it holds exactly and refuses the next one: 2^53 + 1 would be rounded to
+    /// 2^53, and the statement would answer for a value nobody bound.
+    /// </summary>
+    [Fact]
+    public async Task An_integer_a_double_does_not_hold_is_refused()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync();
+        var prepared = await engine.PrepareAsync("SELECT id FROM trades WHERE drawdown = @value OR id = 0 ORDER BY id");
+        var exact = await engine.PrepareAsync("SELECT id FROM trades WHERE CAST(@value AS DECIMAL(19, 0)) > drawdown ORDER BY id LIMIT 1");
+
+        Assert.Equal([0L, 2L], await RowsAsync(engine, prepared, new { value = -1L }));
+        Assert.Equal([0L], await RowsAsync(engine, prepared, new { value = 1L << 53 }));
+        var refused = await Assert.ThrowsAsync<ParameterBindingException>(
+            () => RowsAsync(engine, prepared, new { value = (1L << 53) + 1 }));
+        Assert.Contains("a DOUBLE does not hold this integer exactly", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("9007199254740993", refused.Message, StringComparison.Ordinal);
+        Assert.Equal([0L], await RowsAsync(engine, exact, new { value = (1L << 53) + 1 }));
+    }
+
     private static async Task<List<long>> RowsAsync(ChalkEngine engine, PreparedQuery prepared, object parameters)
     {
         var ids = new List<long>();
@@ -251,7 +272,7 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
             [
                 new PocoSourceBuilder("mem")
                     .NamingPolicy(PocoNamingPolicy.SnakeCase)
-                    .AddTable("trades", Enumerable.Range(0, 10).Select(i => new Trade(i, Now.AddSeconds(-25 * i))).ToArray())
+                    .AddTable("trades", Enumerable.Range(0, 10).Select(i => new Trade(i, Now.AddSeconds(-25 * i), -i / 2.0)).ToArray())
                     .Build(),
             ],
             Planner = sidecar.CreatePlanner(),
@@ -275,5 +296,5 @@ public sealed class DeclaredParameterTypeTests(SharedSidecar sidecar) : IClassFi
         return ids;
     }
 
-    public sealed record Trade(int Id, DateTime Ts);
+    public sealed record Trade(int Id, DateTime Ts, double Drawdown);
 }

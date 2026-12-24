@@ -32,10 +32,12 @@ public sealed class ParameterValuesTests
         { 25.25f, ChalkType.Decimal(10, 2), 25.25m },
         { 1e20, ChalkType.Decimal(38, 0), 100_000_000_000_000_000_000m },
 
-        // DOUBLE: float, double, and integers or decimals at their nearest double.
+        // DOUBLE: float, double, integers it holds exactly, and decimals at their nearest double.
         { 1.5f, ChalkType.Float64(), 1.5d },
         { 0.1, ChalkType.Float64(), 0.1d },
         { 3, ChalkType.Float64(), 3d },
+        { 1L << 53, ChalkType.Float64(), 9_007_199_254_740_992d },
+        { long.MinValue, ChalkType.Float64(), -9_223_372_036_854_775_808d },
         { 0.1m, ChalkType.Float64(), 0.1d },
 
         // REAL: float, and anything else only when it holds it exactly.
@@ -92,6 +94,11 @@ public sealed class ParameterValuesTests
         { 123_456_789m, ChalkType.Decimal(10, 2), "integer digits" },
         { double.NaN, ChalkType.Decimal(10, 2), "infinity, NaN" },
         { "30", ChalkType.Decimal(10, 2), "takes a number" },
+
+        // DOUBLE holds every integer only up to 2^53, and one past it is another number.
+        { (1L << 53) + 1, ChalkType.Float64(), "does not hold this integer exactly" },
+        { long.MaxValue, ChalkType.Float64(), "does not hold this integer exactly" },
+        { "0.1", ChalkType.Float64(), "takes a number" },
 
         // REAL holds 0.1 only approximately, as a different value from the double.
         { 0.1, ChalkType.Float32(), "does not hold this value exactly" },

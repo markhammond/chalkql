@@ -1422,7 +1422,7 @@ code `ParameterBinding`, before anything reaches a source. The error names the p
 |---|---|
 | `TINYINT` … `BIGINT` (`I8` … `I64`) | any integer type, and an enum as its number, when the value is in range |
 | `DECIMAL(p, s)` | an integer, a `decimal`, or a `float`/`double` read as its shortest round-trip decimal (`0.1` is 0.1), when it fits `p` and `s` without rounding |
-| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer or a `decimal` (at the nearest double) |
+| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer a double holds exactly, or a `decimal` (at the nearest double) |
 | `REAL` (`FP32`) | a `float`, or any number a float holds exactly |
 | `VARCHAR` (`STRING`) | a `string`, a `Utf8String` or a `char` |
 | `BOOLEAN` (`BOOL`) | a `bool` |
@@ -1438,6 +1438,7 @@ So all of these are refused:
 - `3.5` for an `INTEGER` (and so is `3.0`: a type with fractions never binds to an
   integer);
 - `25.555m` for a `DECIMAL(10, 2)`;
+- `9007199254740993` for a `DOUBLE`, which holds every integer only up to 2^53;
 - `42` for a `VARCHAR`;
 - `"2026-01-03"` for a `DATE`.
 
