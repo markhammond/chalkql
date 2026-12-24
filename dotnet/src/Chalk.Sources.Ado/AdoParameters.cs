@@ -85,7 +85,8 @@ public static class AdoParameters
     /// Binds <paramref name="values"/> onto <paramref name="command"/> under the names
     /// <see cref="Rewrite"/> produced, with the <see cref="System.Data.DbType"/> the column's Chalk
     /// type names — providers vary in what they infer from a bare CLR value, and saying so is what
-    /// stops a decimal being bound as a double. A null value binds as <see cref="DBNull"/>.
+    /// stops a decimal being bound as a double. A null value binds as <see cref="DBNull"/>, with its
+    /// type too: PostgreSQL refuses <c>? IS NULL</c> where nothing says what the parameter is.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -125,9 +126,11 @@ public static class AdoParameters
         for (var i = 0; i < values.Count; i++)
         {
             var name = i < names.Count ? names[i] : $"p{i}";
-            var parameter = values[i] is { } value && i < types.Count
-                ? Typed(command, name, value, AdoTypeMapping.ToDbType(types[i]))
-                : Untyped(command, name, values[i]);
+            var parameter = i >= types.Count
+                ? Untyped(command, name, values[i])
+                : values[i] is { } value
+                    ? Typed(command, name, value, AdoTypeMapping.ToDbType(types[i]))
+                    : Null(command, name, AdoTypeMapping.ToDbType(types[i]));
             if (configure is not null && i < types.Count)
             {
                 configure(parameter, types[i]);
@@ -164,6 +167,39 @@ public static class AdoParameters
         parameter.DbType = classicType;
         return parameter;
     }
+
+    /// <summary>A NULL with its type, or its classic one, or none where the provider takes neither.</summary>
+    private static DbParameter Null(DbCommand command, string name, DbType dbType)
+    {
+        foreach (var type in new[] { dbType, Classic(dbType) })
+        {
+            var parameter = Untyped(command, name, null);
+            var shape = (parameter.GetType(), typeof(DBNull), type);
+            if (Refused.ContainsKey(shape))
+            {
+                continue;
+            }
+
+            try
+            {
+                parameter.DbType = type;
+                return parameter;
+            }
+            catch (Exception refusal) when (IsRefusal(refusal))
+            {
+                Refused.TryAdd(shape, true);
+            }
+        }
+
+        return Untyped(command, name, null);
+    }
+
+    private static DbType Classic(DbType dbType) => dbType switch
+    {
+        DbType.DateTime2 => DbType.DateTime,
+        DbType.SByte => DbType.Int16,
+        _ => dbType,
+    };
 
     private static DbParameter Untyped(DbCommand command, string name, object? value)
     {
