@@ -1857,3 +1857,9 @@ const Chalk.Client.Rpc.ParameterHint.TypeFieldNumber = 4 -> int
 ~Chalk.Client.Rpc.ParameterHint.Type.set -> void
 Chalk.Client.PrepareOptions.PlanCacheSize.get -> int
 Chalk.Client.PrepareOptions.PlanCacheSize.init -> void
+const Chalk.Client.Rpc.PlannerOptions.StatementDialectFieldNumber = 14 -> int
+~Chalk.Client.Rpc.PlannerOptions.StatementDialect.get -> string
+~Chalk.Client.Rpc.PlannerOptions.StatementDialect.set -> void
+const Chalk.Client.Rpc.RedactSqlRequest.StatementDialectFieldNumber = 6 -> int
+~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.get -> string
+~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.set -> void

@@ -252,9 +252,11 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
             this::catalogName,
             text -> SqlParser.create(text, parserConfig).parseStmt());
     SqlNode sqlNode = parsed.node();
-    String ambiguous = ReservedWords.ambiguity(sqlNode, word -> columnOfNamedTable(sqlNode, word));
+    String ambiguous =
+        ReservedWords.ambiguity(
+            sqlNode, word -> columnOfNamedTable(sqlNode, word), parserConfig.quoting());
     if (ambiguous == null) {
-      ambiguous = ReservedWords.ambiguousLabel(sqlNode, parsed.labels());
+      ambiguous = ReservedWords.ambiguousLabel(sqlNode, parsed.labels(), parserConfig.quoting());
     }
     if (ambiguous != null) {
       throw new SqlParseException(ambiguous + ".", sqlNode.getParserPosition(), null, null, null);

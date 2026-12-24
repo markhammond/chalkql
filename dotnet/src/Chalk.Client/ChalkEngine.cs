@@ -852,7 +852,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         options ??= new PrepareOptions();
         context = context?.Bound(Binding);
 
-        var rewriter = ParameterRewriter.Parse(sql);
+        var rewriter = ParameterRewriter.Parse(sql, options.Dialect);
         ParameterBinder.CheckDeclared(rewriter.Parameters, rewriter.Style, options.ParameterTypes);
         var rendered = rewriter.Render(rewriter.PrepareShape());
         var result = await PlanAsync(
@@ -979,7 +979,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // at the call that binds them — and the prepared query keeps the bound copy.
         context = context?.Bound(Binding);
 
-        var rewriter = ParameterRewriter.Parse(sql);
+        var rewriter = ParameterRewriter.Parse(sql, options.Dialect);
 
         // What the caller expects each parameter to be worth, resolved against this statement's own
         // parameters (D284). Every refusal — an unknown name, an empty list, a value with no IR type —
@@ -1003,7 +1003,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 .ConfigureAwait(false);
         }
         catch (PlanningException refusal)
-            when ((Untyped(refusal, rewriter, rendered) ?? ListAsOneValue(refusal, rewriter, rendered)) is { } named)
+            when ((Untyped(refusal, rewriter, rendered, options.Dialect) ?? ListAsOneValue(refusal, rewriter, rendered, options.Dialect)) is { } named)
         {
             throw named;
         }
@@ -1060,7 +1060,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// A planner's refusal of a parameter that nothing beside it gives a type, as in <c>SELECT @level AS
     /// level</c>, said again naming the parameter as the statement writes it; null for any other.
     /// </summary>
-    private static PlanningException? Untyped(PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
+    private static PlanningException? Untyped(
+        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered, StatementDialect dialect)
     {
         if (rewriter.Style is not (ParameterStyle.Named or ParameterStyle.Ordinal)
             || refusal.Position is not { Line: > 0 } position)
@@ -1072,9 +1073,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // call's operand of no type: Cannot apply 'ABS' to arguments of type 'ABS(<UNKNOWN>)'.
         var placeholder =
             refusal.Message.Contains("Illegal use of dynamic parameter", StringComparison.Ordinal)
-                ? ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column)
+                ? ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column, dialect)
                 : refusal.Message.Contains("<UNKNOWN>", StringComparison.Ordinal)
-                    ? ParameterRewriter.PlaceholderWithin(rendered.Sql, position)
+                    ? ParameterRewriter.PlaceholderWithin(rendered.Sql, position, dialect)
                     : -1;
         if (placeholder < 0 || placeholder >= rendered.Slots.Count)
         {
@@ -1102,11 +1103,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// it is a list, and the statement also uses it as one value (F452). Null for any other refusal.
     /// </summary>
     private static PlanningException? ListAsOneValue(
-        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
+        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered, StatementDialect dialect)
     {
         if (refusal.Kind != PlanErrorKinds.Parse
             || refusal.Position is not { Line: > 0 } position
-            || ParameterRewriter.PlaceholderAt(rendered.Sql, position) is not (>= 0 and var placeholder)
+            || ParameterRewriter.PlaceholderAt(rendered.Sql, position, dialect) is not (>= 0 and var placeholder)
             || placeholder >= rendered.Slots.Count)
         {
             return null;
@@ -2661,6 +2662,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 IncludePlanText = options.IncludePlanText,
                 VerbosePlanText = options.VerbosePlanText,
                 Conformance = options.Conformance,
+                Dialect = options.Dialect,
                 Libraries = options.Libraries,
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,
@@ -2879,8 +2881,13 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// The same, saying which dialect the text is written in (D34, D259), so the token fallback
     /// lexes it with the grammar a prepare would have used.
     /// </summary>
-    public async ValueTask<RedactedSql> RedactSqlAsync(
-        string sql, SqlConformance conformance, CancellationToken ct = default)
+    public ValueTask<RedactedSql> RedactSqlAsync(
+        string sql, SqlConformance conformance, CancellationToken ct = default) =>
+        RedactSqlAsync(sql, conformance, StatementDialect.ChalkQL, ct);
+
+    /// <summary>The same, for text written in another database's SQL.</summary>
+    internal async ValueTask<RedactedSql> RedactSqlAsync(
+        string sql, SqlConformance conformance, StatementDialect dialect, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sql);
 
@@ -2892,7 +2899,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         IReadOnlyList<string>? names = null;
         try
         {
-            var rewriter = ParameterRewriter.Parse(sql);
+            var rewriter = ParameterRewriter.Parse(sql, dialect);
             if (rewriter.Style == ParameterStyle.Named)
             {
                 var rendered = rewriter.Render(rewriter.PrepareShape());
@@ -2910,6 +2917,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             {
                 Sql = text,
                 Conformance = conformance,
+                Dialect = dialect,
                 Redaction = new RedactionRequest
                 {
                     Salt = Salt(),

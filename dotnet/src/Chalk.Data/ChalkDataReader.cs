@@ -61,9 +61,13 @@ public sealed class ChalkDataReader : DbDataReader, IDbColumnSchemaGenerator
         Batches,
     }
 
+    /// <summary>The statement with its values replaced by pseudonyms, when it was prepared with that asked for.</summary>
+    internal string? RedactedSql { get; }
+
     internal ChalkDataReader(
         ChalkCommand command, PreparedQuery statement, QueryExecution? execution, CommandBehavior behavior, CommandRun run)
     {
+        RedactedSql = statement.RedactedSql;
         _behavior = behavior;
         _run = run;
         _execution = execution;

@@ -28,6 +28,9 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Chalk.Integration.Tests" />
+    <!-- The SQL Server protocol endpoint: the catalog a caller sees under an access policy, and a
+         statement's redacted text, which it logs. -->
+    <InternalsVisibleTo Include="Chalk.Tds" />
   </ItemGroup>
 
   <ItemGroup>

@@ -287,7 +287,7 @@ public sealed class ChalkCommand : DbCommand
     private async ValueTask<(PreparedQuery Statement, StatementKey Key, StatementOutcome Outcome)> StatementAsync(
         CommandRun run, bool stale = false)
     {
-        var declared = DeclaredTypes.For(_text, Parameters);
+        var declared = DeclaredTypes.For(_text, Parameters, run.Source.Options.Prepare.Dialect);
         var preparedFor = run.PreparedFor;
         var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.CanonicalHash ?? string.Empty);
         var options = run.Source.Options.Prepare;

@@ -1,0 +1,2 @@
+# Statements exactly as a client sent them: no line ending is changed.
+*.sql -text

@@ -306,6 +306,8 @@ message RedactSqlRequest {
   // Which dialect to parse it as, so the token fallback lexes it with the same grammar a prepare
   // would: a Calcite SqlConformanceEnum constant name. Empty means DEFAULT.
   string conformance = 5;
+  // Whose SQL the text is written in, as PlannerOptions.statement_dialect has it. Empty means ChalkQL's.
+  string statement_dialect = 6;
   // Required: a request that carries none is refused, because a redaction with no salt is not a
   // redaction this service may invent a key for.
   RedactionOptions redaction = 3;
@@ -524,6 +526,13 @@ message PlannerOptions {
   // A result read by key has no order of its own: the key decides it, so only what leaves rows open
   // is reported or refused under total_ordering (design 86 §8 k). Empty for a result read in order.
   repeated string result_key = 13;
+  // Whose SQL the statement's text is written in: "SQL_SERVER" for a statement a client of SQL
+  // Server's protocol wrote, where square brackets quote a name and SELECT TOP n limits rows. Empty
+  // means ChalkQL's own; a name the sidecar does not know is INVALID_ARGUMENT. It says how this
+  // statement is read and nothing else: a policy's expressions and the catalog's are ChalkQL's SQL
+  // whatever it says. Part of a client's plan-cache key, like `conformance`, and like it not part of
+  // GetInfoResponse.planner_config_hash.
+  string statement_dialect = 14;
   // Moved to `chalk.v1.EntitlementsOptions` in entitlements.proto, carried in
   // `PlanRequest.extensions`: the core options message names no entitlement type.
   reserved 8;

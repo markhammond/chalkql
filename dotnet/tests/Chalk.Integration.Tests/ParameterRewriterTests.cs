@@ -15,6 +15,31 @@ public sealed class ParameterRewriterTests
         return rewriter.Render(rewriter.PrepareShape()).Sql;
     }
 
+    // ---- SQL Server's dialect ----
+
+    /// <summary>
+    /// A name between brackets is skipped whole in SQL Server's dialect, so nothing in it is a parameter,
+    /// a comment or the start of a literal; and the literal after it is found where it is.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT [it's], 'a @b' FROM [t] WHERE [x] = @p", "SELECT [it's], 'a @b' FROM [t] WHERE [x] = ?")]
+    [InlineData("SELECT [a@b] FROM [t] WHERE [x] = @p", "SELECT [a@b] FROM [t] WHERE [x] = ?")]
+    [InlineData("SELECT [a]]@b] FROM [t] WHERE [x] = @p", "SELECT [a]]@b] FROM [t] WHERE [x] = ?")]
+    [InlineData("SELECT [-- c], [/* d] FROM [t] WHERE [x] = @p", "SELECT [-- c], [/* d] FROM [t] WHERE [x] = ?")]
+    [InlineData("SELECT '[' FROM [t] WHERE [x] = @p", "SELECT '[' FROM [t] WHERE [x] = ?")]
+    public void A_bracketed_name_holds_no_parameter_in_sql_servers_dialect(string sql, string expected)
+    {
+        var rewriter = ParameterRewriter.Parse(sql, StatementDialect.SqlServer);
+
+        Assert.Equal(["p"], rewriter.Parameters.Select(p => p.Name));
+        Assert.Equal(expected, rewriter.Render(rewriter.PrepareShape()).Sql);
+    }
+
+    /// <summary>In ChalkQL's own SQL a bracket is not a quote, and a parameter between two is still one.</summary>
+    [Fact]
+    public void A_bracket_is_not_a_quote_in_chalkqls_dialect() =>
+        Assert.Equal("SELECT ARRAY[?]", Render("SELECT ARRAY[@p]"));
+
     // ---- styles ----
 
     [Fact]

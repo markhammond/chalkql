@@ -409,6 +409,12 @@ public sealed record PrepareOptions
     public SqlConformance Conformance { get; init; } = SqlConformance.Default;
 
     /// <summary>
+    /// Whose SQL the statement's text is written in, where an endpoint takes statements another
+    /// database's client wrote. Beside <see cref="Conformance"/>, which never changes how a name is quoted.
+    /// </summary>
+    internal StatementDialect Dialect { get; init; }
+
+    /// <summary>
     /// Which of Calcite's dialect function libraries this statement may call (D60). Empty — the
     /// default — is the standard operators alone; naming <see cref="SqlLibrary.Postgresql"/> is what
     /// makes <c>STRING_AGG</c> and <c>ARRAY_AGG</c> resolve.
