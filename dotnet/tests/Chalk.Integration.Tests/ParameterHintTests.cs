@@ -1,4 +1,6 @@
 using Chalk.Client;
+using Chalk.Sources;
+using Chalk.Sources.Poco;
 using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
@@ -300,7 +302,47 @@ public sealed class ParameterHintTests(SharedSidecar sidecar)
         Assert.DoesNotContain("8675309", failure.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>A range over a DECIMAL column is measured from its statistics, as one over an integer is, and not guessed.</summary>
+    [Theory]
+    [InlineData("id >= 901")]
+    [InlineData("price >= 901")]
+    [InlineData("price >= 901.00")]
+    [InlineData("score >= 901e0")]
+    public async Task A_literal_over_a_decimal_column_is_measured(string where)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await QuotesAsync();
+
+        var query = await engine.PrepareAsync(
+            $"SELECT id FROM quotes.quotes WHERE {where}", new PrepareOptions { IncludePlanText = true });
+
+        Assert.Contains("sel=[0.0991]", query.PlanText, StringComparison.Ordinal);
+    }
+
     // ---- support ----
+
+    private sealed record Quote(int Id, decimal Price, double Score, DateOnly Day, DateTime AtTime)
+    {
+        public static readonly DateOnly Start = new(2024, 1, 1);
+    }
+
+    /// <summary>A thousand rows, each column counting up, with the statistics of every one taken.</summary>
+    private async Task<ChalkEngine> QuotesAsync()
+    {
+        var rows = Enumerable.Range(1, 1_000)
+            .Select(i => new Quote(i, i, i, Quote.Start.AddDays(i), Quote.Start.AddDays(i).ToDateTime(TimeOnly.MinValue)))
+            .ToList();
+        return await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = "quotes",
+            Planner = sidecar.CreatePlanner(),
+            Sources =
+            [
+                new PocoSourceBuilder("quotes", "quotes").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                    .AddTable("quotes", rows, t => t.UniqueKey(r => r.Id)).Build(),
+            ],
+        });
+    }
 
     private static IReadOnlyList<ParameterValueHint> Resolve(string sql, object? container)
     {
