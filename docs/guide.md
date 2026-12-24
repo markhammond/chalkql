@@ -32,6 +32,8 @@ ChalkQL is split between your .NET application and the Calcite planner:
 host application · .NET
   Chalk.Client                SQL in, Arrow RecordBatch out; IQueryPlanner, gRPC transport
   Chalk.Data                  ChalkQL through ADO.NET: a DbDataSource over an engine
+  Chalk.Tds                   ChalkQL over SQL Server's protocol, for Excel
+  Chalk.Sessions              connection keys and live sign-ins, which that endpoint asks for
   Chalk.Ir                    Plan IR (protobuf) + validator, walker, printer, digest
   Chalk.Catalog               CatalogContext, TableDescriptor, capabilities
   Chalk.Execution             internal: vectorised operators, kernels, reference executor
@@ -2037,6 +2039,225 @@ services.AddGraphQL()
             .Build()
         : error);
 ```
+
+## Excel: ChalkQL as a SQL Server
+
+`ChalkQL.Tds` serves an engine over SQL Server's protocol (TDS) from your own ASP.NET Core host. Excel's
+Power Query reaches it through its own SQL Server connector, so nothing is installed on a desktop.
+
+```csharp
+using Chalk.Sessions;
+using Chalk.Tds;
+
+builder.Services.AddSingleton<IConnectionKeyStore>(new MyDatabaseKeyStore(...));
+builder.Services.AddSingleton<ISignInStore, InMemorySignInStore>();
+builder.Services.AddChalkSessions(new ChalkSessionOptions { SignInUrl = new Uri("https://chalk.example/sign-in") });
+builder.Services.AddChalkTds(engine.WithEntitlements(), new ChalkTdsOptions
+{
+    Certificate = certificate,
+    Authentication = new ConnectionAuthentication
+    {
+        Identify = [new ConnectionKeyModule()],
+        Require = [new LiveSignInRequirement()],
+    },
+    ContextFor = (caller, ct) => directory.ContextOfAsync(caller.Subject, ct),
+});
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(1433, listen => listen.UseChalkTds()));
+```
+
+`dotnet/samples/Chalk.Sample.Excel` is a whole host: the endpoint, a sign-in page, sessions and a key store.
+
+**It is not SQL Server.** It answers what Excel's connector has been recorded asking, and refuses the rest by
+name. Statements are SQL Server's as Power Query writes them, and run in ChalkQL, through the
+[ADO.NET data source](#adonet-chalkql-as-a-data-source): one statement cache, and the same rules for
+parameters, stale plans and refusals. What was recorded came from Excel for Mac. Try your own steps in Excel
+on Windows before you rely on them.
+
+**Every connection is encrypted.** The endpoint speaks TDS 7.4 and 8.0, and refuses a client that will not
+encrypt before it sends a login. TLS begins inside the protocol, so give the endpoint its certificate in
+`ChalkTdsOptions`, and do not call `UseHttps` on its port.
+
+**Nothing changes data.** Statements that would, transactions, bulk loads and batches of several statements
+are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
+
+### Signing in
+
+Excel keeps credentials in its own store. So what Excel holds is kept apart from what proves the person:
+
+| | Held by | Lives | Proves |
+|---|---|---|---|
+| **Connection key** | Excel, as the password | 90 days | This Excel was given a key by that person |
+| **Live sign-in** | The server | 8 hours, from the sign-in | That person passed multi-factor sign-in, from this address |
+
+A connection is let in only with both. When a sign-in lapses, Excel shows "Sign in at …, then refresh." The
+person signs in on your page and refreshes. That refusal is not a failed login, so Excel has no reason to ask for
+the password again.
+
+**Your sign-in page** signs a person in with OpenID Connect and hands ChalkQL the result:
+`ChalkSessions.SignInAsync(grant, address)`. The grant holds the subject, the user name, the attributes you
+want back at connection time (such as a tenant or roles, each becoming a claim of its name), and the
+provider's proof: `amr`, `acr` and `auth_time`. A sign-in makes a session only when `amr` names one of
+`RequiredAmr` (`mfa` by default) or `acr` is one of `RequiredAcr`. Otherwise it makes none, and the result
+says why. PingOne names the completed sign-on policy in `acr`: put one that always asks for a second factor in
+`RequiredAcr`, and send its name as `acr_values`. To ask for a fresh sign-in for every session, set
+`MaxSignInAge` and send the provider `max_age`. Using a session never extends it, since a workbook that
+refreshes on a timer would otherwise keep it alive for ever.
+
+**Connection keys** are 256 random bits, written `cqk_` and 43 characters, so that a secret scanner recognises
+a leaked one. A signed-in person creates one with `CreateKeyAsync` on your page, where it is shown once. The
+store keeps its SHA-256. A person holds at most `MaxKeysPerSubject` live keys (5), one per machine, and may
+revoke any with `RevokeKeyAsync`.
+
+**The stores are yours.** Keep keys in your database, as the sample's `SqliteConnectionKeyStore` does.
+`InMemoryConnectionKeyStore` and `InMemorySignInStore` lose everything when the process stops; register them by
+name, because nothing is chosen for you. With several instances, share both stores between them. A store that
+fails refuses the connection: it never lets one through.
+
+**Each request is checked again**: the key, the sign-in, and `ContextFor`. Signing out, revoking a key or
+changing a person's context takes effect on their next request. A result already streaming finishes.
+
+**Who may connect is a list of modules.** `Identify` says who a connection is: the first module that reads the
+credential decides, and its refusal is final. `Require` says what must then be so of that person: every one
+must be met. Write your own with `IIdentityModule` or `IConnectionRequirement`, one method each. An empty
+`Require` is refused at start unless `IdentityAlone` says that one factor is meant. An address that presents
+`MaxFailures` wrong credentials (10) within `FailureWindow` (15 minutes) is refused unread.
+
+**The address.** A connection must come from the address its owner signed in from, so a stolen key is of no use
+elsewhere. `IPv4PrefixLength` and `IPv6PrefixLength` widen that to a prefix: a network whose hosts use
+temporary IPv6 addresses wants 64. `CheckAddress = false` switches the check off. It does much less behind a
+shared NAT address, because everyone behind that address shares it.
+
+### Windows sign-in (experimental)
+
+`WindowsSignInModule` identifies a person by the account they are signed in to Windows with, by Kerberos, so
+they type nothing. List it beside, or in place of, the key module, and keep `LiveSignInRequirement`: a Windows
+sign-in is one factor.
+
+```csharp
+#pragma warning disable CHALK004 // experimental
+Identify = [new WindowsSignInModule { SubjectFor = account => directory.SubjectOf(account.Domain, account.User) }],
+#pragma warning restore CHALK004
+```
+
+> **Experimental.** It carries the diagnostic `CHALK004`, which a project acknowledges where it lists the
+> module. It has been tried against a test Kerberos realm, and not yet from a client on Windows or in a real
+> domain. Until it is declared stable, its behaviour and its API may change.
+
+- **On Windows**, run the service as an account the domain knows. **On Linux and macOS**, give it a keytab,
+  named by `KRB5_KTNAME` before the process starts, and the system's Kerberos library.
+- **Register its name in the domain**: `MSSQLSvc/host:port`.
+- **Check the account's domain in `SubjectFor`**. Windows names an account `CORP\alice`, and other platforms
+  `alice@CORP.EXAMPLE`.
+- **NTLM is refused**, since it can be relayed.
+- **Excel for Mac has no Windows sign-in.** Use a key there.
+
+### What a caller sees
+
+Under an access policy, `ContextFor` gives each caller the request context their statements run with. A caller
+it gives no context is refused at login. The Navigator then lists what the caller's statements could read:
+
+- **A table**, when a statement naming it can be prepared for the caller.
+- **A column**, when the caller may use it as a value or in an aggregate. One they may only aggregate says so
+  in its description: `Aggregates only: COUNT, SUM.` Opening its table is refused, naming the column, until it
+  is removed or grouped.
+- **No row counts**: a count would be of every caller's rows.
+
+ChalkQL's types arrive as SQL Server's nearest:
+
+| ChalkQL | SQL Server |
+|---|---|
+| `BOOLEAN` | `bit` |
+| `TINYINT`, `SMALLINT` | `smallint` |
+| `INTEGER`, `BIGINT` | `int`, `bigint` |
+| `REAL`, `DOUBLE` | `real`, `float` |
+| `DECIMAL(p, s)` | `decimal(p, s)` |
+| `VARCHAR`, `VARBINARY` | `nvarchar(max)`, `varbinary(max)` |
+| `DATE`, `TIME` | `date`, `time(7)` |
+| `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` | `datetime2(7)`, `datetimeoffset(7)` |
+| `UUID` | `uniqueidentifier` |
+| An interval, a list, a composite | `nvarchar(max)`: SQL's interval literal, or JSON |
+
+For what becomes of a decimal or a nanosecond, see [Numbers](numbers.md#excel-and-power-query).
+
+**Errors keep ChalkQL's message and code.** A message that could quote what a source said, or the SQL sent to
+it with a policy's values in it, is replaced by the code and a correlation id, and the detail is logged.
+
+**Statements are logged**, under `Chalk.Tds.Statements`, with the person, the time taken and the rows, and with
+their values replaced by pseudonyms (see [Logging a statement safely](#logging-a-statement-safely)). Set
+`IncludeRedactedSql = false` in the data source's prepare options to leave the text out.
+
+### Behind a load balancer
+
+The balancer must pass TCP through untouched, since TLS begins inside the protocol. It then opens a connection
+of its own, so the address the server sees is the balancer's, and no connection matches its owner's sign-in.
+Have the balancer send the client's address in a **PROXY protocol** header, and name the balancer:
+
+```csharp
+kestrel.ListenAnyIP(1433, listen =>
+{
+    listen.UseProxyProtocol(IPNetwork.Parse("10.0.0.5/32"));
+    listen.UseChalkTds();
+});
+```
+
+- **Turn the header on in the balancer**, in version 1 or 2: `send-proxy-v2` in HAProxy, `proxy_protocol on` in
+  nginx's stream module, *Proxy protocol v2* on an AWS Network Load Balancer's target group.
+- **Name the balancers and nothing else.** The header is believed from those addresses alone, and anyone at one
+  of them can claim any address.
+- **From a balancer it is required.** A connection without it is closed, and the log says so.
+- **From anyone else it claims nothing.** A direct connection is judged by its own address.
+- **The page must see the same address.** Behind the same kind of balancer, call `UseProxyProtocol` on its port
+  too, before `UseHttps`. Behind a proxy that speaks HTTP, use ASP.NET Core's forwarded-headers middleware with
+  your known proxies.
+
+### Deploying on Linux
+
+Run the host as a systemd service, with the planner beside it or on its own machine (see
+[Deploying the planner independently](#deploying-the-planner-independently)):
+
+```ini
+# /etc/systemd/system/chalkql.service
+[Unit]
+Description=ChalkQL for Excel
+After=network-online.target
+
+[Service]
+User=chalkql
+WorkingDirectory=/opt/chalkql
+ExecStart=/opt/chalkql/MyHost
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=Kestrel__Endpoints__Https__Url=https://0.0.0.0:443
+Environment=Kestrel__Endpoints__Https__Certificate__Path=/etc/chalkql/tls.crt
+Environment=Kestrel__Endpoints__Https__Certificate__KeyPath=/etc/chalkql/tls.key
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/chalkql
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Open 443 for the page and 1433 for the endpoint. Keep the Data Protection key ring, which seals the page's
+cookies, and the key store under `/var/lib/chalkql`, or somewhere else that survives a restart.
+
+### Setting Excel up
+
+1. Sign in at your sign-in page, create a connection key, and copy it.
+2. **On Windows:** *Data → Get Data → From Database → From SQL Server Database*. Type the host, or `host,port`
+   when the port is not 1433. **On a Mac**, whose Power Query does not list SQL Server: *Get Data → Blank Query*,
+   then `= Sql.Database("host,port", "chalk")`.
+3. Choose *Database* credentials (*Basic* on a Mac): your user name, and the key as the password. Leave the
+   connection encrypted.
+4. Pick a table in the Navigator, and shape it as usual.
+
+The desktop must trust the certificate, as it must a web page's. To stop using a machine, revoke its key.
+
+**What Power Query folds.** Filters, sorting, first rows, chosen columns, grouping, merges, appending, pivots,
+and the common text, number and date steps reach ChalkQL as SQL. *View Native Query* on a step shows it. A
+step Power Query cannot fold reads the rows it needs and works them out in Excel. A form nobody has recorded
+is refused, naming it.
 
 ## UTF-8 strings
 
@@ -5330,4 +5551,5 @@ NULL. On every path:
 - `docs/tutorial.md` — the tutorial: eighteen chapters over one marketplace.
 - `docs/errors.md` — every error code, what it means and what to do.
 - `docs/numbers.md` — how a number is typed, rounded and cast, and what each database is sent.
+- `docs/excel-checklist.md` — what to try in Excel itself before a release.
 - `CONTRIBUTING.md` — how to build, test and record plans.
