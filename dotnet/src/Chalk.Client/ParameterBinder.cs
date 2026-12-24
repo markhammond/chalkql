@@ -392,12 +392,57 @@ internal static class ParameterBinder
                 Ordinal = i,
                 Value = value is DBNull
                     ? null
-                    : ContextValues.ToLiteral(
-                        value, $"the value hint for parameter {parameters[slot.ParameterIndex]}"),
+                    : Literal(value, parameters[slot.ParameterIndex]),
             });
         }
 
         return hints;
+    }
+
+    /// <summary>
+    /// A hint's value as the planner is sent it, in the value's own type: the planner converts it to the
+    /// parameter's, which nothing here knows yet. Whatever a parameter binds from may be a hint (F450),
+    /// so the types with no counterpart in the IR go as the one binding reads them as.
+    /// </summary>
+    private static Ir.Expr Literal(object value, ParameterDescriptor parameter)
+    {
+        value = value switch
+        {
+            Enum named => System.Convert.ChangeType(
+                named, Enum.GetUnderlyingType(named.GetType()), CultureInfo.InvariantCulture),
+            char character => character.ToString(),
+            Utf8String text => text.ToString(),
+            ReadOnlyMemory<byte> bytes => bytes.ToArray(),
+            _ => value,
+        };
+        value = value switch
+        {
+            byte number => (short)number,
+            ushort number => (int)number,
+            uint number => (long)number,
+            ulong number => (decimal)number,
+            _ => value,
+        };
+
+        var what = $"the value hint for parameter {parameter}";
+        if (value is TimeSpan span)
+        {
+            return ContextValues.ToLiteral(span, ChalkType.IntervalDay(), what);
+        }
+
+        try
+        {
+            return ContextValues.ToLiteral(value, what);
+        }
+        catch (ArgumentException unknown)
+        {
+            throw new ParameterBindingException(
+                parameter.Subject,
+                $"a {value.GetType().Name} was given as the value hint for parameter {parameter}, and a hint is "
+                + "a value ChalkQL binds itself: no BindingConverter is asked. Hint the value yours makes of "
+                + "it, or leave the parameter out to hint nothing about it.",
+                unknown);
+        }
     }
 
     /// <summary>

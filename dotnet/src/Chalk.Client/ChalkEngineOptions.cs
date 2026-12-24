@@ -367,6 +367,11 @@ public sealed record PrepareOptions
     /// so a misspelt hint cannot silently become no hint.
     /// </para>
     /// <para>
+    /// A hint is any value the parameter binds, of any type it binds from, and is converted as binding
+    /// converts one. A value it could not be bound to is refused, and so is one that only a
+    /// <see cref="BindingConverter"/> makes bindable: hint the value the converter gives.
+    /// </para>
+    /// <para>
     /// The hint for a list parameter, <c>IN @ids</c>, is a typical list: its length says how many rows
     /// to expect, and its elements how common each is. The statement then has one plan for a list of any
     /// length (D409): the planner is asked once, at prepare, and again only for a list longer than a

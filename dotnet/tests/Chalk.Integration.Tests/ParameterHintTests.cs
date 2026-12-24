@@ -302,6 +302,46 @@ public sealed class ParameterHintTests(SharedSidecar sidecar)
         Assert.DoesNotContain("8675309", failure.Message, StringComparison.Ordinal);
     }
 
+    private enum Rank
+    {
+        Low = 90,
+        High = 900,
+    }
+
+    /// <summary>
+    /// Whatever a parameter binds from may be its hint, and says the same as the value written in the
+    /// statement does (F450). A tenth of the rows are at 900 or above in every column, and are measured
+    /// as a tenth: a decimal's scale is its own and not the column's.
+    /// </summary>
+    [Fact]
+    public async Task A_hint_is_any_value_the_parameter_binds()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await QuotesAsync();
+        (string Where, object[] Hints)[] cases =
+        [
+            ("id >= @x", [900, 900L, (short)900, (ushort)900, 900u, 900ul, Rank.High]),
+            ("price >= @x", [900m, 900.00m, 900, 900L, 900.0, 900f, Rank.High]),
+            ("score >= @x", [900.0, 900f, 900, 900L, 900m, 900.00m]),
+            ("day >= @x", [Quote.Start.AddDays(900), Quote.Start.AddDays(900).ToDateTime(TimeOnly.MinValue)]),
+            ("at_time >= @x", [Quote.Start.AddDays(900).ToDateTime(TimeOnly.MinValue), Quote.Start.AddDays(900)]),
+        ];
+
+        foreach (var (where, hints) in cases)
+        {
+            foreach (var hint in hints)
+            {
+                var query = await engine.PrepareAsync(
+                    $"SELECT id FROM quotes.quotes WHERE {where}", new { x = hint }, new PrepareOptions { IncludePlanText = true });
+                var measured = System.Text.RegularExpressions.Regex.Match(query.PlanText ?? string.Empty, @"hint\((0\.\d+)\)");
+
+                Assert.True(measured.Success, $"{where} with a {hint.GetType().Name}: {query.PlanText}");
+                Assert.Equal(0.1, double.Parse(measured.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 2);
+                Assert.Equal(101, (await RowsAsync(engine, query, new { x = hint })).Count);
+            }
+        }
+    }
+
     /// <summary>A range over a DECIMAL column is measured from its statistics, as one over an integer is, and not guessed.</summary>
     [Theory]
     [InlineData("id >= 901")]
@@ -317,6 +357,31 @@ public sealed class ParameterHintTests(SharedSidecar sidecar)
             $"SELECT id FROM quotes.quotes WHERE {where}", new PrepareOptions { IncludePlanText = true });
 
         Assert.Contains("sel=[0.0991]", query.PlanText, StringComparison.Ordinal);
+    }
+
+    /// <summary>A hint the parameter could not be bound to is still refused at prepare, naming both types.</summary>
+    [Fact]
+    public async Task A_hint_the_parameter_could_not_be_bound_to_is_refused()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await QuotesAsync();
+        (string Where, object Hint, string Reason)[] cases =
+        [
+            ("id >= @x", 900.0, "is a floating-point number and that parameter is I32"),
+            ("id >= @x", 900.5m, "is a fraction and that parameter is I32"),
+            ("price >= @x", "900", "is a string and that parameter is DECIMAL"),
+            ("day >= @x", Quote.Start.ToDateTime(new TimeOnly(9, 0)), "is a timestamp and that parameter is DATE"),
+            ("at_time >= @x", 900, "is an exact number and that parameter is TIMESTAMP"),
+            ("id >= @x", new Version(9, 0), "a Version was given as the value hint for parameter @x"),
+        ];
+
+        foreach (var (where, hint, reason) in cases)
+        {
+            var refused = await Assert.ThrowsAnyAsync<ChalkException>(
+                () => engine.PrepareAsync($"SELECT id FROM quotes.quotes WHERE {where}", new { x = hint }).AsTask());
+
+            Assert.Contains(reason, refused.Message, StringComparison.Ordinal);
+        }
     }
 
     // ---- support ----
