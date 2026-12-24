@@ -73,6 +73,12 @@
     <!-- Test-only: the SQL Server protocol endpoint's tests drive it with Microsoft's own client (MIT).
          No Chalk.* package references it. -->
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <!-- Sample only: samples/Chalk.Sample.Excel signs people in with OpenID Connect. No Chalk.* package
+         references it: a host picks its own sign-in page. -->
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <!-- Pinned past GHSA-jhxf-6qff-p2jg (CVE-2026-128145, patched in 10.0.16): the identity model packages
+         OpenID Connect pulls ask for 10.0.2. Transitive pinning holds it here. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <!-- bench-only -->
