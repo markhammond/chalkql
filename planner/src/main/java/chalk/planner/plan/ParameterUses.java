@@ -1,0 +1,107 @@
+package chalk.planner.plan;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rel.type.RelDataTypeFactory;
+import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlDynamicParam;
+import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.util.SqlBasicVisitor;
+import org.apache.calcite.sql.validate.SqlValidator;
+
+/**
+ * A parameter tested by {@code IS NULL} takes the type of its other uses (F447). In {@code @id IS
+ * NULL OR id = @id} the client renders one {@code ?} for each place the name is written, and each is
+ * typed alone; {@code IS NULL} says nothing of its operand, and Calcite gives it a {@code VARCHAR}.
+ * So a number or a date bound to {@code @id} was refused as text.
+ *
+ * <p>Settled once the statement is validated, when every use has its type, so it does not matter
+ * which is written first. The test is a {@code BOOLEAN} whatever it tests, so nothing around it
+ * changes. A use that does give the parameter a type keeps it (D408), and where uses differ the test
+ * takes the first's: the value must suit them all, and NULL suits any. A parameter that is only
+ * tested stays a {@code VARCHAR}.
+ */
+final class ParameterUses {
+  private final List<Integer> sameAs;
+  private final Set<SqlNode> tested = Collections.newSetFromMap(new IdentityHashMap<>());
+
+  /**
+   * @param sameAs for each {@code ?}, the index of the first {@code ?} bound to the same value; empty
+   *     where nothing repeats
+   */
+  ParameterUses(List<Integer> sameAs) {
+    this.sameAs = sameAs;
+  }
+
+  /** Notes the parameter {@code call} tests, where it is such a test and nothing types it. */
+  void tested(SqlCall call, Predicate<SqlDynamicParam> untyped) {
+    if ((call.getKind() == SqlKind.IS_NULL || call.getKind() == SqlKind.IS_NOT_NULL)
+        && call.operand(0) instanceof SqlDynamicParam use
+        && untyped.test(use)) {
+      tested.add(use);
+    }
+  }
+
+  /** Gives each parameter noted the type of its first other use, now that the statement has them. */
+  void settle(SqlNode validated, SqlValidator validator) {
+    if (tested.isEmpty()) {
+      return;
+    }
+
+    Map<Integer, SqlDynamicParam> typed = new TreeMap<>();
+    each(
+        validated,
+        use -> {
+          if (!tested.contains(use)) {
+            typed.merge(
+                parameter(use), use, (one, other) -> other.getIndex() < one.getIndex() ? other : one);
+          }
+        });
+    for (SqlNode test : tested) {
+      SqlDynamicParam use = typed.get(parameter((SqlDynamicParam) test));
+      if (use != null) {
+        validator.setValidatedNodeType(test, validator.getValidatedNodeType(use));
+      }
+    }
+  }
+
+  /**
+   * The statement's parameters, one field for each {@code ?} in order. Calcite's own counts a {@code
+   * ?} again for each copy a rewrite makes of it, and {@code COALESCE(?, id)} makes two.
+   */
+  static RelDataType rowType(SqlNode validated, SqlValidator validator, RelDataTypeFactory types) {
+    Map<Integer, RelDataType> parameters = new TreeMap<>();
+    each(
+        validated,
+        use -> parameters.computeIfAbsent(use.getIndex(), i -> validator.getValidatedNodeType(use)));
+    List<String> names = new ArrayList<>();
+    for (int i = 0; i < parameters.size(); i++) {
+      names.add("?" + i);
+    }
+    return types.createStructType(new ArrayList<>(parameters.values()), names);
+  }
+
+  private int parameter(SqlDynamicParam use) {
+    return use.getIndex() < sameAs.size() ? sameAs.get(use.getIndex()) : use.getIndex();
+  }
+
+  private static void each(SqlNode statement, Consumer<SqlDynamicParam> use) {
+    statement.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public Void visit(SqlDynamicParam parameter) {
+            use.accept(parameter);
+            return null;
+          }
+        });
+  }
+}

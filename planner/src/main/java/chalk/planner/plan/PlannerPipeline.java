@@ -724,6 +724,7 @@ public final class PlannerPipeline implements AutoCloseable {
             parsed,
             declaredParameterTypes,
             new chalk.planner.types.TypeMapper(planner.getTypeFactory())));
+    planner.repeatParameters(parameterSameAs);
     // The statement's own words, for a refusal that names an expression (D296). Nothing is read
     // from it unless a refusal asks.
     StatementText text = StatementText.of(sql, parserConfig(), catalog.functions());

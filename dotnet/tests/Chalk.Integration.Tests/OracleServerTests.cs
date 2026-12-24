@@ -110,6 +110,22 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("at or above an empty-string parameter", "SELECT id FROM ora.probe WHERE s >= ?", [""]),
         ("at or above a NULL parameter", "SELECT id FROM ora.probe WHERE s >= ?", [null]),
         ("at or above a NULL parameter, or id 1", "SELECT id FROM ora.probe WHERE s >= ? OR id = 1", [null]),
+        ("an optional filter on a number", "SELECT id FROM ora.probe WHERE $1 IS NULL OR i = $1", [7L]),
+        ("an optional filter on a number, left out", "SELECT id FROM ora.probe WHERE $1 IS NULL OR i = $1", [null]),
+        ("an optional filter on a decimal", "SELECT id FROM ora.probe WHERE n > $1 OR $1 IS NULL", [1.5m]),
+        ("an optional filter on a decimal, left out", "SELECT id FROM ora.probe WHERE n > $1 OR $1 IS NULL", [null]),
+        ("an optional filter on a date", "SELECT id FROM ora.probe WHERE $1 IS NULL OR d >= $1", [new DateOnly(2026, 3, 2)]),
+        ("an optional filter on a date, left out", "SELECT id FROM ora.probe WHERE $1 IS NULL OR d >= $1", [null]),
+        ("an optional filter on a timestamp", "SELECT id FROM ora.probe WHERE $1 IS NULL OR ts < $1", [new DateTime(2026, 2, 1)]),
+        ("an optional filter on a timestamp, left out", "SELECT id FROM ora.probe WHERE $1 IS NULL OR ts < $1", [null]),
+        ("an optional filter on a boolean", "SELECT id FROM ora.probe WHERE $1 IS NULL OR flag = $1", [true]),
+        ("an optional filter on a boolean, left out", "SELECT id FROM ora.probe WHERE $1 IS NULL OR flag = $1", [null]),
+        ("an optional filter on a string", "SELECT id FROM ora.probe WHERE $1 IS NULL OR s = $1", ["pad"]),
+        ("an optional filter on a string, left out", "SELECT id FROM ora.probe WHERE $1 IS NULL OR s = $1", [null]),
+        ("a number or the column's own", "SELECT id FROM ora.probe WHERE i = COALESCE(?, i)", [7L]),
+        ("a date or the column's own", "SELECT id FROM ora.probe WHERE d = COALESCE(?, d)", [new DateOnly(2026, 3, 1)]),
+        ("a date or the column's own, left out", "SELECT id FROM ora.probe WHERE d = COALESCE(?, d)", [null]),
+        ("a parameter among numbers", "SELECT id FROM ora.probe WHERE $1 IN (7, 8) AND i = $1", [7L]),
     ];
 
     /// <summary>

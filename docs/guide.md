@@ -1413,6 +1413,18 @@ that stands for an empty list, so an empty list still gives no rows for `IN`. A 
 in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
 type.
 
+`IS NULL` says nothing about what it tests, so there a parameter takes the type of its first
+use that does say. That is what an optional filter needs:
+
+```sql
+WHERE (@from IS NULL OR day >= @from) AND (@id IS NULL OR id = @id)
+```
+
+In `COALESCE`, a parameter takes the type the other values share, so `id = COALESCE(@id, id)`
+works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a parameter takes
+the type of the list, or of the subquery's column. Where the list is parameters alone, as in
+`@me IN @names`, nothing says what any of them is: write `CAST(@me AS VARCHAR) IN @names`.
+
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
 column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
