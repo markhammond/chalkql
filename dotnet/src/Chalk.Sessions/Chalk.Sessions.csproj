@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Sessions</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>Connection keys and live sign-ins for ChalkQL's wire endpoints: a client holds a long-lived key, and it works only while its owner has a multi-factor sign-in from the same address.</Description>
+  </PropertyGroup>
+
+  <!--
+    Sessions are a wire endpoint's way of knowing who connects. They know nothing of any protocol: an
+    endpoint asks them to decide a login, and asks again before each request. They reference ASP.NET Core
+    for the host's sign-in pages, and no other Chalk assembly.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The endpoint reaches the checks a login is made of. They ship together, at one version. -->
+    <InternalsVisibleTo Include="Chalk.Tds" />
+    <InternalsVisibleTo Include="Chalk.Sessions.Tests" />
+    <InternalsVisibleTo Include="Chalk.Tds.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+</Project>
