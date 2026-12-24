@@ -344,8 +344,12 @@ internal static class ParameterBinder
         var shape = rewriter.PrepareShape();
         return expected is null
             ? shape
-            : [.. shape.Select((length, i) =>
-                expected[i] is object?[] elements ? Math.Max(elements.Length, ListLengths.Fewest) : length)];
+            : [.. shape.Select((length, i) => expected[i] switch
+            {
+                object?[] elements => Math.Max(elements.Length, ListLengths.Fewest),
+                DBNull when rewriter.Parameters[i].OptionalList => PlaceholderSlot.NoList,
+                _ => length,
+            })];
     }
 
     /// <summary>How many of a list's expected elements the planner is told the value of.</summary>
@@ -503,7 +507,8 @@ internal static class ParameterBinder
     }
 
     /// <summary>
-    /// The shape of an execution: the list length for each list-valued parameter, and
+    /// The shape of an execution: the list length for each list parameter, one value bound to it being a
+    /// list of that value; <see cref="PlaceholderSlot.NoList"/> for an optional one that is NULL; and
     /// <see cref="PlaceholderSlot.Scalar"/> for the rest.
     /// </summary>
     public static int[] ShapeOf(IReadOnlyList<ParameterDescriptor> parameters, object?[] values)
@@ -515,7 +520,12 @@ internal static class ParameterBinder
         {
             if (!IsList(values[i]))
             {
-                shape[i] = PlaceholderSlot.Scalar;
+                shape[i] = parameters[i] switch
+                {
+                    { OptionalList: true } when values[i] is null or DBNull => PlaceholderSlot.NoList,
+                    { AcceptsList: true } => 1,
+                    _ => PlaceholderSlot.Scalar,
+                };
                 continue;
             }
 
@@ -535,7 +545,7 @@ internal static class ParameterBinder
                 parameter.Subject,
                 $"a list was {how} parameter {parameter}, but it is not in an IN position. "
                 + "Only a parameter whose every occurrence directly follows IN or NOT IN can be "
-                + "expanded into a list.");
+                + "expanded into a list. It may also be tested by IS NULL or IS NOT NULL.");
         }
     }
 
@@ -588,8 +598,9 @@ internal static class ParameterBinder
 
                 default:
                     elements ??= new List<object?>?[parameters.Count];
-                    elements[slot.ParameterIndex] ??=
-                        [.. ((IEnumerable)values[slot.ParameterIndex]!).Cast<object?>()];
+                    elements[slot.ParameterIndex] ??= IsList(values[slot.ParameterIndex])
+                        ? [.. ((IEnumerable)values[slot.ParameterIndex]!).Cast<object?>()]
+                        : [values[slot.ParameterIndex]];
                     value = elements[slot.ParameterIndex]![slot.ElementIndex];
                     break;
             }

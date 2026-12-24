@@ -2060,7 +2060,8 @@ internal sealed class ViewBinding
     /// <param name="Shown">The parameter as the statement writes it, <c>@name</c>, for a refusal.</param>
     /// <param name="Capacity">The most elements a list bound to it holds, padded to this many; or null.</param>
     /// <param name="Length">For a list with no capacity, the length it was bound with, which a rebind keeps; or null.</param>
-    private sealed record Rebindable(string Shown, int? Capacity, int? Length);
+    /// <param name="IsNull">For a list the statement tests with IS NULL, whether it was bound to NULL, which a rebind keeps; or null.</param>
+    private sealed record Rebindable(string Shown, int? Capacity, int? Length, bool? IsNull);
 
     /// <summary>The statement <see cref="_bound"/> holds the values of, for the view's updates.</summary>
     private PreparedQuery? _boundFor;
@@ -2158,13 +2159,23 @@ internal sealed class ViewBinding
 
             var value = Value(name);
             int? length = ParameterBinder.IsList(value) ? Count(value) : null;
+            bool? none = found.OptionalList ? value is null or DBNull : null;
             if (parameter.Capacity is { } capacity)
             {
                 if (!found.AcceptsList)
                 {
                     throw new ArgumentException(
                         $"ViewOptions.Rebindable gives {found} a capacity, and it takes no list: only a parameter "
-                        + "whose every occurrence follows IN or NOT IN does.",
+                        + "that follows IN or NOT IN wherever it is used does.",
+                        "options");
+                }
+
+                if (none is true)
+                {
+                    throw new ArgumentException(
+                        $"ViewOptions.Rebindable gives {found} a capacity, and the view is made with NULL, which "
+                        + "the statement tests for. A view keeps the plan it is made with, so it could take no "
+                        + "list later: make it with one, or leave the capacity out.",
                         "options");
                 }
 
@@ -2178,7 +2189,7 @@ internal sealed class ViewBinding
                 length = null;
             }
 
-            rebindable[name] = new Rebindable(found.ToString(), parameter.Capacity, length);
+            rebindable[name] = new Rebindable(found.ToString(), parameter.Capacity, length, none);
         }
 
         _rebindable = rebindable;
@@ -2209,6 +2220,15 @@ internal sealed class ViewBinding
                         ? "the view declares no rebindable parameters: name them in ViewOptions.Rebindable."
                         : $"@{given.TrimStart('@')} is not rebindable: the view may bind again "
                             + $"{string.Join(", ", _rebindable.Values.Select(r => r.Shown))}.",
+                    "parameters");
+            }
+
+            if (rebindable.IsNull is { } none && none != (value is null or DBNull))
+            {
+                throw new ArgumentException(
+                    $"{rebindable.Shown} was bound to {(none ? "NULL" : "a list")}, and the statement tests it with "
+                    + "IS NULL. A view keeps the plan it is made with, which is for one or the other: make a view "
+                    + "for each.",
                     "parameters");
             }
 
