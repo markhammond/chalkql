@@ -1507,7 +1507,7 @@ public final class PlannerPipeline implements AutoCloseable {
 
     HepPlanner hepPlanner = new HepPlanner(program);
     chalk.planner.diag.HepTransformations.attach(hepPlanner);
-    hepPlanner.setRoot(rel);
+    hepPlanner.setRoot(LiteralLists.gather(rel));
     RelNode reduced = hepPlanner.findBestExp();
 
     RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(reduced.getCluster(), null);
