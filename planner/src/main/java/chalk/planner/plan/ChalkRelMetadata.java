@@ -332,6 +332,20 @@ public final class ChalkRelMetadata {
           .value();
     }
 
+    /** A table in a database: guessed, as Calcite guesses it, but for a list a value is not in. */
+    public @Nullable Double getSelectivity(
+        chalk.planner.plan.rel.SourceScan rel, RelMetadataQuery mq, @Nullable RexNode predicate) {
+      return ChalkSelectivity.guess(predicate, rel.getCluster().getRexBuilder());
+    }
+
+    /** The same while the search is choosing, when what a filter reads is a set of plans (F199). */
+    public @Nullable Double getSelectivity(
+        org.apache.calcite.plan.volcano.RelSubset rel,
+        RelMetadataQuery mq,
+        @Nullable RexNode predicate) {
+      return ChalkSelectivity.guess(predicate, rel.getCluster().getRexBuilder());
+    }
+
     /**
      * A predicate over an aggregate's output (F312 (a)). Calcite's own handler tests the predicate's
      * references, which are the aggregate's <em>output</em> positions, against the group set, which

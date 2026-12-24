@@ -73,6 +73,15 @@ class ParameterListTest {
         .endsWith("WHERE \"volume\" = ? OR \"volume\" = ?");
   }
 
+  /** Twelve unknown values were once expected to leave no rows, and the count of the rest was not sent (F440). */
+  @Test
+  void work_over_what_is_not_in_a_list_is_sent_at_every_length() {
+    for (int length : new int[] {1, 3, 12, 200}) {
+      assertThat(query("SELECT COUNT(*) FROM db.bars WHERE volume NOT IN (" + marks(length) + ")", capabilities -> capabilities, true))
+          .startsWith("SELECT COUNT(*)");
+    }
+  }
+
   private static String marks(int count) {
     return String.join(", ", java.util.Collections.nCopies(count, "?"));
   }
@@ -85,7 +94,13 @@ class ParameterListTest {
       String where,
       java.util.function.UnaryOperator<chalk.ir.v1.SourceCapabilities.Builder> capabilities,
       boolean sendsLists) {
-    String sql = BARS + where;
+    return query(BARS + where, capabilities, sendsLists);
+  }
+
+  private static String query(
+      String sql,
+      java.util.function.UnaryOperator<chalk.ir.v1.SourceCapabilities.Builder> capabilities,
+      boolean sendsLists) {
     RegisteredCatalog catalog =
         new CatalogRegistry()
             .register(

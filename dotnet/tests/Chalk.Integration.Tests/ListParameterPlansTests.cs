@@ -30,7 +30,7 @@ public sealed class ListParameterPlansTests(SharedSidecar sidecar, ITestOutputHe
         "SELECT id FROM main.fills WHERE id NOT IN @xs AND id < 400",
         "SELECT f.id, d.name FROM main.fills AS f JOIN main.desks AS d ON d.id = f.desk WHERE f.id IN @xs AND d.id <> @desk",
         "SELECT desk, COUNT(*) AS n FROM main.fills WHERE qty IN @xs GROUP BY desk HAVING COUNT(*) > @desk",
-        "SELECT id FROM main.fills WHERE id IN @xs AND qty NOT IN @xs ORDER BY id LIMIT 5",
+        "SELECT id FROM main.fills WHERE id IN @xs AND qty NOT IN @xs ORDER BY id LIMIT 500",
         "SELECT id FROM main.fills WHERE desk IN (SELECT id FROM main.desks WHERE id IN @xs) AND id < 300",
         "SELECT found, COUNT(*) AS n FROM (SELECT CASE WHEN id IN @xs THEN 1 ELSE 0 END AS found FROM main.fills) AS t GROUP BY found",
         "SELECT o_orderkey, o_custkey FROM duck.orders WHERE o_custkey IN @xs",
