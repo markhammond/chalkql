@@ -164,7 +164,21 @@ public final class ChalkOperatorTable {
           operandTypes[1] = types.createTypeWithNullability(types.createSqlType(SqlTypeName.INTEGER), true);
         },
         OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER),
-        SqlFunctionCategory.STRING);
+        SqlFunctionCategory.STRING) {
+      // A binary value is refused before Calcite may coerce it to text, which would read its
+      // hexadecimal digits as characters (X'ABCDEF' gave 'a').
+      @Override
+      public boolean checkOperandTypes(
+          org.apache.calcite.sql.SqlCallBinding callBinding, boolean throwOnFailure) {
+        if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(callBinding.getOperandType(0))) {
+          if (throwOnFailure) {
+            throw callBinding.newValidationSignatureError();
+          }
+          return false;
+        }
+        return super.checkOperandTypes(callBinding, throwOnFailure);
+      }
+    };
   }
 
   private static final ImmutableList<org.apache.calcite.sql.SqlOperator> OWN =
