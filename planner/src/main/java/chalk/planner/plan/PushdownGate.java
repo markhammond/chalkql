@@ -864,6 +864,10 @@ public final class PushdownGate {
    * produce {@code ''}, which give NULL there (design 93).
    */
   private static boolean answersAsChalkWithEmptyStringsNull(RexCall call) {
+    // A cut that keeps a character gives '' only for '', which the database does not hold (F465).
+    if (TextCut.is(call)) {
+      return TextCut.length(call) > 0;
+    }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null) {
       return true;
@@ -915,6 +919,13 @@ public final class PushdownGate {
         UserOperators.declarationOf(call.getOperator());
     if (declared != null) {
       return canPushNative(declared);
+    }
+    // F465: a cast's cut to its length, which is SUBSTRING from the first character. A dialect it was
+    // measured on is sent it undeclared; any other, and a source that reads the plan, by declaration.
+    if (TextCut.is(call)
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.cutsTextAsChalkDoes(dialect())) {
+      return !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_SUBSTRING);
     }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {

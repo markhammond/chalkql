@@ -63,6 +63,16 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("POSITION", "SELECT id, POSITION('a' IN s) AS p FROM ora.probe", null),
         ("TRIM", "SELECT id, TRIM(s) AS t FROM ora.probe", null),
         ("CAST to VARCHAR", "SELECT id, CAST(i AS VARCHAR) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(n)", "SELECT id, CAST(s AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST to CHAR(n)", "SELECT id, CAST(s AS CHAR(4)) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(0)", "SELECT id, CAST(s AS VARCHAR(0)) AS v FROM ora.probe", null),
+        ("CAST a number to VARCHAR(n)", "SELECT id, CAST(i AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST an emoji to VARCHAR(n)", "SELECT id, CAST('a\U0001F600bc' AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST a combining accent to VARCHAR(n)", "SELECT id, CAST(s || 'e\u0301x' AS VARCHAR(3)) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(n) in a predicate", "SELECT id FROM ora.probe WHERE CAST(s AS VARCHAR(3)) = 'pad'", null),
+        ("CAST to VARCHAR(n) equal to an empty string", "SELECT id FROM ora.probe WHERE CAST(s AS VARCHAR(3)) = ''", null),
+        ("CAST a parameter to VARCHAR(n)", "SELECT id FROM ora.probe WHERE s = CAST(? AS VARCHAR(3))", ["pads"]),
+        ("CAST an emoji parameter to VARCHAR(n)", "SELECT id, CAST(? AS VARCHAR(2)) AS v FROM ora.probe", ["a\U0001F600bc"]),
         ("CAST to INTEGER", "SELECT id, CAST(n AS INTEGER) AS v FROM ora.probe", null),
         ("CAST to DOUBLE", "SELECT id, CAST(i AS DOUBLE) AS v FROM ora.probe", null),
         ("CAST a string to a date", "SELECT id FROM ora.probe WHERE d = CAST('2026-03-01' AS DATE)", null),
@@ -180,6 +190,11 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
                 Assert.Contains("WHERE", page, StringComparison.Ordinal);
                 Assert.Contains("ORDER BY", page, StringComparison.Ordinal);
                 Assert.Contains("FETCH NEXT 3 ROWS ONLY", page, StringComparison.Ordinal);
+            }
+
+            if (name == "CAST to VARCHAR(n) in a predicate")
+            {
+                Assert.Contains("SUBSTR(\"s\", 1, 3) = 'pad'", Assert.Single(sent), StringComparison.Ordinal);
             }
         }
 

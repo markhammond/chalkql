@@ -411,6 +411,9 @@ public final class SqlBodyInliner extends SqlShuttle {
               // F363, D390: a comparison of two rows as the comparisons of their values.
               : RowComparisonConvertlet.applies(call)
                   ? RowComparisonConvertlet.INSTANCE
+              // F465: a cast to VARCHAR(n) or CHAR(n) keeps the first n characters.
+              : CastToLengthConvertlet.applies(call)
+                  ? CastToLengthConvertlet.INSTANCE
               // D337: TIMESTAMPDIFF stays the call the IR has a function for.
               : call.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF
                       && TimestampDiffConvertlet.unitOf(call) != null

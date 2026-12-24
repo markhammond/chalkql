@@ -50,7 +50,11 @@ public final class ChalkRexExecutor implements RexExecutor {
     // (NULL, 3) > ('M', 0), which is unknown, came out TRUE.
     List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
-      rounded.add(RowComparisons.expandAll(rexBuilder, ChalkRounding.fold(rexBuilder, expression)));
+      // A cut to a length is folded by Chalk's own count of characters (F465).
+      rounded.add(
+          RowComparisons.expandAll(
+              rexBuilder,
+              TextCut.fold(rexBuilder, ChalkRounding.fold(rexBuilder, expression), this)));
     }
 
     List<RexNode> reducible = new java.util.ArrayList<>(constExps.size());
@@ -77,10 +81,12 @@ public final class ChalkRexExecutor implements RexExecutor {
   /**
    * Whether {@code expression} must not be folded: it calls a declared function, or it still rounds
    * something {@link ChalkRounding} could not fold, which Calcite's evaluation would round its own
-   * way.
+   * way, or it still cuts a text {@link TextCut} could not, which Calcite cannot evaluate.
    */
   private static boolean keptAsWritten(RexNode expression) {
-    return callsUserFunction(expression) || ChalkRounding.roundsSomething(expression);
+    return callsUserFunction(expression)
+        || ChalkRounding.roundsSomething(expression)
+        || TextCut.cutsSomething(expression);
   }
 
   /** Whether anything under {@code expression} is a call to a function the catalog declared. */

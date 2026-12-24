@@ -24,6 +24,7 @@ import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.InferTypes;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.util.NlsString;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -175,8 +176,11 @@ public final class ChalkSqlDialects {
    * <p>Calcite's default spells one as {@code CAST(x AS VARCHAR CHARACTER SET "UTF-8")}, which is
    * SQL:2011 and which none of the engines Chalk pushes to parses. Chalk has one encoding — UTF-8,
    * end to end — so the clause carries no information any source could act on, and the precision
-   * goes with it: a source that stores the column already knows how wide it is, and a cast that
-   * declared a width would truncate where Chalk does not.
+   * goes with it: Chalk cuts to a length it was asked for itself, in a call of its own ({@link
+   * TextCut}, F465), and a cast the planner added to a type that has one must not cut.
+   *
+   * <p>A {@code CHAR} is written {@code VARCHAR} (F482): without its length it is one character long
+   * in PostgreSQL, so {@code CAST(name AS CHAR(4))} gave {@code S} for {@code SMITH}.
    *
    * <p>It is reached most often by an entitlement's placeholder, which is a typed NULL of a string
    * column (D161), and by any statement that casts to a string.
@@ -186,7 +190,7 @@ public final class ChalkSqlDialects {
       return null;
     }
     return new SqlDataTypeSpec(
-        new SqlBasicTypeNameSpec(type.getSqlTypeName(), SqlParserPos.ZERO), SqlParserPos.ZERO);
+        new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, SqlParserPos.ZERO), SqlParserPos.ZERO);
   }
 
   /**
