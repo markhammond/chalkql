@@ -423,7 +423,7 @@ public sealed class ListParameterPlansTests(SharedSidecar sidecar, ITestOutputHe
         public void Executed(EntitlementsAuditEvent audited) => Events.Add(audited);
     }
 
-    private sealed class CountingPlanner(IQueryPlanner inner) : IQueryPlanner
+    internal sealed class CountingPlanner(IQueryPlanner inner) : IQueryPlanner
     {
         private int _plans;
 
