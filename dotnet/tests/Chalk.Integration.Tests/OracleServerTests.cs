@@ -231,6 +231,72 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     }
 
     /// <summary>
+    /// An NVARCHAR2 answers as ChalkQL does with everything sent. Oracle holds it as UTF-16, where 😀
+    /// sorts before U+E000, so discovery marks it and an order, a range, a keyset page, MIN, MAX, a
+    /// LIKE with <c>_</c> and a function go through TO_CHAR, while equality, IN and a LIKE of
+    /// <c>%</c> alone are sent over the column as stored.
+    /// </summary>
+    [Fact]
+    public async Task National_strings_answer_as_chalkql_does()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_national");
+        await ExecuteAsync(connectionString, ct, "CREATE TABLE \"names\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"n\" NVARCHAR2(40))");
+        string?[] values = ["a", "z", "\u00E9", "\u4E00", "\uE000", "\uFFFD", "\U0001F600", null, "ab", "a\U0001F600"];
+        await using (var connection = new OracleConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            for (var i = 0; i < values.Length; i++)
+            {
+                await using var insert = connection.CreateCommand();
+                insert.CommandText = "INSERT INTO \"names\" VALUES (:1, :2)";
+                insert.Parameters.Add(new OracleParameter("1", i + 1));
+                insert.Parameters.Add(new OracleParameter("2", OracleDbType.NVarchar2) { Value = (object?)values[i] ?? DBNull.Value });
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_national").Build();
+        Assert.True(source.DescribeSchema().FindTable("names")!.Columns.Single(c => c.Name == "n").Utf16InSource);
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, source);
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, source);
+        var catalog = new CatalogContext { ContextId = "oracle-national", Schemas = [source.DescribeSchema()] };
+
+        (string Sql, object?[]? Parameters, bool Converted)[] probes =
+        [
+            ("SELECT id, n FROM ora.names ORDER BY n, id", null, true),
+            ("SELECT id FROM ora.names WHERE n > ?", ["\uFFFD"], true),
+            ("SELECT id, n FROM ora.names WHERE (n, id) > (?, ?) ORDER BY n, id FETCH FIRST 3 ROWS ONLY", ["\uE000", 0L], true),
+            ("SELECT MIN(n) AS lo, MAX(n) AS hi FROM ora.names", null, true),
+            ("SELECT id FROM ora.names WHERE n LIKE '_'", null, true),
+            ("SELECT id FROM ora.names WHERE n LIKE ?", ["a_"], true),
+            ("SELECT id, CHAR_LENGTH(n) AS c, UPPER(n) AS u FROM ora.names", null, true),
+            ("SELECT id FROM ora.names WHERE n = ?", ["\U0001F600"], false),
+            ("SELECT id FROM ora.names WHERE n IN ('a', '\u4E00')", null, false),
+            ("SELECT id FROM ora.names WHERE n LIKE 'a%'", null, false),
+        ];
+        var disagreements = new List<string>();
+        foreach (var (sql, parameters, converted) in probes)
+        {
+            var (outcome, sent) = await ProbeAsync(sql, parameters, pushing, reference, catalog);
+            var text = string.Join(" | ", sent);
+            if (outcome is not null)
+            {
+                disagreements.Add($"{sql}: {outcome}\n  sent: {text}");
+            }
+            else if (sent.Count == 0 || text.Contains("TO_CHAR", StringComparison.Ordinal) != converted)
+            {
+                disagreements.Add($"{sql}: sent {(converted ? "without" : "with")} TO_CHAR\n  sent: {text}");
+            }
+        }
+
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
     /// Design 95 (F412): a keyset page over a string cursor seeks. Its leading bound is written with
     /// <c>NVL</c> rather than beside its flag in an OR, and Oracle runs the page as an index range
     /// scan; with the OR it read the index from its start. The plan is read from

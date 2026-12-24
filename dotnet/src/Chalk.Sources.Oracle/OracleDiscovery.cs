@@ -148,13 +148,17 @@ internal static class OracleDiscovery
                 }, null);
             case "NVARCHAR2":
                 // The national character set is UTF-16, whose binary order puts a character beyond
-                // U+FFFF before U+E000 to U+FFFF; ChalkQL orders by code point. Its strings are compared
-                // and sorted in ChalkQL.
+                // U+FFFF before U+E000 to U+FFFF; ChalkQL orders by code point. Its equality agrees, so
+                // it is sent as stored, an index included, and the rest through TO_CHAR, which orders
+                // by code point (measured). TO_CHAR fails a value over 4,000 bytes of UTF-8
+                // (ORA-01401), which a column of more than 1,333 characters can hold: such a column's
+                // strings are compared and sorted in ChalkQL.
                 return (new ColumnDescriptor
                 {
                     Name = name,
                     Type = ChalkType.String(nullable),
-                    StringsDifferInSource = true,
+                    Utf16InSource = length <= MaxConvertedLength,
+                    StringsDifferInSource = length > MaxConvertedLength,
                 }, null);
             case "DATE":
                 // Oracle's DATE holds a time of day to the second (decision f).
@@ -172,6 +176,12 @@ internal static class OracleDiscovery
 
         return (null, Refuse("which ChalkQL has no type for"));
     }
+
+    /// <summary>
+    /// The longest <c>NVARCHAR2</c>, in characters, whose every value <c>TO_CHAR</c> converts within a
+    /// <c>VARCHAR2</c>'s 4,000 bytes: three bytes of UTF-8 for each UTF-16 unit at most.
+    /// </summary>
+    internal const int MaxConvertedLength = 4000 / 3;
 
     /// <summary>
     /// A NUMBER as ODP.NET reads it, exactly: a whole <c>NUMBER(p)</c> under 19 digits as the integer

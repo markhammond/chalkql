@@ -1775,6 +1775,17 @@ public static class CatalogValidator
                     $"column '{column.Name}' says PaddedLength {column.PaddedLength}; a padded length is "
                     + "a char(n)'s n, given with StringsDifferInSource, and never negative");
             }
+
+            // Design 93: UTF-16 storage refines how a STRING compares, and differs from the marker
+            // above, which keeps every operation in Chalk; the two together contradict each other.
+            if (column.Utf16InSource && (column.Type.Kind != TypeKind.String || column.StringsDifferInSource))
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.UnsupportedType,
+                    $"{path}.columns[{c}] ({column.Name})",
+                    $"column '{column.Name}' says Utf16InSource; that says how the source holds a STRING "
+                    + "column's values, and a STRING's alone, never with StringsDifferInSource");
+            }
         }
     }
 

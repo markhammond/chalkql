@@ -369,6 +369,18 @@ public sealed class ColumnDescriptor
     /// sets it with the marker; the validator refuses it without <see cref="StringsDifferInSource"/>.
     /// </summary>
     public int PaddedLength { get; init; }
+
+    /// <summary>
+    /// The source holds this STRING column's values as UTF-16 (design 93: Oracle's <c>NVARCHAR2</c>).
+    /// Its equality agrees with Chalk's, and its order and its count of characters don't: a character
+    /// beyond U+FFFF is two units there, so it sorts before U+E000. <c>=</c>, <c>&lt;&gt;</c>,
+    /// <c>IN</c>, joins, grouping and <c>DISTINCT</c> are sent over the column as stored, an index
+    /// included; the rest goes through the dialect's conversion to a character set that orders by
+    /// code point (Oracle's <c>TO_CHAR</c>), or stays in Chalk where the dialect has none. Oracle
+    /// discovery sets it; the validator refuses it on any other type or with
+    /// <see cref="StringsDifferInSource"/>.
+    /// </summary>
+    public bool Utf16InSource { get; init; }
 }
 
 /// <summary>

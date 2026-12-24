@@ -801,6 +801,15 @@ public final class PushdownGate {
   }
 
   /** Whether this source's database stores the empty string as NULL (design 93). */
+  /**
+   * Whether the source's dialect converts a UTF-16 column to a character set that orders by code
+   * point (design 93: Oracle's {@code TO_CHAR}), so that an order, a search or a function over one is
+   * sent through the conversion rather than kept in Chalk.
+   */
+  public boolean convertsUtf16() {
+    return dialect() != null && SourceDialects.utf16Conversion(dialect()) != null;
+  }
+
   private boolean emptyStringIsNull() {
     return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
         && SourceDialects.storesEmptyStringAsNull(dialect());
