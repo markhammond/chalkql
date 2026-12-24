@@ -70,7 +70,7 @@ public static class Chapter08Parameters
         }
 
         Console.WriteLine();
-        Console.WriteLine("    A list parameter is planned per list length: n literals make an");
+        Console.WriteLine("    A short list is planned per list length: n literals make an");
         Console.WriteLine("    n-dependent plan, so the two runs above have different digests and");
         Console.WriteLine("    each length is compiled once and cached on the PreparedQuery.");
     }

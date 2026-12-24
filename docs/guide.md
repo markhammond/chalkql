@@ -1389,6 +1389,24 @@ Say a parameter always comes after `IN` or `NOT IN`, and you bind a non-string
 enumerable to it. It then expands into an `IN (?, ?, …)` list, as in Dapper. An empty
 list gives no rows for `IN`, and all rows for `NOT IN`.
 
+Hint a list at prepare to plan it once for every length:
+
+```csharp
+var query = await engine.PrepareAsync(
+    "SELECT symbol, ts, close FROM bars WHERE symbol IN @symbols",
+    new { symbols = new[] { "BTCUSDT", "ETHUSDT", "SOLUSDT" } });
+```
+
+Hint a list of a typical length: the plan is chosen for the rows it would find. Lists of
+other lengths then run that plan. A length is still planned for itself where the list is
+empty, is longer than a database takes (`SourceCapabilities.MaxInList`), or is compared
+inside a join's own condition.
+
+Without a hint, each length under 20 is planned when it is first bound, and a longer list
+shares a plan with those within ten times its length: 20 to 199 elements, 200 to 1,999, and
+so on. An entitled statement's plan is checked against its policy at each length, hinted or
+not.
+
 A list written out as a `VALUES` table is the same list: `x = ANY (VALUES (@a), (@b))` and
 `x IN (VALUES (@a), (@b))` are planned as `x IN (@a, @b)`, and `x <> ALL (VALUES …)` as
 `x NOT IN (…)`. Any other comparison over such a list is the comparison with each value,
@@ -4321,7 +4339,7 @@ source for.
       report's.
 
      The client checks every plan a statement runs, not only the one it was prepared with:
-     each further length of a list parameter is planned at its first execution, and a
+     each further length of a list parameter has its plan checked at its first execution, and a
      refresh that [defers its planning](#leaving-statistics-and-plans-to-the-background) can
      swap a new plan in. Such a plan must also come with the same report as the prepared
      one, since the statement's labels and audit events describe that report. A list length

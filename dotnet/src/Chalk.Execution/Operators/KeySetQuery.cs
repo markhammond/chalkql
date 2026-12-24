@@ -119,14 +119,21 @@ internal sealed class KeySetQuery
         return string.Concat(text.AsSpan(0, at), replacement.ToString(), text.AsSpan(at + 1));
     }
 
-    /// <summary>
-    /// The index of the <paramref name="ordinal"/>-th top-level <c>?</c>, or -1. Quote-aware: a
-    /// <c>?</c> inside <c>'…'</c> or <c>"…"</c> is a character of a value or a name, not a
-    /// placeholder, and doubled quotes escape themselves in both.
-    /// </summary>
+    /// <summary>The index of the <paramref name="ordinal"/>-th top-level <c>?</c>, or -1.</summary>
     private static int PlaceholderAt(string text, int ordinal)
     {
-        var seen = 0;
+        var marks = Placeholders(text);
+        return ordinal < marks.Count ? marks[ordinal] : -1;
+    }
+
+    /// <summary>
+    /// The index of each top-level <c>?</c>, in order. Quote-aware: a <c>?</c> inside <c>'…'</c> or
+    /// <c>"…"</c> is a character of a value or a name, not a placeholder, and doubled quotes escape
+    /// themselves in both.
+    /// </summary>
+    internal static IReadOnlyList<int> Placeholders(string text)
+    {
+        var marks = new List<int>();
         var i = 0;
         while (i < text.Length)
         {
@@ -139,18 +146,13 @@ internal sealed class KeySetQuery
 
             if (c == '?')
             {
-                if (seen == ordinal)
-                {
-                    return i;
-                }
-
-                seen++;
+                marks.Add(i);
             }
 
             i++;
         }
 
-        return -1;
+        return marks;
     }
 
     /// <summary>The index just past a quoted run starting at <paramref name="start"/>.</summary>
