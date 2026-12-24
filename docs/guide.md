@@ -2025,22 +2025,26 @@ rename anything to suit it:
   ```
 - **The names ChalkQL writes into a policy itself**, such as a tenancy column in the row
   predicate or a column filled into a mask template, are quoted where they need it.
+- **A reserved word straight after `AS` is the name you are giving**, and is that name wherever
+  the statement uses it. `SELECT YEAR(ts) AS year, SUM(qty) AS value FROM trades GROUP BY
+  YEAR(ts) ORDER BY year` needs no quotes, and its columns are called `year` and `value`.
 - **A reserved word that names nothing** is refused, saying so and how to quote it.
 - **A word SQL reads as a function without parentheses** (`USER`, `CURRENT_USER`,
   `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME` and their kin) is the function wherever
   it is written unquoted, so it never reaches a column of the same name. Where such a
-  column is in scope, the statement or condition is refused as ambiguous. Quote the name
-  to read the column: `WHERE "User" = 'ann'`.
+  column is in scope, or a name you gave after `AS`, the statement or condition is refused
+  as ambiguous. Quote the name to read the column: `WHERE "User" = 'ann'`.
 
 ## SQL dialect
 
-By default, statements are standard SQL. Some familiar non-standard forms need a dialect
-that allows them: `!=` for `<>`, `%` for `MOD`, `GROUP BY` on a `SELECT` alias, and
-`OFFSET` before `LIMIT`. A statement asks for one like this:
+By default, statements are standard SQL, with `!=` for `<>` and `%` for `MOD` as most
+databases have them. Some familiar non-standard forms need a dialect that allows them:
+`GROUP BY` on a `SELECT` alias, and `OFFSET` before `LIMIT`. A statement asks for one like
+this:
 
 ```csharp
 await engine.PrepareAsync(
-    "SELECT currency, COUNT(*) AS n FROM usd_rates WHERE currency != 'EUR' GROUP BY currency",
+    "SELECT UPPER(currency) AS code, COUNT(*) AS n FROM usd_rates GROUP BY code",
     new PrepareOptions { Conformance = SqlConformance.Lenient });
 ```
 
@@ -2058,7 +2062,9 @@ accepted. It has a member for each level the sidecar's Calcite has: `Default`,
 `Pragmatic2003`, `MySql5`, `Oracle10`, `Oracle12`, `SqlServer2008`, `Presto`,
 `BigQuery`. You choose it per statement, so one engine can serve queries written to
 different rules. Stricter levels reject more, not less. For example, SQL:2003 requires a
-`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`.
+`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`. The three
+`Strict` levels also refuse `!=` and `%`, and the two for Oracle refuse `%`, which Oracle does
+not have. At every level, a column of a grouped query must be grouped by or aggregated.
 
 `SqlConformance` and `SqlLibrary` (both in `Chalk.Catalog`) are names, not numbers.
 `SqlConformance.Lenient.Name` is `"LENIENT"`, Calcite's own constant, and that name is
@@ -2070,6 +2076,33 @@ the engine is created for a source's `DialectProfile`.
 
 Identifier quoting and case sensitivity are *not* part of the dialect. They are the same
 under every level, `Babel` included (see [Identifiers](#identifiers)).
+
+### Functions that need no library
+
+A function has a place in every statement, with no function library to ask for, when the
+databases that have it agree on what it means. Where they disagree, as on `CONCAT` and
+`SUBSTR`, you name the one you mean: `Libraries = [SqlLibrary.Postgresql]`. Beside standard
+SQL's own functions, these need none:
+
+| Function | What it gives |
+|---|---|
+| `LENGTH(x)` | The number of characters, as `CHAR_LENGTH(x)`. MySQL alone counts bytes. |
+| `LEFT(x, n)`, `RIGHT(x, n)` | The first and last characters ([below](#text-cut-to-a-length)). |
+| `ILIKE`, `STARTS_WITH`, `ENDS_WITH`, `LTRIM`, `RTRIM` | As PostgreSQL and DuckDB have them. |
+| `IFNULL(x, y)`, `NVL(x, y)` | `y` where `x` is NULL, as `COALESCE(x, y)`. |
+| `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
+| `GREATEST(…)`, `LEAST(…)` | The greatest or least of its arguments. |
+| `POW(x, y)` | `POWER(x, y)`. |
+| `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
+| `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
+| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+
+`CAST(x AS TEXT)` is `CAST(x AS VARCHAR)`. `ANY_VALUE(x)` gives the least of a group's values,
+so it is the same on every run, and is NULL only where the group has no value. `FLOOR`,
+`CEIL`, `ROUND` and `TRUNCATE` of a whole number give it back, and `ROUND(1250, -2)` is
+`1300`.
+
+You cannot declare a function of your own by any of these names ([Functions](#functions)).
 
 ### `LIKE`
 
@@ -2422,10 +2455,10 @@ await engine.PrepareAsync(
     });
 
 // And a much smaller set of reserved words: value, year, user, start, language,
-// system and position are ordinary identifiers here, and parse failures
-// everywhere else. (table and select stay reserved.)
+// system and position are ordinary identifiers here. Everywhere else they are
+// names only after AS. (table and select stay reserved.)
 await engine.PrepareAsync(
-    "SELECT id AS value FROM events",
+    "SELECT value.id FROM events value",
     new PrepareOptions { Conformance = SqlConformance.Babel });
 ```
 
@@ -3615,7 +3648,8 @@ A schema declares functions the way it declares tables, and they travel with the
 catalog. Declaring one moves the catalog's *epoch* (its version), and every plan made in
 that epoch knows about the function. A function may not take a name a built-in already
 has. That is a registration error, not a shadowing, so a query that means `UPPER` never
-quietly gets somebody else's.
+quietly gets somebody else's. The built-in names include those
+[that need no library](#functions-that-need-no-library), such as `LENGTH` and `DATE_TRUNC`.
 
 ```csharp
 var source = new PocoSourceBuilder("mem")

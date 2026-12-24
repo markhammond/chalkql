@@ -89,7 +89,7 @@ public final class RegisteredCatalog {
       for (Schema schema : descriptor.getSchemasList()) {
         built.add(new ChalkSchema(schema, nullability.ofSchema(policy, schema.getName())));
       }
-      SchemaPlus root = Frameworks.createRootSchema(true);
+      SchemaPlus root = newRoot();
       SchemaPlus first = null;
       for (ChalkSchema schema : built) {
         SchemaPlus added = root.add(schema.name(), schema);
@@ -120,6 +120,17 @@ public final class RegisteredCatalog {
     return descriptor.getJoinPolicy();
   }
 
+  /**
+   * An empty root, which knows the type {@code TEXT} (D415): {@code VARCHAR} by the name PostgreSQL,
+   * DuckDB and SQLite give text of any length. The root is where Calcite looks a type's name up, for a
+   * statement, a policy and a function's body alike.
+   */
+  private static SchemaPlus newRoot() {
+    SchemaPlus root = Frameworks.createRootSchema(true);
+    root.add("TEXT", types -> types.createSqlType(org.apache.calcite.sql.type.SqlTypeName.VARCHAR));
+    return root;
+  }
+
   /** Validates the descriptor and builds the Calcite schemas. */
   public static RegisteredCatalog of(CatalogContext descriptor) {
     CatalogValidator.validate(descriptor);
@@ -130,7 +141,7 @@ public final class RegisteredCatalog {
       schemas.add(new ChalkSchema(schema));
     }
 
-    SchemaPlus root = Frameworks.createRootSchema(true);
+    SchemaPlus root = newRoot();
     SchemaPlus first = null;
     for (ChalkSchema schema : schemas) {
       SchemaPlus added = root.add(schema.name(), schema);
@@ -171,7 +182,7 @@ public final class RegisteredCatalog {
 
   private static SchemaPlus defaultSchemaWith(
       java.util.List<ChalkSchema> over, String name, org.apache.calcite.schema.Schema extra) {
-    SchemaPlus root = Frameworks.createRootSchema(true);
+    SchemaPlus root = newRoot();
     SchemaPlus first = null;
     for (ChalkSchema schema : over) {
       SchemaPlus added = root.add(schema.name(), schema);

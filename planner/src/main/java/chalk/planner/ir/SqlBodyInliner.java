@@ -418,6 +418,9 @@ public final class SqlBodyInliner extends SqlShuttle {
               : call.getOperator() == chalk.planner.plan.ChalkOperatorTable.LEFT
                       || call.getOperator() == chalk.planner.plan.ChalkOperatorTable.RIGHT
                   ? LeftRightConvertlet.INSTANCE
+              // D415: the ordinary functions that are other expressions by a short name.
+              : WrittenOutConvertlets.get(call) != null
+                  ? WrittenOutConvertlets.get(call)
               // D337: TIMESTAMPDIFF stays the call the IR has a function for.
               : call.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF
                       && TimestampDiffConvertlet.unitOf(call) != null

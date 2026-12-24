@@ -181,6 +181,88 @@ public final class ChalkOperatorTable {
     };
   }
 
+  /**
+   * {@code TRUNC(x [, digits])} over numbers, the name PostgreSQL, DuckDB, SQLite and Oracle give
+   * {@code TRUNCATE} (D415).
+   */
+  public static final SqlFunction TRUNC =
+      new SqlFunction(
+          "TRUNC",
+          SqlKind.OTHER_FUNCTION,
+          SqlStdOperatorTable.TRUNCATE.getReturnTypeInference(),
+          null,
+          SqlStdOperatorTable.TRUNCATE.getOperandTypeChecker(),
+          SqlFunctionCategory.NUMERIC);
+
+  /**
+   * {@code DATE_TRUNC('month', x)}, as PostgreSQL and DuckDB have it (D415): the start of the unit
+   * that holds {@code x}, in {@code x}'s own type. {@code DATE_TRUNC(x, MONTH)} is BigQuery's, and
+   * stays that library's.
+   */
+  public static final SqlFunction DATE_TRUNC = new DateTrunc();
+
+  /**
+   * ChalkQL's {@code DATE_TRUNC}, beside BigQuery's of the same name, whose unit is a word and comes
+   * last. Calcite chooses by name and count alone, so it would give every call to this one. A call
+   * with a unit for its second operand is the library's where the request named it, and is refused
+   * where it did not.
+   */
+  private static final class DateTrunc extends SqlFunction {
+    DateTrunc() {
+      super(
+          "DATE_TRUNC",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG1_NULLABLE,
+          null,
+          OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.DATETIME),
+          SqlFunctionCategory.TIMEDATE);
+    }
+
+    @Override
+    public boolean checkOperandTypes(
+        org.apache.calcite.sql.SqlCallBinding binding, boolean throwOnFailure) {
+      if (!(binding.operand(1) instanceof org.apache.calcite.sql.SqlIntervalQualifier)) {
+        return super.checkOperandTypes(binding, throwOnFailure);
+      }
+      java.util.List<org.apache.calcite.sql.SqlOperator> named = new java.util.ArrayList<>();
+      binding
+          .getValidator()
+          .getOperatorTable()
+          .lookupOperatorOverloads(
+              getNameAsId(),
+              null,
+              org.apache.calcite.sql.SqlSyntax.FUNCTION,
+              named,
+              org.apache.calcite.sql.validate.SqlNameMatchers.withCaseSensitive(false));
+      for (org.apache.calcite.sql.SqlOperator other : named) {
+        if (other != this) {
+          ((org.apache.calcite.sql.SqlBasicCall) binding.getCall()).setOperator(other);
+          return other.checkOperandTypes(asCalled(binding), throwOnFailure);
+        }
+      }
+      if (throwOnFailure) {
+        throw binding.newValidationSignatureError();
+      }
+      return false;
+    }
+
+    /** Asked straight after {@link #checkOperandTypes}, which may have made the call a library's. */
+    @Override
+    public org.apache.calcite.rel.type.RelDataType inferReturnType(
+        org.apache.calcite.sql.SqlOperatorBinding binding) {
+      return binding instanceof org.apache.calcite.sql.SqlCallBinding written
+              && written.getCall().getOperator() != this
+          ? written.getCall().getOperator().inferReturnType(asCalled(written))
+          : super.inferReturnType(binding);
+    }
+
+    private static org.apache.calcite.sql.SqlCallBinding asCalled(
+        org.apache.calcite.sql.SqlCallBinding binding) {
+      return new org.apache.calcite.sql.SqlCallBinding(
+          binding.getValidator(), binding.getScope(), binding.getCall());
+    }
+  }
+
   private static final ImmutableList<org.apache.calcite.sql.SqlOperator> OWN =
       ImmutableList.of(
           LEAST,
@@ -197,7 +279,18 @@ public final class ChalkOperatorTable {
           org.apache.calcite.sql.fun.SqlLibraryOperators.LTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.RTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH,
-          org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH);
+          org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH,
+          // D415: a function every database that has it means the same by needs no library. LENGTH
+          // is the one exception: it counts characters, and MySQL's counts bytes.
+          TRUNC,
+          DATE_TRUNC,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.POW,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.LENGTH,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.IFNULL,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.NVL,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.IF,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.STRING_AGG,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.ARRAY_AGG);
 
   /** The precision of {@code CURRENT_TIMESTAMP} and {@code LOCALTIMESTAMP} when none is written. */
   public static final int DEFAULT_TIMESTAMP_PRECISION = 6;
@@ -335,6 +428,6 @@ public final class ChalkOperatorTable {
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+ORDINARY";
   }
 }

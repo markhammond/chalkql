@@ -257,14 +257,16 @@ public final class DescriptorConverter {
     // in a statement (ReservedNames); the policy compiler quotes the names it writes itself.
     List<List<String>> tables = ImmutableList.<List<String>>builder().add(qualified).addAll(parents).build();
     SqlNode parsed;
+    String ambiguous;
     try {
-      parsed =
+      var reserved =
           chalk.planner.plan.ReservedWords.parse(
-                  text,
-                  parserConfig,
-                  word -> name(tables, word, true),
-                  t -> SqlParser.create(t, parserConfig).parseQuery())
-              .node();
+              text,
+              parserConfig,
+              word -> name(tables, word, true),
+              t -> SqlParser.create(t, parserConfig).parseQuery());
+      parsed = reserved.node();
+      ambiguous = chalk.planner.plan.ReservedWords.ambiguousLabel(parsed, reserved.labels());
     } catch (org.apache.calcite.sql.parser.SqlParseException e) {
       throw new PolicyException(
           ErrorCode.INVALID_ENTITLEMENT,
@@ -277,7 +279,9 @@ public final class DescriptorConverter {
               + ". Its row predicate, rule conditions, masks and placeholders are SQL in Chalk's own"
               + " dialect over the table's columns and @ctx names.");
     }
-    String ambiguous = chalk.planner.plan.ReservedWords.ambiguity(parsed, word -> name(tables, word, false));
+    if (ambiguous == null) {
+      ambiguous = chalk.planner.plan.ReservedWords.ambiguity(parsed, word -> name(tables, word, false));
+    }
     if (ambiguous != null) {
       throw new PolicyException(
           ErrorCode.INVALID_ENTITLEMENT,

@@ -4,13 +4,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlIdentifier;
+import org.apache.calcite.sql.SqlJoin;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.SqlOrderBy;
+import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.SqlSyntax;
+import org.apache.calcite.sql.SqlWith;
 import org.apache.calcite.sql.parser.SqlAbstractParserImpl;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.parser.SqlParser;
@@ -27,12 +33,15 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *   <li>A parse that stops at a reserved word naming a schema, table or column is given the word
  *       quoted, in the catalog's spelling, and parsed again. Text that parses today is never
  *       touched, so nothing that runs changes meaning.
+ *   <li>One written straight after {@code AS} is the name being given, as in {@code SELECT total AS
+ *       value}, and is quoted as written. It is then that name wherever the statement uses it, as in
+ *       {@code ORDER BY value}.
  *   <li>A reserved word that names nothing is refused saying so and how to quote it, ahead of the
  *       parser's own message, whose list of expected tokens is cut short.
  *   <li>A word SQL reads as a function without parentheses, such as {@code USER} or {@code
  *       CURRENT_DATE}, parses wherever it is written, so it never reaches a column of that name.
- *       Where such a column is in scope the text is refused as ambiguous rather than read either
- *       way.
+ *       Where such a column is in scope, or a name given after {@code AS} could be meant, the text
+ *       is refused as ambiguous rather than read either way.
  * </ul>
  */
 public final class ReservedWords {
@@ -64,7 +73,20 @@ public final class ReservedWords {
   private static final String EXPECTING = "Was expecting one of:";
 
   private static final Pattern ENCOUNTERED =
-      Pattern.compile("Encountered \"(?:[^\"]*\\s)?([A-Za-z_][A-Za-z0-9_]*)\"");
+      Pattern.compile("Encountered \"((?:[^\"\\\\]++|\\\\.)*+)\"");
+
+  /** What a query begins with: after {@code AS}, one that lacks its parentheses, and not a name. */
+  private static final Set<String> QUERY = Set.of("SELECT", "VALUES", "WITH");
+
+  /** A text in quotes, a comment, or a name in quotes, whose apostrophe starts no text. */
+  private static final Pattern NOT_CODE =
+      Pattern.compile("'[^']*'|\"[^\"]*\"|--[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
+
+  private static final Pattern WORD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
+  /** Text that ends in the word {@code AS}, but for spaces. */
+  private static final Pattern AFTER_AS =
+      Pattern.compile("(?<![A-Za-z0-9_$])AS\\s+$", Pattern.CASE_INSENSITIVE);
 
   private static final Pattern NEAR_KEYWORD = Pattern.compile("near the keyword '[A-Za-z_]+'");
 
@@ -76,8 +98,12 @@ public final class ReservedWords {
     T parse(String text) throws SqlParseException;
   }
 
-  /** What a parse gave, and the text it gave it for: the host's, with any reserved name quoted. */
-  public record Parsed<T>(T node, String text) {}
+  /**
+   * What a parse gave, and the text it gave it for: the host's, with any reserved name quoted.
+   *
+   * @param labels the reserved words the text gives as names after {@code AS}, as it writes them
+   */
+  public record Parsed<T>(T node, String text, Set<String> labels) {}
 
   /** A word of the text, at {@code [start, end)}. */
   private record Word(String text, int start, int end) {}
@@ -94,12 +120,13 @@ public final class ReservedWords {
       String text, SqlParser.Config config, Function<String, @Nullable String> names, Parse<T> parse)
       throws SqlParseException {
     String current = text;
+    Set<String> labels = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     for (int quoted = 0; ; quoted++) {
       try {
-        return new Parsed<>(parse.parse(current), current);
+        return new Parsed<>(parse.parse(current), current, labels);
       } catch (SqlParseException e) {
         List<Word> reserved = reservedNear(current, e, config);
-        String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names) : null;
+        String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels) : null;
         if (next == null) {
           throw explained(e, reserved.isEmpty() ? null : reserved.get(0).text());
         }
@@ -108,16 +135,51 @@ public final class ReservedWords {
     }
   }
 
-  /** The text with the first of these words the catalog names quoted, or null where it names none. */
+  /**
+   * The text with the first of these words that is a name quoted, or null where none is: one given
+   * after {@code AS}, which joins {@code labels}, one the catalog names, or one of the labels.
+   */
   private static @Nullable String quoteNamed(
-      String text, List<Word> reserved, Function<String, @Nullable String> names) {
+      String text,
+      List<Word> reserved,
+      Function<String, @Nullable String> names,
+      Set<String> labels) {
     for (Word word : reserved) {
-      String spelling = names.apply(word.text());
+      String spelling;
+      if (AFTER_AS.matcher(text).region(0, word.start()).find()) {
+        spelling = given(text, word.text());
+      } else {
+        spelling = names.apply(word.text());
+        if (spelling == null) {
+          spelling = given(text, word.text());
+        }
+      }
+      if (word.text().equals(spelling)) {
+        labels.add(spelling);
+      }
       if (spelling != null) {
         return text.substring(0, word.start()) + quote(spelling) + text.substring(word.end());
       }
     }
     return null;
+  }
+
+  /** The word itself where the text gives it as a name after an {@code AS}, or null. */
+  private static @Nullable String given(String text, String word) {
+    String code =
+        NOT_CODE
+            .matcher(text)
+            .replaceAll(
+                skipped ->
+                    skipped.group().startsWith("\"")
+                        ? Matcher.quoteReplacement(skipped.group())
+                        : " ".repeat(skipped.group().length()));
+    return !QUERY.contains(word.toUpperCase(Locale.ROOT))
+            && Pattern.compile("(?<![A-Za-z0-9_$])AS\\s+\"?" + word + "(?![A-Za-z0-9_$])", Pattern.CASE_INSENSITIVE)
+                .matcher(code)
+                .find()
+        ? word
+        : null;
   }
 
   /**
@@ -143,6 +205,10 @@ public final class ReservedWords {
 
           @Override
           public Void visit(SqlCall call) {
+            if (call.getKind() == SqlKind.AS) {
+              // What follows AS gives a name, and does not read one.
+              return found[0] == null ? call.operand(0).accept(this) : null;
+            }
             if (found[0] == null
                 && call.getOperator().getSyntax() == SqlSyntax.FUNCTION_ID
                 && call.operandCount() == 0) {
@@ -154,24 +220,157 @@ public final class ReservedWords {
     return found[0];
   }
 
-  private static @Nullable String refusal(
-      String word, SqlParserPos pos, Function<String, @Nullable String> columns) {
-    String function = word.toUpperCase(Locale.ROOT);
-    String column = NILADIC.contains(function) ? columns.apply(word) : null;
-    if (column == null) {
+  /**
+   * Refuses a text that gives a word SQL reads as a call without parentheses as a name after {@code
+   * AS}, and then writes it unquoted where the name could be meant: {@code SELECT day AS current_date
+   * … ORDER BY current_date} would be ordered by today's date, and so not at all.
+   *
+   * <p>A name is in scope where SQL has it so. {@code SELECT CURRENT_DATE - 1 AS current_date} calls
+   * the function, as a list does not see the names it gives, and a name given to the function itself
+   * is the same thing read either way.
+   *
+   * @return the refusal, or null where there is none
+   */
+  public static @Nullable String ambiguousLabel(SqlNode node, Set<String> labels) {
+    for (String label : labels) {
+      if (NILADIC.contains(label.toUpperCase(Locale.ROOT))) {
+        LabelUses uses = new LabelUses(label);
+        node.accept(uses);
+        if (uses.refusal != null) {
+          return uses.refusal;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Finds a word that SQL reads as a function where a name given after {@code AS} is in scope. */
+  private static final class LabelUses extends SqlBasicVisitor<Void> {
+    private final String label;
+    private boolean inScope;
+    private @Nullable String refusal;
+
+    LabelUses(String label) {
+      this.label = label;
+    }
+
+    @Override
+    public Void visit(SqlIdentifier id) {
+      if (inScope && refusal == null && isFunction(id)) {
+        refusal = refusal(label, id.getParserPosition(), "a name given after AS", "name");
+      }
       return null;
     }
+
+    @Override
+    public Void visit(SqlCall call) {
+      if (isFunction(call)) {
+        if (inScope && refusal == null) {
+          refusal = refusal(label, call.getParserPosition(), "a name given after AS", "name");
+        }
+        return null;
+      }
+      if (call.getKind() == SqlKind.AS) {
+        return call.operand(0).accept(this);
+      }
+      if (call instanceof SqlSelect select) {
+        visit(inScope, select.getFrom());
+        boolean from = inScope || gives(select.getFrom());
+        visit(from, select.getSelectList(), select.getWhere());
+        visit(
+            from || gives(select.getSelectList()),
+            select.getGroup(),
+            select.getHaving(),
+            select.getWindowList(),
+            select.getQualify(),
+            select.getOrderList());
+        return null;
+      }
+      if (call instanceof SqlOrderBy order) {
+        visit(inScope, order.query);
+        visit(inScope || gives(order.query), order.orderList);
+        return null;
+      }
+      if (call instanceof SqlJoin join) {
+        visit(inScope, join.getLeft(), join.getRight());
+        visit(inScope || gives(join.getLeft()) || gives(join.getRight()), join.getCondition());
+        return null;
+      }
+      if (call instanceof SqlWith with) {
+        visit(inScope || gives(with.withList), with.withList, with.body);
+        return null;
+      }
+      return super.visit(call);
+    }
+
+    private void visit(boolean scope, @Nullable SqlNode... nodes) {
+      boolean outer = inScope;
+      inScope = scope;
+      for (SqlNode node : nodes) {
+        if (node != null) {
+          node.accept(this);
+        }
+      }
+      inScope = outer;
+    }
+
+    /** Whether anything in {@code node} is given the name, but the function of that name. */
+    private boolean gives(@Nullable SqlNode node) {
+      if (node == null) {
+        return false;
+      }
+      boolean[] given = new boolean[1];
+      node.accept(
+          new SqlBasicVisitor<Void>() {
+            @Override
+            public Void visit(SqlCall call) {
+              given[0] |=
+                  call.getKind() == SqlKind.AS
+                      && call.operand(1) instanceof SqlIdentifier name
+                      && name.isSimple()
+                      && name.getSimple().equalsIgnoreCase(label)
+                      && !isFunction(call.operand(0));
+              return super.visit(call);
+            }
+          });
+      return given[0];
+    }
+
+    /** Whether this is the function, which the parse may have left as an unquoted name. */
+    private boolean isFunction(SqlNode node) {
+      return node instanceof SqlIdentifier id
+          ? id.names.size() == 1
+              && !id.isComponentQuoted(0)
+              && id.names.get(0).equalsIgnoreCase(label)
+          : node instanceof SqlCall call
+              && call.getOperator().getSyntax() == SqlSyntax.FUNCTION_ID
+              && call.operandCount() == 0
+              && call.getOperator().getName().equalsIgnoreCase(label);
+    }
+  }
+
+  private static @Nullable String refusal(
+      String word, SqlParserPos pos, Function<String, @Nullable String> columns) {
+    String column = NILADIC.contains(word.toUpperCase(Locale.ROOT)) ? columns.apply(word) : null;
+    return column == null ? null : refusal(column, pos, "a column here", "column");
+  }
+
+  private static String refusal(String column, SqlParserPos pos, String what, String read) {
+    String function = column.toUpperCase(Locale.ROOT);
     return "'"
         + column
         + "' at line "
         + pos.getLineNum()
         + ", column "
         + pos.getColumnNum()
-        + " is a column here and also SQL's "
+        + " is "
+        + what
+        + " and also SQL's "
         + function
         + ", which is read as the function wherever it is written unquoted: quote it as \""
         + column
-        + "\" to read the column";
+        + "\" to read the "
+        + read;
   }
 
   /** The parser's message for {@code e}, naming the reserved word it stopped at, expected tokens cut short. */
@@ -207,10 +406,18 @@ public final class ReservedWords {
       return List.of();
     }
 
-    Word word = null;
+    List<Word> near = new ArrayList<>();
     Matcher encountered = ENCOUNTERED.matcher(message);
     if (encountered.find()) {
-      word = find(text, encountered.group(1), at);
+      // The parser may show more than the word it stopped at, as in "year DESC" and ". year".
+      Matcher words = WORD.matcher(encountered.group(1));
+      while (words.find()) {
+        Word word = find(text, words.group(), near.isEmpty() ? at : near.get(near.size() - 1).end());
+        if (word == null) {
+          break;
+        }
+        near.add(word);
+      }
     } else if (NEAR_KEYWORD.matcher(message).find()) {
       Word keyword = wordAt(text, at);
       int next = keyword == null ? at : keyword.end();
@@ -218,14 +425,16 @@ public final class ReservedWords {
           && (Character.isWhitespace(text.charAt(next)) || text.charAt(next) == '(')) {
         next++;
       }
-      word = next < text.length() ? wordAt(text, next) : null;
+      Word word = next < text.length() ? wordAt(text, next) : null;
+      if (word != null) {
+        near.add(word);
+      }
     }
 
     SqlAbstractParserImpl.Metadata metadata =
         config.parserFactory().getParser(new java.io.StringReader("")).getMetadata();
-    return word != null && metadata.isReservedWord(word.text().toUpperCase(Locale.ROOT))
-        ? List.of(word)
-        : List.of();
+    near.removeIf(word -> !metadata.isReservedWord(word.text().toUpperCase(Locale.ROOT)));
+    return near;
   }
 
   /** {@code word} as a whole word at or after {@code from}, matched without regard to case. */
