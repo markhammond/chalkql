@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Apache.Arrow;
@@ -13,6 +14,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -23,8 +25,10 @@ namespace Chalk.FlightSql.Tests;
 
 /// <summary>
 /// The endpoint in an ASP.NET Core host on the in-memory test server: no port is opened, and every call
-/// goes through the host's whole pipeline. The test brings its own authentication scheme, which names the
-/// caller from a request header, and its own clock.
+/// goes through the host's whole pipeline. A test that wants a real server, or whose client is another
+/// program, gives a Unix socket for Kestrel to listen on instead, and no port is opened then either. The
+/// test brings its own authentication scheme, which names the caller from a request header, and its own
+/// clock.
 /// </summary>
 public sealed class EndpointHost : IAsyncDisposable
 {
@@ -32,13 +36,15 @@ public sealed class EndpointHost : IAsyncDisposable
     public const string AddressHeader = "x-test-address";
 
     private readonly WebApplication _app;
-    private readonly TestServer _server;
+    private readonly Func<HttpMessageHandler> _connect;
+    private readonly bool _overSocket;
     private readonly List<GrpcChannel> _channels = [];
 
-    private EndpointHost(WebApplication app, FakeTimeProvider clock, CapturedLog log, IDataProtectionProvider protection)
+    private EndpointHost(WebApplication app, string? socket, FakeTimeProvider clock, CapturedLog log, IDataProtectionProvider protection)
     {
         _app = app;
-        _server = app.GetTestServer();
+        _overSocket = socket is not null;
+        _connect = socket is null ? app.GetTestServer().CreateHandler : () => Over(socket);
         Clock = clock;
         Log = log;
         Protection = protection;
@@ -68,18 +74,28 @@ public sealed class EndpointHost : IAsyncDisposable
         Action<IServiceCollection>? services = null,
         Action<WebApplication>? beforeMap = null,
         IDataProtectionProvider? sharedKeys = null,
-        FakeTimeProvider? clock = null) =>
-        StartAsync(s => s.AddChalkFlightSql(engine, options ?? new ChalkFlightSqlOptions()), services, beforeMap, sharedKeys, clock);
+        FakeTimeProvider? clock = null,
+        string? socket = null) =>
+        StartAsync(s => s.AddChalkFlightSql(engine, options ?? new ChalkFlightSqlOptions()), services, beforeMap, sharedKeys, clock, socket);
 
     private static async Task<EndpointHost> StartAsync(
         Action<IServiceCollection> endpoint,
         Action<IServiceCollection>? services = null,
         Action<WebApplication>? beforeMap = null,
         IDataProtectionProvider? sharedKeys = null,
-        FakeTimeProvider? clock = null)
+        FakeTimeProvider? clock = null,
+        string? socket = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseTestServer();
+        if (socket is null)
+        {
+            builder.WebHost.UseTestServer();
+        }
+        else
+        {
+            builder.WebHost.ConfigureKestrel(k => k.ListenUnixSocket(socket, l => l.Protocols = HttpProtocols.Http2));
+        }
+
         clock ??= new FakeTimeProvider(new DateTimeOffset(2026, 12, 22, 9, 0, 0, TimeSpan.Zero));
         var log = new CapturedLog();
         builder.Logging.ClearProviders();
@@ -110,10 +126,10 @@ public sealed class EndpointHost : IAsyncDisposable
         beforeMap?.Invoke(app);
         app.MapChalkFlightSql();
         await app.StartAsync(TestContext.Current.CancellationToken);
-        return new EndpointHost(app, clock, log, app.Services.GetRequiredService<IDataProtectionProvider>());
+        return new EndpointHost(app, socket, clock, log, app.Services.GetRequiredService<IDataProtectionProvider>());
     }
 
-    /// <summary>A Flight SQL client calling as <paramref name="subject"/> from <paramref name="address"/>, over TLS unless asked not to.</summary>
+    /// <summary>A Flight SQL client calling as <paramref name="subject"/> from <paramref name="address"/>, over TLS unless asked not to, or the host is on a socket.</summary>
     public FlightSqlClient Sql(string? subject = "alice", string address = "203.0.113.7", bool tls = true, IReadOnlyDictionary<string, string>? headers = null) =>
         new(Flight(subject, address, tls, headers));
 
@@ -127,10 +143,10 @@ public sealed class EndpointHost : IAsyncDisposable
         }
 
         var channel = GrpcChannel.ForAddress(
-            tls ? "https://localhost" : "http://localhost",
+            tls && !_overSocket ? "https://localhost" : "http://localhost",
             new GrpcChannelOptions
             {
-                HttpHandler = new HeaderHandler(_server.CreateHandler(), all),
+                HttpHandler = new HeaderHandler(_connect(), all),
                 MaxReceiveMessageSize = null,
             });
         _channels.Add(channel);
@@ -147,6 +163,25 @@ public sealed class EndpointHost : IAsyncDisposable
         await _app.StopAsync(CancellationToken.None);
         await _app.DisposeAsync();
     }
+
+    /// <summary>HTTP/2 over a Unix socket, whatever address the call names.</summary>
+    private static SocketsHttpHandler Over(string socket) => new()
+    {
+        ConnectCallback = async (_, ct) =>
+        {
+            var connection = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            try
+            {
+                await connection.ConnectAsync(new UnixDomainSocketEndPoint(socket), ct);
+                return new NetworkStream(connection, ownsSocket: true);
+            }
+            catch
+            {
+                connection.Dispose();
+                throw;
+            }
+        },
+    };
 
     /// <summary>Adds the test's headers to every request, as a client's call options would.</summary>
     private sealed class HeaderHandler(HttpMessageHandler inner, IReadOnlyDictionary<string, string> headers) : DelegatingHandler(inner)
@@ -210,5 +245,45 @@ public sealed class CapturedLog : ILoggerProvider
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
             owner._lines.Enqueue((category, logLevel, formatter(state, exception) + (exception is null ? string.Empty : "\n" + exception)));
+    }
+}
+
+/// <summary>
+/// An endpoint Kestrel serves on a Unix socket, in a folder only this user can open, and the engine behind
+/// it. The socket carries no TLS and needs none, so the endpoint is told to take calls without it.
+/// </summary>
+public sealed class SocketDesk : IAsyncDisposable
+{
+    private readonly ChalkEngine _engine;
+    private readonly DirectoryInfo _folder;
+
+    private SocketDesk(ChalkEngine engine, DirectoryInfo folder, string socket, EndpointHost host)
+    {
+        _engine = engine;
+        _folder = folder;
+        Socket = socket;
+        Host = host;
+    }
+
+    /// <summary>The socket's path.</summary>
+    public string Socket { get; }
+
+    public EndpointHost Host { get; }
+
+    public static async Task<SocketDesk> StartAsync(SharedSidecar sidecar, int count = 12)
+    {
+        var engine = await Desk.EngineAsync(sidecar, count);
+        // On Unix the folder is made 0700. A socket's path may be about 100 characters, so the names are short.
+        var folder = Directory.CreateTempSubdirectory("fs-");
+        var socket = Path.Combine(folder.FullName, "s");
+        var host = await EndpointHost.StartAsync(engine, new ChalkFlightSqlOptions { AllowInsecureTransport = true }, socket: socket);
+        return new SocketDesk(engine, folder, socket, host);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        await _engine.DisposeAsync();
+        _folder.Delete(recursive: true);
     }
 }
