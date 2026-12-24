@@ -485,7 +485,12 @@ public final class SqlBodyInliner extends SqlShuttle {
 
   private static SqlNode parse(UserFunction declaration) {
     try {
-      return SqlParser.create(declaration.sqlText(), parserConfig()).parseExpression();
+      return chalk.planner.plan.ReservedWords.parse(
+              declaration.sqlText(),
+              parserConfig(),
+              word -> null,
+              text -> SqlParser.create(text, parserConfig()).parseExpression())
+          .node();
     } catch (SqlParseException e) {
       throw new UnsupportedFeatureException(
           ErrorCode.INVALID_FUNCTION,
@@ -551,7 +556,12 @@ public final class SqlBodyInliner extends SqlShuttle {
 
   private static SqlNode parseQuery(UserFunction declaration) {
     try {
-      return SqlParser.create(declaration.sqlText(), parserConfig()).parseQuery();
+      return chalk.planner.plan.ReservedWords.parse(
+              declaration.sqlText(),
+              parserConfig(),
+              word -> null,
+              text -> SqlParser.create(text, parserConfig()).parseQuery())
+          .node();
     } catch (SqlParseException e) {
       throw new chalk.planner.catalog.InvalidCatalogException(
           chalk.planner.ErrorCode.INVALID_FUNCTION,

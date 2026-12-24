@@ -66,8 +66,8 @@ final class WrittenOutConvertlets {
     if (operator == ChalkOperatorTable.LENGTH) {
       return WrittenOutConvertlets::length;
     }
-    if (call.getKind() == SqlKind.CAST || call.getKind() == SqlKind.SAFE_CAST) {
-      return WrittenOutConvertlets::cast;
+    if (operator == ChalkOperatorTable.OCTET_LENGTH) {
+      return WrittenOutConvertlets::octetLength;
     }
     return operator == ChalkOperatorTable.TRUNC
             || operator == SqlStdOperatorTable.ROUND
@@ -76,27 +76,6 @@ final class WrittenOutConvertlets {
             || operator.getKind() == SqlKind.CEIL
         ? WrittenOutConvertlets::rounded
         : null;
-  }
-
-  private static RexNode cast(SqlRexContext cx, SqlCall call) {
-    refuseBytesAsText(cx, call);
-    return StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
-  }
-
-  /**
-   * Refuses a cast of bytes to text. Calcite works a constant out as the text of its hexadecimal
-   * digits, which no database measured gives, and over a column no executor makes the cast. A cast the
-   * planner adds has no validated type, and is never one of these ({@code ChalkTypeCoercion}).
-   */
-  static void refuseBytesAsText(SqlRexContext cx, SqlCall call) {
-    RelDataType to = cx.getValidator().getValidatedNodeTypeIfKnown(call);
-    RelDataType from = cx.getValidator().getValidatedNodeTypeIfKnown(call.operand(0));
-    if (to != null && from != null && SqlTypeUtil.isCharacter(to) && SqlTypeUtil.isBinary(from)) {
-      throw new UnsupportedFeatureException(
-          ErrorCode.UNSUPPORTED_SQL,
-          "CAST of a binary value to text",
-          "Databases disagree on what text the bytes are.");
-    }
   }
 
   private static RexNode power(SqlRexContext cx, SqlCall call) {
@@ -269,6 +248,14 @@ final class WrittenOutConvertlets {
   private static RexNode length(SqlRexContext cx, SqlCall call) {
     RexNode value = cx.convertExpression(call.operand(0));
     return cx.getRexBuilder().makeCall(typeOf(cx, call), TextCut.lengthOf(value.getType()), List.of(value));
+  }
+
+  /** The bytes of a binary value, or of a text's UTF-8. */
+  private static RexNode octetLength(SqlRexContext cx, SqlCall call) {
+    RexBuilder rex = cx.getRexBuilder();
+    RexNode value = cx.convertExpression(call.operand(0));
+    RexNode bytes = SqlTypeUtil.isBinary(value.getType()) ? value : CastToLengthConvertlet.asBytes(rex, value, false);
+    return rex.makeCall(typeOf(cx, call), SqlStdOperatorTable.OCTET_LENGTH, List.of(bytes));
   }
 
   /** How many characters or bytes {@code value} has, as a number where it is written out. */

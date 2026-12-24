@@ -640,6 +640,10 @@ or a user function.
 
 **What to do:** Return valid UTF-8, or declare the member BINARY if it is not text.
 
+A statement can meet it too: `CAST(b AS VARCHAR)` reads a binary value as UTF-8. Write `SAFE_CAST` or
+`TRY_CAST`, with the library that has it, for NULL instead. In an access policy the row has no answer, as
+with any cast that fails.
+
 ### MemoryBudgetExceeded
 
 SQLSTATE `53200` (out of memory).

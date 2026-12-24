@@ -736,7 +736,7 @@ internal sealed class ReferenceInterpreter
         }
         catch (Exception exception)
             when (onFailure == CastFailure.Null
-                  && exception is OverflowException or FormatException or InvalidCastException)
+                  && exception is OverflowException or FormatException or InvalidCastException or InvalidUtf8Exception)
         {
             return null;
         }
@@ -1393,6 +1393,20 @@ internal sealed class ReferenceInterpreter
     /// <summary>The M1 cast matrix, spelled out over the boxed representation.</summary>
     internal static class Conversions
     {
+        /// <summary>The text whose UTF-8 these bytes are (D416), by a decoder that replaces nothing.</summary>
+        private static string Decoded(byte[] bytes)
+        {
+            try
+            {
+                return new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                    .GetString(bytes);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                throw InvalidUtf8Exception.OfCast(row: -1);
+            }
+        }
+
         public static object Cast(object value, ChalkType source, ChalkType target)
         {
             if (source.Kind == target.Kind && source.Scale == target.Scale
@@ -1401,10 +1415,16 @@ internal sealed class ReferenceInterpreter
                 return value;
             }
 
+            if (target.Kind == TypeKind.Binary && value is string encoded)
+            {
+                return System.Text.Encoding.UTF8.GetBytes(encoded);
+            }
+
             if (target.Kind == TypeKind.String)
             {
                 return value switch
                 {
+                    byte[] bytes => Decoded(bytes),
                     bool flag => flag ? "true" : "false",
                     long temporal when source.Kind is TypeKind.Date or TypeKind.Time or TypeKind.Timestamp
                         or TypeKind.TimestampTz =>

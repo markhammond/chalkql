@@ -268,6 +268,32 @@ public sealed class InvalidUtf8Exception : ChalkException
         Row = row;
     }
 
+    private InvalidUtf8Exception(string message, string subject, long row)
+        : base(ChalkErrorCodes.InvalidUtf8, message)
+    {
+        Subject = subject;
+        Row = row;
+    }
+
+    /// <summary>
+    /// A statement's cast of bytes that are no text (D416). It names no byte of the value, which a
+    /// policy may hide.
+    /// </summary>
+    internal static InvalidUtf8Exception OfCast(long row) => new(
+        "A CAST of a binary value to text met bytes that are not valid UTF-8. A binary value is read as UTF-8 text, and nothing is replaced or guessed. Write "
+        + "SAFE_CAST or TRY_CAST, with the library that has it, for NULL instead.",
+        "a CAST of a binary value to text",
+        row)
+    {
+        IsCast = true,
+    };
+
+    /// <summary>
+    /// Whether a statement's or a policy's cast met them, as a text that is no number meets a cast to
+    /// one, rather than a source or a function that gave a STRING column what is no text.
+    /// </summary>
+    internal bool IsCast { get; private init; }
+
     /// <summary>What was being written — a column, or a function's result.</summary>
     public string Subject { get; }
 

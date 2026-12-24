@@ -658,7 +658,12 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           setValidatedNodeType(expr, type);
           return type;
         }
-        RelDataType derived = super.deriveType(scope, expr);
+        RelDataType derived;
+        try {
+          derived = super.deriveType(scope, expr);
+        } catch (org.apache.calcite.runtime.CalciteContextException refusal) {
+          throw ChalkTypeCoercion.explained(this, expr, refusal);
+        }
         // TIMESTAMPDIFF counts in a BIGINT, as MySQL's does, rather than Calcite's INTEGER, which
         // runs out of microseconds after about 35 minutes (D337).
         if (expr.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF

@@ -73,7 +73,8 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
     public static IEnumerable<string> Sent(PreparedQuery statement) =>
         PlanWalker.Rels(statement.Plan.Root).Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery).Select(r => r.RemoteQuery.QueryText);
 
-    public async Task<ChalkEngine> EngineAsync(string source) => await ChalkEngine.CreateAsync(
+    /// <summary>An engine over one source, under the executor its name says or <paramref name="executor"/>.</summary>
+    public async Task<ChalkEngine> EngineAsync(string source, ExecutionEngine? executor = null) => await ChalkEngine.CreateAsync(
         new ChalkEngineOptions
         {
             ContextId = "people-" + source,
@@ -90,7 +91,7 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
             Planner = sidecar.CreatePlanner(),
             Execution = new ExecutionOptions
             {
-                Engine = source == "poco-reference" ? ExecutionEngine.Reference : ExecutionEngine.Vectorised,
+                Engine = executor ?? (source == "poco-reference" ? ExecutionEngine.Reference : ExecutionEngine.Vectorised),
             },
         },
         Ct);

@@ -173,19 +173,25 @@ public final class ChalkOperatorTable {
    * {@code LENGTH(x)}: the characters of a text, or the bytes of a binary value (D415). It needs no
    * library, though MySQL's counts a text's bytes.
    */
-  public static final SqlFunction LENGTH =
-      new SqlFunction(
-          "LENGTH",
-          SqlKind.OTHER_FUNCTION,
-          ReturnTypes.INTEGER_NULLABLE,
-          (binding, returnType, operandTypes) ->
-              operandTypes[0] =
-                  binding
-                      .getTypeFactory()
-                      .createTypeWithNullability(
-                          binding.getTypeFactory().createSqlType(SqlTypeName.VARCHAR), true),
-          OperandTypes.or(OperandTypes.CHARACTER, OperandTypes.BINARY),
-          SqlFunctionCategory.NUMERIC);
+  public static final SqlFunction LENGTH = lengthOf("LENGTH");
+
+  /** {@code OCTET_LENGTH(x)}: the bytes of a binary value, or of a text's UTF-8 (D416). */
+  public static final SqlFunction OCTET_LENGTH = lengthOf("OCTET_LENGTH");
+
+  private static SqlFunction lengthOf(String name) {
+    return new SqlFunction(
+        name,
+        SqlKind.OTHER_FUNCTION,
+        ReturnTypes.INTEGER_NULLABLE,
+        (binding, returnType, operandTypes) ->
+            operandTypes[0] =
+                binding
+                    .getTypeFactory()
+                    .createTypeWithNullability(
+                        binding.getTypeFactory().createSqlType(SqlTypeName.VARCHAR), true),
+        OperandTypes.or(OperandTypes.CHARACTER, OperandTypes.BINARY),
+        SqlFunctionCategory.NUMERIC);
+  }
 
   /**
    * {@code TRUNC(x [, digits])} over numbers, the name PostgreSQL, DuckDB, SQLite and Oracle give
@@ -377,9 +383,13 @@ public final class ChalkOperatorTable {
    * Chained before the standard table, so a statement resolves these rather than Calcite's: a
    * chain answers a name with every table's operator in order, and the first is the one used.
    */
-  private static final ImmutableList<org.apache.calcite.sql.SqlOperator> TIME =
+  private static final ImmutableList<org.apache.calcite.sql.SqlOperator> BEFORE_THE_STANDARDS =
       ImmutableList.of(
-          CURRENT_TIMESTAMP, new StandardTimestamp("LOCALTIMESTAMP"), CURRENT_TIME, LOCALTIME);
+          CURRENT_TIMESTAMP,
+          new StandardTimestamp("LOCALTIMESTAMP"),
+          CURRENT_TIME,
+          LOCALTIME,
+          OCTET_LENGTH);
 
   /** Just Chalk's own operators, for the clash check a user function is registered through. */
   public static SqlOperatorTable chalkOperators() {
@@ -414,7 +424,7 @@ public final class ChalkOperatorTable {
       List<SqlLibrary> libraries, chalk.planner.catalog.UserFunctions functions) {
     SqlOperatorTable table =
         SqlOperatorTables.chain(
-            SqlOperatorTables.of(TIME),
+            SqlOperatorTables.of(BEFORE_THE_STANDARDS),
             SqlStdOperatorTable.instance(),
             SqlOperatorTables.of(OWN));
     if (!libraries.isEmpty()) {

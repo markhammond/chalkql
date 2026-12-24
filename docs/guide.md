@@ -1132,6 +1132,8 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
 - when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
   case, in how an accent is encoded, or in a trailing space compare and group as different;
+- when the profile says `BinaryFunctionsCountBytes`, checks that the functions you declared
+  count and join bytes, and that bytes order one by one;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.
@@ -2288,9 +2290,37 @@ host. Bytes compare byte by byte, and a shorter value comes before a longer one 
 A parameter takes a `byte[]`. Beside a binary column, as in `b = @key`, that is all it needs. In a
 function, write `LEFT(CAST(@key AS VARBINARY), 2)`, so that ChalkQL knows it is bytes.
 
-Bytes are never read as text. `CHAR_LENGTH(b)`, `UPPER(b)`, `b = 'abc'`, `b || 'abc'` and
-`CAST(b AS VARCHAR)` are refused, because databases disagree on what text the bytes are: the same
-three are `\xabcdef` to PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
+Bytes and text are kept apart. `CHAR_LENGTH(b)`, `UPPER(b)`, `b = 'abc'` and `b || 'abc'` are
+refused, and the message says which cast to write:
+
+| Expression | What it gives |
+|---|---|
+| `CAST(b AS VARCHAR)` | The text whose UTF-8 the bytes are: `abc` for `X'616263'`. |
+| `CAST(b AS VARCHAR(n))` | The same, cut to `n` characters. |
+| `CAST(t AS VARBINARY)` | The text's UTF-8 bytes. |
+| `CAST(t AS VARBINARY(n))` | The first `n` of them, which may end inside a character. |
+| `OCTET_LENGTH(t)` | How many bytes the text takes. `CHAR_LENGTH(t)` counts its characters. |
+
+Bytes that are not UTF-8 have no text, so the cast fails with `InvalidUtf8`, and the message does not
+quote them. `SAFE_CAST` or `TRY_CAST`, with the library that has it, gives NULL instead. ChalkQL makes
+these casts itself, because databases do not agree on them: the same three bytes are `\xabcdef` to
+PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
+
+`BLOB` is another name for `VARBINARY` with no length, as `TEXT` is for `VARCHAR`. Neither keeps fewer
+bytes than it is given, and neither name is sent to a database: PostgreSQL is sent `BYTEA`, SQLite and
+DuckDB `BLOB`, MySQL `BINARY`, SQL Server `VARBINARY(MAX)`, and Oracle the bytes with no cast. An error
+message names the type `VARBINARY`.
+
+ChalkQL was measured against PostgreSQL, MySQL, SQLite, DuckDB and Oracle, and sends each the functions
+over bytes that it answers alike. For any other database it works them out itself, unless the host says
+that the database counts bytes too:
+
+```csharp
+.Dialect(DialectProfiles.Ansi.WithBinaryFunctionsCountBytes(true))
+```
+
+The conformance kit checks that claim. It is refused for a database that was measured, where it would
+change nothing.
 
 ### Dates and times as text
 
@@ -4755,8 +4785,8 @@ The conditions that cannot leak still reach the source and its indexes. They are
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
 `TRIM`, concatenation, `CHAR_LENGTH`, `OCTET_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`,
-`LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and
-`CEIL` of a floating-point value, arithmetic whose result is a
+`LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)` or `VARBINARY`,
+`ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

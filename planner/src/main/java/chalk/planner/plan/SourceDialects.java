@@ -191,6 +191,9 @@ public final class SourceDialects {
    */
   private static @Nullable SqlDialect stockDialect(
       SqlDialect.DatabaseProduct product, SqlDialect.Context context) {
+    if (product == SqlDialect.DatabaseProduct.MSSQL) {
+      return new ChalkSqlDialects.SqlServer(context.withDatabaseProduct(product));
+    }
     SqlDialect sample;
     try {
       sample = product.getDialect();
@@ -324,7 +327,8 @@ public final class SourceDialects {
   /**
    * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
    * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
-   * no {@code SUBSTRING} or {@code POSITION} of a blob. SQLite's {@code ||} of two blobs is a text, and
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. Oracle's functions read the hexadecimal digits
+   * of a {@code RAW}, and it answers none of these alike. SQLite's {@code ||} of two blobs is a text, and
    * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
    * and is sent anywhere.
    */
@@ -344,9 +348,25 @@ public final class SourceDialects {
     };
   }
 
-  /** Whether this dialect has {@code MIN} and {@code MAX} of binary values: PostgreSQL 16 has not. */
+  /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of binary values were measured to be Chalk's.
+   * PostgreSQL 16 has neither.
+   */
   public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
-    return !(dialect instanceof ChalkSqlDialects.Postgres);
+    return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
+   * Whether functions over binary values were measured on this dialect's database, so that {@link
+   * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
+   * ({@code binary_functions_count_bytes}).
+   */
+  public static boolean measuredOverBytes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**

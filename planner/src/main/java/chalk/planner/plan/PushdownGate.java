@@ -938,8 +938,7 @@ public final class PushdownGate {
   /**
    * A cast from a binary value to any other type, or to one from it. No two databases measured write
    * the same bytes as the same text ({@code \xabcdef}, {@code \xAB\xCD\xEF}, or the bytes taken
-   * for characters), and ChalkQL has no such cast over a column, so the source is not asked: the
-   * statement is refused wherever the column lives.
+   * for characters), so the source is not asked: ChalkQL reads and writes UTF-8 itself (D416).
    */
   private static boolean betweenBytesAndAnotherType(RexCall cast) {
     return org.apache.calcite.sql.type.SqlTypeUtil.isBinary(cast.getType())
@@ -948,17 +947,23 @@ public final class PushdownGate {
 
   /**
    * Whether this call counts or joins bytes and the source's database would do so otherwise ({@link
-   * SourceDialects#answersOverBytesAsChalkDoes}). A source that interprets the pushed plan evaluates
-   * it as the IR says, so it is not asked.
+   * SourceDialects#answersOverBytesAsChalkDoes}). Of a database that was not measured, the host may say
+   * that it does not ({@code binary_functions_count_bytes}, D416). A source that interprets the pushed
+   * plan evaluates it as the IR says, so it is not asked.
    */
   private boolean answersOverBytesOtherwise(RexCall call, FunctionId id) {
     return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
         && call.getOperands().stream()
             .anyMatch(o -> org.apache.calcite.sql.type.SqlTypeUtil.isBinary(o.getType()))
-        && !(SourceDialects.answersOverBytesAsChalkDoes(dialect(), id)
+        && !((SourceDialects.answersOverBytesAsChalkDoes(dialect(), id) || claimedOverBytes())
             // PostgreSQL's and DuckDB's CONCAT gives a text; their || gives bytes.
             && (id != FunctionId.FUNCTION_ID_CONCAT
                 || call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.CONCAT));
+  }
+
+  /** Whether the host answers for this database's functions over bytes, which nobody measured. */
+  private boolean claimedOverBytes() {
+    return profile.getBinaryFunctionsCountBytes() && !SourceDialects.measuredOverBytes(dialect());
   }
 
   /** Whether the IR function this call maps to is one the source declared. */
@@ -1227,7 +1232,8 @@ public final class PushdownGate {
           && (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN
               || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX)
           && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
-          && !SourceDialects.hasAnExtremumOfBytes(dialect())) {
+          && !SourceDialects.hasAnExtremumOfBytes(dialect())
+          && !claimedOverBytes()) {
         return false;
       }
       if (type.getSqlTypeName() == SqlTypeName.DECIMAL

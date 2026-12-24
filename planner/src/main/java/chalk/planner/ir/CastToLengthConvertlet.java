@@ -60,7 +60,6 @@ final class CastToLengthConvertlet implements SqlRexConvertlet {
 
   @Override
   public RexNode convertCall(SqlRexContext cx, SqlCall call) {
-    WrittenOutConvertlets.refuseBytesAsText(cx, call);
     RexNode cast = StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
     int length = lengthOf(call);
     RexBuilder rex = cx.getRexBuilder();
@@ -76,13 +75,27 @@ final class CastToLengthConvertlet implements SqlRexConvertlet {
     boolean converted = cast.getKind() == SqlKind.CAST || cast.getKind() == SqlKind.SAFE_CAST;
     RexNode value = converted ? ((RexCall) cast).getOperands().get(0) : cast;
     if (SqlTypeUtil.isBinary(cast.getType())) {
-      // Bytes are cut to n bytes. Anything else cast to bytes is not a cast ChalkQL makes.
-      return SqlTypeUtil.isBinary(value.getType())
-          ? TextCut.make(rex, cast.getType(), value, length)
-          : cast;
+      // Bytes, or a text's UTF-8, are cut to n bytes. No other type is cast to bytes.
+      if (!SqlTypeUtil.isBinary(value.getType()) && !SqlTypeUtil.isCharacter(value.getType())) {
+        return cast;
+      }
+      RexNode bytes =
+          SqlTypeUtil.isBinary(value.getType())
+              ? value
+              : asBytes(rex, value, cast.getKind() == SqlKind.SAFE_CAST);
+      return TextCut.make(rex, cast.getType(), bytes, length);
     }
     RexNode text = SqlTypeUtil.isCharacter(value.getType()) ? value : asText(rex, (RexCall) cast);
     return TextCut.make(rex, cast.getType(), text, length);
+  }
+
+  /** A text cast to as many bytes as it has. */
+  static RexNode asBytes(RexBuilder rex, RexNode text, boolean safe) {
+    RelDataTypeFactory types = rex.getTypeFactory();
+    return rex.makeAbstractCast(
+        types.createTypeWithNullability(types.createSqlType(SqlTypeName.VARBINARY), text.getType().isNullable()),
+        text,
+        safe);
   }
 
   /** The same cast, to text of any length. */

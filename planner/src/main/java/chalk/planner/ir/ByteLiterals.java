@@ -21,8 +21,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * won't compare with a {@code BYTEA}. To DuckDB it is the text {@code xABCDEF}, whose characters it
  * compares with the bytes, so a filter kept the wrong rows and said nothing.
  *
- * <p>Measured on 2026-12-24 on PostgreSQL 16, DuckDB, SQLite and MySQL 8.4. SQL Server's and Oracle's
- * forms are their documented ones. A dialect not named here is sent the standard's.
+ * <p>Measured on 2026-12-24 and 25 on PostgreSQL 16, DuckDB, SQLite, MySQL 8.4 and Oracle 26ai. SQL
+ * Server's form is its documented one. A dialect not named here is sent the standard's.
  */
 final class ByteLiterals extends SqlShuttle {
   private final SqlDialect dialect;
@@ -54,7 +54,7 @@ final class ByteLiterals extends SqlShuttle {
     }
     if (dialect instanceof chalk.planner.plan.ChalkSqlDialects.DuckDb) {
       // Each byte is escaped alone: '\xABCD' is the byte AB and the letters CD.
-      return "CAST('" + (bytes.length == 0 ? "" : hex.withPrefix("\\x").formatHex(bytes)) + "' AS BYTEA)";
+      return "CAST('" + (bytes.length == 0 ? "" : hex.withPrefix("\\x").formatHex(bytes)) + "' AS BLOB)";
     }
     if (dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle) {
       return "HEXTORAW('" + hex.formatHex(bytes) + "')";
