@@ -995,13 +995,14 @@ public sealed class PreparedQuery
         {
             throw new ContextRequiredException(RequiredContext);
         }
-        
-        var run = new StatementRun(bindings, PlanDigest, version);
-        _beforeRun?.Invoke(run);
 
         // One read: this execution runs the plan it finds here, whatever swaps in while it runs.
         var state = Volatile.Read(ref _state);
         var plan = await ShapePlanAsync(state, values, ct).ConfigureAwait(false);
+
+        // Heard under the plan it runs, which for a list of another length is not the statement's (F438).
+        var run = new StatementRun(bindings, plan.Compiled.Plan.PlanDigest, version);
+        _beforeRun?.Invoke(run);
 
         if (_options.RequireCurrentCatalog)
         {
