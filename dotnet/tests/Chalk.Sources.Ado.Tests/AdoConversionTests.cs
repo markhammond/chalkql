@@ -82,6 +82,7 @@ public sealed class AdoConversionTests
     [InlineData(ParameterPlaceholder.NamedDollar, "SELECT * FROM t WHERE a = $p0 AND b > $p1")]
     [InlineData(ParameterPlaceholder.NamedAt, "SELECT * FROM t WHERE a = @p0 AND b > @p1")]
     [InlineData(ParameterPlaceholder.OrdinalDollar, "SELECT * FROM t WHERE a = $1 AND b > $2")]
+    [InlineData(ParameterPlaceholder.OrdinalColon, "SELECT * FROM t WHERE a = :1 AND b > :2")]
     public void Placeholders_are_rewritten_into_the_drivers_style(
         ParameterPlaceholder style, string expected)
     {

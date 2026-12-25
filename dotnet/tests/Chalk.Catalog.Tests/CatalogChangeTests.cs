@@ -136,6 +136,8 @@ public sealed class CatalogChangeTests
             // Design 88: a column whose source now treats its strings otherwise.
             [new() { Name = "symbol", Type = ChalkType.String(), StringsDifferInSource = true }, Columns[1]],
             [new() { Name = "symbol", Type = ChalkType.String(), StringsDifferInSource = true, PaddedLength = 4 }, Columns[1]],
+            // Design 93: a column its source now holds as UTF-16.
+            [new() { Name = "symbol", Type = ChalkType.String(), Utf16InSource = true }, Columns[1]],
             [.. Columns, new() { Name = "venue", Type = ChalkType.String() }],
             [Columns[0]],
         ];

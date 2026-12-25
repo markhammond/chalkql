@@ -621,6 +621,11 @@ message RemoteQuery {
   // Parameters `query_text` (or `pushed_plan`) refers to, in placeholder order: one entry per
   // placeholder in the text, so a parameter the text names twice is listed twice and a consumer
   // binds the list straight through by position.
+  //
+  // An entry is a `DynamicParam`, or an expression over the statement's parameters alone, which the
+  // executor computes once per execution as it binds the rest and binds in its place (design 93: the
+  // flag beside a string parameter sent to Oracle, 1 when the parameter is the empty string). An
+  // entry that reads a column is refused (I-IR-4).
   repeated Expr parameters = 4;
   // The pushed subtree as IR: a `Read` with its filter and projection, and whatever `Fetch`,
   // `Sort` or `Aggregate` was pushed above it. Set for every RemoteQuery. The executor

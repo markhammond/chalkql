@@ -10,6 +10,7 @@
          both native DuckDB readers as well as the provider's own. `.Full` here because the tests
          have to run; the shipping package takes DuckDB.NET.Data alone (D148a). -->
     <ProjectReference Include="../../src/Chalk.Sources.DuckDb/Chalk.Sources.DuckDb.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Oracle/Chalk.Sources.Oracle.csproj" />
     <!-- PostgresFixture: the same ephemeral server the integration suite runs on (D133 §0b), so
          the matrix's PostgreSQL leg runs here without a second way of starting one. -->
     <ProjectReference Include="../Chalk.TestKit/Chalk.TestKit.csproj" />

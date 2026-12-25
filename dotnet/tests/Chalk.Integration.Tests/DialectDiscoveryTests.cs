@@ -21,7 +21,7 @@ public sealed class DialectDiscoveryTests(SharedSidecar sidecar)
         var info = await planner.GetInfoAsync(TestContext.Current.CancellationToken);
 
         var byName = info.Dialects.ToDictionary(d => d.Name);
-        foreach (var tuned in new[] { "sqlite", "duckdb", "postgresql", "ansi" })
+        foreach (var tuned in new[] { "sqlite", "duckdb", "postgresql", "ansi", "oracle" })
         {
             Assert.True(byName.TryGetValue(tuned, out var preset), $"expected a '{tuned}' preset");
             Assert.True(preset!.Tuned, $"'{tuned}' should be tuned");
@@ -34,7 +34,7 @@ public sealed class DialectDiscoveryTests(SharedSidecar sidecar)
 
         // Every other Calcite product is untuned: the conformance kit, run by the host, is how it
         // learns what holds for one of these (design 31 §4).
-        foreach (var untuned in new[] { "oracle", "mssql", "big_query" })
+        foreach (var untuned in new[] { "db2", "mssql", "big_query" })
         {
             Assert.True(byName.TryGetValue(untuned, out var preset), $"expected a '{untuned}' preset");
             Assert.False(preset!.Tuned, $"'{untuned}' should not be tuned");

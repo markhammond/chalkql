@@ -125,10 +125,12 @@ class ServiceTest {
     // postgres is an alias, not its own entry.
     assertThat(byName).doesNotContainKey("postgres");
 
+    // Oracle is tuned (design 93).
+    assertThat(byName.get("oracle").getTuned()).isTrue();
+    assertThat(byName.get("oracle").getDatabaseProduct()).isEqualTo("ORACLE");
     // Every other product the pinned Calcite ships is untuned — the conformance kit run by the
     // host, not a run here, is what a host learns them from (design 31 §4).
-    assertThat(byName.get("oracle").getTuned()).isFalse();
-    assertThat(byName.get("oracle").getDatabaseProduct()).isEqualTo("ORACLE");
+    assertThat(byName.get("db2").getTuned()).isFalse();
     assertThat(byName.get("mssql").getTuned()).isFalse();
     assertThat(byName.get("big_query").getTuned()).isFalse();
     assertThat(byName.get("big_query").getDatabaseProduct()).isEqualTo("BIG_QUERY");

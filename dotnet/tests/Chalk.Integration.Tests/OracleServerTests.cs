@@ -1,0 +1,654 @@
+using System.Text;
+using Apache.Arrow;
+using Chalk.Catalog;
+using Chalk.Client;
+using Chalk.Ir;
+using Chalk.Sources;
+using Chalk.Sources.Ado;
+using Chalk.Sources.Conformance;
+using Chalk.Sources.Oracle;
+using Chalk.TestKit;
+using Oracle.ManagedDataAccess.Client;
+using CatalogContext = Chalk.Catalog.CatalogContext;
+
+namespace Chalk.Integration.Tests;
+
+/// <summary>
+/// The Oracle source against a server (design 93): 26ai Free here, and 18c and 21c Express Edition
+/// in CI, each through <see cref="OracleSources.Builder(string, string, string)"/> as a host builds
+/// it. The release it reads, its discovery, the kit, time limits, and one statement per thing Oracle
+/// might answer differently from ChalkQL, each run with everything pushed and again with nothing.
+/// </summary>
+[Collection(SidecarCollection.Name)]
+public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle)
+{
+    private const string Table = "probe";
+
+    /// <summary>The first release Oracle states costs <c>FETCH NEXT n ROWS ONLY</c> for its first rows.</summary>
+    private const int FirstRowsCostedFrom = 19;
+
+    /// <summary>
+    /// The statements, each named for the difference it looks for, with its parameters. Two of the
+    /// MySQL probes are left out as not about Oracle's answers: <c>CONCAT</c> in a predicate, which
+    /// ChalkQL doesn't plan, and a division by zero, which ChalkQL refuses as Oracle does.
+    /// </summary>
+    private static readonly (string Name, string Sql, object?[]? Parameters)[] Probes =
+    [
+        ("a backslash in a literal", "SELECT id FROM ora.probe WHERE s = 'C:\\temp'", null),
+        ("a literal ending in a backslash", "SELECT id FROM ora.probe WHERE s = 'x\\' OR id = 1", null),
+        ("a backslash in a LIKE pattern", "SELECT id FROM ora.probe WHERE s LIKE 'a\\%'", null),
+        ("LIKE with ESCAPE", "SELECT id FROM ora.probe WHERE s LIKE 'a!%%' ESCAPE '!'", null),
+        ("|| in a predicate", "SELECT id FROM ora.probe WHERE s || '-' || t = 'a-b'", null),
+        ("|| in the select list", "SELECT id, s || t AS st FROM ora.probe", null),
+        ("trailing space in =", "SELECT id FROM ora.probe WHERE s = 'pad'", null),
+        ("trailing space in GROUP BY", "SELECT s, COUNT(*) AS n FROM ora.probe GROUP BY s", null),
+        ("trailing space in DISTINCT", "SELECT DISTINCT s FROM ora.probe", null),
+        ("trailing space in a join", "SELECT a.id, b.id AS bid FROM ora.probe a JOIN ora.probe b ON a.s = b.s", null),
+        ("tab against the padding", "SELECT id FROM ora.probe WHERE s < 'pad'", null),
+        ("ORDER BY a string with NULLs", "SELECT id, s FROM ora.probe ORDER BY s, id", null),
+        ("ORDER BY DESC NULLS FIRST", "SELECT id, s FROM ora.probe ORDER BY s DESC NULLS FIRST, id", null),
+        ("integer division in a predicate", "SELECT id FROM ora.probe WHERE i / 3 = 2", null),
+        ("integer division projected", "SELECT id, i / 3 AS q FROM ora.probe", null),
+        ("MOD of a negative", "SELECT id, MOD(i, 3) AS m FROM ora.probe", null),
+        ("SUM of an integer", "SELECT SUM(i) AS s FROM ora.probe", null),
+        ("AVG of an integer", "SELECT AVG(i) AS a FROM ora.probe", null),
+        ("SUM of a decimal", "SELECT SUM(n) AS s FROM ora.probe", null),
+        ("decimal times an integer", "SELECT id, n * 2 AS n2 FROM ora.probe", null),
+        ("a comparison projected", "SELECT id, i > 5 AS big FROM ora.probe", null),
+        ("a boolean column", "SELECT id FROM ora.probe WHERE flag", null),
+        ("a boolean column projected", "SELECT id, flag FROM ora.probe", null),
+        ("CHAR_LENGTH of a multibyte string", "SELECT id FROM ora.probe WHERE CHAR_LENGTH(s) = 4", null),
+        ("UPPER", "SELECT id, UPPER(s) AS u FROM ora.probe", null),
+        ("SUBSTRING", "SELECT id, SUBSTRING(s FROM 2 FOR 2) AS sub FROM ora.probe", null),
+        ("POSITION", "SELECT id, POSITION('a' IN s) AS p FROM ora.probe", null),
+        ("TRIM", "SELECT id, TRIM(s) AS t FROM ora.probe", null),
+        ("CAST to VARCHAR", "SELECT id, CAST(i AS VARCHAR) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(n)", "SELECT id, CAST(s AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST to CHAR(n)", "SELECT id, CAST(s AS CHAR(4)) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(0)", "SELECT id, CAST(s AS VARCHAR(0)) AS v FROM ora.probe", null),
+        ("CAST a number to VARCHAR(n)", "SELECT id, CAST(i AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST an emoji to VARCHAR(n)", "SELECT id, CAST('a\U0001F600bc' AS VARCHAR(2)) AS v FROM ora.probe", null),
+        ("CAST a combining accent to VARCHAR(n)", "SELECT id, CAST(s || 'e\u0301x' AS VARCHAR(3)) AS v FROM ora.probe", null),
+        ("CAST to VARCHAR(n) in a predicate", "SELECT id FROM ora.probe WHERE CAST(s AS VARCHAR(3)) = 'pad'", null),
+        ("CAST to VARCHAR(n) equal to an empty string", "SELECT id FROM ora.probe WHERE CAST(s AS VARCHAR(3)) = ''", null),
+        ("LEFT and RIGHT", "SELECT id, LEFT(s, 2) AS l, RIGHT(s, 2) AS r FROM ora.probe", null),
+        ("LEFT and RIGHT in a predicate", "SELECT id FROM ora.probe WHERE LEFT(s, 1) = 'p' AND RIGHT(s, 1) = 'd'", null),
+        ("LEFT of a column's length", "SELECT id FROM ora.probe WHERE LEFT(s, id) = 'a'", null),
+        ("CAST a parameter to VARCHAR(n)", "SELECT id FROM ora.probe WHERE s = CAST(? AS VARCHAR(3))", ["pads"]),
+        ("CAST an emoji parameter to VARCHAR(n)", "SELECT id, CAST(? AS VARCHAR(2)) AS v FROM ora.probe", ["a\U0001F600bc"]),
+        ("CAST to INTEGER", "SELECT id, CAST(n AS INTEGER) AS v FROM ora.probe", null),
+        ("CAST to DOUBLE", "SELECT id, CAST(i AS DOUBLE) AS v FROM ora.probe", null),
+        ("CAST a string to a date", "SELECT id FROM ora.probe WHERE d = CAST('2026-03-01' AS DATE)", null),
+        ("IS NOT DISTINCT FROM", "SELECT id FROM ora.probe WHERE s IS NOT DISTINCT FROM t", null),
+        ("EXTRACT", "SELECT id, EXTRACT(YEAR FROM d) AS y, EXTRACT(MONTH FROM ts) AS m FROM ora.probe", null),
+        ("a date plus an interval", "SELECT id FROM ora.probe WHERE d + INTERVAL '1' DAY = DATE '2026-03-02'", null),
+        ("a timestamp literal with micros", "SELECT id FROM ora.probe WHERE ts > TIMESTAMP '2026-01-01 00:00:00.000001'", null),
+        ("FLOOR of a timestamp", "SELECT id, FLOOR(ts TO HOUR) AS h FROM ora.probe", null),
+        ("LIMIT and OFFSET", "SELECT id FROM ora.probe ORDER BY id LIMIT 3 OFFSET 2", null),
+        ("FULL JOIN", "SELECT a.id, b.id AS bid FROM ora.probe a FULL JOIN ora.probe b ON a.i = b.i + 100", null),
+        ("a window", "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS r FROM ora.probe", null),
+        ("COUNT DISTINCT", "SELECT COUNT(DISTINCT s) AS n FROM ora.probe", null),
+        ("CASE", "SELECT id, CASE WHEN i > 0 THEN 'pos' WHEN i < 0 THEN 'neg' ELSE 'zero' END AS c FROM ora.probe", null),
+        ("COALESCE", "SELECT id, COALESCE(s, 'none') AS c FROM ora.probe", null),
+        ("an empty string", "SELECT id FROM ora.probe WHERE s = ''", null),
+        ("IN over strings", "SELECT id FROM ora.probe WHERE s IN ('a', 'café', 'pad')", null),
+        ("not equal to an empty string", "SELECT id FROM ora.probe WHERE s <> ''", null),
+        ("|| with a NULL", "SELECT id, s || t AS st FROM ora.probe WHERE id IN (1, 3, 8, 11)", null),
+        ("a SUBSTRING past the end", "SELECT id FROM ora.probe WHERE SUBSTRING(s FROM 10) IS NULL", null),
+        ("TRIM to nothing", "SELECT id, TRIM(s) AS t FROM ora.probe WHERE id = 1", null),
+        ("CHAR_LENGTH of an empty literal", "SELECT id, CHAR_LENGTH(s || '') AS n FROM ora.probe WHERE id IN (1, 11)", null),
+        ("a row value greater than", "SELECT id FROM ora.probe WHERE (i, id) > (5, 1)", null),
+        ("a row value in a keyset page", "SELECT id, i FROM ora.probe WHERE (i, id) > (0, 0) ORDER BY i, id FETCH FIRST 3 ROWS ONLY", null),
+        ("a decimal quotient", "SELECT id, n / 3 AS q FROM ora.probe", null),
+        ("an integer quotient of negatives", "SELECT id, i / -4 AS q FROM ora.probe", null),
+        ("ORDER BY ASC NULLS FIRST", "SELECT id, s FROM ora.probe ORDER BY s ASC NULLS FIRST, id", null),
+        ("a parameter", "SELECT id FROM ora.probe WHERE i > ?", [3L]),
+        ("an empty-string parameter", "SELECT id FROM ora.probe WHERE s = ?", [""]),
+        ("not equal to an empty-string parameter", "SELECT id FROM ora.probe WHERE s <> ?", [""]),
+        ("a string parameter", "SELECT id FROM ora.probe WHERE s = ?", ["a"]),
+        ("less than a string parameter", "SELECT id FROM ora.probe WHERE s < ?", ["b"]),
+        ("LIKE an empty-string parameter", "SELECT id FROM ora.probe WHERE s LIKE ?", [""]),
+        ("distinct from an empty-string parameter", "SELECT id FROM ora.probe WHERE s IS DISTINCT FROM ?", [""]),
+        ("not distinct from a string parameter", "SELECT id FROM ora.probe WHERE s IS NOT DISTINCT FROM ?", ["pad"]),
+        ("a boolean parameter", "SELECT id FROM ora.probe WHERE flag = ?", [true]),
+        ("NOT a boolean column", "SELECT id FROM ora.probe WHERE NOT flag", null),
+        ("a boolean column in CASE", "SELECT id, CASE WHEN flag THEN 'y' ELSE 'n' END AS f FROM ora.probe", null),
+        ("a double parameter keeps its last digit", "SELECT id FROM ora.probe WHERE id = 1 AND ? > CAST(0.3 AS DOUBLE)", [0.1 + 0.2]),
+        ("a timestamp parameter to the microsecond", "SELECT id FROM ora.probe WHERE ts = ?", [new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified).AddTicks(10)]),
+        ("a keyset page from parameters", "SELECT id, i FROM ora.probe WHERE (i, id) > (?, ?) ORDER BY i, id FETCH FIRST 3 ROWS ONLY", [5L, 1L]),
+        ("a keyset page over a string cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", ["a", 0L]),
+        ("a keyset page from an empty-string cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", ["", 0L]),
+        ("a keyset page from a NULL cursor", "SELECT id, s FROM ora.probe WHERE (s, id) > (?, ?) ORDER BY s, id FETCH FIRST 3 ROWS ONLY", [null, 0L]),
+        ("at or above a string parameter", "SELECT id FROM ora.probe WHERE s >= ?", ["pad"]),
+        ("at or above an empty-string parameter", "SELECT id FROM ora.probe WHERE s >= ?", [""]),
+        ("at or above a NULL parameter", "SELECT id FROM ora.probe WHERE s >= ?", [null]),
+        ("at or above a NULL parameter, or id 1", "SELECT id FROM ora.probe WHERE s >= ? OR id = 1", [null]),
+    ];
+
+    /// <summary>
+    /// The rows, in Oracle's spelling: a backslash is no escape there, and <c>''</c> is stored as
+    /// NULL. <c>s</c> holds a backslash four ways, a percent sign, the two pads, a tab, an accent, an
+    /// empty string and a NULL; <c>i</c> holds negatives for division and modulus. Before 23ai the
+    /// flag is a <c>NUMBER(1)</c>.
+    /// </summary>
+    private static readonly string[] Seed =
+    [
+        "(1, 'a', 'b', 7, TRUE, DATE '2026-03-01', TIMESTAMP '2026-01-01 00:00:00.000001', 1.500000)",
+        "(2, 'C:\\temp', 'x', -7, FALSE, DATE '2026-03-02', TIMESTAMP '2026-01-01 01:30:00.000000', -2.250000)",
+        "(3, 'x\\', NULL, 6, TRUE, DATE '2027-01-01', TIMESTAMP '2026-02-01 00:00:00.500000', 0.000001)",
+        "(4, 'a%b', 'b', -6, NULL, DATE '2026-03-01', NULL, 100.000000)",
+        "(5, 'a\\%b', '', 8, FALSE, NULL, TIMESTAMP '2026-01-01 00:00:00.000000', NULL)",
+        "(6, 'pad', 'pad', 105, TRUE, DATE '2026-03-01', TIMESTAMP '2026-06-01 12:00:00.000000', 3.333333)",
+        "(7, 'pad ', 'pad', 0, FALSE, DATE '2026-03-01', TIMESTAMP '2026-06-01 12:00:00.000000', 0.000000)",
+        "(8, 'pad' || CHR(9), NULL, 1, TRUE, DATE '2026-03-01', NULL, 1.000000)",
+        "(9, 'café', 'cafe', -1, TRUE, DATE '2026-03-01', NULL, 2.000000)",
+        "(10, '', NULL, 3, FALSE, DATE '2026-03-01', NULL, 5.000000)",
+        "(11, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        "(12, 'a', 'a', 5, TRUE, DATE '2026-03-01', NULL, 7.000000)",
+    ];
+
+    /// <summary>
+    /// The profile follows the server: its release, and from 23ai SQL booleans. The rest is the
+    /// preset's.
+    /// </summary>
+    [Fact]
+    public async Task The_source_follows_the_server_s_release()
+    {
+        var (server, connectionString) = await ProbeTableAsync("chalk_release");
+
+        var source = Probe(connectionString);
+
+        Assert.Equal((uint)server.Major, source.Profile.DatabaseMajorVersion);
+        Assert.Equal(server.Major >= 23, source.Profile.HasBoolean);
+        Assert.Equal(StringCollation.Binary, source.Profile.StringCollation);
+    }
+
+    /// <summary>
+    /// Every probe agrees with ChalkQL's own answer, and a keyset page is sent whole: its row-value
+    /// predicate, its order and its row limit.
+    /// </summary>
+    [Fact]
+    public async Task The_probes_agree_with_chalkql()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var (_, connectionString) = await ProbeTableAsync("chalk_probe");
+        var source = Probe(connectionString);
+
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, source);
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, source);
+        var catalog = new CatalogContext { ContextId = "oracle-probe", Schemas = [source.DescribeSchema()] };
+
+        var disagreements = new List<string>();
+        foreach (var (name, sql, parameters) in Probes)
+        {
+            var (outcome, sent) = await ProbeAsync(sql, parameters, pushing, reference, catalog);
+            if (outcome is not null)
+            {
+                disagreements.Add($"{name}: {outcome}\n  {sql}\n  sent: {string.Join(" | ", sent)}");
+            }
+
+            if (name.StartsWith("a keyset page", StringComparison.Ordinal))
+            {
+                var page = Assert.Single(sent);
+                Assert.Contains("WHERE", page, StringComparison.Ordinal);
+                Assert.Contains("ORDER BY", page, StringComparison.Ordinal);
+                Assert.Contains("FETCH NEXT 3 ROWS ONLY", page, StringComparison.Ordinal);
+            }
+
+            if (name == "CAST to VARCHAR(n) in a predicate")
+            {
+                Assert.Contains("SUBSTR(\"s\", 1, 3) = 'pad'", Assert.Single(sent), StringComparison.Ordinal);
+            }
+        }
+
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
+    /// Bytes to Oracle (D416, D417). <c>HEXTORAW</c> is the literal's form, a RAW compares and joins byte by
+    /// byte, and a cast is sent as the bytes alone, since a RAW has a length that would refuse or cut a
+    /// longer value. Its <c>LENGTH</c>, <c>SUBSTR</c> and <c>INSTR</c> read a RAW's hexadecimal digits, so ChalkQL
+    /// works those out. No bytes are NULL to Oracle, so <c>X''</c> is not sent.
+    /// </summary>
+    [Fact]
+    public async Task Bytes_answer_as_chalkql_does()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var connectionString = server.CreateSchema("chalk_bytes");
+        await ExecuteAsync(connectionString, TestContext.Current.CancellationToken,
+            "CREATE TABLE \"codes\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"b\" RAW(2000))",
+            "INSERT INTO \"codes\" VALUES (1, HEXTORAW('ABCDEF'))",
+            "INSERT INTO \"codes\" VALUES (2, HEXTORAW('AB'))",
+            "INSERT INTO \"codes\" VALUES (3, HEXTORAW('616263'))",
+            "INSERT INTO \"codes\" VALUES (4, HEXTORAW('00CD00'))",
+            "INSERT INTO \"codes\" VALUES (5, NULL)",
+            "INSERT INTO \"codes\" VALUES (6, UTL_RAW.COPIES(HEXTORAW('CD'), 1500))");
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_bytes").Build();
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, source);
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, source);
+        var catalog = new CatalogContext { ContextId = "oracle-bytes", Schemas = [source.DescribeSchema()] };
+
+        (string Sql, object?[]? Parameters, string? Sent)[] probes =
+        [
+            ("SELECT id FROM ora.codes WHERE b = X'ABCDEF'", null, "HEXTORAW('ABCDEF')"),
+            ("SELECT id FROM ora.codes WHERE b > X'AB'", null, "HEXTORAW('AB')"),
+            ("SELECT id FROM ora.codes WHERE b IN (X'AB', X'616263')", null, "HEXTORAW"),
+            ("SELECT id FROM ora.codes WHERE b = ?", [new byte[] { 0xAB }], "WHERE"),
+            ("SELECT id FROM ora.codes WHERE b = X''", null, null),
+            ("SELECT id, COALESCE(b, X'FF') AS c FROM ora.codes", null, null),
+            ("SELECT id, CAST(b AS BLOB) AS c FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE CAST(b AS BLOB) = X'AB'", null, "WHERE \"b\" = "),
+            ("SELECT id, CASE WHEN id = 1 THEN NULL ELSE b END AS c FROM ora.codes", null, null),
+            ("SELECT id, OCTET_LENGTH(b) AS n FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE OCTET_LENGTH(b) = 3", null, null),
+            ("SELECT id FROM ora.codes WHERE b || X'01' = X'AB01'", null, null),
+            ("SELECT id, SUBSTRING(b FROM 2 FOR 1) AS s FROM ora.codes", null, null),
+            ("SELECT id, POSITION(X'CD' IN b) AS p FROM ora.codes", null, null),
+            ("SELECT id, OVERLAY(b PLACING X'0102' FROM 2) AS o FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE LEFT(b, 1) = X'AB'", null, null),
+            ("SELECT MIN(b) AS lo, MAX(b) AS hi, COUNT(DISTINCT b) AS n FROM ora.codes", null, null),
+            ("SELECT id, CAST(CASE WHEN id = 3 THEN b END AS VARCHAR) AS t FROM ora.codes", null, null),
+        ];
+        var disagreements = new List<string>();
+        foreach (var (sql, parameters, form) in probes)
+        {
+            var (outcome, sent) = await ProbeAsync(sql, parameters, pushing, reference, catalog);
+            var text = string.Join(" | ", sent);
+            if (outcome is not null)
+            {
+                disagreements.Add($"{sql}: {outcome}\n  sent: {text}");
+            }
+            else if (form is not null && !text.Contains(form, StringComparison.Ordinal))
+            {
+                disagreements.Add($"{sql}: sent without {form}\n  sent: {text}");
+            }
+        }
+
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
+    /// Discovery reads <c>ALL_TAB_COLUMNS</c>: exact NUMBERs, a DATE as TIMESTAMP(0), a CHAR padded,
+    /// and a table with a CLOB refused naming it, unless the host registers that table by hand.
+    /// </summary>
+    [Fact]
+    public async Task Discovery_reads_oracle_s_own_types()
+    {
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_discovery");
+        var flag = server.Major >= 23 ? "BOOLEAN" : "NUMBER(1)";
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"typed\" (\"small\" NUMBER(4) NOT NULL, \"wide\" NUMBER(10), \"key\" NUMBER(19), "
+            + "\"money\" NUMBER(18,6), \"whole\" INTEGER, \"x\" BINARY_DOUBLE, \"s\" VARCHAR2(20), \"c\" CHAR(4), "
+            + $"\"d\" DATE, \"ts\" TIMESTAMP(3), \"r\" RAW(16), \"flag\" {flag})",
+            "CREATE TABLE \"notes\" (\"id\" NUMBER(9) NOT NULL, \"body\" CLOB)");
+
+        var refusal = Assert.Throws<CatalogValidationException>(
+            () => OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_discovery").Build());
+        Assert.Contains("Column 'body' is declared CLOB", refusal.Message, StringComparison.Ordinal);
+
+        var source = OracleSources.Builder("ora", connectionString, "ora")
+            .AddTable("notes", [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }], "chalk_discovery.notes")
+            .DiscoverTables("chalk_discovery")
+            .Build();
+        var typed = source.DescribeSchema().FindTable("typed")!;
+        string Kind(string column) => typed.Columns.Single(c => c.Name == column).Type.ToString();
+
+        Assert.Equal(ChalkType.Int16(nullable: false).ToString(), Kind("small"));
+        Assert.Equal(ChalkType.Int64(nullable: true).ToString(), Kind("wide"));
+        Assert.Equal(ChalkType.Decimal(19, 0, nullable: true).ToString(), Kind("key"));
+        Assert.Equal(ChalkType.Decimal(18, 6, nullable: true).ToString(), Kind("money"));
+        Assert.Equal(ChalkType.Decimal(38, 0, nullable: true).ToString(), Kind("whole"));
+        Assert.Equal(ChalkType.Float64(nullable: true).ToString(), Kind("x"));
+        Assert.Equal(ChalkType.Timestamp(0, nullable: true).ToString(), Kind("d"));
+        Assert.Equal(ChalkType.Timestamp(3, nullable: true).ToString(), Kind("ts"));
+        Assert.Equal(ChalkType.Binary(nullable: true).ToString(), Kind("r"));
+        Assert.Equal(
+            (server.Major >= 23 ? ChalkType.Bool(nullable: true) : ChalkType.Int16(nullable: true)).ToString(),
+            Kind("flag"));
+        Assert.Equal(4, typed.Columns.Single(c => c.Name == "c").PaddedLength);
+    }
+
+    /// <summary>
+    /// An NVARCHAR2 answers as ChalkQL does with everything sent. Oracle holds it as UTF-16, where 😀
+    /// sorts before U+E000, so discovery marks it and an order, a range, a keyset page, MIN, MAX, a
+    /// LIKE with <c>_</c> and a function go through TO_CHAR, while equality, IN and a LIKE of
+    /// <c>%</c> alone are sent over the column as stored.
+    /// </summary>
+    [Fact]
+    public async Task National_strings_answer_as_chalkql_does()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_national");
+        await ExecuteAsync(connectionString, ct, "CREATE TABLE \"names\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"n\" NVARCHAR2(40))");
+        string?[] values = ["a", "z", "\u00E9", "\u4E00", "\uE000", "\uFFFD", "\U0001F600", null, "ab", "a\U0001F600"];
+        await using (var connection = new OracleConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            for (var i = 0; i < values.Length; i++)
+            {
+                await using var insert = connection.CreateCommand();
+                insert.CommandText = "INSERT INTO \"names\" VALUES (:1, :2)";
+                insert.Parameters.Add(new OracleParameter("1", i + 1));
+                insert.Parameters.Add(new OracleParameter("2", OracleDbType.NVarchar2) { Value = (object?)values[i] ?? DBNull.Value });
+                await insert.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_national").Build();
+        Assert.True(source.DescribeSchema().FindTable("names")!.Columns.Single(c => c.Name == "n").Utf16InSource);
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, source);
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, source);
+        var catalog = new CatalogContext { ContextId = "oracle-national", Schemas = [source.DescribeSchema()] };
+
+        (string Sql, object?[]? Parameters, bool Converted)[] probes =
+        [
+            ("SELECT id, n FROM ora.names ORDER BY n, id", null, true),
+            ("SELECT id FROM ora.names WHERE n > ?", ["\uFFFD"], true),
+            ("SELECT id, n FROM ora.names WHERE (n, id) > (?, ?) ORDER BY n, id FETCH FIRST 3 ROWS ONLY", ["\uE000", 0L], true),
+            ("SELECT MIN(n) AS lo, MAX(n) AS hi FROM ora.names", null, true),
+            ("SELECT id FROM ora.names WHERE n LIKE '_'", null, true),
+            ("SELECT id FROM ora.names WHERE n LIKE ?", ["a_"], true),
+            ("SELECT id, CHAR_LENGTH(n) AS c, UPPER(n) AS u FROM ora.names", null, true),
+            ("SELECT id FROM ora.names WHERE n = ?", ["\U0001F600"], false),
+            ("SELECT id FROM ora.names WHERE n IN ('a', '\u4E00')", null, false),
+            ("SELECT id FROM ora.names WHERE n LIKE 'a%'", null, false),
+        ];
+        var disagreements = new List<string>();
+        foreach (var (sql, parameters, converted) in probes)
+        {
+            var (outcome, sent) = await ProbeAsync(sql, parameters, pushing, reference, catalog);
+            var text = string.Join(" | ", sent);
+            if (outcome is not null)
+            {
+                disagreements.Add($"{sql}: {outcome}\n  sent: {text}");
+            }
+            else if (sent.Count == 0 || text.Contains("TO_CHAR", StringComparison.Ordinal) != converted)
+            {
+                disagreements.Add($"{sql}: sent {(converted ? "without" : "with")} TO_CHAR\n  sent: {text}");
+            }
+        }
+
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
+    /// Design 95 (F412): a keyset page over a string cursor seeks. Its leading bound is written with
+    /// <c>NVL</c> rather than beside its flag in an OR, and Oracle runs the page as an index range
+    /// scan; with the OR it read the index from its start. The plan is read from
+    /// <c>V$SQL_PLAN</c> as SYSTEM.
+    /// </summary>
+    /// <remarks>
+    /// From 19c. An earlier release runs <c>FETCH NEXT n ROWS ONLY</c> as a filter on
+    /// <c>ROW_NUMBER()</c> and doesn't cost the statement for its first rows, so whether it seeks is up
+    /// to its estimate of all the rows past the cursor (F435). Oracle states that 19c includes the
+    /// optimizer fix, 22174392. The rows are asked of every release.
+    /// </remarks>
+    [Fact]
+    public async Task A_keyset_page_over_a_string_cursor_seeks()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_seek");
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"pages\" (\"w\" VARCHAR2(20) NOT NULL, \"id\" NUMBER(9) NOT NULL PRIMARY KEY)",
+            "INSERT INTO \"pages\" SELECT 'k' || TO_CHAR(level, 'FM0000000'), level FROM dual CONNECT BY level <= 50000",
+            "CREATE INDEX \"pages_w_id\" ON \"pages\" (\"w\", \"id\")",
+            "BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"chalk_seek\"', '\"pages\"'); END;");
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_seek").Build();
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, source);
+        var prepared = await engine.PrepareAsync(
+            "SELECT w, id FROM ora.pages WHERE (w, id) > (?, ?) ORDER BY w, id FETCH FIRST 10 ROWS ONLY",
+            new PrepareOptions { Pushdown = PushdownLevel.Full });
+        var batches = await RunAsync(engine, prepared, ["k0037500", 37500L]);
+        var ids = batches.SelectMany(BatchReader.ToRows).Select(r => Convert.ToInt64(r[1], System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        DifferentialRunner.Dispose(batches);
+        Assert.Equal(Enumerable.Range(37501, 10).Select(i => (long)i), ids);
+        if (server.Major < FirstRowsCostedFrom)
+        {
+            return;
+        }
+
+        const string page =
+            "FROM v$sql s WHERE s.parsing_schema_name = 'chalk_seek' "
+            + "AND s.sql_text LIKE '%\"pages\"%FETCH NEXT 10 ROWS ONLY%' AND s.sql_text NOT LIKE '%v$sql%'";
+        var plan = server.Query(
+            "SELECT LISTAGG(p.operation || ' ' || p.options, ', ') WITHIN GROUP (ORDER BY p.id) "
+            + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + page + ")");
+        long Gets() => long.Parse(
+            server.Query("SELECT SUM(s.buffer_gets) " + page).Trim(),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        // The first run's count includes what Oracle reads to parse the statement, which depends on what
+        // ran before it, so the page is read again and only that is counted.
+        var first = Gets();
+        DifferentialRunner.Dispose(await RunAsync(engine, prepared, ["k0037500", 37500L]));
+        var gets = Gets() - first;
+
+        // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
+        // every block before the cursor.
+        Assert.True(
+            plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal)
+                && !plan.Contains("FULL", StringComparison.Ordinal)
+                && !plan.Contains("UNION", StringComparison.Ordinal)
+                && !plan.Contains("SORT ORDER BY", StringComparison.Ordinal)
+                && gets < 50,
+            $"plan: {plan}; buffer gets: {first} for the first run, {gets} for the second");
+    }
+
+    /// <summary>
+    /// The kit, against the source the builder makes, passes: what the profile claims is what the
+    /// server does.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_passes()
+    {
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_kit");
+
+        var source = OracleSources.Builder("kit", connectionString, "kit")
+            .AddTable(ConformanceDataset.DefaultTable, ConformanceDataset.Columns, configure: t => t.UniqueKey("id"))
+            .Build();
+        var report = await SourceConformance.RunAsync(source, new ConformanceOptions
+        {
+            Server = server.ServerVersion,
+            Seed = async (seed, token) =>
+            {
+                await ExecuteAsync(connectionString, token,
+                    $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{seed.Table}\"'; EXCEPTION WHEN OTHERS THEN NULL; END;",
+                    $"CREATE TABLE \"{seed.Table}\" (\"id\" NUMBER(19) NOT NULL, \"text_value\" VARCHAR2(64), "
+                    + "\"text_other\" VARCHAR2(64), \"int_value\" NUMBER(19), \"decimal_value\" NUMBER(18,6), "
+                    + "\"ts_value\" TIMESTAMP(9), \"date_value\" DATE)");
+                await ExecuteAsync(connectionString, token, [.. seed.Inserts]);
+            },
+        }, ct);
+
+        Assert.True(report.Passed, report.ToString());
+    }
+
+    /// <summary>
+    /// ChalkQL's own limit reaches Oracle as a cancelled call, ORA-01013, and a profile's
+    /// <c>CPU_PER_CALL</c> as ORA-02393: both are time limits, not failures.
+    /// </summary>
+    [Fact]
+    public async Task Time_limits_are_time_limits()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+
+        var slow = server.CreateSchema("chalk_slow");
+        await SlowViewAsync(slow, ct);
+        Assert.IsType<SourceTimeoutException>(await OutcomeAsync(slow, TimeSpan.FromSeconds(1), ct));
+
+        server.Execute(
+            "BEGIN EXECUTE IMMEDIATE 'DROP PROFILE \"chalk_cpu\" CASCADE'; EXCEPTION WHEN OTHERS THEN NULL; END;\n/\n"
+            + "CREATE PROFILE \"chalk_cpu\" LIMIT CPU_PER_CALL 100;");
+        var limited = server.CreateSchema("chalk_cpu_limit");
+        server.Execute("ALTER USER \"chalk_cpu_limit\" PROFILE \"chalk_cpu\";");
+        await SlowViewAsync(limited, ct);
+        Assert.IsType<SourceTimeoutException>(await OutcomeAsync(limited, queryTimeout: null, ct));
+    }
+
+    private async Task<(OracleFixture Server, string ConnectionString)> ProbeTableAsync(string schema)
+    {
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var connectionString = server.CreateSchema(schema);
+        var booleans = server.Major >= 23;
+        var statements = new List<string>
+        {
+            $"CREATE TABLE \"{Table}\" (\"id\" NUMBER(19) NOT NULL PRIMARY KEY, \"s\" VARCHAR2(64), \"t\" VARCHAR2(64), "
+                + $"\"i\" NUMBER(19), \"flag\" {(booleans ? "BOOLEAN" : "NUMBER(1)")}, \"d\" DATE, \"ts\" TIMESTAMP(6), \"n\" NUMBER(18,6))",
+        };
+        statements.AddRange(Seed.Select(row =>
+            $"INSERT INTO \"{Table}\" VALUES " + (booleans ? row : row.Replace("TRUE", "1").Replace("FALSE", "0"))));
+        await ExecuteAsync(connectionString, TestContext.Current.CancellationToken, [.. statements]);
+        return (server, connectionString);
+    }
+
+    /// <summary>The probe table, registered by hand: <c>flag</c> is a boolean whatever the release.</summary>
+    private static AdoSource Probe(string connectionString) =>
+        OracleSources.Builder("ora", connectionString, "ora")
+            .AddTable(
+                Table,
+                [
+                    new() { Name = "id", Type = ChalkType.Int64() },
+                    new() { Name = "s", Type = ChalkType.String(nullable: true) },
+                    new() { Name = "t", Type = ChalkType.String(nullable: true) },
+                    new() { Name = "i", Type = ChalkType.Int64(nullable: true) },
+                    new() { Name = "flag", Type = ChalkType.Bool(nullable: true) },
+                    new() { Name = "d", Type = ChalkType.Date(nullable: true) },
+                    new() { Name = "ts", Type = ChalkType.Timestamp(6, nullable: true) },
+                    new() { Name = "n", Type = ChalkType.Decimal(18, 6, nullable: true) },
+                ],
+                configure: t => t.UniqueKey("id"))
+            .Build();
+
+    /// <summary>Null when the two agree; otherwise how they don't. And the SQL sent.</summary>
+    private static async Task<(string? Outcome, IReadOnlyList<string> Sent)> ProbeAsync(
+        string sql, object?[]? parameters, ChalkEngine pushing, ChalkEngine reference, CatalogContext catalog)
+    {
+        PreparedQuery pushed;
+        PreparedQuery kept;
+        try
+        {
+            pushed = await pushing.PrepareAsync(sql, new PrepareOptions { Pushdown = PushdownLevel.Full });
+            kept = await reference.PrepareAsync(sql, new PrepareOptions { Pushdown = PushdownLevel.None });
+        }
+        catch (Exception refused)
+        {
+            return ("NOT PLANNED: " + refused.Message, []);
+        }
+
+        var sent = PlanWalker.Rels(pushed.Plan.Root)
+            .Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery)
+            .Select(r => r.RemoteQuery.QueryText.ReplaceLineEndings(" "))
+            .ToList();
+        IReadOnlyList<RecordBatch>? expected = null;
+        IReadOnlyList<RecordBatch>? actual = null;
+        try
+        {
+            expected = await RunAsync(reference, kept, parameters);
+            actual = await RunAsync(pushing, pushed, parameters);
+            ResultComparer.AssertEquivalent(expected, actual, DifferentialRunner.ComparisonFor(pushed.Plan, catalog));
+            return (null, sent);
+        }
+        catch (Exception failed)
+        {
+            return (failed.GetType().Name + ": " + failed.Message.ReplaceLineEndings(" "), sent);
+        }
+        finally
+        {
+            if (expected is not null)
+            {
+                DifferentialRunner.Dispose(expected);
+            }
+
+            if (actual is not null)
+            {
+                DifferentialRunner.Dispose(actual);
+            }
+        }
+    }
+
+    private static async Task<IReadOnlyList<RecordBatch>> RunAsync(
+        ChalkEngine engine, PreparedQuery prepared, object?[]? parameters)
+    {
+        await using var execution = await engine.ExecuteAsync(prepared, parameters);
+        var batches = new List<RecordBatch>();
+        await foreach (var batch in execution.Batches)
+        {
+            batches.Add(batch);
+        }
+
+        return batches;
+    }
+
+    /// <summary>A view whose one read burns CPU: a cross join of <c>all_objects</c> with itself.</summary>
+    private static Task SlowViewAsync(string connectionString, CancellationToken ct) =>
+        ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"items\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY)",
+            "INSERT INTO \"items\" VALUES (1)",
+            "CREATE VIEW \"waits\" AS SELECT \"id\" FROM \"items\" WHERE "
+            + "(SELECT COUNT(*) FROM all_objects a CROSS JOIN all_objects b) >= 0");
+
+    private async Task<Exception?> OutcomeAsync(string connectionString, TimeSpan? queryTimeout, CancellationToken ct)
+    {
+        var source = OracleSources.Builder("ora", connectionString, "ora")
+            .Options(new SourceOptions { QueryTimeout = queryTimeout })
+            .AddTable("waits", [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }])
+            .Build();
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, source);
+        try
+        {
+            var prepared = await engine.PrepareAsync("SELECT id FROM ora.waits", ct: ct);
+            await using var run = await engine.ExecuteAsync(prepared, ct: ct);
+            await foreach (var batch in run.Batches)
+            {
+                batch.Dispose();
+            }
+        }
+        catch (Exception failure)
+        {
+            return failure;
+        }
+
+        return null;
+    }
+
+    private static async Task ExecuteAsync(string connectionString, CancellationToken ct, params string[] statements)
+    {
+        await using var connection = new OracleConnection(connectionString);
+        await connection.OpenAsync(ct);
+        foreach (var sql in statements)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private async Task<ChalkEngine> EngineAsync(ExecutionEngine engine, ISourceRuntime source) =>
+        await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = "oracle-server",
+            Sources = [source],
+            Planner = sidecar.CreatePlanner(),
+            Execution = new ExecutionOptions { Engine = engine, BatchSize = 4096 },
+        });
+}

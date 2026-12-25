@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Sources.Oracle</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>ChalkQL Oracle source: the ADO.NET source with Oracle's dialect, its server's version and session checked at build, and discovery from ALL_TAB_COLUMNS.</Description>
+  </PropertyGroup>
+
+  <!--
+    Oracle.ManagedDataAccess.Core is under Oracle's Free Use Terms. It is referenced, never
+    redistributed: a host restores it from NuGet as it would for any Oracle application.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Chalk.Sources.Abstractions/Chalk.Sources.Abstractions.csproj" />
+    <ProjectReference Include="../Chalk.Sources.Ado/Chalk.Sources.Ado.csproj" />
+    <ProjectReference Include="../Chalk.Catalog/Chalk.Catalog.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Integration.Tests" />
+    <InternalsVisibleTo Include="Chalk.Sources.Ado.Tests" />
+    <InternalsVisibleTo Include="Chalk.TestKit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
+
+  <!--
+    RS0026 fires on the two Builder overloads, which differ in how a connection is supplied and
+    both end in the optional schema name, as the two AdoSourceBuilder constructors do (ADR 0014).
+  -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026</NoWarn>
+  </PropertyGroup>
+
+</Project>

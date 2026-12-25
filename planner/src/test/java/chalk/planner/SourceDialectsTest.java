@@ -27,10 +27,10 @@ class SourceDialectsTest {
   }
 
   @Test
-  void oracle_is_calcites_stock_dialect_carrying_the_profiles_quoting() {
+  void oracle_is_chalks_tuned_dialect_over_calcites_carrying_the_profiles_quoting() {
     var dialect = SourceDialects.of(profileNamed("oracle"));
 
-    assertThat(dialect).isInstanceOf(OracleSqlDialect.class);
+    assertThat(dialect).isInstanceOf(chalk.planner.plan.ChalkSqlDialects.Oracle.class).isInstanceOf(OracleSqlDialect.class);
     // Built over contextFor(profile), not Calcite's own default: the profile's quoting took.
     assertThat(dialect.quoteIdentifier("col")).isEqualTo("\"col\"");
   }
@@ -62,13 +62,13 @@ class SourceDialectsTest {
   }
 
   @Test
-  void presets_list_the_four_tuned_ones_with_postgres_as_postgresqls_alias() {
+  void presets_list_the_tuned_ones_with_postgres_as_postgresqls_alias() {
     List<SourceDialects.DialectPreset> presets = SourceDialects.presets();
 
     assertThat(presets)
         .filteredOn(SourceDialects.DialectPreset::tuned)
         .extracting(SourceDialects.DialectPreset::name)
-        .containsExactlyInAnyOrder("sqlite", "duckdb", "postgresql", "ansi");
+        .containsExactlyInAnyOrder("sqlite", "duckdb", "postgresql", "oracle", "ansi");
     assertThat(presets)
         .filteredOn(preset -> preset.name().equals("postgresql"))
         .extracting(SourceDialects.DialectPreset::aliases)
@@ -100,10 +100,11 @@ class SourceDialectsTest {
     List<SourceDialects.DialectPreset> presets = SourceDialects.presets();
     List<String> names = presets.stream().map(SourceDialects.DialectPreset::name).toList();
 
-    assertThat(names).contains("oracle", "mssql", "big_query", "unknown");
+    assertThat(names).contains("db2", "mssql", "big_query", "unknown");
     assertThat(names).doesNotContain("jethro");
+    assertThat(presets).filteredOn(preset -> preset.name().equals("oracle")).singleElement().matches(preset -> preset.tuned());
     assertThat(presets)
-        .filteredOn(preset -> Set.of("oracle", "mssql", "big_query").contains(preset.name()))
+        .filteredOn(preset -> Set.of("db2", "mssql", "big_query").contains(preset.name()))
         .hasSize(3)
         .allMatch(preset -> !preset.tuned())
         .allMatch(preset -> preset.databaseProduct().equals(preset.name().toUpperCase(java.util.Locale.ROOT)));

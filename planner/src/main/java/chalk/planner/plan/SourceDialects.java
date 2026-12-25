@@ -59,7 +59,8 @@ public final class SourceDialects {
       EnumSet.of(
           SqlDialect.DatabaseProduct.SQLITE,
           SqlDialect.DatabaseProduct.DUCKDB,
-          SqlDialect.DatabaseProduct.POSTGRESQL);
+          SqlDialect.DatabaseProduct.POSTGRESQL,
+          SqlDialect.DatabaseProduct.ORACLE);
 
   /** The dialect for one source. Never null; an unknown name is ANSI. */
   public static SqlDialect of(DialectProfile profile) {
@@ -75,6 +76,8 @@ public final class SourceDialects {
       case "ansi" -> new ChalkSqlDialects.Ansi(context);
       case "mysql" -> new ChalkSqlDialects.MySql(context.withDatabaseProduct(
           SqlDialect.DatabaseProduct.MYSQL));
+      case "oracle" -> new ChalkSqlDialects.Oracle(context.withDatabaseProduct(
+          SqlDialect.DatabaseProduct.ORACLE));
       default -> {
         SqlDialect.DatabaseProduct product = parseProduct(name);
         SqlDialect stock = product == null ? null : stockDialect(product, context);
@@ -102,6 +105,7 @@ public final class SourceDialects {
     presets.add(new DialectPreset("sqlite", "SQLITE", true, List.of()));
     presets.add(new DialectPreset("duckdb", "DUCKDB", true, List.of()));
     presets.add(new DialectPreset("postgresql", "POSTGRESQL", true, List.of("postgres")));
+    presets.add(new DialectPreset("oracle", "ORACLE", true, List.of()));
     presets.add(new DialectPreset("ansi", "", true, List.of()));
     for (SqlDialect.DatabaseProduct product : SqlDialect.DatabaseProduct.values()) {
       // The tuned three are already listed above, under the name the profile actually spells; an
@@ -187,6 +191,9 @@ public final class SourceDialects {
    */
   private static @Nullable SqlDialect stockDialect(
       SqlDialect.DatabaseProduct product, SqlDialect.Context context) {
+    if (product == SqlDialect.DatabaseProduct.MSSQL) {
+      return new ChalkSqlDialects.SqlServer(context.withDatabaseProduct(product));
+    }
     SqlDialect sample;
     try {
       sample = product.getDialect();
@@ -263,6 +270,10 @@ public final class SourceDialects {
     if (dialect instanceof ChalkSqlDialects.DuckDb) {
       return ChalkSqlDialects.INTEGER_DIVIDE;
     }
+    // F391: Oracle's `/` divides two integers exactly; TRUNC of the quotient is Chalk's division.
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      return ChalkSqlDialects.ORACLE_INTEGER_DIVIDE;
+    }
     // F334: MySQL's `/` divides two integers as decimals; its DIV truncates as Chalk's division does.
     return dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect ? ChalkSqlDialects.MYSQL_DIV : null;
   }
@@ -292,7 +303,84 @@ public final class SourceDialects {
    * dialect Chalk has not measured.
    */
   public static boolean castsToIntegerAsChalkDoes(SqlDialect dialect, RelDataType from) {
-    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+    // Oracle casts a NUMBER half away from zero, as Chalk does a decimal, and is sent a double's cast
+    // over ROUND of a binary double, half to even, as Chalk does a double (design 93).
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect's {@code SUBSTRING(x, 1, n)} keeps the first {@code n} code points, as
+   * Chalk's does (F465). Measured on 2026-12-24 on SQLite 3.53, DuckDB, PostgreSQL 16, MySQL 8.4 and
+   * Oracle 26ai: characters past the first 65,536, combining marks and joined emoji, a text shorter
+   * than n, an empty one, and n = 0.
+   */
+  public static boolean cutsTextAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
+   * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. Oracle's functions read the hexadecimal digits
+   * of a {@code RAW}, and it answers none of these alike. SQLite's {@code ||} of two blobs is a text, and
+   * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
+   * and is sent anywhere.
+   */
+  public static boolean answersOverBytesAsChalkDoes(
+      SqlDialect dialect, chalk.ir.v1.FunctionId id) {
+    boolean postgres = dialect instanceof ChalkSqlDialects.Postgres;
+    boolean mysql = dialect instanceof ChalkSqlDialects.MySql;
+    boolean sqlite = dialect instanceof ChalkSqlDialects.Sqlite;
+    boolean duckdb = dialect instanceof ChalkSqlDialects.DuckDb;
+    return switch (id) {
+      case FUNCTION_ID_COALESCE, FUNCTION_ID_NULLIF -> true;
+      case FUNCTION_ID_OCTET_LENGTH -> postgres || mysql || sqlite || duckdb;
+      case FUNCTION_ID_CONCAT -> postgres || mysql || duckdb;
+      case FUNCTION_ID_POSITION -> postgres || mysql || sqlite;
+      case FUNCTION_ID_SUBSTRING -> postgres || mysql;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of binary values were measured to be Chalk's.
+   * PostgreSQL 16 has neither.
+   */
+  public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
+    return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
+   * Whether functions over binary values were measured on this dialect's database, so that {@link
+   * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
+   * ({@code binary_functions_count_bytes}).
+   */
+  public static boolean measuredOverBytes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect can be sent the last {@code length} characters of a text (D414), as {@code
+   * RIGHT(x, n)} or SQLite's {@code SUBSTR(x, -n)}. Measured on 2026-12-24 as {@link
+   * #cutsTextAsChalkDoes} was. In SQLite {@code SUBSTR(x, -0)} is the whole text, and an {@code n}
+   * near 2^31 gives an empty one; its texts hold a billion bytes at most, by default. Oracle has no
+   * {@code RIGHT}, and its {@code SUBSTR(x, -n)} is NULL where the text is shorter than {@code n}.
+   */
+  public static boolean keepsLastCharactersAsChalkDoes(SqlDialect dialect, int length) {
+    if (dialect instanceof ChalkSqlDialects.Sqlite) {
+      return length > 0 && length <= 1_000_000_000;
+    }
+    return !(dialect instanceof ChalkSqlDialects.Oracle);
   }
 
   /**
@@ -377,6 +465,10 @@ public final class SourceDialects {
     if (dialect instanceof ChalkSqlDialects.Postgres) {
       return !approximate;
     }
+    // Oracle raises ORA-01476 on a NUMBER divided by zero, as Chalk raises; its MOD(x, 0) is x.
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      return !approximate && call.getKind() == SqlKind.DIVIDE;
+    }
     return dialect instanceof ChalkSqlDialects.DuckDb && approximate && call.getKind() == SqlKind.DIVIDE;
   }
 
@@ -392,7 +484,7 @@ public final class SourceDialects {
    * sent {@code /} as before.
    */
   public static boolean writesDecimalDivisionExactly(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres;
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**
@@ -420,7 +512,9 @@ public final class SourceDialects {
    * otherwise.
    */
   public static boolean roundsIntoADecimalAsChalkDoes(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
   /**
@@ -435,10 +529,16 @@ public final class SourceDialects {
    * {@code trunc}, and a dialect Chalk has not measured may spell or answer it otherwise.
    */
   public static boolean truncatesAsChalkDoes(SqlDialect dialect, RexCall call) {
+    RelDataType value = call.getOperands().get(0).getType();
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      // Oracle's TRUNC of a NUMBER cuts towards zero; a double's isn't measured.
+      return SqlTypeUtil.isDecimal(value)
+          && (call.getOperands().size() == 1
+              || call.getOperands().get(1).getType().getSqlTypeName() == SqlTypeName.INTEGER);
+    }
     if (!(dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb)) {
       return false;
     }
-    RelDataType value = call.getOperands().get(0).getType();
     if (call.getOperands().size() == 1) {
       return SqlTypeUtil.isDecimal(value) || value.getSqlTypeName() == SqlTypeName.DOUBLE;
     }
@@ -457,6 +557,38 @@ public final class SourceDialects {
    * above its scan where it pushes the first value's bound into it, so both are sent the
    * comparisons of values; a dialect ChalkQL has not measured is too.
    */
+  /**
+   * Whether the source's database stores the empty string as NULL (design 93): Oracle, where {@code
+   * ''} is NULL, {@code s <> ''} matches no row, and {@code 'x' || NULL} is {@code 'x'}. The gate
+   * then sends an empty string or a string parameter only as a comparison's operand, which {@code
+   * SourceSql} writes so that it answers as Chalk does, and keeps what could produce one.
+   */
+  public static boolean storesEmptyStringAsNull(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * The function that converts a UTF-16 column ({@code Column.utf16_in_source}) to a character set
+   * whose order is code point order, or null where the dialect has none (design 93). Oracle's {@code
+   * TO_CHAR} converts an {@code NVARCHAR2} to the database character set, AL32UTF8, which the build
+   * checks: measured, {@code ORDER BY TO_CHAR(n)} orders as Chalk does where {@code ORDER BY n}
+   * puts a character beyond U+FFFF before U+E000.
+   */
+  public static org.apache.calcite.sql.@org.checkerframework.checker.nullness.qual.Nullable SqlOperator
+      utf16Conversion(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle ? ChalkSqlDialects.ORACLE_TO_CHAR : null;
+  }
+
+  /**
+   * Whether a condition may stand as a value — a boolean in a select list, or a column of booleans
+   * tested bare (design 93): false for Oracle before 23, whose SQL has no {@code BOOLEAN}, so a
+   * projected comparison and a bare {@code WHERE flag} are both refused there. Calcite's Oracle
+   * dialect answers the same question by the server's version.
+   */
+  public static boolean takesAConditionAsAValue(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Oracle oracle) || oracle.supportBooleanCaseWhen();
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }
@@ -558,6 +690,11 @@ public final class SourceDialects {
             .withCaseSensitive(profile.getCaseSensitiveIdentifiers())
             .withNullCollation(nullCollation(profile))
             .withDataTypeSystem(ChalkTypeSystem.INSTANCE);
+    // The server's major version, where the profile knows it: Calcite's Oracle dialect writes
+    // booleans, a boolean CASE and OFFSET … FETCH by it (design 93).
+    if (profile.getDatabaseMajorVersion() > 0) {
+      context = context.withDatabaseMajorVersion(profile.getDatabaseMajorVersion());
+    }
     SqlConformanceEnum conformance = conformance(profile);
     return conformance == null ? context : context.withConformance(conformance);
   }

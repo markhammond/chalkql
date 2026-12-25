@@ -431,6 +431,31 @@ public final class TestCatalogs {
         .build();
   }
 
+  /**
+   * The Oracle profile the .NET presets ship (design 93), for a server of {@code majorVersion}: 23
+   * and later have a SQL {@code BOOLEAN}, and the profile says so.
+   */
+  public static chalk.ir.v1.DialectProfile oracleProfile(int majorVersion) {
+    return chalk.ir.v1.DialectProfile.newBuilder()
+        .setDialect("oracle")
+        .setQuoting(chalk.ir.v1.IdentifierQuoting.IDENTIFIER_QUOTING_DOUBLE_QUOTE)
+        .setQuotedCasing(chalk.ir.v1.IdentifierCasing.IDENTIFIER_CASING_UNCHANGED)
+        .setUnquotedCasing(chalk.ir.v1.IdentifierCasing.IDENTIFIER_CASING_TO_UPPER)
+        .setCaseSensitiveIdentifiers(true)
+        .setConformance("DEFAULT")
+        .setMaxNumericPrecision(38)
+        .setMaxTimestampPrecision(9)
+        .setHasBoolean(majorVersion >= 23)
+        .setDatabaseMajorVersion(majorVersion)
+        .setDefaultNullCollation(chalk.ir.v1.NullCollation.NULL_COLLATION_HIGH)
+        .setSupportsNullOrderingClause(true)
+        .setStringCollation(chalk.ir.v1.StringCollation.STRING_COLLATION_BINARY)
+        .setEqualityMatchesCodePoints(true)
+        .setLikeMatchesCodePoints(true)
+        .setParameterPlaceholder(chalk.ir.v1.ParameterPlaceholder.PARAMETER_PLACEHOLDER_ORDINAL_COLON)
+        .build();
+  }
+
   /** The DuckDB profile the .NET presets ship. */
   public static chalk.ir.v1.DialectProfile duckDbProfile() {
     return chalk.ir.v1.DialectProfile.newBuilder()

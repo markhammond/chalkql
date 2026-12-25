@@ -17,9 +17,8 @@ namespace Chalk.Execution;
 /// an <see cref="Enum"/> as its number, as Dapper sends one; a fraction never binds to an integer,
 /// not even 3.0. A DECIMAL takes an integer, a decimal, or a <see cref="float"/> or
 /// <see cref="double"/> read as its shortest round-trip decimal — 0.1 is 0.1 — when the value fits
-/// the precision and scale without rounding. A DOUBLE is approximate, and takes an integer or a
-/// decimal at its nearest double, as SQL converts an exact number to an approximate one; a REAL
-/// takes anything it holds exactly. Text binds only to STRING, and nothing is parsed: not a number,
+/// the precision and scale without rounding. A DOUBLE takes an integer it holds exactly, and a
+/// decimal at its nearest double, since 0.1 has no other; a REAL takes anything it holds exactly. Text binds only to STRING, and nothing is parsed: not a number,
 /// not a date, not a GUID.
 /// </para>
 /// <para>
@@ -195,12 +194,17 @@ internal static class ParameterValues
             return (double)exact;
         }
 
-        if (IsInteger(value, out var number))
+        if (!IsInteger(value, out var number))
         {
-            return (double)number;
+            throw Refused(parameter, type, value, "a DOUBLE takes a number");
         }
 
-        throw Refused(parameter, type, value, "a DOUBLE takes a number");
+        // 2^53 + 1 has no double, and rounded to one it is another row's key.
+        return (Int128)(double)number == number
+            ? (double)number
+            : throw Refused(
+                parameter, type, value,
+                "a DOUBLE does not hold this integer exactly; CAST the parameter to BIGINT or DECIMAL, or bind a double");
     }
 
     private static float Single(object value, ChalkType type, Subject parameter)

@@ -425,6 +425,19 @@ internal static class DialectProbes
         }
 
         var distinct = rows.Count == 1;
+        if (!distinct && rows.Count == 0 && KitSql.StoresEmptyStringAsNull(context.Profile))
+        {
+            // Design 93: Oracle stores '' as NULL, and ChalkQL writes every comparison with '' it
+            // sends there to answer as it does, so a string predicate is safe to declare.
+            return new ConformanceFinding
+            {
+                Subject = "empty string versus NULL",
+                Declared = "'' stored as NULL, as Oracle stores it",
+                Observed = "'' matched no row; ChalkQL writes comparisons with '' for this dialect to answer as it does",
+                Outcome = ConformanceOutcome.Pass,
+            };
+        }
+
         return distinct
             ? new ConformanceFinding
             {
@@ -472,9 +485,11 @@ internal static class DialectProbes
         const string subject = "integer division of a negative";
         var number = context.Column("int_value");
         var divide = IntegerDivision(context.Profile.Dialect);
+        var shown = KitSql.IntegerQuotient(context.Profile, "-7", "3", divide);
         var declared =
-            $"truncates towards zero (-7 {divide} 3 = -2) in an integer type, as Chalk does";
-        var sql = $"SELECT {number} {divide} 3 AS {context.Column("q")} "
+            $"truncates towards zero ({shown} = -2) in an integer type, as Chalk does";
+        var quotient = KitSql.IntegerQuotient(context.Profile, number, "3", divide);
+        var sql = $"SELECT {quotient} AS {context.Column("q")} "
             + $"FROM {context.TableName()} WHERE {number} = -7";
 
         // An integer column, because that is what Chalk declares for a division of two integers.
@@ -491,14 +506,14 @@ internal static class DialectProbes
                 {
                     Subject = subject,
                     Declared = declared,
-                    Observed = $"-7 {divide} 3 = -2, in the integer type the column declares",
+                    Observed = $"{shown} = -2, in the integer type the column declares",
                     Outcome = ConformanceOutcome.Pass,
                 },
                 "-3" => new ConformanceFinding
                 {
                     Subject = subject,
                     Declared = declared,
-                    Observed = $"-7 {divide} 3 = -3, which is flooring",
+                    Observed = $"{shown} = -3, which is flooring",
                     Outcome = ConformanceOutcome.Fail,
                     Advice = "Remove FunctionId.Divide from PushableFunctions: this source floors "
                         + "where Chalk truncates, so a pushed division would give a different "
@@ -508,7 +523,7 @@ internal static class DialectProbes
                 {
                     Subject = subject,
                     Declared = declared,
-                    Observed = $"-7 {divide} 3 = {observed}, which is neither -2 nor -3",
+                    Observed = $"{shown} = {observed}, which is neither -2 nor -3",
                     Outcome = ConformanceOutcome.Fail,
                     Advice = "Remove FunctionId.Divide from PushableFunctions: a pushed division "
                         + "would give a different number.",
@@ -527,7 +542,7 @@ internal static class DialectProbes
             {
                 Subject = subject,
                 Declared = declared,
-                Observed = $"-7 {divide} 3 = {ConformanceValues.Text(realRows[0][0])}, and not in "
+                Observed = $"{shown} = {ConformanceValues.Text(realRows[0][0])}, and not in "
                     + $"an integer type — {mismatch.Message}",
                 Outcome = ConformanceOutcome.Fail,
                 Advice = "This source's division is real division, so it neither truncates nor "
@@ -803,8 +818,9 @@ internal static class DialectProbes
         const string Value =
             "0123456789012345678901234567890123456789012345678901234567890123456789012345678901";
 
+        var text = KitSql.StringType(context.Profile);
         var sql =
-            $"SELECT CAST('{Value}' AS VARCHAR) AS {context.Column("v")} FROM {context.TableName()} "
+            $"SELECT CAST('{Value}' AS {text}) AS {context.Column("v")} FROM {context.TableName()} "
             + $"WHERE {context.Column("id")} = 1";
         IReadOnlyList<ColumnDescriptor> columns =
             [new() { Name = "v", Type = ChalkType.String(nullable: true) }];
@@ -821,7 +837,7 @@ internal static class DialectProbes
             {
                 Subject = "string cast truncation",
                 Declared = "an unbounded string cast keeps the value, as Chalk's does",
-                Observed = $"all {Value.Length} characters survived CAST(... AS VARCHAR)",
+                Observed = $"all {Value.Length} characters survived CAST(... AS {text})",
                 Outcome = ConformanceOutcome.Pass,
             }
             : new ConformanceFinding

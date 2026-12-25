@@ -403,6 +403,9 @@ public final class PushdownGate {
     if (sarg == null || sarg.isNone() || sarg.isAll()) {
       return false;
     }
+    if (emptyStringIsNull() && holdsNoBytes(literal)) {
+      return false;
+    }
     // Points are equalities and a range is an order: design 88 sends the first under a collation
     // whose equality is Chalk's, and D89 the second only under a binary one.
     if (isCharacter(operand.getType())
@@ -656,6 +659,21 @@ public final class PushdownGate {
 
   // ---------------------------------------------------------------- expressions
 
+  /**
+   * Whether every projected expression may be evaluated by the source: each pushable, and none a
+   * condition where the source's SQL has no boolean value to hold it in (Oracle before 23, design
+   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one.
+   */
+  public boolean canPushProjection(List<RexNode> projects) {
+    if (!allPushable(projects)) {
+      return false;
+    }
+    return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
+        || SourceDialects.takesAConditionAsAValue(dialect())
+        || projects.stream()
+            .noneMatch(p -> p.getType().getSqlTypeName() == SqlTypeName.BOOLEAN && !(p instanceof RexInputRef));
+  }
+
   /** Whether every scalar expression in {@code nodes} may be evaluated by the source. */
   public boolean allPushable(Iterable<? extends RexNode> nodes) {
     for (RexNode node : nodes) {
@@ -667,7 +685,23 @@ public final class PushdownGate {
   }
 
   private boolean allPushable(RexNode call) {
-    return allPushable(((RexCall) call).getOperands());
+    RexCall c = (RexCall) call;
+    if (!(emptyStringIsNull() && comparedForEmptyStrings(c))) {
+      return allPushable(c.getOperands());
+    }
+    // Design 93: SourceSql writes this comparison for a database that stores '' as NULL.
+    for (RexNode operand : c.getOperands()) {
+      if (isEmptyText(operand) || isTextParameter(operand)) {
+        if (operand instanceof RexDynamicParam parameter && !pushableParameter(parameter)) {
+          return false;
+        }
+        continue;
+      }
+      if (!pushable(operand)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -680,6 +714,16 @@ public final class PushdownGate {
       // F238: an interval the source's dialect has no type for stays in Chalk, and with it the
       // arithmetic it stands in, whose operands are each asked this. SQLite has neither the type
       // nor its literal, so `ts + INTERVAL '6' HOUR` sent there is a syntax error.
+      return false;
+    }
+    if (emptyStringIsNull() && (isEmptyText(node) || isTextParameter(node))) {
+      // Design 93: in a database that stores '' as NULL, an empty string or a string parameter is
+      // sent only as a comparison's operand (see the operand loop below); as a value, Oracle
+      // would answer NULL where Chalk answers ''.
+      return false;
+    }
+    if (emptyStringIsNull() && holdsNoBytes(node)) {
+      // The same database reads HEXTORAW('') as NULL, so `code <> X''` would keep no row.
       return false;
     }
     if (node instanceof RexInputRef || node instanceof RexLiteral) {
@@ -696,7 +740,7 @@ public final class PushdownGate {
       // executor writes its value into the query text before the query is sent. The gate it does
       // answer to is {@link #supportsLimit} / {@link #supportsOffset}, the same one a literal bound
       // answers to, and `PushdownRules.SortRule` is where that is asked.
-      return !(node instanceof chalk.planner.entitlement.BoundParam) && supportsParameters();
+      return pushableParameter((RexDynamicParam) node);
     }
     if (node instanceof org.apache.calcite.rex.RexFieldAccess) {
       // D291, D302: a field of a COMPOSITE. A composite value comes from a client-bodied function,
@@ -724,10 +768,21 @@ public final class PushdownGate {
     if (!isDeterministic(call)) {
       return false;
     }
+    boolean writtenForEmptyStrings = emptyStringIsNull() && comparedForEmptyStrings(call);
     for (RexNode operand : call.getOperands()) {
+      if (writtenForEmptyStrings && (isEmptyText(operand) || isTextParameter(operand))) {
+        // SourceSql writes this comparison so that it answers as Chalk does when the value is ''.
+        if (operand instanceof RexDynamicParam parameter && !pushableParameter(parameter)) {
+          return false;
+        }
+        continue;
+      }
       if (!pushable(operand)) {
         return false;
       }
+    }
+    if (emptyStringIsNull() && !answersAsChalkWithEmptyStringsNull(call)) {
+      return false;
     }
     return switch (call.getKind()) {
       // The logical and comparison shapes are the predicate gate's business; as sub-expressions of
@@ -741,9 +796,116 @@ public final class PushdownGate {
               && !readsDatetimeFromText(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
-              && !roundsIntoADecimalOtherwise(call);
+              && !roundsIntoADecimalOtherwise(call)
+              && !betweenBytesAndAnotherType(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
+    };
+  }
+
+  /** A statement parameter, which needs {@code supports_parameters}; a context scalar never travels. */
+  private boolean pushableParameter(RexDynamicParam parameter) {
+    return !(parameter instanceof chalk.planner.entitlement.BoundParam) && supportsParameters();
+  }
+
+  /** Whether this source's database stores the empty string as NULL (design 93). */
+  /**
+   * Whether the source's dialect converts a UTF-16 column to a character set that orders by code
+   * point (design 93: Oracle's {@code TO_CHAR}), so that an order, a search or a function over one is
+   * sent through the conversion rather than kept in Chalk.
+   */
+  public boolean convertsUtf16() {
+    return dialect() != null && SourceDialects.utf16Conversion(dialect()) != null;
+  }
+
+  private boolean emptyStringIsNull() {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.storesEmptyStringAsNull(dialect());
+  }
+
+  private static boolean isText(RexNode node) {
+    return org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(node.getType());
+  }
+
+  /** A string literal with no characters: {@code ''}. */
+  public static boolean isEmptyText(RexNode node) {
+    return node instanceof RexLiteral literal
+        && isText(literal)
+        && !literal.isNull()
+        && literal.getValueAs(String.class) != null
+        && literal.getValueAs(String.class).isEmpty();
+  }
+
+  /** The literal {@code X''}, alone or in the list or range of a search. */
+  private static boolean holdsNoBytes(RexNode node) {
+    if (!(node instanceof RexLiteral literal)
+        || !org.apache.calcite.sql.type.SqlTypeUtil.isBinary(literal.getType())) {
+      return false;
+    }
+    if (literal.getValue() instanceof org.apache.calcite.util.Sarg<?> search) {
+      return search.rangeSet.asRanges().stream()
+          .anyMatch(
+              range ->
+                  range.hasLowerBound() && isNoBytes(range.lowerEndpoint())
+                      || range.hasUpperBound() && isNoBytes(range.upperEndpoint()));
+    }
+    return isNoBytes(literal.getValue());
+  }
+
+  private static boolean isNoBytes(Object value) {
+    return value instanceof org.apache.calcite.avatica.util.ByteString bytes && bytes.length() == 0;
+  }
+
+  /** A string parameter, whose value may be {@code ''}. */
+  public static boolean isTextParameter(RexNode node) {
+    return node instanceof RexDynamicParam && isText(node);
+  }
+
+  /**
+   * A comparison {@code SourceSql} writes for a database that stores {@code ''} as NULL: two
+   * operands, one of them a column or an expression and the other {@code ''} or a string parameter;
+   * for {@code LIKE}, that one is the pattern.
+   */
+  public static boolean comparedForEmptyStrings(RexCall call) {
+    if (!EMPTY_STRING_COMPARISONS.contains(call.getKind()) || call.getOperands().size() < 2) {
+      return false;
+    }
+    RexNode left = call.getOperands().get(0);
+    RexNode right = call.getOperands().get(1);
+    boolean leftSpecial = isEmptyText(left) || isTextParameter(left);
+    boolean rightSpecial = isEmptyText(right) || isTextParameter(right);
+    if (call.getKind() == SqlKind.LIKE) {
+      return rightSpecial && !leftSpecial && call.getOperands().size() == 2;
+    }
+    return leftSpecial != rightSpecial;
+  }
+
+  static final java.util.Set<SqlKind> EMPTY_STRING_COMPARISONS =
+      java.util.EnumSet.of(
+          SqlKind.EQUALS, SqlKind.NOT_EQUALS, SqlKind.LESS_THAN, SqlKind.LESS_THAN_OR_EQUAL,
+          SqlKind.GREATER_THAN, SqlKind.GREATER_THAN_OR_EQUAL, SqlKind.LIKE,
+          SqlKind.IS_DISTINCT_FROM, SqlKind.IS_NOT_DISTINCT_FROM);
+
+  /**
+   * What a database that stores {@code ''} as NULL answers otherwise even over values it holds:
+   * {@code ||} over an operand that may be NULL, which Oracle skips, and the functions that can
+   * produce {@code ''}, which give NULL there (design 93).
+   */
+  private static boolean answersAsChalkWithEmptyStringsNull(RexCall call) {
+    // A cut that keeps a character gives '' only for '', which the database does not hold (F465).
+    if (TextCut.is(call)) {
+      return TextCut.length(call) > 0;
+    }
+    FunctionId id = FunctionMapping.tryFunctionOf(call);
+    if (id == null) {
+      return true;
+    }
+    return switch (id) {
+      case FUNCTION_ID_TRIM, FUNCTION_ID_LTRIM, FUNCTION_ID_RTRIM, FUNCTION_ID_SUBSTRING,
+              FUNCTION_ID_REPLACE ->
+          false;
+      case FUNCTION_ID_CONCAT -> call.getOperands().stream().noneMatch(o -> o.getType().isNullable());
+      default -> true;
     };
   }
 
@@ -773,6 +935,37 @@ public final class PushdownGate {
     return !capabilities.hasSupportsCase() || capabilities.getSupportsCase();
   }
 
+  /**
+   * A cast from a binary value to any other type, or to one from it. No two databases measured write
+   * the same bytes as the same text ({@code \xabcdef}, {@code \xAB\xCD\xEF}, or the bytes taken
+   * for characters), so the source is not asked: ChalkQL reads and writes UTF-8 itself (D416).
+   */
+  private static boolean betweenBytesAndAnotherType(RexCall cast) {
+    return org.apache.calcite.sql.type.SqlTypeUtil.isBinary(cast.getType())
+        != org.apache.calcite.sql.type.SqlTypeUtil.isBinary(cast.getOperands().get(0).getType());
+  }
+
+  /**
+   * Whether this call counts or joins bytes and the source's database would do so otherwise ({@link
+   * SourceDialects#answersOverBytesAsChalkDoes}). Of a database that was not measured, the host may say
+   * that it does not ({@code binary_functions_count_bytes}, D416). A source that interprets the pushed
+   * plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean answersOverBytesOtherwise(RexCall call, FunctionId id) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && call.getOperands().stream()
+            .anyMatch(o -> org.apache.calcite.sql.type.SqlTypeUtil.isBinary(o.getType()))
+        && !((SourceDialects.answersOverBytesAsChalkDoes(dialect(), id) || claimedOverBytes())
+            // PostgreSQL's and DuckDB's CONCAT gives a text; their || gives bytes.
+            && (id != FunctionId.FUNCTION_ID_CONCAT
+                || call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.CONCAT));
+  }
+
+  /** Whether the host answers for this database's functions over bytes, which nobody measured. */
+  private boolean claimedOverBytes() {
+    return profile.getBinaryFunctionsCountBytes() && !SourceDialects.measuredOverBytes(dialect());
+  }
+
   /** Whether the IR function this call maps to is one the source declared. */
   private boolean function(RexCall call) {
     // A rule condition's guard (F302): no source has it, so a source is handed the condition itself,
@@ -786,12 +979,27 @@ public final class PushdownGate {
     if (declared != null) {
       return canPushNative(declared);
     }
+    // The last bytes of a value are kept here: PostgreSQL has no RIGHT of a BYTEA.
+    if (TextCut.is(call)
+        && (answersOverBytesOtherwise(call, FunctionId.FUNCTION_ID_SUBSTRING)
+            || TextCut.isLast(call) && org.apache.calcite.sql.type.SqlTypeUtil.isBinary(call.getType()))) {
+      return false;
+    }
+    // F465: a cast's cut to its length, which is SUBSTRING from the first character. A dialect it was
+    // measured on is sent it undeclared; any other, and a source that reads the plan, by declaration.
+    if (TextCut.is(call)
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.cutsTextAsChalkDoes(dialect())) {
+      return !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_SUBSTRING)
+          && (!TextCut.isLast(call) || SourceDialects.keepsLastCharactersAsChalkDoes(dialect(), TextCut.length(call)));
+    }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
     return pushableFunctions.contains(id)
         && !unsupportedFunctions.contains(id)
+        && !answersOverBytesOtherwise(call, id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
         && !divisorMayBeZeroThere(call);
   }
@@ -1018,6 +1226,14 @@ public final class PushdownGate {
         return false;
       }
       if (truncates(type)) {
+        return false;
+      }
+      if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(type)
+          && (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN
+              || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX)
+          && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+          && !SourceDialects.hasAnExtremumOfBytes(dialect())
+          && !claimedOverBytes()) {
         return false;
       }
       if (type.getSqlTypeName() == SqlTypeName.DECIMAL

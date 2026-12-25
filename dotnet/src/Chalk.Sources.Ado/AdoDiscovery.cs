@@ -466,13 +466,25 @@ internal static class AdoDiscovery
     /// collections they implement and in whether they accept restrictions; "does not have it" is a
     /// perfectly good answer and never a failure.
     /// </summary>
+    /// <remarks>
+    /// The schema goes where the provider's own restrictions put it (<see cref="SchemaRestriction"/>):
+    /// ADO.NET's convention is catalog, schema, table, type, and ODP.NET's <c>Tables</c> is owner and
+    /// table, and refuses a third (ORA-50019). Whatever a provider throws here, ODP.NET's
+    /// <see cref="NullReferenceException"/> after that refusal included, is that the collection isn't
+    /// there.
+    /// </remarks>
     private static DataTable? TryGetSchema(DbConnection connection, string collection, string schema)
     {
         try
         {
-            return schema.Length == 0
-                ? connection.GetSchema(collection)
-                : connection.GetSchema(collection, [null, schema, null, null]);
+            if (schema.Length == 0)
+            {
+                return connection.GetSchema(collection);
+            }
+
+            return SchemaRestriction(connection, collection, schema) is { } restrictions
+                ? connection.GetSchema(collection, restrictions)
+                : connection.GetSchema(collection);
         }
         catch (Exception first) when (Recoverable(first))
         {
@@ -487,9 +499,47 @@ internal static class AdoDiscovery
         }
     }
 
+    /// <summary>
+    /// The restrictions that ask <paramref name="collection"/> for <paramref name="schema"/> alone: as
+    /// many as the provider's <c>Restrictions</c> collection lists for it, the schema at the one named
+    /// for a schema or an owner. ADO.NET's convention, catalog then schema, when the provider doesn't
+    /// list the collection, as before; null, so nothing is restricted, when it lists it with no schema.
+    /// </summary>
+    private static string?[]? SchemaRestriction(DbConnection connection, string collection, string schema)
+    {
+        DataTable? listed = null;
+        try
+        {
+            listed = connection.GetSchema(DbMetaDataCollectionNames.Restrictions);
+        }
+        catch (Exception failure) when (Recoverable(failure))
+        {
+        }
+
+        var mine = listed?.Rows.Cast<DataRow>()
+            .Where(r => string.Equals(Text(r, "CollectionName"), collection, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (mine is null || mine.Count == 0)
+        {
+            return [null, schema, null, null];
+        }
+
+        var count = (int)mine.Max(r => Number(r, "RestrictionNumber"));
+        var at = mine.FirstOrDefault(r => Text(r, "RestrictionName") is var name
+            && (name.Contains("SCHEMA", StringComparison.OrdinalIgnoreCase) || name.Equals("OWNER", StringComparison.OrdinalIgnoreCase)));
+        if (at is null || count < 1)
+        {
+            return null;
+        }
+
+        var restrictions = new string?[count];
+        restrictions[(int)Number(at, "RestrictionNumber") - 1] = schema;
+        return restrictions;
+    }
+
     private static bool Recoverable(Exception failure) =>
         failure is ArgumentException or NotSupportedException or DbException
-            or InvalidOperationException or IndexOutOfRangeException;
+            or InvalidOperationException or IndexOutOfRangeException or NullReferenceException;
 
     private static bool IsSystem(string schema, string table) =>
         table.StartsWith("sqlite_", StringComparison.OrdinalIgnoreCase)

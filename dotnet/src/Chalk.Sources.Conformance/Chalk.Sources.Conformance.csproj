@@ -26,6 +26,11 @@
     <ProjectReference Include="../Chalk.Sources.Ado/Chalk.Sources.Ado.csproj" />
   </ItemGroup>
 
+  <!-- The kit's own SQL spellings (KitSql) are checked directly, beside the runs that use them. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Integration.Tests" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />

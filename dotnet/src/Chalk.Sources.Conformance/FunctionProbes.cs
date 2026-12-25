@@ -26,6 +26,9 @@ internal static class FunctionProbes
         await PowerAsync(context, ct).ConfigureAwait(false),
         await ExpAsync(context, ct).ConfigureAwait(false),
         await TruncateAsync(context, ct).ConfigureAwait(false),
+        .. context.Profile.BinaryFunctionsCountBytes
+            ? [await BinaryAsync(context, ct).ConfigureAwait(false)]
+            : Array.Empty<ConformanceFinding>(),
     ];
 
     /// <summary>One value a probe asks for: the SQL, the type to read it as, and Chalk's answer.</summary>
@@ -171,29 +174,74 @@ internal static class FunctionProbes
     /// <summary>
     /// D388: <c>TRUNCATE</c> towards zero, over a decimal to a digit count, none and a negative one,
     /// and over a double to none, which is what the planner sends. PostgreSQL and DuckDB spell it
-    /// <c>trunc</c>.
+    /// <c>trunc</c>, and so does Oracle, where the planner sends it over a decimal only (design 93),
+    /// so only those cases are asked, read back through a <c>BINARY_DOUBLE</c>.
     /// </summary>
     private static Task<ConformanceFinding> TruncateAsync(ConformanceContext context, CancellationToken ct)
     {
         var number = context.Column("int_value");
-        var trunc = Is(context, "postgresql") || Is(context, "postgres") || Is(context, "duckdb");
+        var oracle = Is(context, "oracle");
+        var trunc = oracle || Is(context, "postgresql") || Is(context, "postgres") || Is(context, "duckdb");
         string Truncate(string operands) => trunc ? $"TRUNC({operands})" : $"TRUNCATE({operands})";
         var decimalValue = $"CAST({number} AS DECIMAL(10,4))";
+        var asDouble = oracle ? "BINARY_DOUBLE" : "DOUBLE PRECISION";
+        List<Case> cases =
+        [
+            // -7 * 0.25 is -1.75, and -7 * -1000 - 250 is 6750; read as doubles, so a decimal's
+            // scale does not show.
+            new($"CAST({Truncate($"{decimalValue} * 0.25, 1")} AS {asDouble})", ChalkType.Float64(true), "-1.7"),
+            new($"CAST({Truncate($"{decimalValue} * 0.25")} AS {asDouble})", ChalkType.Float64(true), "-1"),
+            new($"CAST({Truncate($"{decimalValue} * -1000 - 250, -2")} AS {asDouble})", ChalkType.Float64(true), "6700"),
+        ];
+        if (!oracle)
+        {
+            cases.Add(new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 4"), ChalkType.Float64(true), "-1"));
+            cases.Add(new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 14"), ChalkType.Float64(true), "-0"));
+        }
+
         return CheckAsync(
             context,
             "TRUNCATE towards zero",
             [FunctionId.Truncate],
-            "drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does",
-            [
-                // -7 * 0.25 is -1.75, and -7 * -1000 - 250 is 6750; read as doubles, so a decimal's
-                // scale does not show.
-                new($"CAST({Truncate($"{decimalValue} * 0.25, 1")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "-1.7"),
-                new($"CAST({Truncate($"{decimalValue} * 0.25")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "-1"),
-                new($"CAST({Truncate($"{decimalValue} * -1000 - 250, -2")} AS DOUBLE PRECISION)", ChalkType.Float64(true), "6700"),
-                new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 4"), ChalkType.Float64(true), "-1"),
-                new(Truncate($"CAST({number} AS DOUBLE PRECISION) / 14"), ChalkType.Float64(true), "-0"),
-            ],
+            oracle
+                ? "drops a decimal's digits past the count towards zero, as Chalk does"
+                : "drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does",
+            cases,
             ct);
+    }
+
+    /// <summary>
+    /// D416: what <c>BinaryFunctionsCountBytes</c> claims of the declared functions, over bytes written as
+    /// the planner writes them, and that two binary values compare byte by byte from the left, each byte a
+    /// number from 0 to 255.
+    /// </summary>
+    private static Task<ConformanceFinding> BinaryAsync(ConformanceContext context, CancellationToken ct)
+    {
+        string Bytes(string hex) => Is(context, "mssql") ? $"0x{hex}" : $"X'{hex}'";
+        Case Holds(string condition) => new($"CASE WHEN {condition} THEN 1 ELSE 0 END", ChalkType.Int64(true), "1");
+        List<Case> cases = [Holds($"{Bytes("7F")} < {Bytes("80")}"), Holds($"{Bytes("AB")} < {Bytes("AB00")}")];
+        var asked = new List<FunctionId>();
+        void Ask(FunctionId function, params string[] conditions)
+        {
+            if (context.Capabilities.PushableFunctions.Contains(function))
+            {
+                asked.Add(function);
+                cases.AddRange(conditions.Select(Holds));
+            }
+        }
+
+        Ask(FunctionId.OctetLength, $"OCTET_LENGTH({Bytes("ABCDEF")}) = 3", $"OCTET_LENGTH({Bytes("00")}) = 1");
+        Ask(FunctionId.Substring, $"SUBSTRING({Bytes("ABCDEF")} FROM 2 FOR 1) = {Bytes("CD")}");
+        Ask(FunctionId.Position, $"POSITION({Bytes("CD")} IN {Bytes("ABCDEF")}) = 2", $"POSITION({Bytes("BC")} IN {Bytes("ABCDEF")}) = 0");
+        Ask(FunctionId.Concat, $"{Bytes("AB")} || {Bytes("CD")} = {Bytes("ABCD")}");
+        return CheckAsync(
+            context,
+            "functions over binary values",
+            asked.Count == 0 ? [FunctionId.OctetLength] : asked,
+            "BinaryFunctionsCountBytes: they work in bytes, as Chalk's do, and binary values compare byte by byte, each from 0 to 255",
+            cases,
+            ct,
+            "Clear the claim with WithBinaryFunctionsCountBytes(false)");
     }
 
     /// <summary>
@@ -206,7 +254,8 @@ internal static class FunctionProbes
         IReadOnlyList<FunctionId> functions,
         string claim,
         IReadOnlyList<Case> cases,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? advice = null)
     {
         var declared = functions.Where(context.Capabilities.PushableFunctions.Contains).ToList();
         var names = string.Join(" and ", functions.Select(f => $"FunctionId.{f}"));
@@ -227,7 +276,7 @@ internal static class FunctionProbes
             + $" FROM {context.TableName()} WHERE {number} = -7";
         IReadOnlyList<ColumnDescriptor> columns =
             [.. cases.Select((c, i) => new ColumnDescriptor { Name = "v" + i, Type = c.Type })];
-        var remove = $"Remove {string.Join(" and ", declared.Select(f => $"FunctionId.{f}"))} from "
+        var remove = advice ?? $"Remove {string.Join(" and ", declared.Select(f => $"FunctionId.{f}"))} from "
             + "PushableFunctions";
 
         IReadOnlyList<object?[]> rows;

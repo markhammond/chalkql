@@ -9,6 +9,7 @@ import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
@@ -21,6 +22,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.sql.SqlCall;
@@ -79,17 +81,35 @@ public final class SourceSql {
    * that spells a bound at the <em>front</em> of the statement puts that placeholder first, and
    * the parameter order the source binds has to say so.
    */
-  public record Generated(String sql, List<Integer> placeholders) {}
+  /**
+   * The SQL, the parameter index each placeholder in it is for, in the order the text writes them,
+   * and the placeholders that are computed from the statement's parameters rather than bound from
+   * one (design 93): each index there names the expression to compute, over the statement's own
+   * parameters.
+   */
+  public record Generated(String sql, List<Integer> placeholders, Map<Integer, RexNode> derived) {
+    public Generated(String sql, List<Integer> placeholders) {
+      this(sql, placeholders, Map.of());
+    }
+  }
+
+  /**
+   * Where a derived placeholder's index starts: past any statement's own parameters, so the two
+   * never meet. A flag for parameter {@code i} is {@code DERIVED_BASE + i}.
+   */
+  static final int DERIVED_BASE = 1 << 20;
 
   /** The SQL for {@code pushed}, in its source's dialect. */
   public static Generated generate(RelNode pushed, SourceConvention convention) {
     DialectProfile profile = convention.profile();
     SqlDialect dialect = SourceDialects.of(profile);
+    Map<Integer, RexNode> derived = new java.util.TreeMap<>();
     SqlImplementor.Result result =
         new SourceRelToSqlConverter(dialect)
-            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect));
+            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
     // Never a star (F35): the source would answer with its physical columns in its own order.
-    SqlNode node = SelectStar.named(result.asStatement(), pushed);
+    SqlNode node =
+        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
     SqlString written =
         node.toSqlString(
@@ -105,7 +125,7 @@ public final class SourceSql {
     // Calcite hands back a null list rather than an empty one for a statement with no placeholder.
     List<Integer> placeholders = written.getDynamicParameters();
     return new Generated(
-        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders);
+        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
   }
 
   /**
@@ -286,6 +306,11 @@ public final class SourceSql {
      * whose wrong answer would therefore be silent — is evaluated the way Chalk evaluates it.
      */
     public static RelNode forDialect(RelNode pushed, SqlDialect dialect) {
+      return forDialect(pushed, dialect, new java.util.HashMap<>());
+    }
+
+    /** The same, putting each derived placeholder it writes into {@code derived}, by its index. */
+    public static RelNode forDialect(RelNode pushed, SqlDialect dialect, Map<Integer, RexNode> derived) {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
@@ -303,7 +328,437 @@ public final class SourceSql {
                   divided, rel -> ExactDecimalDivision.shuttle(rel.getCluster().getRexBuilder()))
               : divided;
 
-      return substitute(exact, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      // Design 93: Oracle rounds a double cast to an integer half to even only through ROUND of a
+      // binary double, so the cast is written over it.
+      RelNode rounded =
+          dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle
+              ? substitute(exact, rel -> new RoundedHalfEven(rel.getCluster().getRexBuilder()))
+              : exact;
+      // Design 93: comparisons with an empty string, written to answer as Chalk does where the
+      // database stores '' as NULL.
+      RelNode emptied =
+          SourceDialects.storesEmptyStringAsNull(dialect)
+              ? substitute(
+                  rounded,
+                  rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived, topLevel(rel)))
+              : rounded;
+
+      // Design 93: before 23, Oracle tests a column of booleans, a NUMBER(1), by comparing it.
+      RelNode tested =
+          SourceDialects.takesAConditionAsAValue(dialect)
+              ? emptied
+              : substitute(
+                  emptied,
+                  rel -> new BooleanConditions(
+                      rel.getCluster().getRexBuilder(),
+                      rel instanceof org.apache.calcite.rel.core.Filter
+                          || rel instanceof org.apache.calcite.rel.core.Join));
+
+      // Design 93: a UTF-16 column ordered, searched or transformed through the dialect's conversion
+      // to a character set that orders by code point; compared for equality as stored.
+      SqlOperator conversion = SourceDialects.utf16Conversion(dialect);
+      RelNode converted = conversion == null ? tested : Utf16Converted.apply(tested, conversion);
+
+      return substitute(converted, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * A column its source holds as UTF-16 ({@code Column.utf16_in_source}, design 93), written
+     * through the dialect's conversion wherever Chalk's answer depends on its order or its characters:
+     * a range, a {@code LIKE} whose pattern has a {@code _} or isn't a literal, a function, a sort key,
+     * {@code MIN} or {@code MAX}. Equality, {@code IS [NOT] DISTINCT FROM}, {@code IS [NOT] NULL} and a
+     * literal {@code LIKE} pattern of {@code %} alone keep the column as stored, so an index still
+     * answers them: UTF-16 equality is code-point equality, and {@code %} matches whole characters.
+     * A sort key or an aggregate's argument is converted in the projection under it, which reads the
+     * same string.
+     */
+    private static final class Utf16Converted extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final SqlOperator conversion;
+      private final java.util.BitSet fields;
+
+      private Utf16Converted(RexBuilder rexBuilder, SqlOperator conversion, java.util.BitSet fields) {
+        this.rexBuilder = rexBuilder;
+        this.conversion = conversion;
+        this.fields = fields;
+      }
+
+      static RelNode apply(RelNode pushed, SqlOperator conversion) {
+        RelNode operands =
+            substitute(
+                pushed,
+                rel -> new Utf16Converted(rel.getCluster().getRexBuilder(), conversion, utf16Fields(rel)));
+        return keys(operands, conversion);
+      }
+
+      /** The UTF-16 fields among those {@code rel}'s expressions read: its inputs' fields, in order. */
+      private static java.util.BitSet utf16Fields(RelNode rel) {
+        java.util.BitSet utf16 = new java.util.BitSet();
+        org.apache.calcite.rel.metadata.RelMetadataQuery mq = rel.getCluster().getMetadataQuery();
+        int offset = 0;
+        for (RelNode input : rel.getInputs()) {
+          for (int i = 0; i < input.getRowType().getFieldCount(); i++) {
+            if (chalk.planner.plan.DifferingStrings.utf16(input, i, mq)) {
+              utf16.set(offset + i);
+            }
+          }
+          offset += input.getRowType().getFieldCount();
+        }
+        return utf16;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean asStored =
+            chalk.planner.plan.DifferingStrings.equalityAsStored(call) || likeOfPercentAlone(call);
+        List<RexNode> operands = new ArrayList<>(call.getOperands().size());
+        boolean changed = false;
+        for (RexNode operand : call.getOperands()) {
+          RexNode next =
+              operand instanceof RexInputRef ref
+                  ? (!asStored && fields.get(ref.getIndex()) ? converted(ref) : ref)
+                  : operand.accept(this);
+          changed |= next != operand;
+          operands.add(next);
+        }
+        return changed ? call.clone(call.getType(), operands) : call;
+      }
+
+      private RexNode converted(RexInputRef ref) {
+        return rexBuilder.makeCall(ref.getType(), conversion, List.of(ref));
+      }
+
+      /** {@code column LIKE 'literal'} with no {@code _}: whole characters either side. */
+      private static boolean likeOfPercentAlone(RexCall call) {
+        if (call.getKind() != SqlKind.LIKE || !(call.getOperands().get(0) instanceof RexInputRef)) {
+          return false;
+        }
+        String pattern =
+            call.getOperands().get(1) instanceof org.apache.calcite.rex.RexLiteral literal
+                ? literal.getValueAs(String.class)
+                : null;
+        return pattern != null && pattern.indexOf('_') < 0;
+      }
+
+      /** Sort keys and aggregate arguments over a UTF-16 column, converted beneath. */
+      private static RelNode keys(RelNode rel, SqlOperator conversion) {
+        RelNode rewritten = rel;
+        List<RelNode> inputs = rel.getInputs();
+        if (!inputs.isEmpty()) {
+          List<RelNode> next = new ArrayList<>(inputs.size());
+          boolean changed = false;
+          for (RelNode input : inputs) {
+            RelNode keyed = keys(input, conversion);
+            changed |= keyed != input;
+            next.add(keyed);
+          }
+          if (changed) {
+            rewritten = rel.copy(rel.getTraitSet(), next);
+          }
+        }
+        org.apache.calcite.rel.metadata.RelMetadataQuery mq = rel.getCluster().getMetadataQuery();
+        java.util.BitSet keys = new java.util.BitSet();
+        if (rewritten instanceof org.apache.calcite.rel.core.Sort sort) {
+          for (org.apache.calcite.rel.RelFieldCollation field : sort.getCollation().getFieldCollations()) {
+            if (chalk.planner.plan.DifferingStrings.utf16(sort.getInput(), field.getFieldIndex(), mq)) {
+              keys.set(field.getFieldIndex());
+            }
+          }
+        } else if (rewritten instanceof org.apache.calcite.rel.core.Aggregate aggregate) {
+          for (org.apache.calcite.rel.core.AggregateCall call : aggregate.getAggCallList()) {
+            if (call.getAggregation().getKind() != SqlKind.COUNT) {
+              for (int argument : call.getArgList()) {
+                if (chalk.planner.plan.DifferingStrings.utf16(aggregate.getInput(), argument, mq)) {
+                  keys.set(argument);
+                }
+              }
+            }
+            for (org.apache.calcite.rel.RelFieldCollation field : call.getCollation().getFieldCollations()) {
+              if (chalk.planner.plan.DifferingStrings.utf16(aggregate.getInput(), field.getFieldIndex(), mq)) {
+                keys.set(field.getFieldIndex());
+              }
+            }
+          }
+        }
+        if (keys.isEmpty()) {
+          return rewritten;
+        }
+        RelNode input = rewritten.getInput(0);
+        return rewritten.copy(rewritten.getTraitSet(), List.of(underConversion(input, keys, conversion)));
+      }
+
+      /**
+       * {@code input} with {@code fields} read through the conversion: a projection's bare references
+       * rewritten in place, any other input under a projection of its own. The row type is unchanged.
+       */
+      private static RelNode underConversion(RelNode input, java.util.BitSet fields, SqlOperator conversion) {
+        RexBuilder rexBuilder = input.getCluster().getRexBuilder();
+        if (input instanceof org.apache.calcite.rel.core.Project project) {
+          List<RexNode> projects = new ArrayList<>(project.getProjects());
+          boolean changed = false;
+          for (int i = fields.nextSetBit(0); i >= 0; i = fields.nextSetBit(i + 1)) {
+            if (projects.get(i) instanceof RexInputRef ref) {
+              projects.set(i, rexBuilder.makeCall(ref.getType(), conversion, List.of(ref)));
+              changed = true;
+            }
+          }
+          return changed
+              ? project.copy(project.getTraitSet(), project.getInput(), projects, project.getRowType())
+              : project;
+        }
+        List<RexNode> projects = new ArrayList<>(input.getRowType().getFieldCount());
+        for (int i = 0; i < input.getRowType().getFieldCount(); i++) {
+          RexNode ref = rexBuilder.makeInputRef(input, i);
+          projects.add(fields.get(i) ? rexBuilder.makeCall(ref.getType(), conversion, List.of(ref)) : ref);
+        }
+        return org.apache.calcite.rel.logical.LogicalProject.create(
+            input, List.of(), projects, input.getRowType(), java.util.Set.of());
+      }
+    }
+
+    /**
+     * A column of booleans tested as a condition, written {@code flag <> 0} for a database whose SQL
+     * has no {@code BOOLEAN} (Oracle before 23, design 93), where the column is a {@code NUMBER(1)}
+     * and a bare {@code WHERE flag} is refused. {@code <> 0} reads the column as the reader does, any
+     * value but 0 true; a NULL is unknown either way. A condition is a filter's or a join's, an
+     * operand of {@code AND}, {@code OR} or {@code NOT} in one, or a {@code CASE}'s {@code WHEN}.
+     */
+    private static final class BooleanConditions extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      /** Whether the expression being visited stands where a condition goes. */
+      private boolean condition;
+
+      BooleanConditions(RexBuilder rexBuilder, boolean conditions) {
+        this.rexBuilder = rexBuilder;
+        this.condition = conditions;
+      }
+
+      @Override
+      public RexNode visitInputRef(org.apache.calcite.rex.RexInputRef ref) {
+        if (condition && ref.getType().getSqlTypeName() == org.apache.calcite.sql.type.SqlTypeName.BOOLEAN) {
+          return rexBuilder.makeCall(
+              SqlStdOperatorTable.NOT_EQUALS, ref, rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO));
+        }
+        return ref;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean outer = condition;
+        boolean logical =
+            call.getKind() == SqlKind.AND || call.getKind() == SqlKind.OR || call.getKind() == SqlKind.NOT;
+        int last = call.getOperands().size() - 1;
+        List<RexNode> operands = new ArrayList<>(call.getOperands().size());
+        boolean changed = false;
+        try {
+          for (int i = 0; i < call.getOperands().size(); i++) {
+            condition =
+                logical
+                    ? outer
+                    : call.getKind() == SqlKind.CASE && i < last && i % 2 == 0;
+            RexNode operand = call.getOperands().get(i);
+            RexNode visited = operand.accept(this);
+            changed |= visited != operand;
+            operands.add(visited);
+          }
+        } finally {
+          condition = outer;
+        }
+        return changed ? call.clone(call.getType(), operands) : call;
+      }
+    }
+
+    /**
+     * A comparison with an empty string, or with a string parameter that may be one, written for a
+     * database that stores {@code ''} as NULL so that it answers as Chalk does, NULLs included and
+     * under {@code NOT} too (design 93, decision d). No value the database holds is {@code ''}, so:
+     *
+     * <ul>
+     *   <li>{@code x = ''}, {@code x < ''}, {@code x <= ''} and {@code x LIKE ''} are {@code x <> x}:
+     *       unknown where {@code x} is NULL and false elsewhere;
+     *   <li>{@code x <> ''}, {@code x > ''} and {@code x >= ''} are {@code x = x}: unknown where it
+     *       is NULL and true elsewhere;
+     *   <li>{@code x IS DISTINCT FROM ''} is true, and {@code IS NOT DISTINCT FROM ''} false.
+     * </ul>
+     *
+     * <p>A parameter's value isn't known here, so the comparison is written beside a flag, a
+     * placeholder Chalk computes from the parameter as it binds, 1 when it is {@code ''}: {@code x =
+     * ?} as {@code (x = ? AND (f = 0 OR x IS NULL))}, which a flag of 1 makes false for every value
+     * {@code x} holds; {@code x > ?} as {@code (x > ? OR (f = 1 AND x IS NOT NULL))}, which a flag of
+     * 1 makes true for every one. Both keep the comparison itself as one side, so an index on
+     * {@code x} still answers it, a keyset page's cursor included. An {@code IN} list over strings is
+     * written as the comparisons it stands for first.
+     */
+    private static final class EmptyStrings extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final Map<Integer, RexNode> derived;
+      private final Set<RexNode> topLevel;
+
+      EmptyStrings(RexBuilder rexBuilder, Map<Integer, RexNode> derived, Set<RexNode> topLevel) {
+        this.rexBuilder = rexBuilder;
+        this.derived = derived;
+        this.topLevel = topLevel;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean standsAlone = topLevel.contains(call);
+        if (call.getKind() == SqlKind.SEARCH
+            && org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(call.getOperands().get(0).getType())) {
+          return org.apache.calcite.rex.RexUtil.expandSearch(rexBuilder, null, call).accept(this);
+        }
+        RexNode visited = super.visitCall(call);
+        if (visited.getKind() == SqlKind.AND || visited.getKind() == SqlKind.OR) {
+          // A comparison written below is an AND or an OR itself; a condition stays flat.
+          return org.apache.calcite.rex.RexUtil.flatten(rexBuilder, visited);
+        }
+        if (!(visited instanceof RexCall comparison)
+            || !chalk.planner.plan.PushdownGate.comparedForEmptyStrings(comparison)) {
+          return visited;
+        }
+
+        SqlKind kind = comparison.getKind();
+        RexNode x = comparison.getOperands().get(0);
+        RexNode value = comparison.getOperands().get(1);
+        if (special(x)) {
+          // The value on the left: mirror the comparison so it is on the right.
+          RexNode swap = x;
+          x = value;
+          value = swap;
+          kind = kind.reverse();
+          comparison = (RexCall) rexBuilder.makeCall(
+              comparison.getType(), mirrored(comparison.getOperator(), kind), List.of(x, value));
+        }
+
+        boolean trueForEveryValue =
+            kind == SqlKind.NOT_EQUALS || kind == SqlKind.GREATER_THAN || kind == SqlKind.GREATER_THAN_OR_EQUAL;
+        if (chalk.planner.plan.PushdownGate.isEmptyText(value)) {
+          return switch (kind) {
+            case IS_DISTINCT_FROM -> rexBuilder.makeLiteral(true);
+            case IS_NOT_DISTINCT_FROM -> rexBuilder.makeLiteral(false);
+            default -> rexBuilder.makeCall(
+                trueForEveryValue ? SqlStdOperatorTable.EQUALS : SqlStdOperatorTable.NOT_EQUALS, x, x);
+          };
+        }
+
+        RexNode flag = flag((org.apache.calcite.rex.RexDynamicParam) value);
+        RexNode one = rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE);
+        if (standsAlone && kind == SqlKind.GREATER_THAN_OR_EQUAL) {
+          // Design 95 (F412): a top-level x >= ? drives an index, and the flag's OR would stop it. Written
+          // x >= NVL(?, CASE WHEN f = 1 THEN CHR(0) END): the parameter when it is set; U+0000, below
+          // every non-null string, when it is '' (bound as NULL, flag 1), as Chalk's x >= '' holds for
+          // every non-null x; and NULL, unknown as in Chalk, when it is NULL (flag 0). Measured to seek.
+          RelDataType text = rexBuilder.getTypeFactory().createTypeWithNullability(value.getType(), true);
+          RexNode floor =
+              rexBuilder.makeCall(
+                  text,
+                  SqlStdOperatorTable.CASE,
+                  List.of(
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one),
+                      rexBuilder.makeCall(
+                          text,
+                          org.apache.calcite.sql.fun.SqlLibraryOperators.CHR,
+                          List.of(rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO))),
+                      rexBuilder.makeNullLiteral(text)));
+          return rexBuilder.makeCall(
+              comparison.getType(),
+              SqlStdOperatorTable.GREATER_THAN_OR_EQUAL,
+              List.of(
+                  x,
+                  rexBuilder.makeCall(
+                      text, org.apache.calcite.sql.fun.SqlLibraryOperators.NVL, List.of(value, floor))));
+        }
+        RexNode zero = rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO);
+        return switch (kind) {
+          case IS_DISTINCT_FROM -> rexBuilder.makeCall(
+              SqlStdOperatorTable.OR, comparison, rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one));
+          case IS_NOT_DISTINCT_FROM -> rexBuilder.makeCall(
+              SqlStdOperatorTable.AND, comparison, rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, zero));
+          default -> trueForEveryValue
+              ? rexBuilder.makeCall(
+                  SqlStdOperatorTable.OR,
+                  comparison,
+                  rexBuilder.makeCall(
+                      SqlStdOperatorTable.AND,
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, one),
+                      rexBuilder.makeCall(SqlStdOperatorTable.IS_NOT_NULL, x)))
+              : rexBuilder.makeCall(
+                  SqlStdOperatorTable.AND,
+                  comparison,
+                  rexBuilder.makeCall(
+                      SqlStdOperatorTable.OR,
+                      rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, zero),
+                      rexBuilder.makeCall(SqlStdOperatorTable.IS_NULL, x)));
+        };
+      }
+
+      private static boolean special(RexNode node) {
+        return chalk.planner.plan.PushdownGate.isEmptyText(node)
+            || chalk.planner.plan.PushdownGate.isTextParameter(node);
+      }
+
+      private static org.apache.calcite.sql.SqlOperator mirrored(
+          org.apache.calcite.sql.SqlOperator operator, SqlKind kind) {
+        return switch (kind) {
+          case LESS_THAN -> SqlStdOperatorTable.LESS_THAN;
+          case LESS_THAN_OR_EQUAL -> SqlStdOperatorTable.LESS_THAN_OR_EQUAL;
+          case GREATER_THAN -> SqlStdOperatorTable.GREATER_THAN;
+          case GREATER_THAN_OR_EQUAL -> SqlStdOperatorTable.GREATER_THAN_OR_EQUAL;
+          default -> operator;
+        };
+      }
+
+      /**
+       * The flag for {@code parameter}: a placeholder Chalk computes as it binds, {@code CASE WHEN
+       * CHAR_LENGTH(?) = 0 THEN 1 ELSE 0 END} over the parameter, 1 for {@code ''} and 0 for any other
+       * value or NULL.
+       */
+      private RexNode flag(org.apache.calcite.rex.RexDynamicParam parameter) {
+        int index = DERIVED_BASE + parameter.getIndex();
+        RelDataType integer =
+            rexBuilder.getTypeFactory().createSqlType(org.apache.calcite.sql.type.SqlTypeName.INTEGER);
+        derived.computeIfAbsent(
+            index,
+            i -> rexBuilder.makeCall(
+                SqlStdOperatorTable.CASE,
+                rexBuilder.makeCall(
+                    SqlStdOperatorTable.EQUALS,
+                    rexBuilder.makeCall(SqlStdOperatorTable.CHAR_LENGTH, parameter),
+                    rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO)),
+                rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE, integer),
+                rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO, integer)));
+        return rexBuilder.makeDynamicParam(integer, index);
+      }
+    }
+
+    /**
+     * A cast of a double or a float to an integer, over {@link
+     * chalk.planner.plan.ChalkSqlDialects#ORACLE_ROUND_HALF_EVEN}: the cast then finds a whole number,
+     * rounded half to even as Chalk rounds it.
+     */
+    private static final class RoundedHalfEven extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      RoundedHalfEven(RexBuilder rexBuilder) {
+        this.rexBuilder = rexBuilder;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!(visited instanceof RexCall cast)
+            || cast.getKind() != SqlKind.CAST
+            || cast.getOperands().size() != 1
+            || !SqlTypeUtil.isIntType(cast.getType())
+            || !SqlTypeUtil.isApproximateNumeric(cast.getOperands().get(0).getType())) {
+          return visited;
+        }
+        RexNode operand = cast.getOperands().get(0);
+        return rexBuilder.makeCast(
+            cast.getType(),
+            rexBuilder.makeCall(operand.getType(), chalk.planner.plan.ChalkSqlDialects.ORACLE_ROUND_HALF_EVEN, List.of(operand)));
+      }
     }
 
     /**
@@ -389,6 +844,19 @@ public final class SourceSql {
      * no "apply a {@code RexShuttle} to a whole tree" helper: {@code RelNode.accept(RexShuttle)}
      * rewrites one node's own expressions and leaves its inputs alone.
      */
+    /** The top-level conjuncts of a filter's or a join's condition, by identity; empty for any other node. */
+    private static Set<RexNode> topLevel(RelNode rel) {
+      RexNode condition =
+          rel instanceof org.apache.calcite.rel.core.Filter filter
+              ? filter.getCondition()
+              : rel instanceof Join join ? join.getCondition() : null;
+      Set<RexNode> conjuncts = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+      if (condition != null) {
+        conjuncts.addAll(org.apache.calcite.plan.RelOptUtil.conjunctions(condition));
+      }
+      return conjuncts;
+    }
+
     private static RelNode substitute(
         RelNode rel, java.util.function.Function<RelNode, RexShuttle> shuttle) {
       RelNode rewritten = rel;

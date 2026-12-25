@@ -147,12 +147,41 @@ public static class DialectProfiles
         ParameterPlaceholder = ParameterPlaceholder.NamedAt,
     };
 
+    /// <summary>
+    /// Oracle 23ai and later, measured on 26ai Free through ODP.NET Core (design 93, D402). Double
+    /// quotes, unquoted names upper-cased, NULLs last ascending with <c>NULLS FIRST/LAST</c> written,
+    /// NUMBER(38), nanoseconds, the <c>BOOLEAN</c> 23ai added, and <c>:1</c>, <c>:2</c> placeholders.
+    /// Strings compare by code point under <c>NLS_COMP</c> and <c>NLS_SORT</c> <c>BINARY</c>, what
+    /// ODP.NET's sessions have whatever the client's culture. For 18c to 21c, set
+    /// <see cref="WithDatabaseMajorVersion"/> and clear <see cref="DialectProfileDescriptor.HasBoolean"/>.
+    /// </summary>
+    public static DialectProfileDescriptor Oracle { get; } = new()
+    {
+        Dialect = "oracle",
+        Quoting = IdentifierQuoting.DoubleQuote,
+        QuotedCasing = IdentifierCasing.Unchanged,
+        UnquotedCasing = IdentifierCasing.ToUpper,
+        CaseSensitiveIdentifiers = true,
+        Conformance = SqlConformance.Default,
+        MaxNumericPrecision = 38,
+        MaxTimestampPrecision = 9,
+        HasBoolean = true,
+        DatabaseMajorVersion = 23,
+        DefaultNullCollation = NullCollation.High,
+        SupportsNullOrderingClause = true,
+        StringCollation = StringCollation.Binary,
+        LikeMatchesCodePoints = true,
+        EqualityMatchesCodePoints = true,
+        ParameterPlaceholder = ParameterPlaceholder.OrdinalColon,
+    };
+
     /// <summary>The preset a name selects, case-insensitively. <see cref="Ansi"/> for anything else.</summary>
     public static DialectProfileDescriptor ByName(string? name) => name?.ToLowerInvariant() switch
     {
         "sqlite" => Sqlite,
         "duckdb" => DuckDb,
         "postgresql" or "postgres" => PostgreSql,
+        "oracle" => Oracle,
         _ => Ansi,
     };
 
@@ -276,7 +305,9 @@ public static class DialectProfiles
         bool? implicitCoercionMatches,
         ParameterPlaceholder? parameterPlaceholder,
         bool? likeMatchesCodePoints,
-        bool? equalityMatchesCodePoints) => new()
+        bool? equalityMatchesCodePoints,
+        uint? databaseMajorVersion = null,
+        bool? binaryFunctionsCountBytes = null) => new()
     {
         Dialect = profile.Dialect,
         Quoting = profile.Quoting,
@@ -304,5 +335,33 @@ public static class DialectProfiles
         // was dropped, so a SQLite profile tuned with With read through the typed getters).
         DynamicallyTyped = profile.DynamicallyTyped,
         FloatsAreDoubles = profile.FloatsAreDoubles,
+        DatabaseMajorVersion = databaseMajorVersion ?? profile.DatabaseMajorVersion,
+        BinaryFunctionsCountBytes = binaryFunctionsCountBytes ?? profile.BinaryFunctionsCountBytes,
     };
+
+    /// <summary>
+    /// A copy of <paramref name="profile"/> that says its database's functions over binary values count
+    /// and join bytes as Chalk's do, so that they may be sent there (D416). For a database Chalk has not
+    /// measured, such as one of <see cref="Ansi"/>'s; see
+    /// <see cref="DialectProfileDescriptor.BinaryFunctionsCountBytes"/>.
+    /// </summary>
+    public static DialectProfileDescriptor WithBinaryFunctionsCountBytes(
+        this DialectProfileDescriptor profile, bool binaryFunctionsCountBytes)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return Copy(
+            profile, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+            binaryFunctionsCountBytes: binaryFunctionsCountBytes);
+    }
+
+    /// <summary>
+    /// A copy of <paramref name="profile"/> for a server of <paramref name="majorVersion"/>: Oracle's
+    /// dialect writes booleans, a boolean <c>CASE</c> and <c>OFFSET … FETCH</c> by it.
+    /// </summary>
+    public static DialectProfileDescriptor WithDatabaseMajorVersion(
+        this DialectProfileDescriptor profile, uint majorVersion)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return Copy(profile, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, majorVersion);
+    }
 }

@@ -212,26 +212,267 @@ class GeneratedSqlTest {
 
   /**
    * D249: a source whose profile names a plain Calcite {@code DatabaseProduct} — not one of the
-   * four tuned presets — renders in that product's own spelling, over the same per-profile quoting
-   * the tuned ones get. Oracle spells a fetch {@code FETCH NEXT n ROWS ONLY} rather than SQLite's
-   * and DuckDB's {@code LIMIT n}, which is enough to show the dialect took.
+   * tuned presets — renders in that product's own spelling, over the same per-profile quoting the
+   * tuned ones get. Db2 spells a fetch {@code FETCH … ROWS ONLY} rather than SQLite's and DuckDB's
+   * {@code LIMIT n}, which is enough to show the dialect took.
    */
   @Test
   void an_untuned_product_dialect_renders_in_its_own_spelling() {
-    DialectProfile oracle =
+    DialectProfile db2 =
         DialectProfile.newBuilder()
-            .setDialect("oracle")
+            .setDialect("db2")
             .setQuoting(chalk.ir.v1.IdentifierQuoting.IDENTIFIER_QUOTING_DOUBLE_QUOTE)
             .setQuotedCasing(chalk.ir.v1.IdentifierCasing.IDENTIFIER_CASING_UNCHANGED)
             .setCaseSensitiveIdentifiers(true)
             .build();
 
     String sql =
-        remoteQuery(oracle, "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 LIMIT 5")
+        remoteQuery(db2, "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 LIMIT 5")
             .getQueryText();
 
-    assertThat(sql).containsIgnoringCase("FETCH NEXT 5 ROWS ONLY").doesNotContainIgnoringCase("LIMIT");
+    assertThat(sql).containsIgnoringCase("5 ROWS ONLY").doesNotContainIgnoringCase("LIMIT");
     assertThat(sql).contains("\"l_orderkey\"").contains("\"lineitem\"");
+  }
+
+  // -------------------------------------------------------- Oracle (design 93, D402)
+
+  /**
+   * Oracle is sent {@code LENGTH} for {@code CHAR_LENGTH}, which it doesn't have (ORA-00904), and
+   * casts in its own types (F393): a string as {@code VARCHAR2(4000)}, past which Calcite's
+   * {@code VARCHAR(65536)} failed (ORA-00910), and a double as {@code BINARY_DOUBLE}, Oracle's IEEE
+   * type, where the stock dialect's {@code DOUBLE PRECISION} is a decimal {@code FLOAT(126)}.
+   */
+  @Test
+  void oracle_is_sent_length_and_its_own_cast_types() {
+    SourceCapabilities lengths =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_CHAR_LENGTH).build();
+    String length =
+        remoteQuery(lengths, TestCatalogs.oracleProfile(23), "SELECT symbol FROM db.bars WHERE CHAR_LENGTH(symbol) = 7")
+            .getQueryText();
+    String casts =
+        remoteQuery(
+                TestCatalogs.oracleProfile(23),
+                "SELECT symbol, CAST(volume AS DOUBLE) AS d, CAST(volume AS VARCHAR) AS v FROM db.bars")
+            .getQueryText();
+
+    assertThat(length).contains("LENGTH(\"symbol\") = 7").doesNotContain("CHAR_LENGTH");
+    assertThat(casts)
+        .contains("AS BINARY_DOUBLE")
+        .contains("AS VARCHAR2(4000)")
+        .doesNotContain("DOUBLE PRECISION")
+        .doesNotContain("VARCHAR(65536)");
+  }
+
+  /**
+   * The profile's server version reaches Calcite's Oracle dialect, which writes by it: a row limit
+   * as {@code FETCH NEXT} on 18c as on 23, and a table alias without {@code AS} on both.
+   */
+  @Test
+  void oracle_writes_a_fetch_and_bare_aliases_from_18c() {
+    for (int version : new int[] {18, 23}) {
+      String sql =
+          remoteQuery(
+                  TestCatalogs.oracleProfile(version),
+                  "SELECT l_orderkey FROM db.lineitem WHERE l_orderkey > 10 ORDER BY l_orderkey LIMIT 5")
+              .getQueryText();
+
+      assertThat(sql).as("Oracle %d", version).contains("FETCH NEXT 5 ROWS ONLY").doesNotContain(" AS \"t\"");
+    }
+  }
+
+  /**
+   * F391: Oracle divides two integers exactly, so it is sent {@code TRUNC(a / b)}, which cuts towards
+   * zero as Chalk does, in a select list and in a predicate; a decimal quotient is not cut.
+   */
+  @Test
+  void oracle_is_sent_an_integer_division_as_trunc_of_the_quotient() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT volume / 3 AS v, (volume + 1) / 2 * 2 AS w FROM db.bars WHERE volume / 3 = 2"))
+        .contains("TRUNC(\"volume\" / 3)")
+        .contains("TRUNC((\"volume\" + 1) / 2) * 2")
+        .contains("WHERE TRUNC(\"volume\" / 3) = 2");
+    assertThat(inDialect(oracle, "SELECT vwap / 3 AS q FROM db.bars")).doesNotContain("TRUNC");
+  }
+
+  /**
+   * F392: a DECIMAL quotient is sent cast into its scale, which Oracle rounds half away from zero as
+   * Chalk does; Oracle divides to 38 digits, so the quotient it rounds is exact, and no DIV is needed.
+   * An average is the same form over its sum and count.
+   */
+  @Test
+  void oracle_is_sent_a_decimal_quotient_cast_into_its_scale() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    String byThree = "CAST(\"vwap\" / 3 AS DECIMAL(38, 20))";
+    assertThat(inDialect(oracle, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2"))
+        .contains(byThree)
+        .contains("WHERE " + byThree + " > 2")
+        .doesNotContain("DIV(");
+    assertThat(inDialect(oracle, "SELECT symbol, AVG(vwap) AS a FROM db.bars GROUP BY symbol"))
+        .contains("CAST(SUM(\"vwap\") / COUNT(\"vwap\") AS DECIMAL(38, 10))")
+        .doesNotContain("CAST(CAST(");
+  }
+
+  /**
+   * Design 93, decision e: a double cast to an integer is sent over {@code ROUND(TO_BINARY_DOUBLE(x))},
+   * Oracle's half-to-even rounding of a binary double, which matched Chalk on every one of 25,054
+   * doubles; a decimal's cast is sent as written, since Oracle rounds a NUMBER half away from zero as
+   * Chalk does.
+   */
+  @Test
+  void oracle_casts_a_double_to_an_integer_over_round_of_a_binary_double() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    String sql = inDialect(oracle, "SELECT CAST(high AS BIGINT) AS h, CAST(vwap AS INTEGER) AS v FROM db.bars WHERE CAST(high AS INTEGER) = 3");
+    assertThat(sql)
+        .contains("CAST(ROUND(TO_BINARY_DOUBLE(\"high\")) AS NUMBER(19))")
+        .contains("WHERE CAST(ROUND(TO_BINARY_DOUBLE(\"high\")) AS NUMBER(10)) = 3")
+        .contains("CAST(\"vwap\" AS NUMBER(10))")
+        .doesNotContain("ROUND(TO_BINARY_DOUBLE(\"vwap\"))");
+  }
+
+  /** Oracle is sent TRUNCATE as TRUNC over a decimal; a double's stays with Chalk, unmeasured. */
+  @Test
+  void oracle_is_sent_trunc_of_a_decimal_and_keeps_a_doubles() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(remoteQuery(truncating(), oracle, "SELECT TRUNCATE(vwap, 2) AS a, TRUNCATE(vwap) AS b FROM db.bars").getQueryText())
+        .contains("TRUNC(\"vwap\", 2)")
+        .contains("TRUNC(\"vwap\")")
+        .doesNotContain("TRUNCATE");
+    assertThat(remoteQuery(truncating(), oracle, "SELECT TRUNCATE(high) AS h FROM db.bars").getQueryText())
+        .doesNotContainPattern("(?i)TRUNC");
+  }
+
+  /**
+   * F348 for Oracle: a NUMBER divided by zero raises ORA-01476, as Chalk raises, so a division by a
+   * column is sent; Oracle's {@code MOD(x, 0)} is x where Chalk raises, so a MOD by one stays.
+   */
+  @Test
+  void oracle_is_sent_a_division_by_a_column_but_not_a_mod_by_one() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    SourceCapabilities modulus =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    assertThat(remoteQuery(modulus, oracle, "SELECT volume / trade_count AS q FROM db.bars").getQueryText())
+        .contains("TRUNC(\"volume\" / \"trade_count\")");
+    assertThat(remoteQuery(modulus, oracle, "SELECT MOD(volume, trade_count) AS m FROM db.bars").getQueryText())
+        .doesNotContain("MOD(");
+    assertThat(remoteQuery(modulus, oracle, "SELECT MOD(volume, 3) AS m FROM db.bars").getQueryText())
+        .contains("MOD(\"volume\", 3)");
+  }
+
+  /**
+   * Design 93: Oracle stores {@code ''} as NULL, so a comparison with an empty literal is written as
+   * the comparison of the column with itself that answers as Chalk does — {@code x = x} is unknown
+   * where {@code x} is NULL and true elsewhere — and an IN list holding one is written out first.
+   */
+  @Test
+  void oracle_is_sent_a_comparison_with_an_empty_string_as_one_that_answers_as_chalk() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol <> ''"))
+        .contains("\"symbol\" = \"symbol\"")
+        .doesNotContain("''");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol = '' OR volume > 5"))
+        .contains("\"symbol\" <> \"symbol\"")
+        .doesNotContain("''");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE symbol IN ('', 'BTCUSDT')"))
+        .contains("\"symbol\" <> \"symbol\"")
+        .contains("'BTCUSDT'")
+        .doesNotContain("''");
+  }
+
+  /**
+   * Design 93: a string parameter, which may be {@code ''}, is compared beside a flag Chalk binds, 1
+   * when it is: {@code x > ?} becomes {@code x > ? OR (f = 1 AND x IS NOT NULL)} and {@code x = ?}
+   * becomes {@code x = ? AND (f = 0 OR x IS NULL)}. The flag is listed among the parameters as the
+   * expression Chalk computes, over the parameter it reads.
+   */
+  @Test
+  void oracle_is_sent_a_string_parameter_beside_its_empty_string_flag() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    RemoteQuery greater = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?");
+    assertThat(greater.getQueryText())
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL");
+    assertThat(greater.getParametersList()).hasSize(2);
+    assertThat(greater.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    assertThat(greater.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+
+    RemoteQuery equal = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol = ?");
+    assertThat(equal.getQueryText())
+        .contains("\"symbol\" = ? AND (? = 0 OR \"symbol\" IS NULL)");
+    assertThat(equal.getParametersList()).hasSize(2);
+  }
+
+  /**
+   * Design 93, at the owner's direction ("push down key set paging if at all possible"): a keyset page
+   * over a string cursor is sent whole, its comparisons beside their flags, its order and its fetch.
+   */
+  @Test
+  void oracle_is_sent_a_keyset_page_over_a_string_cursor_whole() {
+    String sql =
+        inDialect(
+            TestCatalogs.oracleProfile(23),
+            "SELECT symbol, ts FROM db.bars WHERE (symbol, ts) > (?, ?) ORDER BY symbol, ts LIMIT 10");
+    assertThat(sql)
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .contains("ORDER BY")
+        .contains("FETCH NEXT 10 ROWS ONLY");
+    // Design 95 (F412): the page's leading bound stands alone, so it is written to drive the index.
+    assertThat(sql)
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)")
+        .doesNotContain("\"symbol\" >= ? OR");
+  }
+
+  /**
+   * Design 95 (F412): a top-level {@code x >= ?} over a string parameter is written {@code x >= NVL(?,
+   * CASE WHEN f = 1 THEN CHR(0) END)}, which Oracle seeks with and which answers as Chalk does for a
+   * value, for {@code ''} and for NULL. Anywhere else, and for {@code >}, the comparison keeps its
+   * flag.
+   */
+  @Test
+  void oracle_is_sent_a_top_level_string_bound_it_can_seek_with() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    RemoteQuery alone = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol >= ?");
+    assertThat(alone.getQueryText())
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)");
+    assertThat(alone.getParametersList()).hasSize(2);
+    assertThat(alone.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    assertThat(alone.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+
+    // Mirrored: the parameter on the left is put on the right first.
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE ? <= symbol").getQueryText())
+        .contains("\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END)");
+
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol >= ? OR symbol = 'X'").getQueryText())
+        .contains("\"symbol\" >= ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .doesNotContain("NVL");
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?").getQueryText())
+        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
+        .doesNotContain("NVL");
+  }
+
+  /**
+   * Design 93: what would answer NULL in Oracle where Chalk answers {@code ''} stays with Chalk: an
+   * empty string or a string parameter as a value, and the functions that can produce one.
+   */
+  @Test
+  void oracle_keeps_what_could_produce_an_empty_string() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(inDialect(oracle, "SELECT symbol, COALESCE(symbol, '') AS c FROM db.bars")).doesNotContain("COALESCE");
+    assertThat(inDialect(oracle, "SELECT symbol FROM db.bars WHERE UPPER(CAST(? AS VARCHAR)) = symbol")).doesNotContain("?");
+    assertThat(inDialect(oracle, "SELECT TRIM(symbol) AS t FROM db.bars")).doesNotContain("TRIM");
+  }
+
+  /**
+   * Design 93: before 23, Oracle's SQL has no boolean value, so a condition in a select list — a
+   * comparison, or {@code TRUE}, which Calcite writes {@code (1 = 1)} there — stays with Chalk; from
+   * 23 it is sent.
+   */
+  @Test
+  void oracle_before_23_keeps_a_condition_out_of_the_select_list() {
+    String compared = "SELECT symbol, volume > 5 AS big FROM db.bars";
+    String literal = "SELECT symbol, TRUE AS t FROM db.bars";
+    assertThat(inDialect(TestCatalogs.oracleProfile(21), compared)).doesNotContain("> 5");
+    assertThat(inDialect(TestCatalogs.oracleProfile(21), literal)).doesNotContain("1 = 1");
+    assertThat(inDialect(TestCatalogs.oracleProfile(23), compared)).contains("\"volume\" > 5");
+    assertThat(inDialect(TestCatalogs.oracleProfile(23), literal)).contains("TRUE");
   }
 
   // -------------------------------------------------------- integer division (F27, ADR 0027)

@@ -1429,6 +1429,19 @@ public static class CatalogValidator
                 + "A case-insensitive collation compares 'a' and 'A' as equal, so the two contradict.");
         }
 
+        // D416: the claim is for a database Chalk has not measured. On one it has, it would change
+        // nothing, and a host that writes it would believe otherwise.
+        if (profile.BinaryFunctionsCountBytes
+            && profile.Dialect.ToLowerInvariant() is "postgresql" or "postgres" or "mysql" or "sqlite" or "duckdb" or "oracle")
+        {
+            throw new CatalogValidationException(
+                ChalkErrorCodes.InvalidCapabilities,
+                path,
+                $"The dialect profile says BinaryFunctionsCountBytes of '{profile.Dialect}', which ChalkQL has "
+                + "measured. It is sent the functions over bytes that answer as ChalkQL does, and the claim is "
+                + "only for a database that was not measured. Clear it.");
+        }
+
         // D89's string rules are applied by the planner regardless of the descriptor, but a
         // descriptor that declares a string shape it can never use is a mistake worth naming rather
         // than silently ignoring. D315 lets a LIKE through under a locale collation when the profile
@@ -1774,6 +1787,17 @@ public static class CatalogValidator
                     $"{path}.columns[{c}] ({column.Name})",
                     $"column '{column.Name}' says PaddedLength {column.PaddedLength}; a padded length is "
                     + "a char(n)'s n, given with StringsDifferInSource, and never negative");
+            }
+
+            // Design 93: UTF-16 storage refines how a STRING compares, and differs from the marker
+            // above, which keeps every operation in Chalk; the two together contradict each other.
+            if (column.Utf16InSource && (column.Type.Kind != TypeKind.String || column.StringsDifferInSource))
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.UnsupportedType,
+                    $"{path}.columns[{c}] ({column.Name})",
+                    $"column '{column.Name}' says Utf16InSource; that says how the source holds a STRING "
+                    + "column's values, and a STRING's alone, never with StringsDifferInSource");
             }
         }
     }

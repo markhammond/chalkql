@@ -53,6 +53,9 @@ GROUPS = {
     "ChalkQL.EntityFrameworkCore": [
         "Chalk.EntityFrameworkCore",
     ],
+    "ChalkQL.Sources.Oracle": [
+        "Chalk.Sources.Oracle",
+    ],
 }
 
 

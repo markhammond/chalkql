@@ -250,6 +250,65 @@ public sealed class ConformanceKitTests : IDisposable
             f => Assert.Equal(ConformanceOutcome.Pass, f.Outcome));
     }
 
+    /// <summary>
+    /// D416: a host that says its database's functions over binary values count bytes has the kit ask them.
+    /// SQLite, under a profile that does not name it, counts them, and joins two blobs into a text. Of the
+    /// preset, whose dialect ChalkQL has measured, the claim is refused.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_asks_what_a_host_claims_of_binary_functions()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+        var unnamed = DialectProfiles.Ansi
+            .With(parameterPlaceholder: DialectProfiles.Sqlite.ParameterPlaceholder)
+            .WithBinaryFunctionsCountBytes(true);
+        async Task<ConformanceFinding> AskedAsync(IEnumerable<FunctionId> removed)
+        {
+            var all = AdoCapabilities.For(unnamed);
+            var (_, keepAlive) = Build("sqlite", honest: true);
+            var source = new AdoSourceBuilder("kit", () => new SqliteConnection(keepAlive!.ConnectionString), "kit")
+                .Dialect(unnamed)
+                .Capabilities(new Chalk.Catalog.SourceCapabilities
+                {
+                    QueryLanguage = all.QueryLanguage,
+                    PushablePredicates = all.PushablePredicates,
+                    PushableFunctions = [.. all.PushableFunctions.Except(removed)],
+                    SupportsProject = true,
+                })
+                .AddTable(ConformanceDataset.DefaultTable, ConformanceDataset.Columns, configure: t => t.UniqueKey("id"))
+                .Build();
+            var report = await SourceConformance.RunAsync(
+                source,
+                new ConformanceOptions
+                {
+                    Checks = ConformanceChecks.Dialect,
+                    Seed = async (seed, ct) =>
+                    {
+                        // The profile is ANSI's and so are its literals, which SQLite takes without their types.
+                        foreach (var sql in seed.Inserts.Prepend(seed.CreateTable))
+                        {
+                            await ExecuteAsync(
+                                (AdoSource)seed.Source,
+                                sql.Replace("TIMESTAMP '", "'", StringComparison.Ordinal).Replace("DATE '", "'", StringComparison.Ordinal),
+                                ct);
+                        }
+                    },
+                },
+                TestContext.Current.CancellationToken);
+            return report.Findings.Single(f => f.Subject == "functions over binary values");
+        }
+
+        FunctionId[] spelledOtherwise = [FunctionId.Position, FunctionId.Substring];
+        var joined = await AskedAsync(spelledOtherwise);
+        Assert.Equal(ConformanceOutcome.Fail, joined.Outcome);
+        Assert.Contains("X'AB' || X'CD' = X'ABCD'", joined.Observed, StringComparison.Ordinal);
+        Assert.DoesNotContain("OCTET_LENGTH", joined.Observed, StringComparison.Ordinal);
+        Assert.Contains("WithBinaryFunctionsCountBytes(false)", joined.Advice, StringComparison.Ordinal);
+
+        var counted = await AskedAsync([.. spelledOtherwise, FunctionId.Concat]);
+        Assert.Equal((ConformanceOutcome.Pass, "all 4 answers are Chalk's"), (counted.Outcome, counted.Observed));
+    }
+
     private static Chalk.Catalog.SourceCapabilities Claiming(
         Chalk.Catalog.SourceCapabilities capabilities, IReadOnlyList<FunctionId>? extra)
     {

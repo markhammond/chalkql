@@ -17,6 +17,7 @@
     <Project Path="src/Chalk.Sources.Poco/Chalk.Sources.Poco.csproj" />
     <Project Path="src/Chalk.Sources.Ado/Chalk.Sources.Ado.csproj" />
     <Project Path="src/Chalk.Sources.DuckDb/Chalk.Sources.DuckDb.csproj" />
+    <Project Path="src/Chalk.Sources.Oracle/Chalk.Sources.Oracle.csproj" />
     <Project Path="src/Chalk.Sources.Akade/Chalk.Sources.Akade.csproj" />
     <Project Path="src/Chalk.Sources.Conformance/Chalk.Sources.Conformance.csproj" />
     <Project Path="src/Chalk.Execution/Chalk.Execution.csproj" />
