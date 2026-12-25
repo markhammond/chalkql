@@ -191,6 +191,9 @@ public final class SourceDialects {
    */
   private static @Nullable SqlDialect stockDialect(
       SqlDialect.DatabaseProduct product, SqlDialect.Context context) {
+    if (product == SqlDialect.DatabaseProduct.MSSQL) {
+      return new ChalkSqlDialects.SqlServer(context.withDatabaseProduct(product));
+    }
     SqlDialect sample;
     try {
       sample = product.getDialect();
@@ -305,6 +308,79 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres
         || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect's {@code SUBSTRING(x, 1, n)} keeps the first {@code n} code points, as
+   * Chalk's does (F465). Measured on 2026-12-24 on SQLite 3.53, DuckDB, PostgreSQL 16, MySQL 8.4 and
+   * Oracle 26ai: characters past the first 65,536, combining marks and joined emoji, a text shorter
+   * than n, an empty one, and n = 0.
+   */
+  public static boolean cutsTextAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
+   * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. Oracle's functions read the hexadecimal digits
+   * of a {@code RAW}, and it answers none of these alike. SQLite's {@code ||} of two blobs is a text, and
+   * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
+   * and is sent anywhere.
+   */
+  public static boolean answersOverBytesAsChalkDoes(
+      SqlDialect dialect, chalk.ir.v1.FunctionId id) {
+    boolean postgres = dialect instanceof ChalkSqlDialects.Postgres;
+    boolean mysql = dialect instanceof ChalkSqlDialects.MySql;
+    boolean sqlite = dialect instanceof ChalkSqlDialects.Sqlite;
+    boolean duckdb = dialect instanceof ChalkSqlDialects.DuckDb;
+    return switch (id) {
+      case FUNCTION_ID_COALESCE, FUNCTION_ID_NULLIF -> true;
+      case FUNCTION_ID_OCTET_LENGTH -> postgres || mysql || sqlite || duckdb;
+      case FUNCTION_ID_CONCAT -> postgres || mysql || duckdb;
+      case FUNCTION_ID_POSITION -> postgres || mysql || sqlite;
+      case FUNCTION_ID_SUBSTRING -> postgres || mysql;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of binary values were measured to be Chalk's.
+   * PostgreSQL 16 has neither.
+   */
+  public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
+    return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
+   * Whether functions over binary values were measured on this dialect's database, so that {@link
+   * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
+   * ({@code binary_functions_count_bytes}).
+   */
+  public static boolean measuredOverBytes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect can be sent the last {@code length} characters of a text (D414), as {@code
+   * RIGHT(x, n)} or SQLite's {@code SUBSTR(x, -n)}. Measured on 2026-12-24 as {@link
+   * #cutsTextAsChalkDoes} was. In SQLite {@code SUBSTR(x, -0)} is the whole text, and an {@code n}
+   * near 2^31 gives an empty one; its texts hold a billion bytes at most, by default. Oracle has no
+   * {@code RIGHT}, and its {@code SUBSTR(x, -n)} is NULL where the text is shorter than {@code n}.
+   */
+  public static boolean keepsLastCharactersAsChalkDoes(SqlDialect dialect, int length) {
+    if (dialect instanceof ChalkSqlDialects.Sqlite) {
+      return length > 0 && length <= 1_000_000_000;
+    }
+    return !(dialect instanceof ChalkSqlDialects.Oracle);
   }
 
   /**
@@ -520,6 +596,18 @@ public final class SourceDialects {
    */
   public static boolean storesEmptyStringAsNull(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * The function that converts a UTF-16 column ({@code Column.utf16_in_source}) to a character set
+   * whose order is code point order, or null where the dialect has none (design 93). Oracle's {@code
+   * TO_CHAR} converts an {@code NVARCHAR2} to the database character set, AL32UTF8, which the build
+   * checks: measured, {@code ORDER BY TO_CHAR(n)} orders as Chalk does where {@code ORDER BY n}
+   * puts a character beyond U+FFFF before U+E000.
+   */
+  public static org.apache.calcite.sql.@org.checkerframework.checker.nullness.qual.Nullable SqlOperator
+      utf16Conversion(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Oracle ? ChalkSqlDialects.ORACLE_TO_CHAR : null;
   }
 
   /**

@@ -61,6 +61,42 @@ public sealed class QuarantineTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// D416: bytes that are not UTF-8 have no text, and a policy that casts them to one has no answer for
+    /// that row alone, as for a text that is no number. The reason quotes none of the bytes.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Engines))]
+    public async Task A_row_predicate_over_bytes_that_are_no_text_admits_the_rest(ExecutionEngine executor)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var observer = new Decisions();
+        const string Bytes = "CASE WHEN Level = 'X' THEN X'FFFE' ELSE CAST(Level AS VARBINARY) END";
+        await using var fixture = await Fixture.CreateAsync(
+            sidecar, new TableEntitlementDescriptor { RowPredicate = $"CAST({Bytes} AS VARCHAR) <= '2'" }, executor);
+
+        Assert.Equal(["R1"], await fixture.RowsAsync("SELECT ReportId FROM s.reports ORDER BY ReportId", observer));
+
+        var decision = Assert.Single(observer.Seen);
+        Assert.Equal(ClosedResolution.RowsNotAdmitted, decision.Resolution);
+        Assert.Contains("not valid UTF-8", decision.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("FFFE", decision.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>D416: the bytes and the length of a masked text are the mask's.</summary>
+    [Theory]
+    [MemberData(nameof(Engines))]
+    public async Task The_bytes_of_a_masked_text_are_the_masks(ExecutionEngine executor)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var fixture = await Fixture.CreateAsync(sidecar, NoteMasked("LEFT(Note, 1)"), executor);
+
+        Assert.Equal(
+            ["R1|1|f", "R2|1|s", "R3|1|t"],
+            await fixture.RowsAsync("SELECT ReportId, OCTET_LENGTH(Note) AS n, CAST(CAST(Note AS VARBINARY) AS VARCHAR) AS t FROM s.reports ORDER BY ReportId"));
+        Assert.Empty(await fixture.RowsAsync("SELECT ReportId FROM s.reports WHERE CAST(Note AS VARBINARY) = X'6669727374'"));
+    }
+
+    /// <summary>
     /// Aimed at the excluded row by a condition the principal writes, which crosses the barrier: the
     /// statement neither fails nor returns it, so nothing says what R2's level holds.
     /// </summary>

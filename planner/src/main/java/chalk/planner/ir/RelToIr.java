@@ -1621,13 +1621,12 @@ public final class RelToIr {
   }
 
   /**
-   * The literal the input's projection puts in that column, or a field reference when it is not a
-   * literal — in which case the executor refuses it, naming the aggregate.
+   * The literal the input puts in that column, or a field reference when it is not a literal — in
+   * which case the executor refuses it, naming the aggregate.
    */
   private Expr constantOrField(RelNode input, int column, RelDataType inputRow) {
-    if (input instanceof org.apache.calcite.rel.core.Project project
-        && column < project.getProjects().size()
-        && project.getProjects().get(column) instanceof RexLiteral literal) {
+    RexLiteral literal = literalIn(input, column);
+    if (literal != null) {
       Type type = types.toIr(literal.getType());
       return Expr.newBuilder()
           .setType(type)
@@ -1636,6 +1635,27 @@ public final class RelToIr {
     }
 
     return fieldRef(column, inputRow);
+  }
+
+  /**
+   * The literal every row of {@code rel} has in that column, or null. It is written in a projection,
+   * which a database may have taken into its own query (F347), so this looks below what hands a row on
+   * as it is.
+   */
+  private static @Nullable RexLiteral literalIn(RelNode rel, int column) {
+    if (rel instanceof org.apache.calcite.rel.core.Project project) {
+      RexNode written = project.getProjects().get(column);
+      if (written instanceof RexInputRef below) {
+        return literalIn(project.getInput(), below.getIndex());
+      }
+      return written instanceof RexLiteral literal ? literal : null;
+    }
+    return rel instanceof org.apache.calcite.rel.core.Filter
+            || rel instanceof org.apache.calcite.rel.core.Sort
+            || rel instanceof chalk.planner.plan.rel.ChalkLimit
+            || rel instanceof chalk.planner.plan.rel.SourceToLocalConverter
+        ? literalIn(rel.getInput(0), column)
+        : null;
   }
 
   /**

@@ -1132,6 +1132,10 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
 - when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
   case, in how an accent is encoded, or in a trailing space compare and group as different;
+- when the profile says `BinaryFunctionsCountBytes`, checks that the functions you declared
+  work in bytes, so that `OCTET_LENGTH(X'ABCDEF')` is 3. It also checks that the database
+  compares two binary values as ChalkQL does: byte by byte from the left, each byte a number
+  from 0 to 255. So `X'7F'` comes before `X'80'`, and `X'AB'` before `X'AB00'`;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.
@@ -1404,14 +1408,29 @@ is compared with: in `ts >= ? - INTERVAL '60' SECOND` the parameter is `ts`'s ty
 nothing to compare with, as in `SELECT ? - INTERVAL '1' HOUR`, it could as well be an
 interval, and is typed as one. Or you declare it, in `PrepareOptions.ParameterTypes`, one
 type for each parameter, in order: `@name` parameters in the order they first appear, `$n`
-ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is one
-parameter and takes one type, and a list after `IN` is declared by its element type, which
-holds for every element, however many you bind. Any other count is refused when the
-statement is prepared. A declared type holds when the statement is checked, over whatever
+ones by number, as `PreparedQuery.Parameters` lists them. A parameter written twice is
+declared once, and a list after `IN` is declared by its element type, which holds for
+every element, however many you bind. Any other count is refused when the statement is
+prepared. A declared type holds when the statement is checked, over whatever
 the statement would give it. A declared type's nullability holds too, except for the NULL
 that stands for an empty list, so an empty list still gives no rows for `IN`. A row count
 in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
 type.
+
+A parameter written twice and not declared takes a type at each use, and its value must
+suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
+column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
+binds and `-2.5` is refused. ChalkQL does not widen an integer to a floating-point type for
+you, since a double does not hold every integer. Give the parameter its type where it is
+used, or when you prepare:
+
+```sql
+CASE WHEN CAST(@trigger AS DOUBLE) < 0 THEN drawdown / CAST(@trigger AS DOUBLE) END
+```
+
+```csharp
+new PrepareOptions { ParameterTypes = [ChalkType.Float64()] }
+```
 
 A value binds only if the parameter's type holds it
 **exactly**. Anything else is refused by `ExecuteAsync` with a `ParameterBindingException`,
@@ -1422,7 +1441,7 @@ code `ParameterBinding`, before anything reaches a source. The error names the p
 |---|---|
 | `TINYINT` … `BIGINT` (`I8` … `I64`) | any integer type, and an enum as its number, when the value is in range |
 | `DECIMAL(p, s)` | an integer, a `decimal`, or a `float`/`double` read as its shortest round-trip decimal (`0.1` is 0.1), when it fits `p` and `s` without rounding |
-| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer or a `decimal` (at the nearest double) |
+| `DOUBLE` (`FP64`) | a `double`, a `float`, an integer a double holds exactly, or a `decimal` (at the nearest double) |
 | `REAL` (`FP32`) | a `float`, or any number a float holds exactly |
 | `VARCHAR` (`STRING`) | a `string`, a `Utf8String` or a `char` |
 | `BOOLEAN` (`BOOL`) | a `bool` |
@@ -1438,6 +1457,7 @@ So all of these are refused:
 - `3.5` for an `INTEGER` (and so is `3.0`: a type with fractions never binds to an
   integer);
 - `25.555m` for a `DECIMAL(10, 2)`;
+- `9007199254740993` for a `DOUBLE`, which holds every integer only up to 2^53;
 - `42` for a `VARCHAR`;
 - `"2026-01-03"` for a `DATE`.
 
@@ -2009,22 +2029,26 @@ rename anything to suit it:
   ```
 - **The names ChalkQL writes into a policy itself**, such as a tenancy column in the row
   predicate or a column filled into a mask template, are quoted where they need it.
+- **A reserved word straight after `AS` is the name you are giving**, and is that name wherever
+  the statement uses it. `SELECT YEAR(ts) AS year, SUM(qty) AS value FROM trades GROUP BY
+  YEAR(ts) ORDER BY year` needs no quotes, and its columns are called `year` and `value`.
 - **A reserved word that names nothing** is refused, saying so and how to quote it.
 - **A word SQL reads as a function without parentheses** (`USER`, `CURRENT_USER`,
   `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME` and their kin) is the function wherever
   it is written unquoted, so it never reaches a column of the same name. Where such a
-  column is in scope, the statement or condition is refused as ambiguous. Quote the name
-  to read the column: `WHERE "User" = 'ann'`.
+  column is in scope, or a name you gave after `AS`, the statement or condition is refused
+  as ambiguous. Quote the name to read the column: `WHERE "User" = 'ann'`.
 
 ## SQL dialect
 
-By default, statements are standard SQL. Some familiar non-standard forms need a dialect
-that allows them: `!=` for `<>`, `%` for `MOD`, `GROUP BY` on a `SELECT` alias, and
-`OFFSET` before `LIMIT`. A statement asks for one like this:
+By default, statements are standard SQL, with `!=` for `<>` and `%` for `MOD` as most
+databases have them. Some familiar non-standard forms need a dialect that allows them:
+`GROUP BY` on a `SELECT` alias, and `OFFSET` before `LIMIT`. A statement asks for one like
+this:
 
 ```csharp
 await engine.PrepareAsync(
-    "SELECT currency, COUNT(*) AS n FROM usd_rates WHERE currency != 'EUR' GROUP BY currency",
+    "SELECT UPPER(currency) AS code, COUNT(*) AS n FROM usd_rates GROUP BY code",
     new PrepareOptions { Conformance = SqlConformance.Lenient });
 ```
 
@@ -2042,7 +2066,9 @@ accepted. It has a member for each level the sidecar's Calcite has: `Default`,
 `Pragmatic2003`, `MySql5`, `Oracle10`, `Oracle12`, `SqlServer2008`, `Presto`,
 `BigQuery`. You choose it per statement, so one engine can serve queries written to
 different rules. Stricter levels reject more, not less. For example, SQL:2003 requires a
-`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`.
+`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`. The three
+`Strict` levels also refuse `!=` and `%`, and the two for Oracle refuse `%`, which Oracle does
+not have. At every level, a column of a grouped query must be grouped by or aggregated.
 
 `SqlConformance` and `SqlLibrary` (both in `Chalk.Catalog`) are names, not numbers.
 `SqlConformance.Lenient.Name` is `"LENIENT"`, Calcite's own constant, and that name is
@@ -2054,6 +2080,35 @@ the engine is created for a source's `DialectProfile`.
 
 Identifier quoting and case sensitivity are *not* part of the dialect. They are the same
 under every level, `Babel` included (see [Identifiers](#identifiers)).
+
+### Functions that need no library
+
+A function has a place in every statement, with no function library to ask for, when the
+databases that have it agree on what it means. Where they disagree, as on `CONCAT` and
+`SUBSTR`, you name the one you mean: `Libraries = [SqlLibrary.Postgresql]`. Beside standard
+SQL's own functions, these need none:
+
+| Function | What it gives |
+|---|---|
+| `LENGTH(x)` | The number of characters, as `CHAR_LENGTH(x)`, where MySQL alone counts bytes. Of [bytes](#bytes), how many there are. |
+| `LEFT(x, n)`, `RIGHT(x, n)` | The first and last characters ([below](#text-cut-to-a-length)), or [bytes](#bytes). |
+| `ILIKE`, `STARTS_WITH`, `ENDS_WITH`, `LTRIM`, `RTRIM` | As PostgreSQL and DuckDB have them. |
+| `IFNULL(x, y)`, `NVL(x, y)` | `y` where `x` is NULL, as `COALESCE(x, y)`. |
+| `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
+| `GREATEST(…)`, `LEAST(…)` | The greatest or least of its arguments. |
+| `POW(x, y)` | `POWER(x, y)`. |
+| `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
+| `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
+| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+| `BOOL_OR(x)`, `BOOL_AND(x)` | Whether any row's `x` is true, or every row's ([below](#bool_or-and-bool_and)). |
+| `MAX_BY(value, key)`, `MIN_BY(value, key)` | The value in the row with the greatest or the least key ([below](#max_by-and-min_by)). |
+
+`CAST(x AS TEXT)` is `CAST(x AS VARCHAR)`. `ANY_VALUE(x)` gives the least of a group's values,
+so it is the same on every run, and is NULL only where the group has no value. `FLOOR`,
+`CEIL`, `ROUND` and `TRUNCATE` of a whole number give it back, and `ROUND(1250, -2)` is
+`1300`.
+
+You cannot declare a function of your own by any of these names ([Functions](#functions)).
 
 ### `LIKE`
 
@@ -2199,6 +2254,80 @@ of day. A timestamp or a time has precision 6, microseconds, unless you write on
 for a timestamp, `CURRENT_TIMESTAMP(9)`, and up to 6 for a time, `CURRENT_TIME(0)`. A remote
 source is never sent the current time, so it cannot use a "now" of its own. A comparison
 with it is made in the host.
+
+### Text cut to a length
+
+`CAST(x AS VARCHAR(n))` keeps the first `n` characters, whether `x` is a column, a parameter or
+a constant, and whichever source holds it. An emoji is one character. `CHAR(n)` cuts the same
+way. A filter such as `CAST(name AS VARCHAR(4)) = 'Acme'` is still sent to SQLite, DuckDB,
+PostgreSQL, MySQL and Oracle.
+
+`LEFT(x, n)` is the first `n` characters and `RIGHT(x, n)` the last. They need no function
+library, and `n` may be a number, a parameter or a column. A shorter text comes back whole. A
+negative `n` is refused, because databases disagree on what it means. With `n` written as a
+number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
+Oracle too.
+
+### Bytes
+
+`X'ABCDEF'` is three bytes, written as pairs of hexadecimal digits, and `X''` is none. It is the
+same three bytes to every source. Databases do not agree on that spelling, so ChalkQL sends each
+its own: `'\xABCDEF'` as a `BYTEA` to PostgreSQL, `'\xAB\xCD\xEF'` to DuckDB, `HEXTORAW('ABCDEF')`
+to Oracle, `0xABCDEF` to SQL Server.
+
+These count and join bytes, over a column or a constant:
+
+| Expression | What it gives |
+|---|---|
+| `LENGTH(b)`, `OCTET_LENGTH(b)` | How many bytes there are: 3 for `X'ABCDEF'`. |
+| `LEFT(b, n)`, `RIGHT(b, n)` | The first and last `n` bytes. |
+| `SUBSTRING(b FROM i FOR n)` | `n` bytes from the `i`th. |
+| `POSITION(X'CD' IN b)` | The byte where the first match starts, or 0. |
+| `b \|\| X'01'` | The bytes of both. |
+| `OVERLAY(b PLACING X'01' FROM i)` | `b` with new bytes in place of its own. |
+| `STARTS_WITH(b, X'AB')`, `ENDS_WITH(b, X'EF')` | Whether `b` starts or ends with those bytes. |
+| `CAST(b AS VARBINARY(n))` | The first `n` bytes. |
+
+A database is sent the ones it has and answers as ChalkQL does, and the rest are worked out in the
+host. Bytes compare byte by byte, and a shorter value comes before a longer one it starts.
+
+A parameter takes a `byte[]`. Beside a binary column, as in `b = @key`, that is all it needs. In a
+function, write `LEFT(CAST(@key AS VARBINARY), 2)`, so that ChalkQL knows it is bytes.
+
+Bytes and text are kept apart. `CHAR_LENGTH(b)`, `UPPER(b)`, `b = 'abc'` and `b || 'abc'` are
+refused, and the message says which cast to write:
+
+| Expression | What it gives |
+|---|---|
+| `CAST(b AS VARCHAR)` | The text whose UTF-8 the bytes are: `abc` for `X'616263'`. |
+| `CAST(b AS VARCHAR(n))` | The same, cut to `n` characters. |
+| `CAST(t AS VARBINARY)` | The text's UTF-8 bytes. |
+| `CAST(t AS VARBINARY(n))` | The first `n` of them, which may end inside a character. |
+| `OCTET_LENGTH(t)` | How many bytes the text takes. `CHAR_LENGTH(t)` counts its characters. |
+
+Bytes that are not UTF-8 have no text, so the cast fails with `InvalidUtf8`, and the message does not
+quote them. To get NULL instead of an error, write `SAFE_CAST(b AS VARCHAR)` and prepare the statement
+with `Libraries = [SqlLibrary.BigQuery]`, or `TRY_CAST(b AS VARCHAR)` with
+`Libraries = [SqlLibrary.Mssql]`.
+
+ChalkQL makes these casts itself, because databases do not agree on them: the same three bytes are
+`\xabcdef` to PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
+
+`BLOB` is another name for `VARBINARY` with no length, as `TEXT` is for `VARCHAR`. Neither keeps fewer
+bytes than it is given, and neither name is sent to a database: PostgreSQL is sent `BYTEA`, SQLite and
+DuckDB `BLOB`, MySQL `BINARY`, SQL Server `VARBINARY(MAX)`, and Oracle the bytes with no cast. An error
+message names the type `VARBINARY`.
+
+ChalkQL was measured against PostgreSQL, MySQL, SQLite, DuckDB and Oracle, and sends each the functions
+over bytes that it answers alike. For any other database it works them out itself, unless the host says
+that the database counts bytes too:
+
+```csharp
+.Dialect(DialectProfiles.Ansi.WithBinaryFunctionsCountBytes(true))
+```
+
+The conformance kit checks that claim. It is refused for a database that was measured, where it would
+change nothing.
 
 ### Dates and times as text
 
@@ -2426,10 +2555,10 @@ await engine.PrepareAsync(
     });
 
 // And a much smaller set of reserved words: value, year, user, start, language,
-// system and position are ordinary identifiers here, and parse failures
-// everywhere else. (table and select stay reserved.)
+// system and position are ordinary identifiers here. Everywhere else they are
+// names only after AS. (table and select stay reserved.)
 await engine.PrepareAsync(
-    "SELECT id AS value FROM events",
+    "SELECT value.id FROM events value",
     new PrepareOptions { Conformance = SqlConformance.Babel });
 ```
 
@@ -3619,7 +3748,8 @@ A schema declares functions the way it declares tables, and they travel with the
 catalog. Declaring one moves the catalog's *epoch* (its version), and every plan made in
 that epoch knows about the function. A function may not take a name a built-in already
 has. That is a registration error, not a shadowing, so a query that means `UPPER` never
-quietly gets somebody else's.
+quietly gets somebody else's. The built-in names include those
+[that need no library](#functions-that-need-no-library), such as `LENGTH` and `DATE_TRUNC`.
 
 ```csharp
 var source = new PocoSourceBuilder("mem")
@@ -4694,8 +4824,9 @@ principal is not shown, and whether a statement fails says nothing about such a 
 The conditions that cannot leak still reach the source and its indexes. They are written
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
-`TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING` with a literal
-length, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
+`TRIM`, concatenation, `CHAR_LENGTH`, `OCTET_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`,
+`LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)` or `VARBINARY`,
+`ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

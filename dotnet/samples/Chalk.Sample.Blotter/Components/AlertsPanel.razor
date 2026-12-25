@@ -85,7 +85,8 @@
     <p class="alerts-how muted">
         An alert fires on the rows that pass its condition, as they arrive, once the database is too far behind
         them (see the Recon column), or on how many pass within a sliding window: at least so many, or none. An
-        order counts each time a newer version of it passes. Write the condition in SQL over this tab's
+        order counts each time a refresh brings a newer version of it that passes: several that arrive
+        together count once. Write the condition in SQL over this tab's
         columns@(Tab.Paths.Count > 0 ? ", and along " + string.Join(", ", Tab.Paths.Select(p => p.Name + ".")) : ""),
         or set the column funnels first and start from those: for example
         <code>@(Tab.Overrides ? "client = 'CEDAR' AND side = 'Buy' AND qty >= 10" : "order.status = 'Partial' AND instrument LIKE 'BTC%'")</code>.

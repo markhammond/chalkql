@@ -345,6 +345,7 @@ internal static class CatalogProtoMapping
             Statistics = ToProto(c.Statistics, c.Type, $"table '{table.Name}' column '{c.Name}'"),
             StringsDifferInSource = c.StringsDifferInSource,
             PaddedLength = (uint)Math.Max(c.PaddedLength, 0),
+            Utf16InSource = c.Utf16InSource,
         }));
         foreach (var key in table.UniqueKeys)
         {
@@ -538,6 +539,7 @@ internal static class CatalogProtoMapping
                     Statistics = FromProto(c.Statistics, type),
                     StringsDifferInSource = c.StringsDifferInSource,
                     PaddedLength = (int)Math.Min(c.PaddedLength, int.MaxValue),
+                    Utf16InSource = c.Utf16InSource,
                 };
             })
             .ToArray(),
@@ -693,6 +695,7 @@ internal static class CatalogProtoMapping
             EqualityMatchesCodePoints = profile.EqualityMatchesCodePoints,
             FloatsAreDoubles = profile.FloatsAreDoubles,
             DatabaseMajorVersion = profile.DatabaseMajorVersion,
+            BinaryFunctionsCountBytes = profile.BinaryFunctionsCountBytes,
             ApproximateDecimal = profile.ApproximateDecimal,
             ApproximateDistinctCount = profile.ApproximateDistinctCount,
             ApproximateTopN = profile.ApproximateTopN,
@@ -723,6 +726,7 @@ internal static class CatalogProtoMapping
         EqualityMatchesCodePoints = message.EqualityMatchesCodePoints,
         FloatsAreDoubles = message.FloatsAreDoubles,
         DatabaseMajorVersion = message.DatabaseMajorVersion,
+        BinaryFunctionsCountBytes = message.BinaryFunctionsCountBytes,
         ApproximateDecimal = message.ApproximateDecimal,
         ApproximateDistinctCount = message.ApproximateDistinctCount,
         ApproximateTopN = message.ApproximateTopN,

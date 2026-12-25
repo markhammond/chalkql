@@ -222,7 +222,10 @@ public final class PushdownRules {
       }
       // Design 88, F326: nothing done to a column whose source treats its strings otherwise.
       if (chalk.planner.plan.DifferingStrings.operatedOn(
-          project.getInput(), project.getProjects(), project.getCluster().getMetadataQuery())) {
+          project.getInput(),
+          project.getProjects(),
+          project.getCluster().getMetadataQuery(),
+          gate.convertsUtf16())) {
         return null;
       }
       // A mask never travels unless both sides opted in (D153, D200, §3.8). This is the projection
@@ -302,7 +305,8 @@ public final class PushdownRules {
       // before the residual split, condition and row-count estimate included.
       if (gate.canPushFilter(condition)
           && (withheld == null || withheld.pushable(condition, gate))
-          && !chalk.planner.plan.DifferingStrings.operatedOn(filter.getInput(), condition, mq)) {
+          && !chalk.planner.plan.DifferingStrings.operatedOn(
+              filter.getInput(), condition, mq, gate.convertsUtf16())) {
         if (!gate.withinRowCeiling(rowsOf(filter))) {
           return null;
         }
@@ -318,7 +322,8 @@ public final class PushdownRules {
         boolean local =
             !gate.canPushFilter(conjunct)
                 || (withheld != null && !withheld.pushable(conjunct, gate))
-                || chalk.planner.plan.DifferingStrings.operatedOn(filter.getInput(), conjunct, mq);
+                || chalk.planner.plan.DifferingStrings.operatedOn(
+                    filter.getInput(), conjunct, mq, gate.convertsUtf16());
         (local ? residual : pushable).add(conjunct);
       }
       if (pushable.isEmpty() || residual.isEmpty()) {
@@ -383,7 +388,7 @@ public final class PushdownRules {
       // Design 88, F326: no grouping, aggregating or ordering by a column whose source treats its
       // strings otherwise; counting it is still sent.
       if (chalk.planner.plan.DifferingStrings.operatedOn(
-          aggregate, aggregate.getCluster().getMetadataQuery())) {
+          aggregate, aggregate.getCluster().getMetadataQuery(), gate.convertsUtf16())) {
         return null;
       }
       if (!gate.withinRowCeiling(rowsOf(aggregate))) {
@@ -455,7 +460,8 @@ public final class PushdownRules {
           && chalk.planner.plan.DifferingStrings.anyDiffers(
               sort.getInput(),
               sort.getCollation().getFieldCollations(),
-              sort.getCluster().getMetadataQuery())) {
+              sort.getCluster().getMetadataQuery(),
+              gate.convertsUtf16())) {
         return null;
       }
       if (fetches && !gate.supportsLimit()) {
@@ -559,7 +565,7 @@ public final class PushdownRules {
       }
       // Design 88, F326: no joining on a column whose source treats its strings otherwise.
       if (chalk.planner.plan.DifferingStrings.operatedOn(
-          join, join.getCondition(), join.getCluster().getMetadataQuery())) {
+          join, join.getCondition(), join.getCluster().getMetadataQuery(), gate.convertsUtf16())) {
         return null;
       }
       if (!belongsToThisSource(join.getLeft()) || !belongsToThisSource(join.getRight())) {

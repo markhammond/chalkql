@@ -321,8 +321,9 @@ million orders, about 12.5 million versions and 8.8 million fills load in second
   the catch-up loop advances four times a second while such a view is open. Stall the database to hear
   one.
 - **Or on a count.** Fire a rule instead on how many rows pass its condition in a sliding window of 5 s
-  to 60 minutes: at least so many, or none. Each fill counts, and each newer version of an order, not
-  only the first to pass. The host counts what each alert view sees into `live.match_counts`, by
+  to 60 minutes: at least so many, or none. Each fill counts, and each newer version of an order that a
+  refresh brings, not only the first to pass; versions of one order that arrive between two refreshes
+  count once, as the newest. The host counts what each alert view sees into `live.match_counts`, by
   slices of a sixtieth of the window (a second at least), and a second standing view sums the slices
   within the window by `@now`, holding one row while the count is enough, or nought. The window slides
   with the clock, a slice at a time; a rule fires as the row enters, and not again until it has left.

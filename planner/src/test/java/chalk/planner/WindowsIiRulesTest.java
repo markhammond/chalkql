@@ -164,8 +164,8 @@ class WindowsIiRulesTest {
   void a_library_function_needs_its_library() {
     assertThatThrownBy(
             () -> planner.plan(
-                "SELECT quote, STRING_AGG(symbol, ', ') FROM symbols GROUP BY quote"))
-        .hasMessageContaining("STRING_AGG");
+                "SELECT quote, GROUP_CONCAT(symbol) FROM symbols GROUP BY quote"))
+        .hasMessageContaining("GROUP_CONCAT");
 
     Plan plan =
         planner.plan(

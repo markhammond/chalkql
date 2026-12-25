@@ -42,7 +42,7 @@ public sealed record AlertViewSpec(Condition Condition, TimeSpan? LagOver)
         var sql = new StringBuilder($"SELECT a.{tab.Key.Name} AS id");
         sql.Append(LagOver is null ? ", TIMESTAMP '2000-01-01 00:00:00' AS since" : ", w.since AS since");
 
-        // An order's version, so that each newer version that passes is a match a count sees.
+        // An order's version, so that each newer version a refresh brings, if it passes, is a match a count sees.
         sql.Append(tab.Overrides && LagOver is null ? ", a.version AS version" : ", CAST(0 AS BIGINT) AS version");
         sql.Append($"\nFROM {table} AS a");
         if (LagOver is not null) sql.Append($"\nJOIN live.waits AS w ON w.id = a.{tab.Key.Name}");

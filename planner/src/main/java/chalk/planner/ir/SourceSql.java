@@ -22,6 +22,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
+import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.sql.SqlCall;
@@ -107,7 +108,8 @@ public final class SourceSql {
         new SourceRelToSqlConverter(dialect)
             .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
     // Never a star (F35): the source would answer with its physical columns in its own order.
-    SqlNode node = SelectStar.named(result.asStatement(), pushed);
+    SqlNode node =
+        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
     SqlString written =
         node.toSqlString(
@@ -373,7 +375,166 @@ public final class SourceSql {
                       rel instanceof org.apache.calcite.rel.core.Filter
                           || rel instanceof org.apache.calcite.rel.core.Join));
 
-      return substitute(tested, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+      // Design 93: a UTF-16 column ordered, searched or transformed through the dialect's conversion
+      // to a character set that orders by code point; compared for equality as stored.
+      SqlOperator conversion = SourceDialects.utf16Conversion(dialect);
+      RelNode converted = conversion == null ? tested : Utf16Converted.apply(tested, conversion);
+
+      return substitute(converted, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
+    }
+
+    /**
+     * A column its source holds as UTF-16 ({@code Column.utf16_in_source}, design 93), written
+     * through the dialect's conversion wherever Chalk's answer depends on its order or its characters:
+     * a range, a {@code LIKE} whose pattern has a {@code _} or isn't a literal, a function, a sort key,
+     * {@code MIN} or {@code MAX}. Equality, {@code IS [NOT] DISTINCT FROM}, {@code IS [NOT] NULL} and a
+     * literal {@code LIKE} pattern of {@code %} alone keep the column as stored, so an index still
+     * answers them: UTF-16 equality is code-point equality, and {@code %} matches whole characters.
+     * A sort key or an aggregate's argument is converted in the projection under it, which reads the
+     * same string.
+     */
+    private static final class Utf16Converted extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final SqlOperator conversion;
+      private final java.util.BitSet fields;
+
+      private Utf16Converted(RexBuilder rexBuilder, SqlOperator conversion, java.util.BitSet fields) {
+        this.rexBuilder = rexBuilder;
+        this.conversion = conversion;
+        this.fields = fields;
+      }
+
+      static RelNode apply(RelNode pushed, SqlOperator conversion) {
+        RelNode operands =
+            substitute(
+                pushed,
+                rel -> new Utf16Converted(rel.getCluster().getRexBuilder(), conversion, utf16Fields(rel)));
+        return keys(operands, conversion);
+      }
+
+      /** The UTF-16 fields among those {@code rel}'s expressions read: its inputs' fields, in order. */
+      private static java.util.BitSet utf16Fields(RelNode rel) {
+        java.util.BitSet utf16 = new java.util.BitSet();
+        org.apache.calcite.rel.metadata.RelMetadataQuery mq = rel.getCluster().getMetadataQuery();
+        int offset = 0;
+        for (RelNode input : rel.getInputs()) {
+          for (int i = 0; i < input.getRowType().getFieldCount(); i++) {
+            if (chalk.planner.plan.DifferingStrings.utf16(input, i, mq)) {
+              utf16.set(offset + i);
+            }
+          }
+          offset += input.getRowType().getFieldCount();
+        }
+        return utf16;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean asStored =
+            chalk.planner.plan.DifferingStrings.equalityAsStored(call) || likeOfPercentAlone(call);
+        List<RexNode> operands = new ArrayList<>(call.getOperands().size());
+        boolean changed = false;
+        for (RexNode operand : call.getOperands()) {
+          RexNode next =
+              operand instanceof RexInputRef ref
+                  ? (!asStored && fields.get(ref.getIndex()) ? converted(ref) : ref)
+                  : operand.accept(this);
+          changed |= next != operand;
+          operands.add(next);
+        }
+        return changed ? call.clone(call.getType(), operands) : call;
+      }
+
+      private RexNode converted(RexInputRef ref) {
+        return rexBuilder.makeCall(ref.getType(), conversion, List.of(ref));
+      }
+
+      /** {@code column LIKE 'literal'} with no {@code _}: whole characters either side. */
+      private static boolean likeOfPercentAlone(RexCall call) {
+        if (call.getKind() != SqlKind.LIKE || !(call.getOperands().get(0) instanceof RexInputRef)) {
+          return false;
+        }
+        String pattern =
+            call.getOperands().get(1) instanceof org.apache.calcite.rex.RexLiteral literal
+                ? literal.getValueAs(String.class)
+                : null;
+        return pattern != null && pattern.indexOf('_') < 0;
+      }
+
+      /** Sort keys and aggregate arguments over a UTF-16 column, converted beneath. */
+      private static RelNode keys(RelNode rel, SqlOperator conversion) {
+        RelNode rewritten = rel;
+        List<RelNode> inputs = rel.getInputs();
+        if (!inputs.isEmpty()) {
+          List<RelNode> next = new ArrayList<>(inputs.size());
+          boolean changed = false;
+          for (RelNode input : inputs) {
+            RelNode keyed = keys(input, conversion);
+            changed |= keyed != input;
+            next.add(keyed);
+          }
+          if (changed) {
+            rewritten = rel.copy(rel.getTraitSet(), next);
+          }
+        }
+        org.apache.calcite.rel.metadata.RelMetadataQuery mq = rel.getCluster().getMetadataQuery();
+        java.util.BitSet keys = new java.util.BitSet();
+        if (rewritten instanceof org.apache.calcite.rel.core.Sort sort) {
+          for (org.apache.calcite.rel.RelFieldCollation field : sort.getCollation().getFieldCollations()) {
+            if (chalk.planner.plan.DifferingStrings.utf16(sort.getInput(), field.getFieldIndex(), mq)) {
+              keys.set(field.getFieldIndex());
+            }
+          }
+        } else if (rewritten instanceof org.apache.calcite.rel.core.Aggregate aggregate) {
+          for (org.apache.calcite.rel.core.AggregateCall call : aggregate.getAggCallList()) {
+            if (call.getAggregation().getKind() != SqlKind.COUNT) {
+              for (int argument : call.getArgList()) {
+                if (chalk.planner.plan.DifferingStrings.utf16(aggregate.getInput(), argument, mq)) {
+                  keys.set(argument);
+                }
+              }
+            }
+            for (org.apache.calcite.rel.RelFieldCollation field : call.getCollation().getFieldCollations()) {
+              if (chalk.planner.plan.DifferingStrings.utf16(aggregate.getInput(), field.getFieldIndex(), mq)) {
+                keys.set(field.getFieldIndex());
+              }
+            }
+          }
+        }
+        if (keys.isEmpty()) {
+          return rewritten;
+        }
+        RelNode input = rewritten.getInput(0);
+        return rewritten.copy(rewritten.getTraitSet(), List.of(underConversion(input, keys, conversion)));
+      }
+
+      /**
+       * {@code input} with {@code fields} read through the conversion: a projection's bare references
+       * rewritten in place, any other input under a projection of its own. The row type is unchanged.
+       */
+      private static RelNode underConversion(RelNode input, java.util.BitSet fields, SqlOperator conversion) {
+        RexBuilder rexBuilder = input.getCluster().getRexBuilder();
+        if (input instanceof org.apache.calcite.rel.core.Project project) {
+          List<RexNode> projects = new ArrayList<>(project.getProjects());
+          boolean changed = false;
+          for (int i = fields.nextSetBit(0); i >= 0; i = fields.nextSetBit(i + 1)) {
+            if (projects.get(i) instanceof RexInputRef ref) {
+              projects.set(i, rexBuilder.makeCall(ref.getType(), conversion, List.of(ref)));
+              changed = true;
+            }
+          }
+          return changed
+              ? project.copy(project.getTraitSet(), project.getInput(), projects, project.getRowType())
+              : project;
+        }
+        List<RexNode> projects = new ArrayList<>(input.getRowType().getFieldCount());
+        for (int i = 0; i < input.getRowType().getFieldCount(); i++) {
+          RexNode ref = rexBuilder.makeInputRef(input, i);
+          projects.add(fields.get(i) ? rexBuilder.makeCall(ref.getType(), conversion, List.of(ref)) : ref);
+        }
+        return org.apache.calcite.rel.logical.LogicalProject.create(
+            input, List.of(), projects, input.getRowType(), java.util.Set.of());
+      }
     }
 
     /**
