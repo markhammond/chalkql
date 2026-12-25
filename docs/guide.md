@@ -2107,6 +2107,8 @@ SQL's own functions, these need none:
 | `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
 | `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
 | `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+| `BOOL_OR(x)`, `BOOL_AND(x)` | Whether any row's `x` is true, or every row's ([below](#bool_or-and-bool_and)). |
+| `MAX_BY(value, key)`, `MIN_BY(value, key)` | The value in the row with the greatest or the least key ([below](#max_by-and-min_by)). |
 
 `CAST(x AS TEXT)` is `CAST(x AS VARCHAR)`. `ANY_VALUE(x)` gives the least of a group's values,
 so it is the same on every run, and is NULL only where the group has no value. `FLOOR`,
@@ -2382,6 +2384,39 @@ each database is sent are in [Numbers](numbers.md).
 text, dates or timestamps. A NULL argument is skipped, as PostgreSQL and DuckDB skip it, so
 `LEAST(5, NULL)` is 5, and the result is NULL only when every argument is. Text compares by
 code point, as `ORDER BY` does.
+
+### `BOOL_OR` and `BOOL_AND`
+
+`BOOL_OR(x)` is true when any row's `x` is, and `BOOL_AND(x)` when every row's is. `SOME` and
+`EVERY` are the SQL standard's names for the same two. A NULL is skipped, so the answer is NULL
+only where the group holds nothing else.
+
+Where the source takes `MIN` and `MAX`, the aggregate runs in the database: as `BOOL_OR` and
+`BOOL_AND` in PostgreSQL, and as `MAX` and `MIN` of the boolean in DuckDB, MySQL and SQLite. For any
+other dialect ChalkQL computes it from the rows. An access policy may allow all four names over a
+column that may only be aggregated. It may not allow `MIN` or `MAX`, which report one row's value.
+
+### `MAX_BY` and `MIN_BY`
+
+`MAX_BY(value, key)` is the value in the row with the greatest key, and `MIN_BY` in the row with
+the least. The last price of each instrument is `MAX_BY(price, ts)`:
+
+```sql
+SELECT instrument, MAX_BY(price, ts) AS last_price
+FROM trades
+GROUP BY instrument
+```
+
+- A row whose key is NULL is skipped. The value is what its row holds, NULL included.
+- When rows tie on the key, `MAX_BY` takes the greatest of their values and `MIN_BY` the least, and a
+  NULL only when every one of them is NULL. The answer never depends on the order the rows are read
+  in.
+- `ARG_MAX` and `ARG_MIN` are the same two.
+- They work over a window and in a view kept by maintenance.
+
+ChalkQL computes them from the rows a database sends, since the databases that have a function of the
+same name break a tie, or treat a NULL value, in ways of their own. An access policy counts them as
+reporting one row's value, so they are refused over a column that may only be aggregated.
 
 ### Keyset paging: comparing rows
 

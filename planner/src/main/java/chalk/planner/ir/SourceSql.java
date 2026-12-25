@@ -208,7 +208,8 @@ public final class SourceSql {
      * dialect keeps its argument's type and is left as written.
      */
     @Override
-    public Result visit(org.apache.calcite.rel.core.Aggregate e) {
+    public Result visit(org.apache.calcite.rel.core.Aggregate aggregate) {
+      org.apache.calcite.rel.core.Aggregate e = spelled(aggregate);
       Result result = super.visit(e);
       if (!SourceDialects.widensIntegerSums(dialect)) {
         return result;
@@ -245,6 +246,26 @@ public final class SourceSql {
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /** The aggregate with each least or greatest boolean under the name this dialect has for it (F265). */
+    private org.apache.calcite.rel.core.Aggregate spelled(org.apache.calcite.rel.core.Aggregate e) {
+      List<org.apache.calcite.rel.core.AggregateCall> calls = new ArrayList<>(e.getAggCallList());
+      boolean changed = false;
+      for (int i = 0; i < calls.size(); i++) {
+        org.apache.calcite.rel.core.AggregateCall call = calls.get(i);
+        if (!SourceDialects.isBooleanExtremum(call)) {
+          continue;
+        }
+        org.apache.calcite.sql.SqlAggFunction spelling = SourceDialects.booleanExtremum(dialect, call);
+        if (spelling != null && spelling != call.getAggregation()) {
+          calls.set(i, call.withFunction(spelling));
+          changed = true;
+        }
+      }
+      return changed
+          ? e.copy(e.getTraitSet(), e.getInput(), e.getGroupSet(), e.getGroupSets(), calls)
+          : e;
     }
 
     /**

@@ -301,6 +301,110 @@ public sealed class WindowsIiPropertyTests
         Assert.Equal(4, exclusions.Count);
     }
 
+    // ---- F255: the value beside the greatest key ---------------------------------------------------
+
+    /// <summary>
+    /// <c>MAX_BY</c> and <c>MIN_BY</c> over random frames, by every path: the deque, the segment tree and the
+    /// reference executor, which walks the frame. The keys come from a small alphabet with NULLs in it, and
+    /// each call is asked both ways round, so ties and NULLs are common on either side.
+    /// </summary>
+    [Fact]
+    public async Task The_value_beside_the_greatest_key_is_the_same_by_every_path()
+    {
+        var random = new Random(Seed);
+        for (var iteration = 0; iteration < Cases; iteration++)
+        {
+            var table = Values(random, alphabet: 3);
+            var source = TestData.Source(table);
+            var plan = IrBuilder.Plan(IrBuilder.Window(
+                IrBuilder.Collated(
+                    IrBuilder.Read(table.Name, table.RowType()),
+                    (Symbol, SortDirection.AscNullsLast),
+                    (Ts, SortDirection.AscNullsLast)),
+                [Symbol],
+                [IrBuilder.Asc(Ts, IrBuilder.I64(nullable: true))],
+                Frame(random),
+                [
+                    ("last_at_most", Beside(AggregateFunctionId.MaxBy, Ts, Value)),
+                    ("first_at_least", Beside(AggregateFunctionId.MinBy, Ts, Value)),
+                    ("latest", Beside(AggregateFunctionId.MaxBy, Value, Ts)),
+                    ("earliest", Beside(AggregateFunctionId.MinBy, Value, Ts)),
+                ]));
+
+            var expected = await Runner.RowsAsync(plan, source, 4096, reference: true);
+            var fast = await Runner.RowsAsync(plan, source, iteration % 20 == 0 ? 1 : 4096);
+            List<object?[]> tree;
+            WindowFrames.ForceSegmentTree = true;
+            try
+            {
+                tree = await Runner.RowsAsync(plan, source, 4096, bufferedWindows: true);
+            }
+            finally
+            {
+                WindowFrames.ForceSegmentTree = false;
+            }
+
+            Assert.True(
+                Same(expected, fast) && Same(expected, tree),
+                $"case {iteration} (seed {Seed}) disagreed.\nframe: {plan.Root.ToPlanText()}\n"
+                + $"reference:    {Describe(expected)}\nfast paths:   {Describe(fast)}\nsegment tree: {Describe(tree)}");
+        }
+    }
+
+    private static WindowCall Beside(AggregateFunctionId function, int value, int key) =>
+        IrBuilder.WinAgg(
+            function,
+            IrBuilder.I64(nullable: true),
+            IrBuilder.Ref(value, IrBuilder.I64(nullable: true)),
+            IrBuilder.Ref(key, IrBuilder.I64(nullable: true)));
+
+    /// <summary>The same two, grouped, against the rows sorted by hand, whatever order they are read in.</summary>
+    [Fact]
+    public async Task The_value_beside_the_greatest_key_of_a_group_is_what_sorting_gives()
+    {
+        var random = new Random(Seed);
+        for (var iteration = 0; iteration < 500; iteration++)
+        {
+            var table = Values(random, alphabet: 3);
+            random.Shuffle(System.Runtime.InteropServices.CollectionsMarshal.AsSpan((List<object?[]>)table.Rows));
+            var source = TestData.Source(table);
+            var plan = IrBuilder.Plan(IrBuilder.HashAggregate(
+                IrBuilder.Read(table.Name, table.RowType()),
+                [Symbol],
+                [
+                    ("greatest", BesideInGroup(AggregateFunctionId.MaxBy, Ts, Value)),
+                    ("least", BesideInGroup(AggregateFunctionId.MinBy, Ts, Value)),
+                    ("latest", BesideInGroup(AggregateFunctionId.MaxBy, Value, Ts)),
+                    ("earliest", BesideInGroup(AggregateFunctionId.MinBy, Value, Ts)),
+                ]));
+
+            var expected = table.Rows.GroupBy(r => (string?)r[Symbol]).Select(g => new object?[]
+            {
+                g.Key,
+                g.Where(r => r[Value] is not null).OrderByDescending(r => r[Value]).ThenByDescending(r => r[Ts]).FirstOrDefault()?[Ts],
+                g.Where(r => r[Value] is not null).OrderBy(r => r[Value]).ThenBy(r => r[Ts]).FirstOrDefault()?[Ts],
+                g.OrderByDescending(r => r[Ts]).ThenBy(r => r[Value] is null).ThenByDescending(r => r[Value]).First()[Value],
+                g.OrderBy(r => r[Ts]).ThenBy(r => r[Value] is null).ThenBy(r => r[Value]).First()[Value],
+            }).ToList();
+
+            foreach (var reference in new[] { false, true })
+            {
+                var actual = await Runner.RowsAsync(plan, source, iteration % 5 == 0 ? 1 : 4096, reference: reference);
+                Assert.True(
+                    Same(expected, actual),
+                    $"case {iteration} (seed {Seed}), {(reference ? "reference" : "vectorised")}, disagreed.\n"
+                    + $"expected: {Describe(expected)}\nactual:   {Describe(actual)}");
+            }
+        }
+    }
+
+    private static Measure BesideInGroup(AggregateFunctionId function, int value, int key) =>
+        IrBuilder.Agg(
+            function,
+            IrBuilder.I64(nullable: true),
+            IrBuilder.Ref(value, IrBuilder.I64(nullable: true)),
+            extraArgs: [IrBuilder.Ref(key, IrBuilder.I64(nullable: true))]);
+
     // ---- D57: MODE's tie rule ---------------------------------------------------------------------
 
     /// <summary>

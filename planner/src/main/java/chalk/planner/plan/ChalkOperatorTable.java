@@ -293,6 +293,12 @@ public final class ChalkOperatorTable {
           org.apache.calcite.sql.fun.SqlLibraryOperators.RTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH,
           org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH,
+          // F265: likewise the executors' own. The standard's EVERY and SOME are the same two.
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR,
+          // F255: the standard table's ARG_MAX and ARG_MIN under the names most databases give them.
+          org.apache.calcite.sql.fun.SqlLibraryOperators.MAX_BY,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.MIN_BY,
           // D415: a function every database that has it means the same by needs no library. LENGTH
           // is the one exception: it counts characters, and MySQL's counts bytes.
           TRUNC,
@@ -460,6 +466,6 @@ public final class ChalkOperatorTable {
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+ORDINARY";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY";
   }
 }
