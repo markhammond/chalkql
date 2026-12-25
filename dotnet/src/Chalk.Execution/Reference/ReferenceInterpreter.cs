@@ -555,7 +555,18 @@ internal sealed class ReferenceInterpreter
 
             // The entitlement layer's own (16-entitlements.md §4), computed the obvious way: the
             // oracle hashes and formats per row and shares nothing with the vectorised kernel.
-            FunctionId.Fingerprint => Fingerprint((string)operands[0]!, (string)operands[1]!),
+            FunctionId.Fingerprint => Fingerprint(
+                operands[0] as byte[] ?? System.Text.Encoding.UTF8.GetBytes((string)operands[0]!), (string)operands[1]!),
+
+            // Over bytes, byte by byte: nothing here is read as text.
+            FunctionId.OctetLength => (long)((byte[])operands[0]!).Length,
+            FunctionId.Concat when operands[0] is byte[] => operands.SelectMany(o => (byte[])o!).ToArray(),
+            FunctionId.Position when operands is [byte[] needle, byte[] haystack] => Bytes.Position(needle, haystack),
+            FunctionId.Substring when operands[0] is byte[] bytes => Bytes.Substring(
+                bytes, (long)operands[1]!, operands.Length > 2 ? (long)operands[2]! : null),
+
+            FunctionId.StartsWith when operands is [byte[] value, byte[] affix] => value.Take(affix.Length).SequenceEqual(affix),
+            FunctionId.EndsWith when operands is [byte[] value, byte[] affix] => value.TakeLast(affix.Length).SequenceEqual(affix),
 
             FunctionId.Concat => string.Concat(operands.Select(o => (string)o!)),
             FunctionId.Upper => ((string)operands[0]!).ToUpperInvariant(),
@@ -601,11 +612,11 @@ internal sealed class ReferenceInterpreter
     }
 
     /// <summary>SQL's <c>arr[i]</c>: 1-based, and NULL outside the list rather than an error.</summary>
-    /// <summary>HMAC-SHA-256 of the value's UTF-8 bytes, keyed, first 16 bytes as lower-case hex.</summary>
-    private static string Fingerprint(string value, string key)
+    /// <summary>HMAC-SHA-256 of the value's bytes, keyed, first 16 bytes as lower-case hex.</summary>
+    private static string Fingerprint(byte[] value, string key)
     {
         var digest = System.Security.Cryptography.HMACSHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(key), System.Text.Encoding.UTF8.GetBytes(value));
+            System.Text.Encoding.UTF8.GetBytes(key), value);
         return Convert.ToHexString(digest.AsSpan(0, 16)).ToLowerInvariant();
     }
 
@@ -725,7 +736,7 @@ internal sealed class ReferenceInterpreter
         }
         catch (Exception exception)
             when (onFailure == CastFailure.Null
-                  && exception is OverflowException or FormatException or InvalidCastException)
+                  && exception is OverflowException or FormatException or InvalidCastException or InvalidUtf8Exception)
         {
             return null;
         }
@@ -971,6 +982,34 @@ internal sealed class ReferenceInterpreter
 
     /// <summary>A number as FP64, as LN, LOG10, EXP and POWER take it (F308).</summary>
     private static double AsDouble(object value) => Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The functions that count bytes, one byte at a time.</summary>
+    private static class Bytes
+    {
+        public static long Position(byte[] needle, byte[] haystack)
+        {
+            for (var at = 0; at + needle.Length <= haystack.Length; at++)
+            {
+                if (haystack.Skip(at).Take(needle.Length).SequenceEqual(needle))
+                {
+                    return at + 1;
+                }
+            }
+
+            return 0;
+        }
+
+        public static byte[] Substring(byte[] value, long start, long? length)
+        {
+            if (length < 0)
+            {
+                throw new InvalidOperationException(
+                    $"SUBSTRING was given a length of {length}; SQL:2011 makes that a data error.");
+            }
+
+            return value.Where((_, i) => i + 1 >= start && (length is null || i + 1 < start + length)).ToArray();
+        }
+    }
 
     /// <summary>SUBSTRING and LIKE, in code points, spelled out against SQL:2011 (<c>02-ir.md</c> §6).</summary>
     private static class Text
@@ -1354,6 +1393,20 @@ internal sealed class ReferenceInterpreter
     /// <summary>The M1 cast matrix, spelled out over the boxed representation.</summary>
     internal static class Conversions
     {
+        /// <summary>The text whose UTF-8 these bytes are (D416), by a decoder that replaces nothing.</summary>
+        private static string Decoded(byte[] bytes)
+        {
+            try
+            {
+                return new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                    .GetString(bytes);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                throw InvalidUtf8Exception.OfCast(row: -1);
+            }
+        }
+
         public static object Cast(object value, ChalkType source, ChalkType target)
         {
             if (source.Kind == target.Kind && source.Scale == target.Scale
@@ -1362,10 +1415,16 @@ internal sealed class ReferenceInterpreter
                 return value;
             }
 
+            if (target.Kind == TypeKind.Binary && value is string encoded)
+            {
+                return System.Text.Encoding.UTF8.GetBytes(encoded);
+            }
+
             if (target.Kind == TypeKind.String)
             {
                 return value switch
                 {
+                    byte[] bytes => Decoded(bytes),
                     bool flag => flag ? "true" : "false",
                     long temporal when source.Kind is TypeKind.Date or TypeKind.Time or TypeKind.Timestamp
                         or TypeKind.TimestampTz =>

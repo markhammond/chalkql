@@ -43,6 +43,8 @@ import org.apache.calcite.sql.SqlOperatorTable;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.calcite.sql.util.SqlOperatorTables;
+import org.apache.calcite.sql.validate.SqlConformance;
+import org.apache.calcite.sql.validate.SqlDelegatingConformance;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql2rel.RelDecorrelator;
 import org.apache.calcite.sql2rel.SqlRexConvertletTable;
@@ -241,14 +243,17 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     }
     ensure(State.STATE_2_READY);
     String sql = read(reader);
-    SqlNode sqlNode =
+    ReservedWords.Parsed<SqlNode> parsed =
         ReservedWords.parse(
-                sql,
-                parserConfig,
-                this::catalogName,
-                text -> SqlParser.create(text, parserConfig).parseStmt())
-            .node();
+            sql,
+            parserConfig,
+            this::catalogName,
+            text -> SqlParser.create(text, parserConfig).parseStmt());
+    SqlNode sqlNode = parsed.node();
     String ambiguous = ReservedWords.ambiguity(sqlNode, word -> columnOfNamedTable(sqlNode, word));
+    if (ambiguous == null) {
+      ambiguous = ReservedWords.ambiguousLabel(sqlNode, parsed.labels());
+    }
     if (ambiguous != null) {
       throw new SqlParseException(ambiguous + ".", sqlNode.getParserPosition(), null, null, null);
     }
@@ -504,6 +509,23 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         connectionConfig);
   }
 
+  /**
+   * The conformance level without its checked arithmetic. At two levels, BigQuery's and SQL Server's,
+   * Calcite writes integer arithmetic with operators of their own that raise on overflow. ChalkQL
+   * raises on overflow at every level, so the ordinary operators say the same thing, and they are the
+   * ones the executors, the policies and the pushdown rules know.
+   */
+  private static SqlConformance uncheckedArithmetic(SqlConformance level) {
+    return level.checkedArithmetic()
+        ? new SqlDelegatingConformance(level) {
+          @Override
+          public boolean checkedArithmetic() {
+            return false;
+          }
+        }
+        : level;
+  }
+
   private SqlValidator createSqlValidator(CalciteCatalogReader catalogReader) {
     final SqlOperatorTable opTab = SqlOperatorTables.chain(operatorTable, catalogReader);
     final List<@Nullable RelDataType> declared = declaredParameterTypes;
@@ -514,7 +536,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         sqlValidatorConfig
             .withDefaultNullCollation(connectionConfig.defaultNullCollation())
             .withLenientOperatorLookup(connectionConfig.lenientOperatorLookup())
-            .withConformance(connectionConfig.conformance())
+            .withConformance(uncheckedArithmetic(sqlValidatorConfig.conformance()))
             .withIdentifierExpansion(true)) {
       private final ParameterBesideInterval besideInterval = new ParameterBesideInterval();
 
@@ -656,7 +678,12 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           setValidatedNodeType(expr, type);
           return type;
         }
-        RelDataType derived = super.deriveType(scope, expr);
+        RelDataType derived;
+        try {
+          derived = super.deriveType(scope, expr);
+        } catch (org.apache.calcite.runtime.CalciteContextException refusal) {
+          throw ChalkTypeCoercion.explained(this, expr, refusal);
+        }
         // TIMESTAMPDIFF counts in a BIGINT, as MySQL's does, rather than Calcite's INTEGER, which
         // runs out of microseconds after about 35 minutes (D337).
         if (expr.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF

@@ -87,6 +87,9 @@ Three rules hold everywhere a number is rounded:
   `TRUNCATE(0.3E0, 1)` is `0.2`, because that double is really `0.29999999999999998…`. `n`
   defaults to 0 and may be negative. Use it to drop a fraction; a cast to an integer rounds
   instead.
+- **A whole number** is already rounded, so `FLOOR`, `CEIL`, `ROUND` and `TRUNCATE` give it back
+  in its own type. Digits below zero round it to tens, hundreds and so on, half away from zero as
+  a DECIMAL: `ROUND(1250, -2)` is `1300`, and `TRUNCATE(1250, -2)` is `1200`.
 
 The same digits as a DECIMAL and as a double:
 

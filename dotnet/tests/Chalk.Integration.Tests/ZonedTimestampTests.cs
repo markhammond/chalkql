@@ -56,7 +56,17 @@ public sealed class ZonedTimestampTests(SharedSidecar sidecar, SharedPostgres po
         ("zoned > TIMESTAMP '2026-02-01 01:00:00'", (at, _) => at > new DateTime(2026, 2, 1, 1, 0, 0)),
         ("TIMESTAMP '2026-02-01 03:00:00' > zoned", (at, _) => new DateTime(2026, 2, 1, 3, 0, 0) > at),
         ("zoned > DATE '2026-02-01'", (at, _) => at > new DateTime(2026, 2, 1)),
+        ("DATE_TRUNC('hour', zoned)", (at, _) => Utc(at.Date.AddHours(at.Hour))),
+        ("DATE_TRUNC('day', zoned)", (at, _) => Utc(at.Date)),
+        ("DATE_TRUNC('month', zoned)", (at, _) => Utc(new DateTime(at.Year, at.Month, 1))),
+        ("DATE_TRUNC('quarter', zoned)", (at, _) => Utc(new DateTime(at.Year, Quarter(at) * 3 - 2, 1))),
+        ("DATE_TRUNC('day', at_time)", (at, _) => at.Date),
+        ("EXTRACT(HOUR FROM zoned)", (at, _) => at.Hour),
+        ("EXTRACT(DAY FROM zoned)", (at, _) => at.Day),
+        ("EXTRACT(QUARTER FROM zoned)", (at, _) => Quarter(at)),
     ];
+
+    private static int Quarter(DateTime at) => (at.Month + 2) / 3;
 
     /// <summary>A condition, and the rows it keeps.</summary>
     private static readonly (string Written, int[] Kept)[] Filters =
@@ -76,6 +86,10 @@ public sealed class ZonedTimestampTests(SharedSidecar sidecar, SharedPostgres po
         ("zoned + INTERVAL '1' MONTH = TIMESTAMP '2026-03-01 02:30:00'", [1]),
         ("(zoned, id) > (TIMESTAMP '2026-02-01 02:30:00', 1)", [2, 3]),
         ("(zoned - at_time) DAY TO SECOND > INTERVAL '1' HOUR", []),
+        ("DATE_TRUNC('day', zoned) = TIMESTAMP '2026-02-01 00:00:00'", [1]),
+        ("DATE_TRUNC('month', zoned) = DATE '2026-02-01'", [1]),
+        ("EXTRACT(DAY FROM zoned) = 1", [1, 3]),
+        ("EXTRACT(QUARTER FROM zoned) = 4", [3, 4]),
     ];
 
     /// <summary>Months are added by the databases that have them; ChalkQL adds none itself and says so.</summary>

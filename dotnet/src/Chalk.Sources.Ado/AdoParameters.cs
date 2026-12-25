@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Chalk.Catalog;
 using Chalk.Ir;
@@ -107,6 +108,9 @@ public static class AdoParameters
     /// classic ones. A value with no classic stand-in, a <c>Guid</c> for one, fails as the provider
     /// failed it.
     /// </para>
+    /// <para>
+    /// A binary value is bound as a <c>byte[]</c>, which every provider takes.
+    /// </para>
     /// </remarks>
     public static void Bind(
         DbCommand command,
@@ -125,9 +129,10 @@ public static class AdoParameters
         for (var i = 0; i < values.Count; i++)
         {
             var name = i < names.Count ? names[i] : $"p{i}";
-            var parameter = values[i] is { } value && i < types.Count
+            var given = values[i] is ReadOnlyMemory<byte> bytes ? ArrayOf(bytes) : values[i];
+            var parameter = given is { } value && i < types.Count
                 ? Typed(command, name, value, AdoTypeMapping.ToDbType(types[i]))
-                : Untyped(command, name, values[i]);
+                : Untyped(command, name, given);
             if (configure is not null && i < types.Count)
             {
                 configure(parameter, types[i]);
@@ -136,6 +141,15 @@ public static class AdoParameters
             command.Parameters.Add(parameter);
         }
     }
+
+    /// <summary>
+    /// The bytes as an array. Every provider takes one, and few take a <see cref="ReadOnlyMemory{T}"/>:
+    /// Microsoft.Data.Sqlite refuses it only as the command runs, too late to learn from.
+    /// </summary>
+    private static byte[] ArrayOf(ReadOnlyMemory<byte> bytes) =>
+        MemoryMarshal.TryGetArray(bytes, out var segment) && segment.Array is { } whole && segment.Offset == 0 && segment.Count == whole.Length
+            ? whole
+            : bytes.ToArray();
 
     /// <summary>A value with its type: as it is, or as its classic stand-in where the provider refused it.</summary>
     private static DbParameter Typed(DbCommand command, string name, object value, DbType dbType)

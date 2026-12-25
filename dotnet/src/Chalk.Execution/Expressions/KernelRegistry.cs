@@ -62,6 +62,7 @@ internal static class KernelRegistry
             FunctionId.Upper => new CaseMapExpr(result, compile(call.Args[0]), upper: true),
             FunctionId.Lower => new CaseMapExpr(result, compile(call.Args[0]), upper: false),
             FunctionId.CharLength => new CharLengthExpr(result, compile(call.Args[0])),
+            FunctionId.OctetLength => new CharLengthExpr(result, compile(call.Args[0]), bytes: true),
             FunctionId.Substring => new SubstringExpr(
                 result,
                 compile(call.Args[0]),
@@ -572,13 +573,12 @@ internal static class KernelRegistry
     private static IVectorExpr Extract(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
     {
         var unit = TemporalUnits.Parse(EnumArgument(call, 0, "EXTRACT"), "EXTRACT");
-        if (unit is TemporalUnit.Quarter or TemporalUnit.Week
-            or TemporalUnit.Millisecond or TemporalUnit.Microsecond)
+        if (unit is TemporalUnit.Week or TemporalUnit.Millisecond or TemporalUnit.Microsecond)
         {
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
                 $"EXTRACT({unit})",
-                "This executor implements YEAR, MONTH, DAY, HOUR, MINUTE, SECOND, DOW, DOY and EPOCH.");
+                "This executor implements YEAR, QUARTER, MONTH, DAY, HOUR, MINUTE, SECOND, DOW, DOY and EPOCH.");
         }
 
         var operand = compile(call.Args[1]);
