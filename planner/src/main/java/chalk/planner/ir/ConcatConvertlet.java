@@ -1,6 +1,7 @@
 package chalk.planner.ir;
 
 import java.util.List;
+import org.apache.calcite.avatica.util.ByteString;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexNode;
@@ -23,6 +24,8 @@ import org.apache.calcite.sql2rel.SqlRexConvertlet;
  * database whose library it is answers text. And each was sent to a database by the name, so MySQL's {@code
  * CONCAT} over a SQLite table was answered by SQLite's, which skips a NULL. {@code ||} means one thing in
  * every database it is sent to; MySQL's dialect writes it as MySQL's {@code CONCAT}.
+ *
+ * <p>Binary values are joined as bytes, as {@code ||} joins them. The validator refuses one beside a text.
  */
 final class ConcatConvertlet implements SqlRexConvertlet {
   static final ConcatConvertlet INSTANCE = new ConcatConvertlet();
@@ -38,18 +41,21 @@ final class ConcatConvertlet implements SqlRexConvertlet {
   @Override
   public RexNode convertCall(SqlRexContext cx, SqlCall call) {
     RexBuilder rexBuilder = cx.getRexBuilder();
-    RelDataType text = rexBuilder.getTypeFactory().createSqlType(SqlTypeName.VARCHAR);
-    RexNode empty = rexBuilder.makeLiteral("", text, false);
-
     boolean skipsNull = call.getOperator() != SqlLibraryOperators.CONCAT_FUNCTION;
     List<RexNode> values = call.getOperandList().stream().map(cx::convertExpression).toList();
+
+    boolean bytes = values.stream().anyMatch(v -> SqlTypeUtil.isBinary(v.getType()));
+    RelDataType kind =
+        rexBuilder.getTypeFactory().createSqlType(bytes ? SqlTypeName.VARBINARY : SqlTypeName.VARCHAR);
+    RexNode empty =
+        bytes ? rexBuilder.makeBinaryLiteral(ByteString.EMPTY) : rexBuilder.makeLiteral("", kind, false);
     RexNode joined = null;
     for (RexNode value : values) {
       RexNode written =
-          SqlTypeUtil.isCharacter(value.getType())
+          SqlTypeUtil.isCharacter(value.getType()) || SqlTypeUtil.isBinary(value.getType())
               ? value
               : rexBuilder.makeCast(
-                  rexBuilder.getTypeFactory().createTypeWithNullability(text, value.getType().isNullable()),
+                  rexBuilder.getTypeFactory().createTypeWithNullability(kind, value.getType().isNullable()),
                   value);
       RexNode part =
           skipsNull && value.getType().isNullable()

@@ -368,6 +368,48 @@ public sealed class BytesTests(SharedSidecar sidecar, SharedPostgres postgres) :
     }
 
     /// <summary>
+    /// MySQL's, BigQuery's and Oracle's <c>CONCAT</c> join bytes as they join text, and treat a NULL alike.
+    /// PostgreSQL's and SQL Server's take text alone. None mixes the two, as <c>||</c> does not.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Sources))]
+    public async Task A_librarys_CONCAT_joins_bytes(string source)
+    {
+        foreach (var executor in new[] { ExecutionEngine.Vectorised, ExecutionEngine.Reference })
+        {
+            await using var engine = await _people.EngineAsync(source, executor);
+            foreach (var (library, skipsNull) in new[]
+            {
+                (SqlLibrary.Mysql, false), (SqlLibrary.BigQuery, false), (SqlLibrary.Oracle, true),
+            })
+            {
+                var options = Options(executor, library);
+                foreach (var (call, joined) in new[]
+                {
+                    ("CONCAT(code, X'01')", skipsNull ? "COALESCE(code, X'') || X'01'" : "code || X'01'"),
+                    ("CONCAT(X'AB', X'CD')", "X'ABCD'"),
+                })
+                {
+                    var rows = await PeopleSources.RowsAsync(
+                        engine, await engine.PrepareAsync($"SELECT {call} AS a, {joined} AS b FROM db.people ORDER BY id", options, Ct));
+                    Assert.Equal(7, rows.Count);
+                    Assert.All(rows, row => Assert.Equal((executor, library, call, Shown(row[1])), (executor, library, call, Shown(row[0]))));
+                }
+            }
+
+            foreach (var (library, call) in new[]
+            {
+                (SqlLibrary.Mysql, "CONCAT(code, 'a')"), (SqlLibrary.BigQuery, "CONCAT(name, X'01')"), (SqlLibrary.Oracle, "CONCAT(code, 'a')"),
+                (SqlLibrary.Postgresql, "CONCAT(code, 'a')"), (SqlLibrary.Postgresql, "CONCAT(code, X'01')"), (SqlLibrary.Mssql, "CONCAT(code, X'01')"),
+            })
+            {
+                var refused = await Assert.ThrowsAnyAsync<Exception>(async () => await engine.PrepareAsync($"SELECT {call} AS a FROM db.people", Options(executor, library), Ct));
+                Assert.Contains("write CAST(b AS VARCHAR)", refused.Message, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>
     /// Bytes are not text without a cast. <c>CHAR_LENGTH(X'ABCDEF')</c> was 6, the number of its hexadecimal
     /// digits, and over a column each database was asked for the length of a text of its own.
     /// </summary>
