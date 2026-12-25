@@ -212,7 +212,8 @@ internal static class FunctionProbes
 
     /// <summary>
     /// D416: what <c>BinaryFunctionsCountBytes</c> claims of the declared functions, over bytes written as
-    /// the planner writes them, and that bytes order one by one as numbers from 0 to 255.
+    /// the planner writes them, and that two binary values compare byte by byte from the left, each byte a
+    /// number from 0 to 255.
     /// </summary>
     private static Task<ConformanceFinding> BinaryAsync(ConformanceContext context, CancellationToken ct)
     {
@@ -237,7 +238,7 @@ internal static class FunctionProbes
             context,
             "functions over binary values",
             asked.Count == 0 ? [FunctionId.OctetLength] : asked,
-            "BinaryFunctionsCountBytes: they count and join bytes, as Chalk's do, and bytes order one by one",
+            "BinaryFunctionsCountBytes: they work in bytes, as Chalk's do, and binary values compare byte by byte, each from 0 to 255",
             cases,
             ct,
             "Clear the claim with WithBinaryFunctionsCountBytes(false)");

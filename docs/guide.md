@@ -1133,7 +1133,9 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
   case, in how an accent is encoded, or in a trailing space compare and group as different;
 - when the profile says `BinaryFunctionsCountBytes`, checks that the functions you declared
-  count and join bytes, and that bytes order one by one;
+  work in bytes, so that `OCTET_LENGTH(X'ABCDEF')` is 3. It also checks that the database
+  compares two binary values as ChalkQL does: byte by byte from the left, each byte a number
+  from 0 to 255. So `X'7F'` comes before `X'80'`, and `X'AB'` before `X'AB00'`;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.
