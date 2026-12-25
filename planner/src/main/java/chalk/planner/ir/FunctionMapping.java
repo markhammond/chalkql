@@ -82,7 +82,6 @@ public final class FunctionMapping {
     map.put("SIGN", FunctionId.FUNCTION_ID_SIGN);
 
     map.put("||", FunctionId.FUNCTION_ID_CONCAT);
-    map.put("CONCAT", FunctionId.FUNCTION_ID_CONCAT);
     map.put("UPPER", FunctionId.FUNCTION_ID_UPPER);
     map.put("LOWER", FunctionId.FUNCTION_ID_LOWER);
     map.put("SUBSTRING", FunctionId.FUNCTION_ID_SUBSTRING);

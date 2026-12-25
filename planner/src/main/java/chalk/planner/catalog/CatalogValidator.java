@@ -118,6 +118,10 @@ public final class CatalogValidator {
             ErrorCode.EMPTY_NAME, tablePath, "the table name is empty");
       }
       tablePath = tablePath + " (" + table.getName() + ")";
+      if (table.getRemoteNameList().stream().anyMatch(String::isBlank)) {
+        throw new InvalidCatalogException(
+            ErrorCode.EMPTY_NAME, tablePath, "a part of the table's remote name is empty");
+      }
       if (!tableNames.add(lower(table.getName()))) {
         throw new InvalidCatalogException(
             ErrorCode.DUPLICATE_NAME,

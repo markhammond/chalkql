@@ -830,6 +830,11 @@ var source = new AdoSourceBuilder("sales", SqliteFactory.Instance, connectionStr
     .Build();
 ```
 
+Name a table's schema where it is not the database's default. Discover the schema with
+`.DiscoverTables("risk")`, or register one table by hand with
+`.AddTable("limits", columns, remoteName: "risk.limits")`. ChalkQL names the table in full
+in every query it sends.
+
 Presets ship for **SQLite**, **DuckDB**, **PostgreSQL** and **ANSI**. Each has its own
 dialect subclass, and a conformance-kit run behind it. SQLite has no interval type, so
 arithmetic with an interval, such as `ts + INTERVAL '6' HOUR`, is never sent to it: Chalk
@@ -1130,8 +1135,10 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - asks each function your source declares beyond the shared list where databases were
   found to differ: `POSITION`, `REPLACE`, `STARTS_WITH` and `ENDS_WITH`, the one-sided
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
-- when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
-  case, in how an accent is encoded, or in a trailing space compare and group as different;
+- when the profile says its collation is binary, or says `EqualityMatchesCodePoints`, checks
+  that strings differing only in case, in how an accent is encoded, or in a trailing space
+  compare and group as different. Many collations called binary ignore trailing spaces, such
+  as MySQL's `utf8mb4_bin`; its `utf8mb4_0900_bin` does not;
 - when the profile says `BinaryFunctionsCountBytes`, checks that the functions you declared
   work in bytes, so that `OCTET_LENGTH(X'ABCDEF')` is 3. It also checks that the database
   compares two binary values as ChalkQL does: byte by byte from the left, each byte a number
@@ -2526,6 +2533,10 @@ await engine.PrepareAsync(
     "SELECT value.id FROM events value",
     new PrepareOptions { Conformance = SqlConformance.Babel });
 ```
+
+A library's function means what it means there. `CONCAT` skips a NULL in PostgreSQL's and SQL
+Server's libraries, so `CONCAT(symbol, NULL, '!')` is `BTCUSDT!`, and is NULL if any argument
+is in MySQL's and BigQuery's. Oracle's takes two arguments and is NULL only where both are.
 
 `SELECT * EXCLUDE (col)`, `SELECT * EXCEPT (col)` and `SELECT * REPLACE (expr AS col)`
 need none of this. They are in the core parser, and work at every level, `Default`

@@ -8,6 +8,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlOperatorTable;
 import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.fun.SqlLibraryOperatorTableFactory;
+import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
@@ -428,14 +429,29 @@ public final class ChalkOperatorTable {
             SqlStdOperatorTable.instance(),
             SqlOperatorTables.of(OWN));
     if (!libraries.isEmpty()) {
-      table =
-          SqlOperatorTables.chain(
-              table, SqlLibraryOperatorTableFactory.INSTANCE.getOperatorTable(libraries));
+      table = SqlOperatorTables.chain(table, libraryTable(libraries));
     }
     if (!functions.isEmpty()) {
       table = SqlOperatorTables.chain(table, functions.operatorTable());
     }
     return table;
+  }
+
+  /**
+   * Calcite's table of these libraries' functions, with Redshift's {@code CONCAT} put right (F349). Calcite
+   * gives it Oracle's, which skips a NULL; Redshift documents that a NULL argument makes it NULL, as
+   * MySQL's does.
+   */
+  private static SqlOperatorTable libraryTable(List<SqlLibrary> libraries) {
+    SqlOperatorTable table = SqlLibraryOperatorTableFactory.INSTANCE.getOperatorTable(libraries);
+    if (!libraries.contains(SqlLibrary.REDSHIFT) || libraries.contains(SqlLibrary.ORACLE)) {
+      return table;
+    }
+    return SqlOperatorTables.of(
+        table.getOperatorList().stream()
+            .map(op -> op == SqlLibraryOperators.CONCAT2 ? SqlLibraryOperators.CONCAT_FUNCTION : op)
+            .distinct()
+            .toList());
   }
 
   /**
