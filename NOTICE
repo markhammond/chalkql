@@ -29,6 +29,11 @@ Derived from that project, and carrying a provenance line at its head:
           <- core/src/main/java/org/apache/       without the structured-type
              calcite/prepare/PlannerImpl.java     flattener
 
+    dotnet/tests/Chalk.Integration.Tests/         the expressions, and not
+        ConstantAndColumnTests.cs                 their expected answers
+          <- testkit/src/main/java/org/apache/
+             calcite/test/SqlOperatorTest.java
+
 --------------------------------------------------------------------------------
 
 This product includes test material derived from calcite-dotnet
