@@ -322,6 +322,20 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect can be sent the last {@code length} characters of a text (D414), as {@code
+   * RIGHT(x, n)} or SQLite's {@code SUBSTR(x, -n)}. Measured on 2026-12-24 as {@link
+   * #cutsTextAsChalkDoes} was. In SQLite {@code SUBSTR(x, -0)} is the whole text, and an {@code n}
+   * near 2^31 gives an empty one; its texts hold a billion bytes at most, by default. Oracle has no
+   * {@code RIGHT}, and its {@code SUBSTR(x, -n)} is NULL where the text is shorter than {@code n}.
+   */
+  public static boolean keepsLastCharactersAsChalkDoes(SqlDialect dialect, int length) {
+    if (dialect instanceof ChalkSqlDialects.Sqlite) {
+      return length > 0 && length <= 1_000_000_000;
+    }
+    return !(dialect instanceof ChalkSqlDialects.Oracle);
+  }
+
+  /**
    * Whether this call is a cast of a double or a float to a DECIMAL, which no dialect is sent (F354).
    * Chalk casts the number's exact value, rounded into the scale half away from zero (F135).
    * PostgreSQL 16.13 and DuckDB (through DuckDB.NET 1.5.5), measured on 2026-12-17, cast its decimal

@@ -414,6 +414,10 @@ public final class SqlBodyInliner extends SqlShuttle {
               // F465: a cast to VARCHAR(n) or CHAR(n) keeps the first n characters.
               : CastToLengthConvertlet.applies(call)
                   ? CastToLengthConvertlet.INSTANCE
+              // D414: LEFT and RIGHT as the characters they keep.
+              : call.getOperator() == chalk.planner.plan.ChalkOperatorTable.LEFT
+                      || call.getOperator() == chalk.planner.plan.ChalkOperatorTable.RIGHT
+                  ? LeftRightConvertlet.INSTANCE
               // D337: TIMESTAMPDIFF stays the call the IR has a function for.
               : call.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF
                       && TimestampDiffConvertlet.unitOf(call) != null

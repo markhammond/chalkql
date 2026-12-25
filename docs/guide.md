@@ -2223,6 +2223,12 @@ a constant, and whichever source holds it. An emoji is one character. `CHAR(n)` 
 way. A filter such as `CAST(name AS VARCHAR(4)) = 'Acme'` is still sent to SQLite, DuckDB,
 PostgreSQL, MySQL and Oracle.
 
+`LEFT(x, n)` is the first `n` characters and `RIGHT(x, n)` the last. They need no function
+library, and `n` may be a number, a parameter or a column. A shorter text comes back whole. A
+negative `n` is refused, because databases disagree on what it means. With `n` written as a
+number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
+Oracle too.
+
 ### Dates and times as text
 
 `CAST` of a `DATE`, a `TIME` or a `TIMESTAMP` to `VARCHAR` writes it as PostgreSQL and
@@ -4684,8 +4690,8 @@ principal is not shown, and whether a statement fails says nothing about such a 
 The conditions that cannot leak still reach the source and its indexes. They are written
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
-`TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING` with a literal
-length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
+`TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`, `LEFT` and
+`RIGHT` with a literal length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

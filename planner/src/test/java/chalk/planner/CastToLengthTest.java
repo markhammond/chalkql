@@ -1,6 +1,7 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
@@ -15,7 +16,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /**
  * F465: a cast the statement writes to {@code VARCHAR(n)} or {@code CHAR(n)} is a cut to its first
  * {@code n} characters. A database measured to cut as Chalk does is sent it as {@code SUBSTRING(x, 1,
- * n)}, whether or not the source declares {@code SUBSTRING}; another is not.
+ * n)}, whether or not the source declares {@code SUBSTRING}; another is not. {@code LEFT} and {@code
+ * RIGHT} of a written length are the same.
  */
 class CastToLengthTest {
 
@@ -99,6 +101,50 @@ class CastToLengthTest {
   void a_char_is_sent_as_varchar() {
     assertThat(plan(TestCatalogs.postgresProfile(), "SELECT CAST(c_custkey AS CHAR) AS n FROM db.customer"))
         .contains("CAST(\"c_custkey\" AS VARCHAR)");
+  }
+
+  /** D414: {@code LEFT} is the same cut, and {@code RIGHT} each database's own form. */
+  @Test
+  void left_and_right_are_sent_where_they_were_measured() {
+    String left = "SELECT c_custkey FROM db.customer WHERE LEFT(c_name, 4) = 'Cust'";
+    String right = "SELECT c_custkey FROM db.customer WHERE RIGHT(c_name, 4) = '0001'";
+
+    assertThat(plan(sqlite(), left)).contains("SUBSTRING(\"c_name\", 1, 4) = 'Cust'");
+    assertThat(plan(sqlite(), right)).contains("SUBSTR(\"c_name\", -4) = '0001'");
+    assertThat(plan(TestCatalogs.postgresProfile(), right)).contains("RIGHT(\"c_name\", 4) = '0001'");
+    assertThat(plan(TestCatalogs.duckDbProfile(), right)).contains("RIGHT(\"c_name\", 4) = '0001'");
+  }
+
+  /** SQLite reads {@code SUBSTR(x, -0)} as the whole text; ANSI and Oracle have no {@code RIGHT}. */
+  @Test
+  void the_last_characters_stay_where_a_database_would_differ() {
+    String right = "SELECT c_custkey FROM db.customer WHERE RIGHT(c_name, 4) = '0001'";
+
+    assertThat(plan(sqlite(), "SELECT RIGHT(c_name, 0) AS n FROM db.customer")).doesNotContain("SENT: SELECT SUBSTR");
+    for (String dialect : new String[] {"ansi", "oracle"}) {
+      assertThat(plan(sqlite().toBuilder().setDialect(dialect).build(), right))
+          .as(dialect)
+          .contains("ChalkFilter");
+    }
+  }
+
+  /** A length read from a row is never sent a start before the first character. */
+  @Test
+  void a_length_from_a_column_starts_at_the_first_character_or_later() {
+    assertThat(plan(sqlite(), "SELECT RIGHT(c_name, CAST(c_custkey AS INTEGER)) AS n FROM db.customer"))
+        .contains("CASE(>(CHAR_LENGTH($1), CAST($0):INTEGER");
+  }
+
+  /** A binary value is not text: LEFT and RIGHT refuse it rather than read its hexadecimal digits. */
+  @Test
+  void a_binary_value_is_refused_not_read_as_hexadecimal() {
+    for (String call : new String[] {"LEFT(X'ABCDEF', 1)", "RIGHT(X'ABCDEF', 1)", "LEFT(X'ABCDEF', c_custkey)"}) {
+      String sql = "SELECT " + call + " AS v FROM db.customer";
+      String name = call.substring(0, call.indexOf('('));
+      assertThatThrownBy(() -> plan(sqlite(), sql))
+          .as(sql)
+          .hasStackTraceContaining("Cannot apply '" + name + "'");
+    }
   }
 
   private static DialectProfile sqlite() {

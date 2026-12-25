@@ -142,10 +142,51 @@ public final class ChalkOperatorTable {
         SqlFunctionCategory.SYSTEM);
   }
 
+  /**
+   * {@code LEFT(text, n)}, the first {@code n} characters of a text, and {@code RIGHT(text, n)}, the
+   * last (D414). They need no library, as {@code ILIKE} does not: the databases that have them agree,
+   * but on a negative {@code n}, which is refused. The planner writes each as what it stands for
+   * ({@code chalk.planner.ir.LeftRightConvertlet}).
+   */
+  public static final SqlFunction LEFT = characters("LEFT");
+
+  /** See {@link #LEFT}. */
+  public static final SqlFunction RIGHT = characters("RIGHT");
+
+  private static SqlFunction characters(String name) {
+    return new SqlFunction(
+        name,
+        SqlKind.OTHER_FUNCTION,
+        ReturnTypes.ARG0_NULLABLE_VARYING,
+        (binding, returnType, operandTypes) -> {
+          org.apache.calcite.rel.type.RelDataTypeFactory types = binding.getTypeFactory();
+          operandTypes[0] = types.createTypeWithNullability(types.createSqlType(SqlTypeName.VARCHAR), true);
+          operandTypes[1] = types.createTypeWithNullability(types.createSqlType(SqlTypeName.INTEGER), true);
+        },
+        OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER),
+        SqlFunctionCategory.STRING) {
+      // A binary value is refused before Calcite may coerce it to text, which would read its
+      // hexadecimal digits as characters (X'ABCDEF' gave 'a').
+      @Override
+      public boolean checkOperandTypes(
+          org.apache.calcite.sql.SqlCallBinding callBinding, boolean throwOnFailure) {
+        if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(callBinding.getOperandType(0))) {
+          if (throwOnFailure) {
+            throw callBinding.newValidationSignatureError();
+          }
+          return false;
+        }
+        return super.checkOperandTypes(callBinding, throwOnFailure);
+      }
+    };
+  }
+
   private static final ImmutableList<org.apache.calcite.sql.SqlOperator> OWN =
       ImmutableList.of(
           LEAST,
           GREATEST,
+          LEFT,
+          RIGHT,
           TIME_BUCKET,
           FINGERPRINT,
           PRESENT,
