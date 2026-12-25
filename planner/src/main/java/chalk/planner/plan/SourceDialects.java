@@ -487,26 +487,35 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
-  /**
-   * Whether this dialect answers this DECIMAL arithmetic as ChalkQL does, in the form it is sent (F340,
-   * F377). A sum, a difference or a product whose exact answer fits its declared type is sent as written.
-   * One ChalkQL rounds is sent where {@link DecimalResults} can write the rounding. A division is sent as
-   * the multiplication it is where the divisor is such a constant, and otherwise only where {@link
-   * #writesDecimalDivisionExactly}. Anything else is ChalkQL's, so a dialect it has not measured is sent
-   * none of these.
-   */
-  public static boolean answersDecimalArithmeticAsChalkDoes(SqlDialect dialect, RexCall call) {
-    if (DecimalResults.divides(call)) {
-      return writesDecimalDivisionExactly(dialect) || DecimalResults.multipliesInstead(dialect, call);
-    }
-    return !DecimalResults.rounds(call) || DecimalResults.isWritten(dialect, call);
+  /** Whether an aggregate is the least or the greatest of its booleans, however it is spelled (F265). */
+  public static boolean isBooleanExtremum(org.apache.calcite.rel.core.AggregateCall call) {
+    SqlKind kind = call.getAggregation().getKind();
+    return (kind == SqlKind.MIN || kind == SqlKind.MAX)
+        && call.getType().getSqlTypeName() == SqlTypeName.BOOLEAN;
   }
 
-  /** Whether {@link DecimalResults} writes this dialect's DECIMAL arithmetic. */
-  public static boolean writesRoundedDecimals(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres
-        || dialect instanceof ChalkSqlDialects.DuckDb
-        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect;
+  /**
+   * How this dialect spells the least or the greatest of some booleans, or null where that is not known
+   * (F265). PostgreSQL has {@code bool_and} and {@code bool_or} and no {@code MIN} or {@code MAX} of a
+   * boolean. DuckDB has all four. SQLite and MySQL store a boolean as 0 or 1 and have {@code MIN} and
+   * {@code MAX} alone. A NULL is skipped, and no rows answer NULL, in all of them, as in ChalkQL.
+   */
+  public static org.apache.calcite.sql.SqlAggFunction booleanExtremum(
+      SqlDialect dialect, org.apache.calcite.rel.core.AggregateCall call) {
+    boolean max = call.getAggregation().getKind() == SqlKind.MAX;
+    if (dialect instanceof ChalkSqlDialects.Postgres) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR
+          : org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND;
+    }
+    if (dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlStdOperatorTable.MAX
+          : org.apache.calcite.sql.fun.SqlStdOperatorTable.MIN;
+    }
+    return null;
   }
 
   /**
@@ -551,6 +560,28 @@ public final class SourceDialects {
   /** Whether {@link TimestampDigits} writes this dialect's casts of a timestamp to fewer digits. */
   public static boolean cutsDigits(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether this dialect answers this DECIMAL arithmetic as ChalkQL does, in the form it is sent (F340,
+   * F377). A sum, a difference or a product whose exact answer fits its declared type is sent as written.
+   * One ChalkQL rounds is sent where {@link DecimalResults} can write the rounding. A division is sent as
+   * the multiplication it is where the divisor is such a constant, and otherwise only where {@link
+   * #writesDecimalDivisionExactly}. Anything else is ChalkQL's, so a dialect it has not measured is sent
+   * none of these.
+   */
+  public static boolean answersDecimalArithmeticAsChalkDoes(SqlDialect dialect, RexCall call) {
+    if (DecimalResults.divides(call)) {
+      return writesDecimalDivisionExactly(dialect) || DecimalResults.multipliesInstead(dialect, call);
+    }
+    return !DecimalResults.rounds(call) || DecimalResults.isWritten(dialect, call);
+  }
+
+  /** Whether {@link DecimalResults} writes this dialect's DECIMAL arithmetic. */
+  public static boolean writesRoundedDecimals(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect;
   }
 
   /**

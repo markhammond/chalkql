@@ -82,6 +82,45 @@ public sealed class ConformanceKitTests : IDisposable
     }
 
     /// <summary>
+    /// F341: a collation that ignores trailing spaces is not binary, though it tells case and accents apart,
+    /// and one called binary often does: MySQL's <c>utf8mb4_bin</c>. SQLite's <c>RTRIM</c> stands for it
+    /// here. The check that asks used to be skipped under a binary claim.
+    /// </summary>
+    [Fact]
+    public async Task The_kit_catches_a_binary_collation_that_ignores_trailing_spaces()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+
+        var (source, _) = Build("sqlite", honest: true);
+        var report = await SourceConformance.RunAsync(
+            source,
+            SeedingOptions("sqlite", checks: ConformanceChecks.Dialect, collate: "RTRIM"),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(report.Passed, report.ToString());
+        Assert.Equal(ConformanceOutcome.Pass, report.Findings.Single(f => f.Subject == "string collation").Outcome);
+        var equality = report.Findings.Single(f => f.Subject == "string equality");
+        Assert.Equal(ConformanceOutcome.Fail, equality.Outcome);
+        Assert.Contains("text_value = 'alpha ' matched 1 rows where Chalk matches 0", equality.Observed, StringComparison.Ordinal);
+        Assert.Contains("utf8mb4_0900_bin", equality.Advice, StringComparison.Ordinal);
+    }
+
+    /// <summary>A binary collation that is one is asked, and passes.</summary>
+    [Fact]
+    public async Task The_kit_asks_a_binary_collation_about_equality()
+    {
+        Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
+
+        var (source, _) = Build("sqlite", honest: true);
+        var report = await SourceConformance.RunAsync(
+            source, SeedingOptions("sqlite", checks: ConformanceChecks.Dialect), TestContext.Current.CancellationToken);
+
+        var equality = report.Findings.Single(f => f.Subject == "string equality");
+        Assert.Equal(ConformanceOutcome.Pass, equality.Outcome);
+        Assert.Contains("StringCollation.Binary", equality.Declared, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// F27: a source whose division of two integers is real division is caught, and it is caught by
     /// the type as well as the value.
     /// </summary>
@@ -440,7 +479,8 @@ public sealed class ConformanceKitTests : IDisposable
         string dialect,
         bool noCase = false,
         ConformanceChecks checks = ConformanceChecks.All,
-        string? nondeterministic = null) => new()
+        string? nondeterministic = null,
+        string? collate = null) => new()
     {
         Checks = checks,
         Server = ServerOf(dialect),
@@ -452,10 +492,11 @@ public sealed class ConformanceKitTests : IDisposable
             await ExecuteAsync(source, $"DROP TABLE IF EXISTS \"{seed.Table}\"", ct)
                 .ConfigureAwait(false);
 
-            var create = noCase
-                ? seed.CreateTable.Replace(
-                    "\"text_value\" VARCHAR", "\"text_value\" VARCHAR COLLATE NOCASE", StringComparison.Ordinal)
-                : seed.CreateTable;
+            var collation = noCase ? "NOCASE" : collate;
+            var create = collation is null
+                ? seed.CreateTable
+                : seed.CreateTable.Replace(
+                    "\"text_value\" VARCHAR", $"\"text_value\" VARCHAR COLLATE {collation}", StringComparison.Ordinal);
             if (nondeterministic is not null)
             {
                 // PostgreSQL's ICU collation that ignores case, declared nondeterministic, as a

@@ -5,6 +5,50 @@ namespace Chalk.Catalog.Tests;
 
 public sealed class CatalogProtoMappingTests
 {
+    /// <summary>
+    /// The name a source knows a table by reaches the planner one part each, and a table that goes by its own
+    /// name adds nothing to the catalog (F273). A table that moved to another schema is another table to a
+    /// refresh.
+    /// </summary>
+    [Fact]
+    public void A_remote_name_is_carried_in_its_parts()
+    {
+        static CatalogContext Of(string? remoteName) => new()
+        {
+            ContextId = "demo",
+            Epoch = 1,
+            Schemas =
+            [
+                new SchemaDescriptor
+                {
+                    SourceId = "crm",
+                    Name = "crm",
+                    Kind = SourceKind.Remote,
+                    Tables =
+                    [
+                        new TableDescriptor
+                        {
+                            Name = "sold",
+                            RemoteName = remoteName,
+                            RowCount = -1,
+                            Columns = [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        var sent = Of("sales.deals").ToProto();
+        Assert.Equal(["sales", "deals"], sent.Schemas[0].Tables[0].RemoteName);
+        Assert.Equal("sales.deals", CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[0].RemoteName);
+
+        var plain = Of(null).ToProto();
+        Assert.Empty(plain.Schemas[0].Tables[0].RemoteName);
+        Assert.Null(CatalogProtoMapping.FromProto(plain).Schemas[0].Tables[0].RemoteName);
+
+        Assert.True(CatalogChange.Between(Of("sales.deals"), Of("risk.deals")).Structural);
+    }
+
     private static CatalogContext Sample() => new()
     {
         ContextId = "demo",

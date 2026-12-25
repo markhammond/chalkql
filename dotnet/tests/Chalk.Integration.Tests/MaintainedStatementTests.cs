@@ -139,6 +139,21 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
             [0]
         },
         {
+            "the last trade's price, the asset of the largest and the name of the first, by book and in all",
+            """
+            SELECT CASE WHEN GROUPING(t.book) = 1 THEN -1 ELSE t.book END AS k, MAX_BY(t.price, t.seq) AS last_price,
+                   MAX_BY(t.asset, t.qty) AS largest, MIN_BY(t.qty, t.asset) AS least_asset, MIN_BY(b.name, t.ts) AS first_name
+            FROM trades t JOIN books b ON b.id = t.book
+            GROUP BY ROLLUP(t.book)
+            """,
+            [0]
+        },
+        {
+            "whether any trade, and every trade, is a buy",
+            "SELECT book, BOOL_OR(qty > 0) AS any_buy, BOOL_AND(qty > 0) AS all_buys FROM trades GROUP BY ROLLUP(book)",
+            [0]
+        },
+        {
             "the clock in a constant, crossed with a table",
             """
             WITH d AS (SELECT CAST(@now AS TIMESTAMP(9)) AS now FROM (VALUES (1)) AS x (k))

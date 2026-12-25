@@ -32,8 +32,7 @@ public sealed class ConstantAndColumnTests(SharedSidecar sidecar)
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string> KnownDefects = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        // Over a column, neither answers as its own database does.
-        ["CONCAT('a', CAST(NULL AS VARCHAR))"] = "F466",
+        // Over a column, it does not answer as its own database does.
         ["DAYOFWEEK(DATE '2008-02-24')"] = "F466",
 
         // The planner works out a constant by Calcite's rules, and the column is right.

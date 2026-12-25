@@ -411,6 +411,9 @@ public final class SqlBodyInliner extends SqlShuttle {
               // F363, D390: a comparison of two rows as the comparisons of their values.
               : RowComparisonConvertlet.applies(call)
                   ? RowComparisonConvertlet.INSTANCE
+              // F349: a library's CONCAT as the || it stands for.
+              : ConcatConvertlet.applies(call)
+                  ? ConcatConvertlet.INSTANCE
               // F465: a cast to VARCHAR(n) or CHAR(n) keeps the first n characters.
               : CastToLengthConvertlet.applies(call)
                   ? CastToLengthConvertlet.INSTANCE

@@ -106,6 +106,16 @@ public final class ChalkTable extends AbstractTable implements ScannableTable, T
     return descriptor.getName();
   }
 
+  /**
+   * The name the source knows this table by, one part each (F273): what SQL sent to it says, as the
+   * source's own scan does. A table with no other name goes by its own.
+   */
+  public List<String> remoteName() {
+    return descriptor.getRemoteNameCount() == 0
+        ? List.of(descriptor.getName())
+        : List.copyOf(descriptor.getRemoteNameList());
+  }
+
   /** The declared indexes, in declaration order. Empty for a table that declares none. */
   public List<Index> indexes() {
     return descriptor.getIndexesList();

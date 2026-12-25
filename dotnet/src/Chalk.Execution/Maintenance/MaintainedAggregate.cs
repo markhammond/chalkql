@@ -43,7 +43,8 @@ internal sealed class GroupSet
             }
 
             ChalkType? argumentType = measure.Args.Count > 0 ? inputTypes[(int)measure.Args[0].FieldRef.Index] : null;
-            Measures[m] = MaintainedMeasure.Create(measure, measureTypes[m], argumentType);
+            ChalkType? keyType = Aggregates.IsExtremumBy(measure.Function) ? inputTypes[(int)measure.Args[1].FieldRef.Index] : null;
+            Measures[m] = MaintainedMeasure.Create(measure, measureTypes[m], argumentType, keyType);
         }
 
         if (Keys.Length == 0)
@@ -214,6 +215,8 @@ internal sealed class AggregateState : IMaintainedState
         Changed = [.. Sets[0].Measures.Select(m => m?.Twin())];
         MeasureTypes = measureTypes;
         Arguments = [.. Measures.Select(m => m.Args.Count > 0 ? (int)m.Args[0].FieldRef.Index : -1)];
+        Keys = [.. Measures.Select(m => m.UserFunction.Length == 0 && Aggregates.IsExtremumBy(m.Function) ? (int)m.Args[1].FieldRef.Index : -1)];
+        KeyKinds = [.. Keys.Select(k => k < 0 ? ColumnKind.Int64 : ColumnKinds.Of(inputTypes[k]))];
         ArgumentKinds = [.. Arguments.Select(a => a < 0 ? ColumnKind.Int64 : ColumnKinds.Of(inputTypes[a]))];
         Filters = [.. Measures.Select(m => m.Filter is { } filter ? FilterColumn(filter) : -1)];
         Changes = new ChangeSet(inputTypes);
@@ -251,6 +254,11 @@ internal sealed class AggregateState : IMaintainedState
     public int[] Arguments { get; }
 
     public ColumnKind[] ArgumentKinds { get; }
+
+    /// <summary>The key column beside each measure's argument, for <c>MAX_BY</c> and <c>MIN_BY</c>, or -1; its layout.</summary>
+    public int[] Keys { get; }
+
+    public ColumnKind[] KeyKinds { get; }
 
     public int[] Filters { get; }
 
@@ -360,8 +368,10 @@ internal sealed class AggregateChanges : MaintainedOperator
     private readonly IBatchOperator _input;
     private readonly ReadState? _rebuildsOn;
     private readonly byte[] _scratch = new byte[16];
+    private readonly byte[] _keyScratch = new byte[16];
     private readonly byte[] _keyLane = new byte[16];
     private Vector[] _arguments = [];
+    private Vector[] _keys = [];
 
     public AggregateChanges(
         OperatorContext context,
@@ -396,11 +406,13 @@ internal sealed class AggregateChanges : MaintainedOperator
         if (_arguments.Length < measures.Length)
         {
             _arguments = new Vector[measures.Length];
+            _keys = new Vector[measures.Length];
         }
 
         for (var m = 0; m < measures.Length; m++)
         {
             _arguments[m] = state.Arguments[m] >= 0 ? Vector.FromView(columns[state.Arguments[m]], changes.Count) : default;
+            _keys[m] = state.Keys[m] >= 0 ? Vector.FromView(columns[state.Keys[m]], changes.Count) : default;
         }
 
         foreach (var set in state.Sets)
@@ -461,11 +473,17 @@ internal sealed class AggregateChanges : MaintainedOperator
 
                 var kind = state.ArgumentKinds[m];
                 var valid = LaneAccess.IsValid(_arguments[m], row);
-                measure.Add(
-                    at,
-                    valid ? LaneAccess.Read(_arguments[m], row, kind, ColumnKinds.Width(kind), _scratch) : [],
-                    valid,
-                    weight);
+                var lane = valid ? LaneAccess.Read(_arguments[m], row, kind, ColumnKinds.Width(kind), _scratch) : [];
+                if (state.Keys[m] >= 0)
+                {
+                    var keyKind = state.KeyKinds[m];
+                    var keyValid = LaneAccess.IsValid(_keys[m], row);
+                    var key = keyValid ? LaneAccess.Read(_keys[m], row, keyKind, ColumnKinds.Width(keyKind), _keyScratch) : [];
+                    measure.Add(at, lane, valid, key, keyValid, weight);
+                    continue;
+                }
+
+                measure.Add(at, lane, valid, weight);
             }
         }
 

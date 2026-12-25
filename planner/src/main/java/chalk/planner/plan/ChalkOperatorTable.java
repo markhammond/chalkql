@@ -8,6 +8,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlOperatorTable;
 import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.fun.SqlLibraryOperatorTableFactory;
+import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
@@ -292,6 +293,12 @@ public final class ChalkOperatorTable {
           org.apache.calcite.sql.fun.SqlLibraryOperators.RTRIM,
           org.apache.calcite.sql.fun.SqlLibraryOperators.STARTS_WITH,
           org.apache.calcite.sql.fun.SqlLibraryOperators.ENDS_WITH,
+          // F265: likewise the executors' own. The standard's EVERY and SOME are the same two.
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR,
+          // F255: the standard table's ARG_MAX and ARG_MIN under the names most databases give them.
+          org.apache.calcite.sql.fun.SqlLibraryOperators.MAX_BY,
+          org.apache.calcite.sql.fun.SqlLibraryOperators.MIN_BY,
           // D415: a function every database that has it means the same by needs no library. LENGTH
           // is the one exception: it counts characters, and MySQL's counts bytes.
           TRUNC,
@@ -428,9 +435,7 @@ public final class ChalkOperatorTable {
             SqlStdOperatorTable.instance(),
             SqlOperatorTables.of(OWN));
     if (!libraries.isEmpty()) {
-      table =
-          SqlOperatorTables.chain(
-              table, SqlLibraryOperatorTableFactory.INSTANCE.getOperatorTable(libraries));
+      table = SqlOperatorTables.chain(table, libraryTable(libraries));
     }
     if (!functions.isEmpty()) {
       table = SqlOperatorTables.chain(table, functions.operatorTable());
@@ -439,11 +444,28 @@ public final class ChalkOperatorTable {
   }
 
   /**
+   * Calcite's table of these libraries' functions, with Redshift's {@code CONCAT} put right (F349). Calcite
+   * gives it Oracle's, which skips a NULL; Redshift documents that a NULL argument makes it NULL, as
+   * MySQL's does.
+   */
+  private static SqlOperatorTable libraryTable(List<SqlLibrary> libraries) {
+    SqlOperatorTable table = SqlLibraryOperatorTableFactory.INSTANCE.getOperatorTable(libraries);
+    if (!libraries.contains(SqlLibrary.REDSHIFT) || libraries.contains(SqlLibrary.ORACLE)) {
+      return table;
+    }
+    return SqlOperatorTables.of(
+        table.getOperatorList().stream()
+            .map(op -> op == SqlLibraryOperators.CONCAT2 ? SqlLibraryOperators.CONCAT_FUNCTION : op)
+            .distinct()
+            .toList());
+  }
+
+  /**
    * A stable summary for {@code PlannerConfig.configHash()}. The libraries are <em>not</em> part of
    * it: like the conformance level they are a per-request option, and a client that asks for one
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+ORDINARY";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY";
   }
 }
