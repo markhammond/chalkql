@@ -282,16 +282,21 @@ public sealed class BytesTests(SharedSidecar sidecar, SharedPostgres postgres) :
                 Assert.DoesNotContain("ABCDEF", refused.ToString(), StringComparison.OrdinalIgnoreCase);
             }
 
-            var safe = Options(executor, SqlLibrary.BigQuery);
-            foreach (var (call, expected) in new[]
+            // The two ways to ask for NULL that the message and the documentation name.
+            foreach (var (safely, library) in new[] { ("SAFE_CAST", SqlLibrary.BigQuery), ("TRY_CAST", SqlLibrary.Mssql) })
             {
-                ("SAFE_CAST(code AS VARCHAR)", "NULL,NULL,abc,NULL,,NULL,NULL"),
-                ("SAFE_CAST(code AS VARCHAR(2))", "NULL,NULL,ab,NULL,,NULL,NULL"),
-                ("SAFE_CAST(name AS VARBINARY(1))", "53,61,61,61,,20,NULL"),
-            })
-            {
-                var rows = await PeopleSources.RowsAsync(engine, await engine.PrepareAsync($"SELECT {call} AS v FROM db.people ORDER BY id", safe, Ct));
-                Assert.Equal((executor, call, expected), (executor, call, string.Join(",", rows.Select(r => Shown(r[0])))));
+                foreach (var (cast, expected) in new[]
+                {
+                    ("(code AS VARCHAR)", "NULL,NULL,abc,NULL,,NULL,NULL"),
+                    ("(code AS VARCHAR(2))", "NULL,NULL,ab,NULL,,NULL,NULL"),
+                    ("(name AS VARBINARY(1))", "53,61,61,61,,20,NULL"),
+                })
+                {
+                    var call = safely + cast;
+                    var rows = await PeopleSources.RowsAsync(
+                        engine, await engine.PrepareAsync($"SELECT {call} AS v FROM db.people ORDER BY id", Options(executor, library), Ct));
+                    Assert.Equal((executor, call, expected), (executor, call, string.Join(",", rows.Select(r => Shown(r[0])))));
+                }
             }
         }
     }
@@ -334,6 +339,8 @@ public sealed class BytesTests(SharedSidecar sidecar, SharedPostgres postgres) :
     [InlineData("CAST('ab' || 'c' AS VARBINARY) = X'616263'", "True")]
     [InlineData("SAFE_CAST(X'AB' AS VARCHAR)", "NULL")]
     [InlineData("SAFE_CAST(X'61' AS VARCHAR)", "a")]
+    [InlineData("TRY_CAST(X'AB' AS VARCHAR)", "NULL")]
+    [InlineData("TRY_CAST(X'61' AS VARCHAR)", "a")]
     [InlineData("CAST(X'AB' AS VARCHAR)", null)]
     [InlineData("CAST(X'61AB' AS VARCHAR(1))", null)]
     public async Task A_constant_cast_between_bytes_and_text_is_utf8(string call, string? expected)
@@ -341,7 +348,7 @@ public sealed class BytesTests(SharedSidecar sidecar, SharedPostgres postgres) :
         foreach (var executor in new[] { ExecutionEngine.Vectorised, ExecutionEngine.Reference })
         {
             await using var engine = await _people.EngineAsync("poco", executor);
-            var options = Options(executor, SqlLibrary.BigQuery);
+            var options = Options(executor, SqlLibrary.BigQuery, SqlLibrary.Mssql);
             async Task<string> Answer(string sql) =>
                 Shown(Assert.Single(await PeopleSources.RowsAsync(engine, await engine.PrepareAsync(sql, options, Ct)))[0]);
 

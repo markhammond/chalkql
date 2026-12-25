@@ -2302,9 +2302,12 @@ refused, and the message says which cast to write:
 | `OCTET_LENGTH(t)` | How many bytes the text takes. `CHAR_LENGTH(t)` counts its characters. |
 
 Bytes that are not UTF-8 have no text, so the cast fails with `InvalidUtf8`, and the message does not
-quote them. `SAFE_CAST` or `TRY_CAST`, with the library that has it, gives NULL instead. ChalkQL makes
-these casts itself, because databases do not agree on them: the same three bytes are `\xabcdef` to
-PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
+quote them. To get NULL instead of an error, write `SAFE_CAST(b AS VARCHAR)` and prepare the statement
+with `Libraries = [SqlLibrary.BigQuery]`, or `TRY_CAST(b AS VARCHAR)` with
+`Libraries = [SqlLibrary.Mssql]`.
+
+ChalkQL makes these casts itself, because databases do not agree on them: the same three bytes are
+`\xabcdef` to PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
 
 `BLOB` is another name for `VARBINARY` with no length, as `TEXT` is for `VARCHAR`. Neither keeps fewer
 bytes than it is given, and neither name is sent to a database: PostgreSQL is sent `BYTEA`, SQLite and

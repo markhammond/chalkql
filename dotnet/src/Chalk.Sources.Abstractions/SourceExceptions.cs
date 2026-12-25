@@ -280,8 +280,9 @@ public sealed class InvalidUtf8Exception : ChalkException
     /// policy may hide.
     /// </summary>
     internal static InvalidUtf8Exception OfCast(long row) => new(
-        "A CAST of a binary value to text met bytes that are not valid UTF-8. A binary value is read as UTF-8 text, and nothing is replaced or guessed. Write "
-        + "SAFE_CAST or TRY_CAST, with the library that has it, for NULL instead.",
+        "A CAST of a binary value to text met bytes that are not valid UTF-8. To get NULL for such a "
+        + "value instead of this error, write SAFE_CAST in place of CAST and prepare the statement with "
+        + "Libraries = [SqlLibrary.BigQuery], or TRY_CAST with Libraries = [SqlLibrary.Mssql].",
         "a CAST of a binary value to text",
         row)
     {
