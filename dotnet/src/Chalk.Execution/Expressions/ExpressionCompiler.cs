@@ -528,6 +528,12 @@ internal sealed class ExpressionCompiler
             return new CastFromStringExpr(target, operand, failure);
         }
 
+        // D416: a text is its UTF-8 bytes.
+        if ((source.Kind, target.Kind) is (TypeKind.Binary, TypeKind.String) or (TypeKind.String, TypeKind.Binary))
+        {
+            return new Utf8CastExpr(target, operand, failure);
+        }
+
         var temporalPair = source.Kind is TypeKind.Date or TypeKind.Timestamp or TypeKind.TimestampTz
             && target.Kind is TypeKind.Date or TypeKind.Timestamp or TypeKind.TimestampTz;
 

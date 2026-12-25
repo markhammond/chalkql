@@ -49,8 +49,8 @@ public final class Leakproof {
   public static final String SPELLING =
       "comparisons, AND, OR and NOT, the IS tests, IN lists, LIKE, lossless casts, literals and"
           + " context values, and COALESCE, CASE, UPPER, LOWER, TRIM, concatenation, CHAR_LENGTH,"
-          + " FINGERPRINT, PRESENT, SUBSTRING, LEFT and RIGHT of a literal length, a cast of text"
-          + " to VARCHAR(n), ROUND, FLOOR and CEIL of a"
+          + " OCTET_LENGTH, FINGERPRINT, PRESENT, SUBSTRING, LEFT and RIGHT of a literal length, a cast of text"
+          + " to VARCHAR(n) or VARBINARY, ROUND, FLOOR and CEIL of a"
           + " floating-point value, arithmetic over floating-point values, FLOOR and CEIL of a date"
           + " or a timestamp, and host functions declared leakproof, over those";
 
@@ -90,6 +90,7 @@ public final class Leakproof {
           SqlStdOperatorTable.CONCAT,
           SqlStdOperatorTable.CHAR_LENGTH,
           SqlStdOperatorTable.CHARACTER_LENGTH,
+          SqlStdOperatorTable.OCTET_LENGTH,
           ChalkOperatorTable.FINGERPRINT,
           ChalkOperatorTable.PRESENT);
 
@@ -132,6 +133,8 @@ public final class Leakproof {
         || ChalkContextMembership.is(call)
         || chalk.planner.ReservedNames.CTX.equalsIgnoreCase(call.getOperator().getName())
         || (call.getKind() == SqlKind.CAST && RexUtil.isLosslessCast(call))
+        // A text's UTF-8 is any text's; bytes read as text may fail (D416).
+        || chalk.planner.plan.Utf8Cast.encodes(call)
         || substringOfLiteralLength(call)
         || chalk.planner.plan.TextCut.is(call)
         || roundingOfFloatingPoint(call)

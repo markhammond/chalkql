@@ -35,7 +35,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *       touched, so nothing that runs changes meaning.
  *   <li>One written straight after {@code AS} is the name being given, as in {@code SELECT total AS
  *       value}, and is quoted as written. It is then that name wherever the statement uses it, as in
- *       {@code ORDER BY value}.
+ *       {@code ORDER BY value}. {@code BLOB} is a type there too, as in {@code CAST(x AS BLOB)}: SQL
+ *       reserves the word, and it is a type of ChalkQL's own rather than one the parser knows.
  *   <li>A reserved word that names nothing is refused saying so and how to quote it, ahead of the
  *       parser's own message, whose list of expected tokens is cut short.
  *   <li>A word SQL reads as a function without parentheses, such as {@code USER} or {@code
@@ -393,7 +394,8 @@ public final class ReservedWords {
   /**
    * The reserved word the parse stopped at, if it stopped at one: the word it says it encountered,
    * or, where it says only that the syntax is wrong near a keyword, the word after that keyword,
-   * past any opening parenthesis, as with {@code Open} in {@code x AND (Open)}.
+   * past any opening parenthesis, as with {@code Open} in {@code x AND (Open)}. A {@code BLOB} after
+   * {@code AS} is itself that keyword.
    */
   private static List<Word> reservedNear(String text, SqlParseException e, SqlParser.Config config) {
     SqlParserPos pos = e.getPos();
@@ -420,6 +422,11 @@ public final class ReservedWords {
       }
     } else if (NEAR_KEYWORD.matcher(message).find()) {
       Word keyword = wordAt(text, at);
+      if (keyword != null
+          && keyword.text().equalsIgnoreCase("BLOB")
+          && AFTER_AS.matcher(text).region(0, keyword.start()).find()) {
+        return List.of(keyword);
+      }
       int next = keyword == null ? at : keyword.end();
       while (next < text.length()
           && (Character.isWhitespace(text.charAt(next)) || text.charAt(next) == '(')) {

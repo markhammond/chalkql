@@ -1,7 +1,6 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
@@ -133,18 +132,6 @@ class CastToLengthTest {
   void a_length_from_a_column_starts_at_the_first_character_or_later() {
     assertThat(plan(sqlite(), "SELECT RIGHT(c_name, CAST(c_custkey AS INTEGER)) AS n FROM db.customer"))
         .contains("CASE(>(CHAR_LENGTH($1), CAST($0):INTEGER");
-  }
-
-  /** A binary value is not text: LEFT and RIGHT refuse it rather than read its hexadecimal digits. */
-  @Test
-  void a_binary_value_is_refused_not_read_as_hexadecimal() {
-    for (String call : new String[] {"LEFT(X'ABCDEF', 1)", "RIGHT(X'ABCDEF', 1)", "LEFT(X'ABCDEF', c_custkey)"}) {
-      String sql = "SELECT " + call + " AS v FROM db.customer";
-      String name = call.substring(0, call.indexOf('('));
-      assertThatThrownBy(() -> plan(sqlite(), sql))
-          .as(sql)
-          .hasStackTraceContaining("Cannot apply '" + name + "'");
-    }
   }
 
   private static DialectProfile sqlite() {

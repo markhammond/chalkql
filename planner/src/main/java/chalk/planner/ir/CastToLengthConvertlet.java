@@ -1,6 +1,7 @@
 package chalk.planner.ir;
 
 import chalk.planner.plan.TextCut;
+import java.util.Set;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rex.RexBuilder;
@@ -27,14 +28,17 @@ import org.apache.calcite.sql2rel.StandardConvertletTable;
  * one, such as a parameter to the {@code VARCHAR(1)} of the {@code SUBSTRING(x, 1, 1)} it is compared
  * with, and those must not change a value: {@code 'ab'} would become {@code 'a'} and match. So the
  * cut is made here, where a written cast is converted, and not where any cast reaches the plan.
- * {@code CHAR(n)} is cut the same way and a column's is not padded.
+ * {@code CHAR(n)} is cut the same way and a column's is not padded. {@code VARBINARY(n)} and {@code
+ * BINARY(n)} keep the first {@code n} bytes of a binary value.
  */
 final class CastToLengthConvertlet implements SqlRexConvertlet {
   static final CastToLengthConvertlet INSTANCE = new CastToLengthConvertlet();
 
+  private static final Set<String> LENGTHS = Set.of("VARCHAR", "CHAR", "VARBINARY", "BINARY");
+
   private CastToLengthConvertlet() {}
 
-  /** Whether {@code call} is a cast the statement writes to {@code VARCHAR(n)} or {@code CHAR(n)}. */
+  /** Whether {@code call} is a cast the statement writes to a text or a binary type with a length. */
   static boolean applies(SqlCall call) {
     return (call.getKind() == SqlKind.CAST || call.getKind() == SqlKind.SAFE_CAST)
         && lengthOf(call) >= 0;
@@ -46,17 +50,12 @@ final class CastToLengthConvertlet implements SqlRexConvertlet {
       if (operand instanceof SqlDataTypeSpec spec) {
         return spec.getParserPosition().getLineNum() > 0
                 && spec.getTypeNameSpec() instanceof SqlBasicTypeNameSpec name
-                && isText(name)
+                && LENGTHS.contains(name.getTypeName().getSimple())
             ? name.getPrecision()
             : -1;
       }
     }
     return -1;
-  }
-
-  private static boolean isText(SqlBasicTypeNameSpec name) {
-    String type = name.getTypeName().getSimple();
-    return type.equals(SqlTypeName.VARCHAR.getName()) || type.equals(SqlTypeName.CHAR.getName());
   }
 
   @Override
@@ -75,8 +74,28 @@ final class CastToLengthConvertlet implements SqlRexConvertlet {
     // and may still be longer.
     boolean converted = cast.getKind() == SqlKind.CAST || cast.getKind() == SqlKind.SAFE_CAST;
     RexNode value = converted ? ((RexCall) cast).getOperands().get(0) : cast;
+    if (SqlTypeUtil.isBinary(cast.getType())) {
+      // Bytes, or a text's UTF-8, are cut to n bytes. No other type is cast to bytes.
+      if (!SqlTypeUtil.isBinary(value.getType()) && !SqlTypeUtil.isCharacter(value.getType())) {
+        return cast;
+      }
+      RexNode bytes =
+          SqlTypeUtil.isBinary(value.getType())
+              ? value
+              : asBytes(rex, value, cast.getKind() == SqlKind.SAFE_CAST);
+      return TextCut.make(rex, cast.getType(), bytes, length);
+    }
     RexNode text = SqlTypeUtil.isCharacter(value.getType()) ? value : asText(rex, (RexCall) cast);
     return TextCut.make(rex, cast.getType(), text, length);
+  }
+
+  /** A text cast to as many bytes as it has. */
+  static RexNode asBytes(RexBuilder rex, RexNode text, boolean safe) {
+    RelDataTypeFactory types = rex.getTypeFactory();
+    return rex.makeAbstractCast(
+        types.createTypeWithNullability(types.createSqlType(SqlTypeName.VARBINARY), text.getType().isNullable()),
+        text,
+        safe);
   }
 
   /** The same cast, to text of any length. */

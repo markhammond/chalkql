@@ -88,6 +88,7 @@ public final class FunctionMapping {
     map.put("SUBSTRING", FunctionId.FUNCTION_ID_SUBSTRING);
     map.put("CHAR_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
     map.put("CHARACTER_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
+    map.put("OCTET_LENGTH", FunctionId.FUNCTION_ID_OCTET_LENGTH);
     map.put("LTRIM", FunctionId.FUNCTION_ID_LTRIM);
     map.put("RTRIM", FunctionId.FUNCTION_ID_RTRIM);
     map.put("REPLACE", FunctionId.FUNCTION_ID_REPLACE);

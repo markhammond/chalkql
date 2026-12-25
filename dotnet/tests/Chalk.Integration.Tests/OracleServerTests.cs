@@ -205,6 +205,72 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     }
 
     /// <summary>
+    /// Bytes to Oracle (D416, D417). <c>HEXTORAW</c> is the literal's form, a RAW compares and joins byte by
+    /// byte, and a cast is sent as the bytes alone, since a RAW has a length that would refuse or cut a
+    /// longer value. Its <c>LENGTH</c>, <c>SUBSTR</c> and <c>INSTR</c> read a RAW's hexadecimal digits, so ChalkQL
+    /// works those out. No bytes are NULL to Oracle, so <c>X''</c> is not sent.
+    /// </summary>
+    [Fact]
+    public async Task Bytes_answer_as_chalkql_does()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var connectionString = server.CreateSchema("chalk_bytes");
+        await ExecuteAsync(connectionString, TestContext.Current.CancellationToken,
+            "CREATE TABLE \"codes\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"b\" RAW(2000))",
+            "INSERT INTO \"codes\" VALUES (1, HEXTORAW('ABCDEF'))",
+            "INSERT INTO \"codes\" VALUES (2, HEXTORAW('AB'))",
+            "INSERT INTO \"codes\" VALUES (3, HEXTORAW('616263'))",
+            "INSERT INTO \"codes\" VALUES (4, HEXTORAW('00CD00'))",
+            "INSERT INTO \"codes\" VALUES (5, NULL)",
+            "INSERT INTO \"codes\" VALUES (6, UTL_RAW.COPIES(HEXTORAW('CD'), 1500))");
+
+        var source = OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_bytes").Build();
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, source);
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, source);
+        var catalog = new CatalogContext { ContextId = "oracle-bytes", Schemas = [source.DescribeSchema()] };
+
+        (string Sql, object?[]? Parameters, string? Sent)[] probes =
+        [
+            ("SELECT id FROM ora.codes WHERE b = X'ABCDEF'", null, "HEXTORAW('ABCDEF')"),
+            ("SELECT id FROM ora.codes WHERE b > X'AB'", null, "HEXTORAW('AB')"),
+            ("SELECT id FROM ora.codes WHERE b IN (X'AB', X'616263')", null, "HEXTORAW"),
+            ("SELECT id FROM ora.codes WHERE b = ?", [new byte[] { 0xAB }], "WHERE"),
+            ("SELECT id FROM ora.codes WHERE b = X''", null, null),
+            ("SELECT id, COALESCE(b, X'FF') AS c FROM ora.codes", null, null),
+            ("SELECT id, CAST(b AS BLOB) AS c FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE CAST(b AS BLOB) = X'AB'", null, "WHERE \"b\" = "),
+            ("SELECT id, CASE WHEN id = 1 THEN NULL ELSE b END AS c FROM ora.codes", null, null),
+            ("SELECT id, OCTET_LENGTH(b) AS n FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE OCTET_LENGTH(b) = 3", null, null),
+            ("SELECT id FROM ora.codes WHERE b || X'01' = X'AB01'", null, null),
+            ("SELECT id, SUBSTRING(b FROM 2 FOR 1) AS s FROM ora.codes", null, null),
+            ("SELECT id, POSITION(X'CD' IN b) AS p FROM ora.codes", null, null),
+            ("SELECT id, OVERLAY(b PLACING X'0102' FROM 2) AS o FROM ora.codes", null, null),
+            ("SELECT id FROM ora.codes WHERE LEFT(b, 1) = X'AB'", null, null),
+            ("SELECT MIN(b) AS lo, MAX(b) AS hi, COUNT(DISTINCT b) AS n FROM ora.codes", null, null),
+            ("SELECT id, CAST(CASE WHEN id = 3 THEN b END AS VARCHAR) AS t FROM ora.codes", null, null),
+        ];
+        var disagreements = new List<string>();
+        foreach (var (sql, parameters, form) in probes)
+        {
+            var (outcome, sent) = await ProbeAsync(sql, parameters, pushing, reference, catalog);
+            var text = string.Join(" | ", sent);
+            if (outcome is not null)
+            {
+                disagreements.Add($"{sql}: {outcome}\n  sent: {text}");
+            }
+            else if (form is not null && !text.Contains(form, StringComparison.Ordinal))
+            {
+                disagreements.Add($"{sql}: sent without {form}\n  sent: {text}");
+            }
+        }
+
+        Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
     /// Discovery reads <c>ALL_TAB_COLUMNS</c>: exact NUMBERs, a DATE as TIMESTAMP(0), a CHAR padded,
     /// and a table with a CLOB refused naming it, unless the host registers that table by hand.
     /// </summary>

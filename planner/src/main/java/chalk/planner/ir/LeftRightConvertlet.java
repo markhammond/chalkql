@@ -27,6 +27,8 @@ import org.apache.calcite.sql2rel.SqlRexConvertlet;
  * <p>A negative {@code n} is refused, here or, where it is not known yet, by {@code SUBSTRING} as the
  * statement runs. PostgreSQL and DuckDB leave that many characters out, MySQL gives an empty text, and
  * SQL Server refuses it.
+ *
+ * <p>A binary value is cut the same way, by bytes, as MySQL and Calcite cut one.
  */
 final class LeftRightConvertlet implements SqlRexConvertlet {
   static final LeftRightConvertlet INSTANCE = new LeftRightConvertlet();
@@ -79,7 +81,7 @@ final class LeftRightConvertlet implements SqlRexConvertlet {
    * from the end.
    */
   private static RexNode startOfLast(RexBuilder rex, RexNode text, RexNode length, RexNode first) {
-    RexNode characters = rex.makeCall(SqlStdOperatorTable.CHAR_LENGTH, text);
+    RexNode characters = rex.makeCall(TextCut.lengthOf(text.getType()), text);
     return rex.makeCall(
         SqlStdOperatorTable.CASE,
         rex.makeCall(SqlStdOperatorTable.GREATER_THAN, characters, length),

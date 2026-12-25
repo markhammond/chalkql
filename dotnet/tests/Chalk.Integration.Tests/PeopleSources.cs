@@ -16,22 +16,22 @@ using Npgsql;
 namespace Chalk.Integration.Tests;
 
 /// <summary>
-/// A few names, numbers and dates held four ways: .NET objects, under each executor, SQLite, DuckDB and
+/// A few names, numbers, dates and codes of bytes held four ways: .NET objects, under each executor, SQLite, DuckDB and
 /// PostgreSQL. For tests that ask one question of every source.
 /// </summary>
 internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgres) : IAsyncDisposable
 {
-    private sealed record Person(int Id, string? Name, long? Qty, DateOnly? Joined, [property: ChalkColumn(Precision = 6)] DateTime? Seen);
+    private sealed record Person(int Id, string? Name, long? Qty, DateOnly? Joined, [property: ChalkColumn(Precision = 6)] DateTime? Seen, byte[]? Code);
 
     private static readonly Person[] People =
     [
-        new(1, "SMITH", 12345, new(2024, 2, 10), new(2024, 2, 10, 10, 20, 30)),
-        new(2, "ab", 7, new(2023, 12, 31), new(2023, 12, 31, 23, 59, 59)),
-        new(3, "abc", -45, new(2024, 3, 31), new(2024, 3, 31, 0, 0, 0)),
-        new(4, "a\U0001F600bc", 0, new(1969, 12, 30), new(1969, 12, 30, 6, 0, 0)),
-        new(5, "", 1, new(2100, 2, 28), new(2100, 2, 28, 12, 0, 0)),
-        new(6, " x y", 2, new(9999, 12, 31), new(9999, 12, 31, 23, 59, 59)),
-        new(7, null, null, null, null),
+        new(1, "SMITH", 12345, new(2024, 2, 10), new(2024, 2, 10, 10, 20, 30), [0xAB, 0xCD, 0xEF]),
+        new(2, "ab", 7, new(2023, 12, 31), new(2023, 12, 31, 23, 59, 59), [0xAB]),
+        new(3, "abc", -45, new(2024, 3, 31), new(2024, 3, 31, 0, 0, 0), [0x61, 0x62, 0x63]),
+        new(4, "a\U0001F600bc", 0, new(1969, 12, 30), new(1969, 12, 30, 6, 0, 0), [0x00, 0xCD, 0x00]),
+        new(5, "", 1, new(2100, 2, 28), new(2100, 2, 28, 12, 0, 0), []),
+        new(6, " x y", 2, new(9999, 12, 31), new(9999, 12, 31, 23, 59, 59), [0xCD, 0xCD, 0xAB, 0xCD]),
+        new(7, null, null, null, null, null),
     ];
 
     private readonly List<IAsyncDisposable> _held = [];
@@ -73,7 +73,8 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
     public static IEnumerable<string> Sent(PreparedQuery statement) =>
         PlanWalker.Rels(statement.Plan.Root).Where(r => r.KindCase == Rel.KindOneofCase.RemoteQuery).Select(r => r.RemoteQuery.QueryText);
 
-    public async Task<ChalkEngine> EngineAsync(string source) => await ChalkEngine.CreateAsync(
+    /// <summary>An engine over one source, under the executor its name says or <paramref name="executor"/>.</summary>
+    public async Task<ChalkEngine> EngineAsync(string source, ExecutionEngine? executor = null) => await ChalkEngine.CreateAsync(
         new ChalkEngineOptions
         {
             ContextId = "people-" + source,
@@ -90,7 +91,7 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
             Planner = sidecar.CreatePlanner(),
             Execution = new ExecutionOptions
             {
-                Engine = source == "poco-reference" ? ExecutionEngine.Reference : ExecutionEngine.Vectorised,
+                Engine = executor ?? (source == "poco-reference" ? ExecutionEngine.Reference : ExecutionEngine.Vectorised),
             },
         },
         Ct);
@@ -100,10 +101,11 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
         .AddTable("people", People, t => t.UniqueKey(p => p.Id))
         .Build();
 
-    private static string Script() =>
-        "CREATE TABLE people (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(10), qty BIGINT, joined DATE, seen TIMESTAMP(6));"
+    /// <summary>Each database has its own name for a type of bytes, and its own way to write some.</summary>
+    private static string Script(string bytes, Func<string, string> written) =>
+        $"CREATE TABLE people (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(10), qty BIGINT, joined DATE, seen TIMESTAMP(6), code {bytes});"
         + string.Concat(People.Select(p => string.Create(
-            CultureInfo.InvariantCulture, $"INSERT INTO people VALUES ({p.Id}, {Shown(p.Name)}, {(p.Qty is null ? "NULL" : p.Qty)}, {Shown(p.Joined?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))}, {Shown(p.Seen?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))});")));
+            CultureInfo.InvariantCulture, $"INSERT INTO people VALUES ({p.Id}, {Shown(p.Name)}, {(p.Qty is null ? "NULL" : p.Qty)}, {Shown(p.Joined?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))}, {Shown(p.Seen?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))}, {(p.Code is null ? "NULL" : written(Convert.ToHexString(p.Code)))});")));
 
     private async Task<ISourceRuntime> SqliteAsync()
     {
@@ -112,7 +114,7 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
         _held.Add(keep);
         await keep.OpenAsync(Ct);
         await using var create = keep.CreateCommand();
-        create.CommandText = Script();
+        create.CommandText = Script("BLOB", hex => $"X'{hex}'");
         await create.ExecuteNonQueryAsync(Ct);
         return new AdoSourceBuilder("db", () => new SqliteConnection(connection), "db")
             .Dialect(DialectProfiles.Sqlite)
@@ -128,7 +130,7 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
         await using var connection = new DuckDBConnection("DataSource=" + file);
         await connection.OpenAsync(Ct);
         await using var create = connection.CreateCommand();
-        create.CommandText = Script();
+        create.CommandText = Script("BLOB", hex => $"unhex('{hex}')");
         await create.ExecuteNonQueryAsync(Ct);
         return DuckDbSources.AddDuckDbSource("db", "DataSource=" + file, "db")
             .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
@@ -144,7 +146,7 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
         var connectionString = postgres.Fixture.CreateDatabase("people_" + Guid.NewGuid().ToString("N")[..8]) + ";Pooling=false";
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(Ct);
-        await using var create = new NpgsqlCommand("DROP TABLE IF EXISTS people; " + Script(), connection);
+        await using var create = new NpgsqlCommand("DROP TABLE IF EXISTS people; " + Script("BYTEA", hex => $"'\\x{hex}'"), connection);
         await create.ExecuteNonQueryAsync(Ct);
         return new AdoSourceBuilder("db", NpgsqlFactory.Instance, connectionString, "db")
             .Dialect(DialectProfiles.PostgreSql)

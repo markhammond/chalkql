@@ -122,12 +122,14 @@ public final class RegisteredCatalog {
 
   /**
    * An empty root, which knows the type {@code TEXT} (D415): {@code VARCHAR} by the name PostgreSQL,
-   * DuckDB and SQLite give text of any length. The root is where Calcite looks a type's name up, for a
+   * DuckDB and SQLite give text of any length, and {@code BLOB} (D416), which is {@code VARBINARY} of
+   * any length. Neither name is ever sent to a database. The root is where Calcite looks a type's name up, for a
    * statement, a policy and a function's body alike.
    */
   private static SchemaPlus newRoot() {
     SchemaPlus root = Frameworks.createRootSchema(true);
     root.add("TEXT", types -> types.createSqlType(org.apache.calcite.sql.type.SqlTypeName.VARCHAR));
+    root.add("BLOB", types -> types.createSqlType(org.apache.calcite.sql.type.SqlTypeName.VARBINARY));
     return root;
   }
 

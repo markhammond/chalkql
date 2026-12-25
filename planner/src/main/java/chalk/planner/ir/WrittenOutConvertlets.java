@@ -3,11 +3,13 @@ package chalk.planner.ir;
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import chalk.planner.plan.ChalkOperatorTable;
+import chalk.planner.plan.TextCut;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.apache.calcite.avatica.util.ByteString;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.avatica.util.TimeUnitRange;
 import org.apache.calcite.rel.type.RelDataType;
@@ -60,6 +62,12 @@ final class WrittenOutConvertlets {
     }
     if (operator == SqlStdOperatorTable.OVERLAY) {
       return WrittenOutConvertlets::overlay;
+    }
+    if (operator == ChalkOperatorTable.LENGTH) {
+      return WrittenOutConvertlets::length;
+    }
+    if (operator == ChalkOperatorTable.OCTET_LENGTH) {
+      return WrittenOutConvertlets::octetLength;
     }
     return operator == ChalkOperatorTable.TRUNC
             || operator == SqlStdOperatorTable.ROUND
@@ -207,15 +215,11 @@ final class WrittenOutConvertlets {
   /**
    * {@code OVERLAY(text PLACING new FROM start [FOR n])}: the text before {@code start}, the new
    * text, and what follows the {@code n} characters it replaces. Without {@code n} it replaces as many
-   * as it has.
+   * as it has. Over binary values it counts bytes.
    */
   private static RexNode overlay(SqlRexContext cx, SqlCall call) {
     RexBuilder rex = cx.getRexBuilder();
     RelDataType type = typeOf(cx, call);
-    if (!SqlTypeUtil.isCharacter(type)) {
-      // Bytes: the planner works out a constant, and over a column the call is refused by name.
-      return StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
-    }
     List<RexNode> operands = operands(cx, call);
     if (operands.stream().anyMatch(RexLiteral::isNullLiteral)) {
       return rex.makeNullLiteral(type);
@@ -226,7 +230,7 @@ final class WrittenOutConvertlets {
     RexNode length =
         operands.size() > 3
             ? integer(rex, operands.get(3))
-            : length(rex, placed);
+            : lengthOf(rex, placed);
     RexNode one = rex.makeExactLiteral(BigDecimal.ONE);
     RexNode before =
         rex.makeCall(
@@ -241,11 +245,29 @@ final class WrittenOutConvertlets {
         false);
   }
 
-  private static RexNode length(RexBuilder rex, RexNode text) {
-    String written = text instanceof RexLiteral literal ? literal.getValueAs(String.class) : null;
-    return written == null
-        ? rex.makeCall(SqlStdOperatorTable.CHAR_LENGTH, text)
-        : rex.makeExactLiteral(BigDecimal.valueOf(written.codePointCount(0, written.length())));
+  private static RexNode length(SqlRexContext cx, SqlCall call) {
+    RexNode value = cx.convertExpression(call.operand(0));
+    return cx.getRexBuilder().makeCall(typeOf(cx, call), TextCut.lengthOf(value.getType()), List.of(value));
+  }
+
+  /** The bytes of a binary value, or of a text's UTF-8. */
+  private static RexNode octetLength(SqlRexContext cx, SqlCall call) {
+    RexBuilder rex = cx.getRexBuilder();
+    RexNode value = cx.convertExpression(call.operand(0));
+    RexNode bytes = SqlTypeUtil.isBinary(value.getType()) ? value : CastToLengthConvertlet.asBytes(rex, value, false);
+    return rex.makeCall(typeOf(cx, call), SqlStdOperatorTable.OCTET_LENGTH, List.of(bytes));
+  }
+
+  /** How many characters or bytes {@code value} has, as a number where it is written out. */
+  private static RexNode lengthOf(RexBuilder rex, RexNode value) {
+    if (value instanceof RexLiteral literal) {
+      if (SqlTypeUtil.isBinary(value.getType())) {
+        return rex.makeExactLiteral(BigDecimal.valueOf(literal.getValueAs(ByteString.class).length()));
+      }
+      String written = literal.getValueAs(String.class);
+      return rex.makeExactLiteral(BigDecimal.valueOf(written.codePointCount(0, written.length())));
+    }
+    return rex.makeCall(TextCut.lengthOf(value.getType()), value);
   }
 
   /**

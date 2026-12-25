@@ -2,6 +2,7 @@ using System.Text;
 using Chalk.Catalog;
 using Chalk.Execution.Numeric;
 using Chalk.Execution.Vectors;
+using Chalk.Ir;
 
 namespace Chalk.Execution.Expressions;
 
@@ -129,13 +130,18 @@ internal sealed class CaseMapExpr : VectorExprBase
     }
 }
 
-/// <summary>CHAR_LENGTH, measured in code points.</summary>
+/// <summary>CHAR_LENGTH, measured in code points, and OCTET_LENGTH, in bytes.</summary>
 internal sealed class CharLengthExpr : VectorExprBase
 {
     private readonly IVectorExpr _operand;
+    private readonly bool _bytes;
 
-    public CharLengthExpr(ChalkType type, IVectorExpr operand)
-        : base(type) => _operand = operand;
+    public CharLengthExpr(ChalkType type, IVectorExpr operand, bool bytes = false)
+        : base(type)
+    {
+        _operand = operand;
+        _bytes = bytes;
+    }
 
     public override Vector Evaluate(EvalContext context)
     {
@@ -146,7 +152,9 @@ internal sealed class CharLengthExpr : VectorExprBase
         var lanes = VarOperand.From(operand);
         for (var i = 0; i < length; i++)
         {
-            result[i] = IsValidAt(operand, i) ? Utf8Text.CodePointCount(lanes[i]) : 0;
+            result[i] = !IsValidAt(operand, i) ? 0
+                : _bytes ? lanes[i].Length
+                : Utf8Text.CodePointCount(lanes[i]);
         }
 
         return Scratch.Finish(length, nulls);
@@ -157,7 +165,7 @@ internal sealed class CharLengthExpr : VectorExprBase
 /// SQL:2011 <c>SUBSTRING(value FROM start [FOR length])</c>. Start is 1-based and may be zero or
 /// negative: the window runs from <c>start</c> to <c>start + length</c> and is then clipped to the
 /// string, so <c>SUBSTRING('abcdef' FROM -1 FOR 4)</c> is <c>'ab'</c>. A negative length is a data
-/// error, not an empty string.
+/// error, not an empty string. It counts code points, and bytes over a BINARY value.
 /// </summary>
 internal sealed class SubstringExpr : VectorExprBase
 {
@@ -165,10 +173,12 @@ internal sealed class SubstringExpr : VectorExprBase
     private readonly IVectorExpr _start;
     private readonly IVectorExpr? _length;
     private readonly Vector[] _operands;
+    private readonly bool _bytes;
 
     public SubstringExpr(ChalkType type, IVectorExpr value, IVectorExpr start, IVectorExpr? length)
         : base(type)
     {
+        _bytes = value.Type.Kind == TypeKind.Binary;
         _value = value;
         _start = start;
         _length = length;
@@ -209,7 +219,7 @@ internal sealed class SubstringExpr : VectorExprBase
             }
 
             var utf8 = lanes[i];
-            var total = Utf8Text.CodePointCount(utf8);
+            var total = _bytes ? utf8.Length : Utf8Text.CodePointCount(utf8);
             long from = starts[i];
             long end;
             if (count is null)
@@ -236,7 +246,8 @@ internal sealed class SubstringExpr : VectorExprBase
                 continue;
             }
 
-            Scratch.AppendValue(Utf8Text.Slice(utf8, (int)(first - 1), (int)(last - first)));
+            var (skip, take) = ((int)(first - 1), (int)(last - first));
+            Scratch.AppendValue(_bytes ? utf8.Slice(skip, take) : Utf8Text.Slice(utf8, skip, take));
         }
 
         return Scratch.FinishVarLen();
@@ -673,16 +684,18 @@ internal sealed class TrimExpr : VectorExprBase
 /// <summary>
 /// <c>POSITION(needle IN haystack)</c> (F308): the 1-based code point where the needle first starts, 0
 /// where it does not, and 1 for an empty needle, as SQL has it. UTF-8 matches only at code point
-/// boundaries, so the search is on bytes.
+/// boundaries, so the search is on bytes. In a BINARY value it is the byte that is counted.
 /// </summary>
 internal sealed class PositionExpr : VectorExprBase
 {
     private readonly IVectorExpr _needle;
     private readonly IVectorExpr _haystack;
+    private readonly bool _bytes;
 
     public PositionExpr(ChalkType type, IVectorExpr needle, IVectorExpr haystack)
         : base(type)
     {
+        _bytes = haystack.Type.Kind == TypeKind.Binary;
         _needle = needle;
         _haystack = haystack;
     }
@@ -706,7 +719,7 @@ internal sealed class PositionExpr : VectorExprBase
 
             var text = haystacks[i];
             var at = text.IndexOf(needles[i]);
-            result[i] = at < 0 ? 0 : Utf8Text.CodePointCount(text[..at]) + 1;
+            result[i] = at < 0 ? 0 : (_bytes ? at : Utf8Text.CodePointCount(text[..at])) + 1;
         }
 
         return Scratch.Finish(length, nulls);

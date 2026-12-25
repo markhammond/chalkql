@@ -191,6 +191,9 @@ public final class SourceDialects {
    */
   private static @Nullable SqlDialect stockDialect(
       SqlDialect.DatabaseProduct product, SqlDialect.Context context) {
+    if (product == SqlDialect.DatabaseProduct.MSSQL) {
+      return new ChalkSqlDialects.SqlServer(context.withDatabaseProduct(product));
+    }
     SqlDialect sample;
     try {
       sample = product.getDialect();
@@ -318,6 +321,51 @@ public final class SourceDialects {
         || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Postgres
         || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
+   * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. Oracle's functions read the hexadecimal digits
+   * of a {@code RAW}, and it answers none of these alike. SQLite's {@code ||} of two blobs is a text, and
+   * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
+   * and is sent anywhere.
+   */
+  public static boolean answersOverBytesAsChalkDoes(
+      SqlDialect dialect, chalk.ir.v1.FunctionId id) {
+    boolean postgres = dialect instanceof ChalkSqlDialects.Postgres;
+    boolean mysql = dialect instanceof ChalkSqlDialects.MySql;
+    boolean sqlite = dialect instanceof ChalkSqlDialects.Sqlite;
+    boolean duckdb = dialect instanceof ChalkSqlDialects.DuckDb;
+    return switch (id) {
+      case FUNCTION_ID_COALESCE, FUNCTION_ID_NULLIF -> true;
+      case FUNCTION_ID_OCTET_LENGTH -> postgres || mysql || sqlite || duckdb;
+      case FUNCTION_ID_CONCAT -> postgres || mysql || duckdb;
+      case FUNCTION_ID_POSITION -> postgres || mysql || sqlite;
+      case FUNCTION_ID_SUBSTRING -> postgres || mysql;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of binary values were measured to be Chalk's.
+   * PostgreSQL 16 has neither.
+   */
+  public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
+    return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
+   * Whether functions over binary values were measured on this dialect's database, so that {@link
+   * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
+   * ({@code binary_functions_count_bytes}).
+   */
+  public static boolean measuredOverBytes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Oracle;
   }
 

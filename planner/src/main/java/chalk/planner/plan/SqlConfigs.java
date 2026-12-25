@@ -142,6 +142,7 @@ public final class SqlConfigs {
         .withDefaultNullCollation(NullCollation.HIGH)
         .withIdentifierExpansion(true)
         .withTypeCoercionEnabled(true)
+        .withTypeCoercionFactory(ChalkTypeCoercion::new)
         .withConformance(
             conformance == SqlConformanceEnum.BABEL ? new Validated(conformance) : conformance);
   }

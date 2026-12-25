@@ -143,17 +143,17 @@ public final class ChalkOperatorTable {
   }
 
   /**
-   * {@code LEFT(text, n)}, the first {@code n} characters of a text, and {@code RIGHT(text, n)}, the
-   * last (D414). They need no library, as {@code ILIKE} does not: the databases that have them agree,
-   * but on a negative {@code n}, which is refused. The planner writes each as what it stands for
-   * ({@code chalk.planner.ir.LeftRightConvertlet}).
+   * {@code LEFT(x, n)}, the first {@code n} characters of a text or bytes of a binary value, and
+   * {@code RIGHT(x, n)}, the last (D414). They need no library, as {@code ILIKE} does not: the
+   * databases that have them agree, but on a negative {@code n}, which is refused. The planner writes
+   * each as what it stands for ({@code chalk.planner.ir.LeftRightConvertlet}).
    */
-  public static final SqlFunction LEFT = characters("LEFT");
+  public static final SqlFunction LEFT = endOf("LEFT");
 
   /** See {@link #LEFT}. */
-  public static final SqlFunction RIGHT = characters("RIGHT");
+  public static final SqlFunction RIGHT = endOf("RIGHT");
 
-  private static SqlFunction characters(String name) {
+  private static SqlFunction endOf(String name) {
     return new SqlFunction(
         name,
         SqlKind.OTHER_FUNCTION,
@@ -163,22 +163,34 @@ public final class ChalkOperatorTable {
           operandTypes[0] = types.createTypeWithNullability(types.createSqlType(SqlTypeName.VARCHAR), true);
           operandTypes[1] = types.createTypeWithNullability(types.createSqlType(SqlTypeName.INTEGER), true);
         },
-        OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER),
-        SqlFunctionCategory.STRING) {
-      // A binary value is refused before Calcite may coerce it to text, which would read its
-      // hexadecimal digits as characters (X'ABCDEF' gave 'a').
-      @Override
-      public boolean checkOperandTypes(
-          org.apache.calcite.sql.SqlCallBinding callBinding, boolean throwOnFailure) {
-        if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(callBinding.getOperandType(0))) {
-          if (throwOnFailure) {
-            throw callBinding.newValidationSignatureError();
-          }
-          return false;
-        }
-        return super.checkOperandTypes(callBinding, throwOnFailure);
-      }
-    };
+        OperandTypes.or(
+            OperandTypes.family(SqlTypeFamily.CHARACTER, SqlTypeFamily.INTEGER),
+            OperandTypes.family(SqlTypeFamily.BINARY, SqlTypeFamily.INTEGER)),
+        SqlFunctionCategory.STRING);
+  }
+
+  /**
+   * {@code LENGTH(x)}: the characters of a text, or the bytes of a binary value (D415). It needs no
+   * library, though MySQL's counts a text's bytes.
+   */
+  public static final SqlFunction LENGTH = lengthOf("LENGTH");
+
+  /** {@code OCTET_LENGTH(x)}: the bytes of a binary value, or of a text's UTF-8 (D416). */
+  public static final SqlFunction OCTET_LENGTH = lengthOf("OCTET_LENGTH");
+
+  private static SqlFunction lengthOf(String name) {
+    return new SqlFunction(
+        name,
+        SqlKind.OTHER_FUNCTION,
+        ReturnTypes.INTEGER_NULLABLE,
+        (binding, returnType, operandTypes) ->
+            operandTypes[0] =
+                binding
+                    .getTypeFactory()
+                    .createTypeWithNullability(
+                        binding.getTypeFactory().createSqlType(SqlTypeName.VARCHAR), true),
+        OperandTypes.or(OperandTypes.CHARACTER, OperandTypes.BINARY),
+        SqlFunctionCategory.NUMERIC);
   }
 
   /**
@@ -285,7 +297,7 @@ public final class ChalkOperatorTable {
           TRUNC,
           DATE_TRUNC,
           org.apache.calcite.sql.fun.SqlLibraryOperators.POW,
-          org.apache.calcite.sql.fun.SqlLibraryOperators.LENGTH,
+          LENGTH,
           org.apache.calcite.sql.fun.SqlLibraryOperators.IFNULL,
           org.apache.calcite.sql.fun.SqlLibraryOperators.NVL,
           org.apache.calcite.sql.fun.SqlLibraryOperators.IF,
@@ -371,9 +383,13 @@ public final class ChalkOperatorTable {
    * Chained before the standard table, so a statement resolves these rather than Calcite's: a
    * chain answers a name with every table's operator in order, and the first is the one used.
    */
-  private static final ImmutableList<org.apache.calcite.sql.SqlOperator> TIME =
+  private static final ImmutableList<org.apache.calcite.sql.SqlOperator> BEFORE_THE_STANDARDS =
       ImmutableList.of(
-          CURRENT_TIMESTAMP, new StandardTimestamp("LOCALTIMESTAMP"), CURRENT_TIME, LOCALTIME);
+          CURRENT_TIMESTAMP,
+          new StandardTimestamp("LOCALTIMESTAMP"),
+          CURRENT_TIME,
+          LOCALTIME,
+          OCTET_LENGTH);
 
   /** Just Chalk's own operators, for the clash check a user function is registered through. */
   public static SqlOperatorTable chalkOperators() {
@@ -408,7 +424,7 @@ public final class ChalkOperatorTable {
       List<SqlLibrary> libraries, chalk.planner.catalog.UserFunctions functions) {
     SqlOperatorTable table =
         SqlOperatorTables.chain(
-            SqlOperatorTables.of(TIME),
+            SqlOperatorTables.of(BEFORE_THE_STANDARDS),
             SqlStdOperatorTable.instance(),
             SqlOperatorTables.of(OWN));
     if (!libraries.isEmpty()) {
