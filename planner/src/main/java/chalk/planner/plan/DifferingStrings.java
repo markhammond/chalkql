@@ -43,6 +43,17 @@ public final class DifferingStrings {
    * that design 88 §3.3 lets through for a {@code char(n)} is not counted: see {@link #padded}.
    */
   public static boolean operatedOn(RelNode input, RexNode expression, RelMetadataQuery mq) {
+    return operatedOn(input, expression, mq, true);
+  }
+
+  /**
+   * The same, for a dialect that does or doesn't convert a UTF-16 column (design 93,
+   * {@code Column.utf16_in_source}) to a character set that orders by code point. Where it does, the
+   * SQL written converts what needs it and the column is no obstacle; where it doesn't, anything but
+   * an equality over the column as stored counts.
+   */
+  public static boolean operatedOn(
+      RelNode input, RexNode expression, RelMetadataQuery mq, boolean convertsUtf16) {
     if (expression instanceof RexInputRef) {
       return false; // read, not operated on
     }
@@ -50,7 +61,7 @@ public final class DifferingStrings {
       SqlKind kind = call.getKind();
       if (kind == SqlKind.AND || kind == SqlKind.OR || kind == SqlKind.NOT) {
         for (RexNode operand : call.getOperands()) {
-          if (operatedOn(input, operand, mq)) {
+          if (operatedOn(input, operand, mq, convertsUtf16)) {
             return true;
           }
         }
@@ -65,14 +76,58 @@ public final class DifferingStrings {
         return true;
       }
     }
+    if (!convertsUtf16 && !equalityAsStored(expression)) {
+      for (int field : RelOptUtil.InputFinder.bits(expression)) {
+        if (utf16(input, field, mq)) {
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  /**
+   * The comparisons a UTF-16 column answers as Chalk does as stored: equality, its negation and
+   * {@code IS [NOT] DISTINCT FROM}, an {@code IN} list, and {@code IS [NOT] NULL}, over bare columns,
+   * literals and parameters.
+   */
+  public static boolean equalityAsStored(RexNode expression) {
+    if (!(expression instanceof RexCall call)) {
+      return false;
+    }
+    switch (call.getKind()) {
+      case EQUALS, NOT_EQUALS, IS_DISTINCT_FROM, IS_NOT_DISTINCT_FROM, IS_NULL, IS_NOT_NULL -> {}
+      case SEARCH -> {
+        if (!(call.getOperands().get(1) instanceof RexLiteral sarg)
+            || !sarg.getValueAs(org.apache.calcite.util.Sarg.class).isPoints()) {
+          return false;
+        }
+      }
+      default -> {
+        return false;
+      }
+    }
+    for (RexNode operand : call.getOperands()) {
+      if (!(operand instanceof RexInputRef
+          || operand instanceof RexLiteral
+          || operand instanceof org.apache.calcite.rex.RexDynamicParam)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Whether any of {@code expressions} does. */
   public static boolean operatedOn(
       RelNode input, List<? extends RexNode> expressions, RelMetadataQuery mq) {
+    return operatedOn(input, expressions, mq, true);
+  }
+
+  /** The same, for a dialect that does or doesn't convert a UTF-16 column. */
+  public static boolean operatedOn(
+      RelNode input, List<? extends RexNode> expressions, RelMetadataQuery mq, boolean convertsUtf16) {
     for (RexNode expression : expressions) {
-      if (operatedOn(input, expression, mq)) {
+      if (operatedOn(input, expression, mq, convertsUtf16)) {
         return true;
       }
     }
@@ -85,7 +140,32 @@ public final class DifferingStrings {
    * there, which no source answers otherwise.
    */
   public static boolean operatedOn(Aggregate aggregate, RelMetadataQuery mq) {
+    return operatedOn(aggregate, mq, true);
+  }
+
+  /**
+   * The same, for a dialect that does or doesn't convert a UTF-16 column: grouping by one and
+   * counting it are equality; any other aggregate of it, and ordering within one, need the
+   * conversion.
+   */
+  public static boolean operatedOn(Aggregate aggregate, RelMetadataQuery mq, boolean convertsUtf16) {
     RelNode input = aggregate.getInput();
+    if (!convertsUtf16) {
+      for (AggregateCall call : aggregate.getAggCallList()) {
+        if (call.getAggregation().getKind() != SqlKind.COUNT) {
+          for (int argument : call.getArgList()) {
+            if (utf16(input, argument, mq)) {
+              return true;
+            }
+          }
+        }
+        for (RelFieldCollation field : call.getCollation().getFieldCollations()) {
+          if (utf16(input, field.getFieldIndex(), mq)) {
+            return true;
+          }
+        }
+      }
+    }
     // Grouping is equality, and a char(n) groups as Chalk does within its one length (§3.3).
     for (int key : aggregate.getGroupSet()) {
       if (differs(input, key, mq) && paddedLength(input, key, mq) <= 0) {
@@ -115,8 +195,43 @@ public final class DifferingStrings {
 
   /** Whether any of {@code fields} of {@code input}, sort keys say, is a marked column. */
   public static boolean anyDiffers(RelNode input, List<RelFieldCollation> fields, RelMetadataQuery mq) {
+    return anyDiffers(input, fields, mq, true);
+  }
+
+  /** The same, a UTF-16 column counting where the dialect doesn't convert one: an order needs it. */
+  public static boolean anyDiffers(
+      RelNode input, List<RelFieldCollation> fields, RelMetadataQuery mq, boolean convertsUtf16) {
     for (RelFieldCollation field : fields) {
-      if (differs(input, field.getFieldIndex(), mq)) {
+      if (differs(input, field.getFieldIndex(), mq)
+          || (!convertsUtf16 && utf16(input, field.getFieldIndex(), mq))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether field {@code index} of {@code input} comes from a column its source holds as UTF-16
+   * ({@code Column.utf16_in_source}, design 93), through any origin the metadata names.
+   */
+  public static boolean utf16(RelNode input, int index, RelMetadataQuery mq) {
+    if (index < 0 || index >= input.getRowType().getFieldCount()) {
+      return false;
+    }
+    if (!SqlTypeUtil.inCharFamily(input.getRowType().getFieldList().get(index).getType())) {
+      return false;
+    }
+    Set<RelColumnOrigin> origins = mq.getColumnOrigins(input, index);
+    if (origins == null) {
+      return false;
+    }
+    for (RelColumnOrigin origin : origins) {
+      ChalkTable table = origin.getOriginTable().unwrap(ChalkTable.class);
+      int ordinal = ordinalOf(origin);
+      if (table != null
+          && ordinal >= 0
+          && ordinal < table.descriptor().getColumnsCount()
+          && table.column(ordinal).getUtf16InSource()) {
         return true;
       }
     }

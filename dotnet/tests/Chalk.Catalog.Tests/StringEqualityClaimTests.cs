@@ -89,6 +89,32 @@ public sealed class StringEqualityClaimTests
         CatalogValidator.Validate(Catalog(DialectProfiles.PostgreSql, Name(differs: true)));
     }
 
+    /// <summary>
+    /// Design 93: UTF-16 storage describes a STRING column, and contradicts the marker that keeps every
+    /// operation on the column in Chalk; either way it is refused at registration.
+    /// </summary>
+    [Fact]
+    public void Utf16_storage_on_a_non_string_or_beside_the_marker_is_refused()
+    {
+        foreach (var column in new[]
+        {
+            new ColumnDescriptor { Name = "id", Type = ChalkType.Int64(), Utf16InSource = true },
+            new ColumnDescriptor { Name = "name", Type = ChalkType.String(), Utf16InSource = true, StringsDifferInSource = true },
+        })
+        {
+            var error = Assert.Throws<CatalogValidationException>(
+                () => CatalogValidator.Validate(Catalog(DialectProfiles.Oracle, column)));
+            Assert.Equal(ChalkErrorCodes.UnsupportedType, error.Code);
+            Assert.Contains("Utf16InSource", error.Message, StringComparison.Ordinal);
+        }
+
+        var accepted = new ColumnDescriptor { Name = "name", Type = ChalkType.String(), Utf16InSource = true };
+        var catalog = Catalog(DialectProfiles.Oracle, accepted);
+        CatalogValidator.Validate(catalog);
+        var round = CatalogProtoMapping.FromProto(CatalogProtoMapping.ToProto(catalog));
+        Assert.True(round.Schemas.Single().Tables.Single().Columns.Single(c => c.Name == "name").Utf16InSource);
+    }
+
     [Fact]
     public void A_padded_length_without_the_marker_or_below_zero_is_refused()
     {

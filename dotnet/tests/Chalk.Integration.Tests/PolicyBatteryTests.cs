@@ -111,11 +111,12 @@ public sealed class PolicyBatteryTests(
         // the converter no longer erases COUNT's argument, and the six cases say what the engine
         // now does — so their adjudications are dropped and the expectations hold as written. One
         // fewer again since Calcite's 2026-12-18 snapshot decorrelates case 115's LATERAL, which was
-        // refused: the engine answers as it declares, and its adjudication is dropped.
-        Assert.Equal(38, disputed);
+        // refused: the engine answers as it declares, and its adjudication is dropped. And one since
+        // `AS one` needs no quotes (D415): case c08 gets its rows.
+        Assert.Equal(37, disputed);
         // D261's six are undisputed, and so are D266's four and D265 clause (h)'s four: the engine
         // answers what each of them declares.
-        Assert.Equal(190, run.Count - disputed);
+        Assert.Equal(191, run.Count - disputed);
         Assert.Equal(28, refusals);
 
         // Every case has a statement, and every statement has a case.

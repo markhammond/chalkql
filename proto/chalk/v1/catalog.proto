@@ -584,6 +584,13 @@ message Column {
   // `=`, `<>`, IN and joins against a `char(n)` of the same n or a literal of exactly n characters,
   // LIKE, grouping and DISTINCT are still sent (design 88 §3.3). Zero for every other column.
   uint32 padded_length = 5;
+  // The source holds this column's strings as UTF-16 (design 93: Oracle's NVARCHAR2). Its equality
+  // agrees with Chalk's; its order and its count of characters don't, a character beyond U+FFFF
+  // being two units there. So `=`, `<>`, IN, joins, grouping and DISTINCT are sent over the column
+  // as stored, and the rest through the dialect's conversion to a character set that orders by
+  // code point (Oracle's TO_CHAR), or kept in Chalk where the dialect has none. A STRING column's
+  // alone, and never with strings_differ_in_source.
+  bool utf16_in_source = 6;
 }
 
 // How much confidence a row count carries. UNKNOWN also covers a negative `Table.row_count`.

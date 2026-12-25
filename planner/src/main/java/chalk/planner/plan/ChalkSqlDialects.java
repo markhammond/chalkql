@@ -24,6 +24,7 @@ import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.InferTypes;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.util.NlsString;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -130,6 +131,27 @@ public final class ChalkSqlDialects {
    * reads. Reached through {@code SourceSql}, which wraps a cast of a double or a float to an
    * integer in it.
    */
+  /**
+   * Oracle's {@code TO_CHAR} over an {@code NVARCHAR2}, its conversion to the database character set
+   * (design 93). The call keeps its operand's type, so nothing above it changes: the value read is
+   * the same string, ordered by code point.
+   */
+  public static final SqlFunction ORACLE_TO_CHAR =
+      new SqlFunction(
+          "$chalk$oracle_to_char",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0,
+          null,
+          OperandTypes.CHARACTER,
+          SqlFunctionCategory.STRING) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          SqlWriter.Frame frame = writer.startFunCall("TO_CHAR");
+          call.operand(0).unparse(writer, 0, 0);
+          writer.endFunCall(frame);
+        }
+      };
+
   public static final SqlFunction ORACLE_ROUND_HALF_EVEN =
       new SqlFunction(
           "$chalk$oracle_round_half_even",
@@ -154,18 +176,35 @@ public final class ChalkSqlDialects {
    * <p>Calcite's default spells one as {@code CAST(x AS VARCHAR CHARACTER SET "UTF-8")}, which is
    * SQL:2011 and which none of the engines Chalk pushes to parses. Chalk has one encoding — UTF-8,
    * end to end — so the clause carries no information any source could act on, and the precision
-   * goes with it: a source that stores the column already knows how wide it is, and a cast that
-   * declared a width would truncate where Chalk does not.
+   * goes with it: Chalk cuts to a length it was asked for itself, in a call of its own ({@link
+   * TextCut}, F465), and a cast the planner added to a type that has one must not cut.
+   *
+   * <p>A {@code CHAR} is written {@code VARCHAR} (F482): without its length it is one character long
+   * in PostgreSQL, so {@code CAST(name AS CHAR(4))} gave {@code S} for {@code SMITH}.
    *
    * <p>It is reached most often by an entitlement's placeholder, which is a typed NULL of a string
    * column (D161), and by any statement that casts to a string.
+   *
+   * <p>A binary type is each dialect's own ({@link #named}).
    */
-  private static @Nullable SqlNode castSpec(SqlDialect dialect, RelDataType type) {
+  private static @Nullable SqlNode castSpec(RelDataType type) {
     if (!SqlTypeUtil.inCharFamily(type)) {
       return null;
     }
     return new SqlDataTypeSpec(
-        new SqlBasicTypeNameSpec(type.getSqlTypeName(), SqlParserPos.ZERO), SqlParserPos.ZERO);
+        new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, SqlParserPos.ZERO), SqlParserPos.ZERO);
+  }
+
+  /**
+   * A database's own name for bytes of any length (D416). {@code VARBINARY} is none of these
+   * databases' by that meaning: PostgreSQL and Oracle have no such type, SQLite reads the name as a
+   * number's, and SQL Server cuts to 30 bytes where no length follows it. The gate sends such a cast of
+   * a NULL or of bytes only, and a length the statement writes is cut by {@link TextCut}.
+   */
+  private static SqlNode named(String bytes, RelDataType type) {
+    return new SqlDataTypeSpec(
+        new org.apache.calcite.sql.SqlAlienSystemTypeNameSpec(bytes, type.getSqlTypeName(), SqlParserPos.ZERO),
+        SqlParserPos.ZERO);
   }
 
   /**
@@ -359,6 +398,14 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // OCTET_LENGTH is only in SQLite 3.43 and later; LENGTH of a blob is its bytes in every version.
+      if (call.getOperator() == SqlStdOperatorTable.OCTET_LENGTH) {
+        SqlWriter.Frame bytes = writer.startFunCall("LENGTH");
+        call.operand(0).unparse(writer, 0, 0);
+        writer.endFunCall(bytes);
+        return;
+      }
+
       if (isAffixTest(call)) {
         SqlCall glob =
             GLOB.createCall(SqlParserPos.ZERO, call.operand(0), affixPattern(call, "*", GLOB_ESCAPES));
@@ -379,7 +426,10 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BLOB", type);
+      }
+      SqlNode chalk = castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
     }
 
@@ -480,7 +530,10 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BLOB", type);
+      }
+      SqlNode chalk = castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
     }
 
@@ -559,7 +612,10 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BYTEA", type);
+      }
+      SqlNode chalk = castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
     }
 
@@ -634,6 +690,12 @@ public final class ChalkSqlDialects {
       parts.add(node);
     }
 
+    /** A binary type is {@code BINARY} in a MySQL cast, which has no {@code VARBINARY}. */
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      return SqlTypeUtil.isBinary(type) ? named("BINARY", type) : super.getCastSpec(type);
+    }
+
     @Override
     public String toString() {
       return "ChalkMysqlSqlDialect";
@@ -673,8 +735,20 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // Bytes cast to bytes are the bytes. A RAW must have a length, and any would be a limit.
+      if (call.getKind() == SqlKind.CAST
+          && call.operand(1) instanceof SqlDataTypeSpec spec
+          && spec.getTypeName().getSimple().equals(RAW)
+          && !org.apache.calcite.sql.SqlUtil.isNullLiteral(call.operand(0), false)) {
+        call.operand(0).unparse(writer, leftPrec, rightPrec);
+        return;
+      }
+
       super.unparseCall(writer, call, leftPrec, rightPrec);
     }
+
+    /** The widest {@code RAW} every Oracle takes. */
+    private static final String RAW = "RAW(2000)";
 
     /**
      * Casts in Oracle's own types (F393). A string is a {@code VARCHAR2} of at most 4,000 bytes:
@@ -692,6 +766,7 @@ public final class ChalkSqlDialects {
                 + ")";
             case DOUBLE -> "BINARY_DOUBLE";
             case REAL, FLOAT -> "BINARY_FLOAT";
+            case BINARY, VARBINARY -> RAW;
             default -> null;
           };
       if (spelled == null) {
@@ -711,6 +786,21 @@ public final class ChalkSqlDialects {
     @Override
     public String toString() {
       return "ChalkOracleSqlDialect";
+    }
+  }
+
+  /**
+   * SQL Server, whose bytes of any length are {@code VARBINARY(MAX)}: a cast to {@code VARBINARY} alone
+   * keeps 30. The form is its documented one; ChalkQL has not been measured on SQL Server.
+   */
+  public static final class SqlServer extends org.apache.calcite.sql.dialect.MssqlSqlDialect {
+    public SqlServer(Context context) {
+      super(context);
+    }
+
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      return SqlTypeUtil.isBinary(type) ? named("VARBINARY(MAX)", type) : super.getCastSpec(type);
     }
   }
 

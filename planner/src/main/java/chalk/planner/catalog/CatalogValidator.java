@@ -42,6 +42,10 @@ import org.apache.calcite.sql.validate.SqlConformanceEnum;
  * caller.
  */
 public final class CatalogValidator {
+  /** The dialects {@code SourceDialects.measuredOverBytes} answers for, by the names a profile gives them. */
+  private static final java.util.Set<String> MEASURED_OVER_BYTES =
+      java.util.Set.of("postgresql", "postgres", "mysql", "sqlite", "duckdb", "oracle");
+
   private CatalogValidator() {}
 
   public static void validate(CatalogContext catalog) {
@@ -424,6 +428,18 @@ public final class CatalogValidator {
               + " STRING_COLLATION_CASE_INSENSITIVE; a case-insensitive collation compares 'a' and"
               + " 'A' as equal, so the two contradict");
     }
+    // D416: the claim is for a database ChalkQL has not measured. On one it has, it would change
+    // nothing, and a host that writes it would believe otherwise. Mirrors Chalk.Catalog's check.
+    if (profile.getBinaryFunctionsCountBytes()
+        && MEASURED_OVER_BYTES.contains(profile.getDialect().toLowerCase(java.util.Locale.ROOT))) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_CAPABILITIES,
+          path,
+          "the dialect profile says binary_functions_count_bytes of '"
+              + profile.getDialect()
+              + "', which ChalkQL has measured; it is sent the functions over bytes that answer as"
+              + " ChalkQL does, and the claim is only for a database that was not measured");
+    }
     if (profile.getStringCollation() == StringCollation.STRING_COLLATION_CASE_INSENSITIVE
         || (profile.getStringCollation() == StringCollation.STRING_COLLATION_LOCALE
             && !profile.getLikeMatchesCodePoints())) {
@@ -783,6 +799,19 @@ public final class CatalogValidator {
                 + "' says padded_length "
                 + column.getPaddedLength()
                 + "; a padded length is a char(n)'s n, given with strings_differ_in_source");
+      }
+      // Design 93: UTF-16 storage, a STRING's alone and never beside strings_differ_in_source.
+      // Mirrors Chalk.Catalog's check.
+      if (column.getUtf16InSource()
+          && (column.getType().getKind() != TypeKind.TYPE_KIND_STRING
+              || column.getStringsDifferInSource())) {
+        throw new InvalidCatalogException(
+            ErrorCode.UNSUPPORTED_TYPE,
+            columnPath + " (" + column.getName() + ")",
+            "column '"
+                + column.getName()
+                + "' says utf16_in_source; that says how the source holds a STRING column's values,"
+                + " and a STRING's alone, never with strings_differ_in_source");
       }
       // D302: a composite column is a member of an in-process source's own records; a REMOTE source
       // would need its provider's reader for a STRUCT or a ROW. Mirrors Chalk.Catalog's check.

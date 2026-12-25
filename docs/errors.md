@@ -637,10 +637,20 @@ register its implementation.
 
 SQLSTATE `22021` (character not in repertoire).
 
-Bytes that were about to become a STRING value are not valid UTF-8, from a POCO member, a source
-or a user function.
+Bytes that were about to become a STRING value are not valid UTF-8. They came from a POCO member, a
+source or a user function, or from a statement that casts a binary value to text.
 
-**What to do:** Return valid UTF-8, or declare the member BINARY if it is not text.
+**What to do:**
+
+- **A member, a source or a function gave the bytes:** return valid UTF-8, or declare the member
+  BINARY if it is not text.
+- **The statement has a cast, such as `CAST(b AS VARCHAR)`:** some value of `b` is not text. To get
+  NULL for those values instead of an error, write `SAFE_CAST(b AS VARCHAR)`. That function comes from
+  BigQuery, so prepare the statement with `Libraries = [SqlLibrary.BigQuery]`. SQL Server's
+  `TRY_CAST(b AS VARCHAR)` does the same, with `Libraries = [SqlLibrary.Mssql]`.
+
+A cast in an access policy does not fail the statement this way. A row predicate leaves the row out,
+and a rule's condition counts as false for that row.
 
 ### MemoryBudgetExceeded
 

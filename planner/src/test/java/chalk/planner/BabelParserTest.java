@@ -110,11 +110,12 @@ class BabelParserTest {
   /**
    * The other half of what Babel's grammar buys, and the half the design did not name: it reserves
    * far fewer keywords, so words that are ordinary column names in most databases can be written
-   * unquoted. Each of these is a parse failure under the core parser at any conformance.
+   * unquoted. The core parser reserves them all, so there one may only be given as a name, straight
+   * after {@code AS} (D415).
    */
   @ParameterizedTest
   @ValueSource(strings = {"value", "year", "user", "start", "language", "system", "position"})
-  void a_non_reserved_keyword_is_an_identifier_under_babel_and_a_parse_failure_otherwise(
+  void a_non_reserved_keyword_is_an_identifier_under_babel_and_only_a_name_given_otherwise(
       String word) {
     Plan plan = babel("SELECT o_orderkey AS " + word + " FROM orders");
     assertThat(plan.getOutputType().getFieldsList())
@@ -122,10 +123,19 @@ class BabelParserTest {
         .extracting(field -> field.getName())
         .isEqualTo(word);
 
+    assertThat(
+            plan(
+                    "SELECT o_orderkey AS " + word + " FROM orders",
+                    SqlConformanceEnum.DEFAULT,
+                    List.of())
+                .getOutputType()
+                .getFields(0)
+                .getName())
+        .isEqualTo(word);
     assertThatThrownBy(
             () ->
                 plan(
-                    "SELECT o_orderkey AS " + word + " FROM orders",
+                    "SELECT 1 AS n FROM (SELECT o_orderkey FROM orders) " + word,
                     SqlConformanceEnum.DEFAULT,
                     List.of()))
         .hasCauseInstanceOf(SqlParseException.class);
@@ -135,7 +145,7 @@ class BabelParserTest {
   @ParameterizedTest
   @ValueSource(strings = {"table", "select"})
   void a_fully_reserved_word_is_still_a_parse_failure_under_babel(String word) {
-    assertThatThrownBy(() -> babel("SELECT o_orderkey AS " + word + " FROM orders"))
+    assertThatThrownBy(() -> babel("SELECT o_orderkey " + word + " FROM orders"))
         .hasCauseInstanceOf(SqlParseException.class);
   }
 

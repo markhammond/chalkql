@@ -72,7 +72,8 @@ public sealed class OracleSourceTests
 
     /// <summary>
     /// A DATE holds a time of day, so it is a TIMESTAMP(0) (decision f); a TIMESTAMP keeps its digits; a
-    /// CHAR is marked padded to its length and an NVARCHAR2 as ordered otherwise, so their order stays in
+    /// CHAR is marked padded to its length; an NVARCHAR2 is marked as UTF-16, so its order goes through
+    /// TO_CHAR, unless it is longer than TO_CHAR can convert, when its strings stay in
     /// ChalkQL.
     /// </summary>
     [Fact]
@@ -87,9 +88,14 @@ public sealed class OracleSourceTests
         Assert.True(padded.StringsDifferInSource);
         Assert.Equal(4, padded.PaddedLength);
 
-        var national = OracleDiscovery.Column("N", "NVARCHAR2", null, null, null, 20, true).Descriptor!;
-        Assert.True(national.StringsDifferInSource);
-        Assert.Equal(0, national.PaddedLength);
+        var national = OracleDiscovery.Column("N", "NVARCHAR2", null, null, null, 1333, true).Descriptor!;
+        Assert.True(national.Utf16InSource);
+        Assert.False(national.StringsDifferInSource);
+
+        // 1,334 characters of three UTF-8 bytes each are past a VARCHAR2's 4,000: ORA-01401 in TO_CHAR.
+        var longer = OracleDiscovery.Column("L", "NVARCHAR2", null, null, null, 1334, true).Descriptor!;
+        Assert.False(longer.Utf16InSource);
+        Assert.True(longer.StringsDifferInSource);
 
         var plain = OracleDiscovery.Column("V", "VARCHAR2", null, null, null, 20, true).Descriptor!;
         Assert.False(plain.StringsDifferInSource);

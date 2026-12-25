@@ -42,6 +42,23 @@ public sealed class AdoParametersBindTests
         Assert.Equal(Bound(viaFourArguments), Bound(viaRequest));
     }
 
+    /// <summary>
+    /// Bytes bind as an array, which every provider takes: Microsoft.Data.Sqlite refuses a
+    /// <see cref="ReadOnlyMemory{T}"/>. A part of a larger array is copied out, and a whole one is not.
+    /// </summary>
+    [Fact]
+    public void Bytes_bind_as_an_array()
+    {
+        using var command = MakeCommand();
+        var whole = new byte[] { 0xAB, 0xCD, 0xEF };
+
+        AdoParameters.Bind(command, Names, [new ReadOnlyMemory<byte>(whole), new ReadOnlyMemory<byte>(whole, 1, 1), whole], [ChalkType.Binary(), ChalkType.Binary(), ChalkType.Binary()]);
+
+        Assert.Same(whole, command.Parameters[0].Value);
+        Assert.Equal(new byte[] { 0xCD }, Assert.IsType<byte[]>(command.Parameters[1].Value));
+        Assert.Same(whole, command.Parameters[2].Value);
+    }
+
     /// <summary>A null value binds as <see cref="DBNull.Value"/>, never a CLR null.</summary>
     [Fact]
     public void A_null_value_binds_as_dbnull()

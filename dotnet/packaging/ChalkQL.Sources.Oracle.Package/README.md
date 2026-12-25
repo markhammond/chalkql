@@ -42,6 +42,10 @@ What Oracle answers differently, ChalkQL writes around:
   empty-string cursor included. Oracle 18c may still read and sort every row past the cursor, since
   its optimizer doesn't allow for the page's row limit; the rows are the same. Oracle states that
   [19c and later include the fix](https://blogs.oracle.com/optimizer/post/fetch-first-rows-just-got-faster).
+- **`NVARCHAR2`.** Equality, `IN` and joins are sent over the column as stored. A sort, a range or a
+  function goes through `TO_CHAR`, since Oracle orders UTF-16 otherwise than by code point. To page
+  over an `NVARCHAR2` key, index `TO_CHAR` of it with the rest of the key, such as
+  `CREATE INDEX … ON t (TO_CHAR(name), id)`.
 
 Parameters are bound so Oracle gets them exactly. A `double` is bound as `BINARY_DOUBLE` and a
 `float` as `BINARY_FLOAT`, where ODP.NET would round either to 15 digits.

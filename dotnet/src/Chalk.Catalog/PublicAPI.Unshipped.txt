@@ -710,3 +710,8 @@ Chalk.Catalog.DialectProfileDescriptor.DatabaseMajorVersion.get -> uint
 Chalk.Catalog.DialectProfileDescriptor.DatabaseMajorVersion.init -> void
 static Chalk.Catalog.DialectProfiles.Oracle.get -> Chalk.Catalog.DialectProfileDescriptor!
 static Chalk.Catalog.DialectProfiles.WithDatabaseMajorVersion(this Chalk.Catalog.DialectProfileDescriptor! profile, uint majorVersion) -> Chalk.Catalog.DialectProfileDescriptor!
+Chalk.Catalog.ColumnDescriptor.Utf16InSource.get -> bool
+Chalk.Catalog.ColumnDescriptor.Utf16InSource.init -> void
+Chalk.Catalog.DialectProfileDescriptor.BinaryFunctionsCountBytes.get -> bool
+Chalk.Catalog.DialectProfileDescriptor.BinaryFunctionsCountBytes.init -> void
+static Chalk.Catalog.DialectProfiles.WithBinaryFunctionsCountBytes(this Chalk.Catalog.DialectProfileDescriptor! profile, bool binaryFunctionsCountBytes) -> Chalk.Catalog.DialectProfileDescriptor!

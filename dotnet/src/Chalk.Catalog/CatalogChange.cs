@@ -93,6 +93,7 @@ internal sealed class CatalogChange
     [
         nameof(ColumnDescriptor.Name), nameof(ColumnDescriptor.Type), nameof(ColumnDescriptor.Statistics),
         nameof(ColumnDescriptor.StringsDifferInSource), nameof(ColumnDescriptor.PaddedLength),
+        nameof(ColumnDescriptor.Utf16InSource),
     ];
 
     /// <inheritdoc cref="CatalogMembers"/>
@@ -219,7 +220,8 @@ internal readonly record struct TableChange(int Schema, int Table, TableDescript
             if (!string.Equals(was[c].Name, now[c].Name, StringComparison.Ordinal)
                 || was[c].Type != now[c].Type
                 || was[c].StringsDifferInSource != now[c].StringsDifferInSource
-                || was[c].PaddedLength != now[c].PaddedLength)
+                || was[c].PaddedLength != now[c].PaddedLength
+                || was[c].Utf16InSource != now[c].Utf16InSource)
             {
                 return false;
             }

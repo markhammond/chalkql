@@ -26,6 +26,9 @@ internal static class FunctionProbes
         await PowerAsync(context, ct).ConfigureAwait(false),
         await ExpAsync(context, ct).ConfigureAwait(false),
         await TruncateAsync(context, ct).ConfigureAwait(false),
+        .. context.Profile.BinaryFunctionsCountBytes
+            ? [await BinaryAsync(context, ct).ConfigureAwait(false)]
+            : Array.Empty<ConformanceFinding>(),
     ];
 
     /// <summary>One value a probe asks for: the SQL, the type to read it as, and Chalk's answer.</summary>
@@ -208,6 +211,40 @@ internal static class FunctionProbes
     }
 
     /// <summary>
+    /// D416: what <c>BinaryFunctionsCountBytes</c> claims of the declared functions, over bytes written as
+    /// the planner writes them, and that two binary values compare byte by byte from the left, each byte a
+    /// number from 0 to 255.
+    /// </summary>
+    private static Task<ConformanceFinding> BinaryAsync(ConformanceContext context, CancellationToken ct)
+    {
+        string Bytes(string hex) => Is(context, "mssql") ? $"0x{hex}" : $"X'{hex}'";
+        Case Holds(string condition) => new($"CASE WHEN {condition} THEN 1 ELSE 0 END", ChalkType.Int64(true), "1");
+        List<Case> cases = [Holds($"{Bytes("7F")} < {Bytes("80")}"), Holds($"{Bytes("AB")} < {Bytes("AB00")}")];
+        var asked = new List<FunctionId>();
+        void Ask(FunctionId function, params string[] conditions)
+        {
+            if (context.Capabilities.PushableFunctions.Contains(function))
+            {
+                asked.Add(function);
+                cases.AddRange(conditions.Select(Holds));
+            }
+        }
+
+        Ask(FunctionId.OctetLength, $"OCTET_LENGTH({Bytes("ABCDEF")}) = 3", $"OCTET_LENGTH({Bytes("00")}) = 1");
+        Ask(FunctionId.Substring, $"SUBSTRING({Bytes("ABCDEF")} FROM 2 FOR 1) = {Bytes("CD")}");
+        Ask(FunctionId.Position, $"POSITION({Bytes("CD")} IN {Bytes("ABCDEF")}) = 2", $"POSITION({Bytes("BC")} IN {Bytes("ABCDEF")}) = 0");
+        Ask(FunctionId.Concat, $"{Bytes("AB")} || {Bytes("CD")} = {Bytes("ABCD")}");
+        return CheckAsync(
+            context,
+            "functions over binary values",
+            asked.Count == 0 ? [FunctionId.OctetLength] : asked,
+            "BinaryFunctionsCountBytes: they work in bytes, as Chalk's do, and binary values compare byte by byte, each from 0 to 255",
+            cases,
+            ct,
+            "Clear the claim with WithBinaryFunctionsCountBytes(false)");
+    }
+
+    /// <summary>
     /// Asks every case in one statement, over the row whose <c>int_value</c> is -7, and compares the
     /// answers with Chalk's. Not declared is skipped; an error, where Chalk answers, is a failure.
     /// </summary>
@@ -217,7 +254,8 @@ internal static class FunctionProbes
         IReadOnlyList<FunctionId> functions,
         string claim,
         IReadOnlyList<Case> cases,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? advice = null)
     {
         var declared = functions.Where(context.Capabilities.PushableFunctions.Contains).ToList();
         var names = string.Join(" and ", functions.Select(f => $"FunctionId.{f}"));
@@ -238,7 +276,7 @@ internal static class FunctionProbes
             + $" FROM {context.TableName()} WHERE {number} = -7";
         IReadOnlyList<ColumnDescriptor> columns =
             [.. cases.Select((c, i) => new ColumnDescriptor { Name = "v" + i, Type = c.Type })];
-        var remove = $"Remove {string.Join(" and ", declared.Select(f => $"FunctionId.{f}"))} from "
+        var remove = advice ?? $"Remove {string.Join(" and ", declared.Select(f => $"FunctionId.{f}"))} from "
             + "PushableFunctions";
 
         IReadOnlyList<object?[]> rows;

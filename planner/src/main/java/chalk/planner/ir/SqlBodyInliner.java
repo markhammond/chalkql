@@ -414,6 +414,16 @@ public final class SqlBodyInliner extends SqlShuttle {
               // F349: a library's CONCAT as the || it stands for.
               : ConcatConvertlet.applies(call)
                   ? ConcatConvertlet.INSTANCE
+              // F465: a cast to VARCHAR(n) or CHAR(n) keeps the first n characters.
+              : CastToLengthConvertlet.applies(call)
+                  ? CastToLengthConvertlet.INSTANCE
+              // D414: LEFT and RIGHT as the characters they keep.
+              : call.getOperator() == chalk.planner.plan.ChalkOperatorTable.LEFT
+                      || call.getOperator() == chalk.planner.plan.ChalkOperatorTable.RIGHT
+                  ? LeftRightConvertlet.INSTANCE
+              // D415: the ordinary functions that are other expressions by a short name.
+              : WrittenOutConvertlets.get(call) != null
+                  ? WrittenOutConvertlets.get(call)
               // D337: TIMESTAMPDIFF stays the call the IR has a function for.
               : call.getKind() == org.apache.calcite.sql.SqlKind.TIMESTAMP_DIFF
                       && TimestampDiffConvertlet.unitOf(call) != null
@@ -478,7 +488,12 @@ public final class SqlBodyInliner extends SqlShuttle {
 
   private static SqlNode parse(UserFunction declaration) {
     try {
-      return SqlParser.create(declaration.sqlText(), parserConfig()).parseExpression();
+      return chalk.planner.plan.ReservedWords.parse(
+              declaration.sqlText(),
+              parserConfig(),
+              word -> null,
+              text -> SqlParser.create(text, parserConfig()).parseExpression())
+          .node();
     } catch (SqlParseException e) {
       throw new UnsupportedFeatureException(
           ErrorCode.INVALID_FUNCTION,
@@ -544,7 +559,12 @@ public final class SqlBodyInliner extends SqlShuttle {
 
   private static SqlNode parseQuery(UserFunction declaration) {
     try {
-      return SqlParser.create(declaration.sqlText(), parserConfig()).parseQuery();
+      return chalk.planner.plan.ReservedWords.parse(
+              declaration.sqlText(),
+              parserConfig(),
+              word -> null,
+              text -> SqlParser.create(text, parserConfig()).parseQuery())
+          .node();
     } catch (SqlParseException e) {
       throw new chalk.planner.catalog.InvalidCatalogException(
           chalk.planner.ErrorCode.INVALID_FUNCTION,
