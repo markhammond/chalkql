@@ -519,7 +519,10 @@ public final class PushdownGate {
    */
   private boolean comparison(RexCall call) {
     boolean equality = call.getKind() == SqlKind.EQUALS || call.getKind() == SqlKind.NOT_EQUALS;
-    return allPushable(call) && !comparesStrings(call, equality) && !truncates(call);
+    return allPushable(call)
+        && !comparesStrings(call, equality)
+        && !truncates(call)
+        && !readsTheSessionsZone(call);
   }
 
   /**
@@ -726,7 +729,10 @@ public final class PushdownGate {
       // The same database reads HEXTORAW('') as NULL, so `code <> X''` would keep no row.
       return false;
     }
-    if (node instanceof RexInputRef || node instanceof RexLiteral) {
+    if (node instanceof RexLiteral literal) {
+      return !miscountsItsUnit(literal);
+    }
+    if (node instanceof RexInputRef) {
       return true;
     }
     if (node instanceof RexDynamicParam) {
@@ -794,6 +800,9 @@ public final class PushdownGate {
           !truncates(call.getType())
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
+              && !readsTheSessionsZone(call)
+              && !roundsDigitsOfASecond(call)
+              && !castsToATypeItHasNot(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
               && !roundsIntoADecimalOtherwise(call)
@@ -1001,7 +1010,74 @@ public final class PushdownGate {
         && !unsupportedFunctions.contains(id)
         && !answersOverBytesOtherwise(call, id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
-        && !divisorMayBeZeroThere(call);
+        && !divisorMayBeZeroThere(call)
+        && !dividesAnInterval(call)
+        && !readsTheSessionsZone(call);
+  }
+
+  /**
+   * F429: an interval in quarters, weeks or parts of a second, whose text Calcite counts in months, days
+   * or seconds beside the unit it was written in: {@code '9' QUARTER} for three of them. It goes to a SQL
+   * source only where its dialect writes the unit the text counts ({@link
+   * SourceDialects#writesTheUnitAnIntervalCounts}); a dialect that has the unit would add another length.
+   */
+  private boolean miscountsItsUnit(RexLiteral literal) {
+    org.apache.calcite.sql.SqlIntervalQualifier qualifier = literal.getType().getIntervalQualifier();
+    return qualifier != null
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && qualifier.timeUnitRange.startUnit != qualifier.typeName().getStartUnit()
+        && !SourceDialects.writesTheUnitAnIntervalCounts(dialect());
+  }
+
+  /**
+   * F429: Calcite's own division of an interval, which {@code TIMESTAMPADD(MICROSECOND, n, ts)} is
+   * planned with and which it writes {@code /INT}: no database reads that, so ChalkQL divides. A source
+   * that interprets the pushed plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean dividesAnInterval(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && (call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.DIVIDE_INTEGER
+            || call.getOperator()
+                == org.apache.calcite.sql.fun.SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER);
+  }
+
+  /**
+   * F426: what a database would answer in its session's time zone and ChalkQL answers in UTC, a
+   * {@code TIMESTAMP WITH TIME ZONE} read as a date for one ({@link UtcTimestamps#readsAZone}), goes
+   * to a SQL source only where its dialect is written the zone ({@link
+   * SourceDialects#readsInstantsInUtc}). A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean readsTheSessionsZone(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && UtcTimestamps.readsAZone(call)
+        && !SourceDialects.readsInstantsInUtc(dialect());
+  }
+
+  /**
+   * F430: a time or a timestamp cast to fewer digits of a second, which ChalkQL cuts and a database
+   * rounds, goes to a SQL source only where its dialect is written the cut ({@link
+   * SourceDialects#cutsDigitsAsChalkDoes}). A cast to as many digits as the source ever stores drops none
+   * there, whatever the column's type says. A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean roundsDigitsOfASecond(RexCall cast) {
+    int stored = profile.getMaxTimestampPrecision();
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && TimestampDigits.drops(cast)
+        && (stored <= 0 || cast.getType().getPrecision() < stored)
+        && !SourceDialects.cutsDigitsAsChalkDoes(dialect(), cast);
+  }
+
+  /**
+   * F431: a cast to a date, a time or a timestamp, sent to a database that has no such type. SQLite reads
+   * the type's name as a number's: {@code CAST(ts AS DATE)} of 7 March 2026 is 2026 there, equal to no
+   * date, so a filter on it kept no row and said nothing. ChalkQL makes the cast.
+   */
+  private boolean castsToATypeItHasNot(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && org.apache.calcite.sql.type.SqlTypeUtil.isDatetime(cast.getType())
+        && !SourceDialects.hasDatetimeTypes(dialect());
   }
 
   /**

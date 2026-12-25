@@ -2262,6 +2262,29 @@ for a timestamp, `CURRENT_TIMESTAMP(9)`, and up to 6 for a time, `CURRENT_TIME(0
 source is never sent the current time, so it cannot use a "now" of its own. A comparison
 with it is made in the host.
 
+### The date of a timestamp with a time zone
+
+A `TIMESTAMP WITH TIME ZONE` is read in UTC, wherever its table is: its date, its time of
+day, and the day or the month after it. `CAST(placed_at AS DATE)` for 1 February 02:30 UTC
+is 1 February, also over a database whose session is in New York. Compared with a
+`TIMESTAMP` or a `DATE`, that side is read as UTC too.
+
+PostgreSQL and DuckDB are told the zone in the statement, `AT TIME ZONE 'UTC'`, so they
+still do the work, and their `TimeZone` setting changes nothing. Any other database would
+read its session's zone, so ChalkQL reads the timestamp itself.
+
+To find one day's rows, compare the column with two bounds, which can use an index on it:
+
+```sql
+WHERE placed_at >= DATE '2026-02-01' AND placed_at < DATE '2026-02-02'
+```
+
+Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at AS DATE)`:
+
+```sql
+CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
+```
+
 ### Text cut to a length
 
 `CAST(x AS VARCHAR(n))` keeps the first `n` characters, whether `x` is a column, a parameter or
@@ -2351,6 +2374,15 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
+
+`CAST` of a timestamp to fewer digits of a second cuts them and never rounds: 12:00:00.99 is
+12:00:00. `TIMESTAMP` with no precision written has none, so `CAST(ts AS TIMESTAMP)` keeps
+whole seconds, and `CAST(ts AS TIMESTAMP(6))` the microseconds. PostgreSQL and DuckDB would
+round, so they are sent `DATE_TRUNC` for seconds and milliseconds. ChalkQL makes a cast to 1,
+2, 4 or 5 digits itself.
+
+> **Known exception:** over DuckDB, a `TIMESTAMP_NS` from before 1970 can come back a unit late
+> when cast to fewer digits, because DuckDB drops its nanoseconds towards 1970 first.
 
 `CAST` of text to a timestamp reads it as PostgreSQL and DuckDB do, whatever the machine's
 time zone. A zone the text writes, an offset such as `+02:00` or a `Z`, names an instant:

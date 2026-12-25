@@ -14,17 +14,25 @@ import org.apache.calcite.sql.SqlNodeList;
 import org.apache.calcite.sql.fun.SqlCase;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.SqlTypeFamily;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.implicit.TypeCoercionImpl;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
- * Calcite's implicit casts, without those between bytes and text. Calcite reads bytes as the text of
- * their hexadecimal digits, so {@code CHAR_LENGTH(X'ABCDEF')} was 6 and {@code X'616263' = '616263'}
- * was true. No database measured reads them so, and no two agree on another text: a source sent the
- * cast answered 3, 8 or 12 for the length of the same three bytes. A statement that mixes the two is
- * refused, naming the cast to write (D416).
+ * Calcite's implicit casts, without those between bytes and text, and with one it leaves out: a {@code
+ * TIMESTAMP} compared with a {@code TIMESTAMP WITH TIME ZONE}.
+ *
+ * <p>Calcite reads bytes as the text of their hexadecimal digits, so {@code CHAR_LENGTH(X'ABCDEF')} was 6
+ * and {@code X'616263' = '616263'} was true. No database measured reads them so, and no two agree on
+ * another text: a source sent the cast answered 3, 8 or 12 for the length of the same three bytes. A
+ * statement that mixes the two is refused, naming the cast to write (D416).
+ *
+ * <p>Calcite casts a date compared with either kind of timestamp, and the two sides of an {@code =}, and
+ * leaves {@code zoned > TIMESTAMP '2026-02-01 01:00:00'} and {@code zoned BETWEEN …} with two types (F428).
+ * ChalkQL's executors compare one type, so the statement failed; a database compared them in its session's
+ * time zone. The {@code TIMESTAMP} is now cast to the instant it is in UTC, as {@code =} casts it.
  */
 public final class ChalkTypeCoercion extends TypeCoercionImpl {
   /** What a refusal says after naming what was mixed. */
@@ -43,6 +51,11 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
             || SqlTypeUtil.isCharacter(a) && SqlTypeUtil.isBinary(b));
   }
 
+  private static boolean isInstantAndWallClock(RelDataType left, RelDataType right) {
+    return (UtcTimestamps.isInstant(left) && right.getSqlTypeName() == SqlTypeName.TIMESTAMP)
+        || (left.getSqlTypeName() == SqlTypeName.TIMESTAMP && UtcTimestamps.isInstant(right));
+  }
+
   @Override
   public @Nullable RelDataType implicitCast(RelDataType in, SqlTypeFamily expected) {
     RelDataType cast = super.implicitCast(in, expected);
@@ -52,7 +65,17 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
   @Override
   public @Nullable RelDataType commonTypeForBinaryComparison(
       @Nullable RelDataType type1, @Nullable RelDataType type2) {
-    return mixes(type1, type2) ? null : super.commonTypeForBinaryComparison(type1, type2);
+    if (type1 == null || type2 == null || mixes(type1, type2)) {
+      return null;
+    }
+    if (!isInstantAndWallClock(type1, type2)) {
+      return super.commonTypeForBinaryComparison(type1, type2);
+    }
+    return factory.createTypeWithNullability(
+        factory.createSqlType(
+            SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE,
+            Math.max(type1.getPrecision(), type2.getPrecision())),
+        type1.isNullable() || type2.isNullable());
   }
 
   @Override

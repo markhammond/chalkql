@@ -42,6 +42,9 @@ import org.apache.calcite.sql.type.SqlTypeName;
  * <p>Integer arithmetic is folded only when its result fits. Calcite evaluates {@code +} as Java
  * does, so {@code 2147483647 + 1} folded to -2147483648 where the same over a column is an error. It
  * is evaluated here with Calcite's checked operators, and what they raise on is left unreduced.
+ *
+ * <p>A timestamp and an interval are folded by {@link ChalkDatetimes}, to the digit: Calcite evaluates
+ * both as whole milliseconds.
  */
 public final class ChalkRexExecutor implements RexExecutor {
   private final RexExecutor delegate;
@@ -59,9 +62,10 @@ public final class ChalkRexExecutor implements RexExecutor {
     // (NULL, 3) > ('M', 0), which is unknown, came out TRUE.
     List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
     for (RexNode expression : constExps) {
-      // A cast between bytes and text is folded as UTF-8 (D416), and then a cut to a length by
-      // Chalk's own count of characters (F465).
-      RexNode cast = Utf8Cast.fold(rexBuilder, ChalkRounding.fold(rexBuilder, expression), this);
+      // A timestamp moved by an interval is folded to the digit (F425), a cast between bytes and text as
+      // UTF-8 (D416), and then a cut to a length by Chalk's own count of characters (F465).
+      RexNode moved = ChalkDatetimes.fold(rexBuilder, ChalkRounding.fold(rexBuilder, expression));
+      RexNode cast = Utf8Cast.fold(rexBuilder, moved, this);
       rounded.add(RowComparisons.expandAll(rexBuilder, TextCut.fold(rexBuilder, cast, this)));
     }
 
@@ -144,14 +148,16 @@ public final class ChalkRexExecutor implements RexExecutor {
   }
 
   /**
-   * Whether {@code expression} must not be folded: it calls a declared function, or it still rounds
-   * something {@link ChalkRounding} could not fold, which Calcite's evaluation would round its own
-   * way, or it still cuts a text {@link TextCut} could not, which Calcite cannot evaluate, or it still
-   * casts between bytes and text, which Calcite would write as hexadecimal digits.
+   * Whether {@code expression} must not be folded: it calls a declared function, or it still does
+   * something {@link ChalkRounding} or {@link ChalkDatetimes} could not fold, which Calcite's
+   * evaluation would round its own way, or it still cuts a text {@link TextCut} could not, which
+   * Calcite cannot evaluate, or it still casts between bytes and text, which Calcite would write as
+   * hexadecimal digits.
    */
   private static boolean keptAsWritten(RexNode expression) {
     return callsUserFunction(expression)
         || ChalkRounding.roundsSomething(expression)
+        || ChalkDatetimes.losesDigits(expression)
         || TextCut.cutsSomething(expression)
         || Utf8Cast.castsSomething(expression);
   }

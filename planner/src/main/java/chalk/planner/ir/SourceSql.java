@@ -314,10 +314,11 @@ public final class SourceSql {
      * The subtree this converter is given, with the dialect's own operator substituted wherever the
      * standard one would mean something else there (F27, ADR 0027).
      *
-     * <p>Two substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
-     * dialect whose {@code /} is real division; and one whose result type is a DECIMAL, on a
-     * dialect whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}).
-     * They are made here rather than in the dialect because only the rel tree knows the type — a
+     * <p>Four substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
+     * dialect whose {@code /} is real division; one whose result type is a DECIMAL, on a dialect
+     * whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}); what a dialect
+     * would read in its session's time zone (F426, {@link chalk.planner.plan.UtcTimestamps}); and a
+     * timestamp's digits it would round (F430, {@link chalk.planner.plan.TimestampDigits}). They are made here rather than in the dialect because only the rel tree knows the type — a
      * {@code SqlCall} carries none — and on the way in rather than by overriding a visit method
      * because {@code SqlImplementor.visitRoot} is final and every {@code Project}, {@code Filter}
      * and {@code Join} would otherwise need its own override.
@@ -375,10 +376,27 @@ public final class SourceSql {
                       rel instanceof org.apache.calcite.rel.core.Filter
                           || rel instanceof org.apache.calcite.rel.core.Join));
 
+      // F426: a TIMESTAMP WITH TIME ZONE read on a calendar, in UTC rather than the session's zone.
+      RelNode inUtc =
+          SourceDialects.readsInstantsInUtc(dialect)
+              ? substitute(
+                  tested,
+                  rel -> chalk.planner.plan.UtcTimestamps.shuttle(rel.getCluster().getRexBuilder()))
+              : tested;
+
+      // F430: a timestamp cast to fewer digits, cut rather than rounded. After the zones, whose casts of
+      // an instant are by then casts of its wall clock.
+      RelNode cut =
+          SourceDialects.cutsDigits(dialect)
+              ? substitute(
+                  inUtc,
+                  rel -> chalk.planner.plan.TimestampDigits.shuttle(rel.getCluster().getRexBuilder()))
+              : inUtc;
+
       // Design 93: a UTF-16 column ordered, searched or transformed through the dialect's conversion
       // to a character set that orders by code point; compared for equality as stored.
       SqlOperator conversion = SourceDialects.utf16Conversion(dialect);
-      RelNode converted = conversion == null ? tested : Utf16Converted.apply(tested, conversion);
+      RelNode converted = conversion == null ? cut : Utf16Converted.apply(cut, conversion);
 
       return substitute(converted, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
     }
