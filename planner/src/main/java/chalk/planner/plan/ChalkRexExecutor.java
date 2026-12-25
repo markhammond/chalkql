@@ -1,11 +1,16 @@
 package chalk.planner.plan;
 
 import java.util.List;
+import java.util.Map;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexExecutor;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexVisitorImpl;
+import org.apache.calcite.sql.SqlOperator;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
+import org.apache.calcite.sql.type.SqlTypeName;
 
 /**
  * Constant folding, minus the expressions the planner has no business evaluating (D78, V32).
@@ -33,6 +38,10 @@ import org.apache.calcite.rex.RexVisitorImpl;
  * up, so {@code CAST(1.5 AS INTEGER)} folded to 1 and {@code ROUND(655.925E0, 2)} to 655.93, where
  * the same over a column gave 2 and 655.92. What Chalk's rule cannot fold here is left unreduced, and
  * the executor evaluates it.
+ *
+ * <p>Integer arithmetic is folded only when its result fits. Calcite evaluates {@code +} as Java
+ * does, so {@code 2147483647 + 1} folded to -2147483648 where the same over a column is an error. It
+ * is evaluated here with Calcite's checked operators, and what they raise on is left unreduced.
  */
 public final class ChalkRexExecutor implements RexExecutor {
   private final RexExecutor delegate;
@@ -70,10 +79,67 @@ public final class ChalkRexExecutor implements RexExecutor {
     }
 
     List<RexNode> reduced = new java.util.ArrayList<>(reducible.size());
-    delegate.reduce(rexBuilder, reducible, reduced);
+    evaluate(rexBuilder, reducible, reduced);
     int next = 0;
     for (int i = 0; i < constExps.size(); i++) {
       reducedValues.add(keptAsWritten(rounded.get(i)) ? constExps.get(i) : reduced.get(next++));
+    }
+  }
+
+  /**
+   * Adds each expression's value, or the expression itself where it has none. Calcite evaluates a
+   * batch as one program, so one expression that raises stops the others: then each is tried alone.
+   */
+  private void evaluate(RexBuilder rexBuilder, List<RexNode> expressions, List<RexNode> values) {
+    Checked checking = new Checked(rexBuilder);
+    List<RexNode> checked = new java.util.ArrayList<>(checking.visitList(expressions));
+    List<RexNode> evaluated = new java.util.ArrayList<>(checked.size());
+    delegate.reduce(rexBuilder, checked, evaluated);
+
+    boolean none = true;
+    for (int i = 0; i < checked.size(); i++) {
+      none &= evaluated.get(i) == checked.get(i);
+    }
+    if (none && checking.found && expressions.size() > 1) {
+      for (RexNode expression : expressions) {
+        evaluate(rexBuilder, List.of(expression), values);
+      }
+      return;
+    }
+
+    for (int i = 0; i < checked.size(); i++) {
+      values.add(evaluated.get(i) == checked.get(i) ? expressions.get(i) : evaluated.get(i));
+    }
+  }
+
+  /** Puts the operators that raise in place of those that wrap, for integers. */
+  private static final class Checked extends RexShuttle {
+    private static final Map<SqlOperator, SqlOperator> RAISING =
+        Map.of(
+            SqlStdOperatorTable.PLUS, SqlStdOperatorTable.CHECKED_PLUS,
+            SqlStdOperatorTable.MINUS, SqlStdOperatorTable.CHECKED_MINUS,
+            SqlStdOperatorTable.MULTIPLY, SqlStdOperatorTable.CHECKED_MULTIPLY,
+            SqlStdOperatorTable.DIVIDE, SqlStdOperatorTable.CHECKED_DIVIDE,
+            SqlStdOperatorTable.DIVIDE_INTEGER, SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER,
+            SqlStdOperatorTable.UNARY_MINUS, SqlStdOperatorTable.CHECKED_UNARY_MINUS);
+
+    private final RexBuilder rexBuilder;
+    private boolean found;
+
+    Checked(RexBuilder rexBuilder) {
+      this.rexBuilder = rexBuilder;
+    }
+
+    @Override
+    public RexNode visitCall(RexCall call) {
+      RexNode visited = super.visitCall(call);
+      if (visited instanceof RexCall inner
+          && RAISING.containsKey(inner.getOperator())
+          && SqlTypeName.INT_TYPES.contains(inner.getType().getSqlTypeName())) {
+        found = true;
+        return rexBuilder.makeCall(inner.getType(), RAISING.get(inner.getOperator()), inner.getOperands());
+      }
+      return visited;
     }
   }
 
