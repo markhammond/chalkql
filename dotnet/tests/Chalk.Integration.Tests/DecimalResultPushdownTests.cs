@@ -289,7 +289,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
     private async Task<ISourceRuntime> PostgresAsync()
     {
         var connection = postgres.Fixture.CreateDatabase(
-            "amounts_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases));
+            "amounts_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         await using var create = new NpgsqlCommand(Table, db);

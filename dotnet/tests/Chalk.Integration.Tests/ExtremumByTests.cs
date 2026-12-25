@@ -205,7 +205,7 @@ public sealed class ExtremumByTests(SharedSidecar sidecar, SharedPostgres postgr
                     .Dialect(DialectProfiles.DuckDb).Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb)).DiscoverTables().Build();
                 break;
             case "postgresql":
-                var database = postgres.Fixture.CreateDatabase("extremum_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases));
+                var database = postgres.Fixture.CreateDatabase("extremum_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
                 await RunAsync(new NpgsqlConnection(database));
                 source = new AdoSourceBuilder("db", NpgsqlFactory.Instance, database, "public")
                     .Dialect(DialectProfiles.PostgreSql).Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql)).DiscoverTables().Build();
