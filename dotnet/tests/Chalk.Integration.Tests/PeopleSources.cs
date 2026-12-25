@@ -16,16 +16,22 @@ using Npgsql;
 namespace Chalk.Integration.Tests;
 
 /// <summary>
-/// A few names and numbers held four ways: .NET objects, under each executor, SQLite, DuckDB and
+/// A few names, numbers and dates held four ways: .NET objects, under each executor, SQLite, DuckDB and
 /// PostgreSQL. For tests that ask one question of every source.
 /// </summary>
 internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgres) : IAsyncDisposable
 {
-    private sealed record Person(int Id, string? Name, long? Qty);
+    private sealed record Person(int Id, string? Name, long? Qty, DateOnly? Joined, [property: ChalkColumn(Precision = 6)] DateTime? Seen);
 
     private static readonly Person[] People =
     [
-        new(1, "SMITH", 12345), new(2, "ab", 7), new(3, "abc", -45), new(4, "a\U0001F600bc", 0), new(5, "", 1), new(6, " x y", 2), new(7, null, null),
+        new(1, "SMITH", 12345, new(2024, 2, 10), new(2024, 2, 10, 10, 20, 30)),
+        new(2, "ab", 7, new(2023, 12, 31), new(2023, 12, 31, 23, 59, 59)),
+        new(3, "abc", -45, new(2024, 3, 31), new(2024, 3, 31, 0, 0, 0)),
+        new(4, "a\U0001F600bc", 0, new(1969, 12, 30), new(1969, 12, 30, 6, 0, 0)),
+        new(5, "", 1, new(2100, 2, 28), new(2100, 2, 28, 12, 0, 0)),
+        new(6, " x y", 2, new(9999, 12, 31), new(9999, 12, 31, 23, 59, 59)),
+        new(7, null, null, null, null),
     ];
 
     private readonly List<IAsyncDisposable> _held = [];
@@ -95,9 +101,9 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
         .Build();
 
     private static string Script() =>
-        "CREATE TABLE people (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(10), qty BIGINT);"
+        "CREATE TABLE people (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(10), qty BIGINT, joined DATE, seen TIMESTAMP(6));"
         + string.Concat(People.Select(p => string.Create(
-            CultureInfo.InvariantCulture, $"INSERT INTO people VALUES ({p.Id}, {Shown(p.Name)}, {(p.Qty is null ? "NULL" : p.Qty)});")));
+            CultureInfo.InvariantCulture, $"INSERT INTO people VALUES ({p.Id}, {Shown(p.Name)}, {(p.Qty is null ? "NULL" : p.Qty)}, {Shown(p.Joined?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))}, {Shown(p.Seen?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))});")));
 
     private async Task<ISourceRuntime> SqliteAsync()
     {
@@ -133,7 +139,9 @@ internal sealed class PeopleSources(SharedSidecar sidecar, SharedPostgres postgr
     private async Task<ISourceRuntime> PostgresAsync()
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
-        var connectionString = postgres.Fixture.CreateDatabase("people_" + Guid.NewGuid().ToString("N")[..8]);
+        // Each test has a database of its own, whose pool would keep a connection open after it and
+        // leave the server none to give.
+        var connectionString = postgres.Fixture.CreateDatabase("people_" + Guid.NewGuid().ToString("N")[..8]) + ";Pooling=false";
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(Ct);
         await using var create = new NpgsqlCommand("DROP TABLE IF EXISTS people; " + Script(), connection);

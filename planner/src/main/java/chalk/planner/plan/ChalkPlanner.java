@@ -241,14 +241,17 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     }
     ensure(State.STATE_2_READY);
     String sql = read(reader);
-    SqlNode sqlNode =
+    ReservedWords.Parsed<SqlNode> parsed =
         ReservedWords.parse(
-                sql,
-                parserConfig,
-                this::catalogName,
-                text -> SqlParser.create(text, parserConfig).parseStmt())
-            .node();
+            sql,
+            parserConfig,
+            this::catalogName,
+            text -> SqlParser.create(text, parserConfig).parseStmt());
+    SqlNode sqlNode = parsed.node();
     String ambiguous = ReservedWords.ambiguity(sqlNode, word -> columnOfNamedTable(sqlNode, word));
+    if (ambiguous == null) {
+      ambiguous = ReservedWords.ambiguousLabel(sqlNode, parsed.labels());
+    }
     if (ambiguous != null) {
       throw new SqlParseException(ambiguous + ".", sqlNode.getParserPosition(), null, null, null);
     }
@@ -514,7 +517,6 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         sqlValidatorConfig
             .withDefaultNullCollation(connectionConfig.defaultNullCollation())
             .withLenientOperatorLookup(connectionConfig.lenientOperatorLookup())
-            .withConformance(connectionConfig.conformance())
             .withIdentifierExpansion(true)) {
       private final ParameterBesideInterval besideInterval = new ParameterBesideInterval();
 
