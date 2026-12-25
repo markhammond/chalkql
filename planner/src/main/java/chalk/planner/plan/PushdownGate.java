@@ -925,7 +925,8 @@ public final class PushdownGate {
     if (TextCut.is(call)
         && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
         && SourceDialects.cutsTextAsChalkDoes(dialect())) {
-      return !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_SUBSTRING);
+      return !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_SUBSTRING)
+          && (!TextCut.isLast(call) || SourceDialects.keepsLastCharactersAsChalkDoes(dialect(), TextCut.length(call)));
     }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {
