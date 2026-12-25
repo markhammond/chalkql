@@ -126,6 +126,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       return rowComparison(call, type);
     }
 
+    // The last characters of a text, which the IR says as a SUBSTRING from there (D414).
+    if (chalk.planner.plan.TextCut.isLast(call)) {
+      return convert(chalk.planner.plan.TextCut.expandLast(rexBuilder, call));
+    }
+
     switch (call.getKind()) {
       case CAST, SAFE_CAST -> {
         Expr count = intervalCount(call, type);
@@ -340,6 +345,19 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
         .build();
   }
 
+  /** Functions over text alone. Calcite takes a binary value for some of them. */
+  private static final java.util.Set<FunctionId> TEXT_ONLY =
+      java.util.EnumSet.of(
+          FunctionId.FUNCTION_ID_UPPER,
+          FunctionId.FUNCTION_ID_LOWER,
+          FunctionId.FUNCTION_ID_CHAR_LENGTH,
+          FunctionId.FUNCTION_ID_TRIM,
+          FunctionId.FUNCTION_ID_LTRIM,
+          FunctionId.FUNCTION_ID_RTRIM,
+          FunctionId.FUNCTION_ID_REPLACE,
+          FunctionId.FUNCTION_ID_LIKE,
+          FunctionId.FUNCTION_ID_ILIKE);
+
   private Expr scalarCall(RexCall call, Type type) {
     chalk.planner.catalog.UserFunction declared =
         chalk.planner.plan.UserOperators.declarationOf(call.getOperator());
@@ -351,6 +369,16 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
         call.getOperands().stream()
             .anyMatch(operand -> operand.getType().getSqlTypeName() == SqlTypeName.SYMBOL);
     FunctionId function = FunctionMapping.scalar(call.getOperator(), temporalUnit);
+
+    if (TEXT_ONLY.contains(function)
+        && call.getOperands().stream()
+            .anyMatch(o -> org.apache.calcite.sql.type.SqlTypeUtil.isBinary(o.getType()))) {
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_FUNCTION,
+          call.getOperator().getName() + " over a binary value",
+          "It reads characters, and databases disagree on whether bytes are any. SUBSTRING, LEFT,"
+              + " RIGHT, POSITION, OVERLAY, LENGTH and || count and join bytes.");
+    }
 
     // D312: the statement's own LIKEs were checked at validation, with positions; this catches a
     // pattern that became a literal only once constants were folded, wherever the call will run.

@@ -65,8 +65,8 @@ public sealed class PlannerErrorTests(SharedSidecar sidecar)
     /// which names only the token it met and the many it expected. Quoted, the name plans.
     /// </summary>
     [Theory]
-    [InlineData("SELECT 1 AS at FROM bars")]
-    [InlineData("SELECT f.at FROM (SELECT 1 AS \"at\" FROM bars) f")]
+    [InlineData("SELECT at FROM bars")]
+    [InlineData("SELECT f.at FROM bars f")]
     public async Task A_reserved_word_used_as_a_name_is_named(string sql)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
@@ -76,6 +76,9 @@ public sealed class PlannerErrorTests(SharedSidecar sidecar)
         Assert.Equal(PlanErrorKinds.Parse, error.Kind);
         Assert.Contains("'at' is a reserved word: to use it as a name, quote it as \"at\".", error.Message, StringComparison.Ordinal);
         await PlanAsync("SELECT f.\"at\" FROM (SELECT 1 AS \"at\" FROM bars) f");
+
+        // Given after AS, it is a name with or without the quotes.
+        await PlanAsync("SELECT f.at FROM (SELECT 1 AS at FROM bars) f");
     }
 
     /// <summary>A parse error at a word that is not reserved reads as it did.</summary>
