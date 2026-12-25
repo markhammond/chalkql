@@ -132,6 +132,7 @@ public final class Leakproof {
         || chalk.planner.ReservedNames.CTX.equalsIgnoreCase(call.getOperator().getName())
         || (call.getKind() == SqlKind.CAST && RexUtil.isLosslessCast(call))
         || substringOfLiteralLength(call)
+        || chalk.planner.plan.TextCut.is(call)
         || roundingOfFloatingPoint(call)
         || floatingPointArithmetic(call)
         || declaredLeakproof(call);

@@ -2216,6 +2216,13 @@ for a timestamp, `CURRENT_TIMESTAMP(9)`, and up to 6 for a time, `CURRENT_TIME(0
 source is never sent the current time, so it cannot use a "now" of its own. A comparison
 with it is made in the host.
 
+### Text cut to a length
+
+`CAST(x AS VARCHAR(n))` keeps the first `n` characters, whether `x` is a column, a parameter or
+a constant, and whichever source holds it. An emoji is one character. `CHAR(n)` cuts the same
+way. A filter such as `CAST(name AS VARCHAR(4)) = 'Acme'` is still sent to SQLite, DuckDB,
+PostgreSQL, MySQL and Oracle.
+
 ### Dates and times as text
 
 `CAST` of a `DATE`, a `TIME` or a `TIMESTAMP` to `VARCHAR` writes it as PostgreSQL and
@@ -4678,7 +4685,7 @@ The conditions that cannot leak still reach the source and its indexes. They are
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
 `TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING` with a literal
-length, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
+length, a cast of text to `VARCHAR(n)`, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

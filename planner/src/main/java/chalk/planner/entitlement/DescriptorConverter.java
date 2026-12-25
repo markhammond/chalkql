@@ -32,7 +32,6 @@ import org.apache.calcite.sql.validate.SqlNameMatcher;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorUtil;
 import org.apache.calcite.sql2rel.SqlToRelConverter;
-import org.apache.calcite.sql2rel.StandardConvertletTable;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -310,7 +309,7 @@ public final class DescriptorConverter {
 
     SqlToRelConverter converter =
         new SqlToRelConverter(
-            null, validator, catalogReader, cluster, StandardConvertletTable.INSTANCE,
+            null, validator, catalogReader, cluster, chalk.planner.ir.SqlBodyInliner.CONVERTLETS,
             converterConfig);
     RelRoot root = converter.convertQuery(validated, false, true);
 

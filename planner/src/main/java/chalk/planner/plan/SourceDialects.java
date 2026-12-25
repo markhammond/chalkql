@@ -308,6 +308,20 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect's {@code SUBSTRING(x, 1, n)} keeps the first {@code n} code points, as
+   * Chalk's does (F465). Measured on 2026-12-24 on SQLite 3.53, DuckDB, PostgreSQL 16, MySQL 8.4 and
+   * Oracle 26ai: characters past the first 65,536, combining marks and joined emoji, a text shorter
+   * than n, an empty one, and n = 0.
+   */
+  public static boolean cutsTextAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
    * Whether this call is a cast of a double or a float to a DECIMAL, which no dialect is sent (F354).
    * Chalk casts the number's exact value, rounded into the scale half away from zero (F135).
    * PostgreSQL 16.13 and DuckDB (through DuckDB.NET 1.5.5), measured on 2026-12-17, cast its decimal
