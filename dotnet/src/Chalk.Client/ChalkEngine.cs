@@ -878,8 +878,43 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PrepareAsync(sql, context, options, parameterValueHints: null, reason, ct);
 
     /// <summary>
+    /// A statement prepared to run once with <paramref name="parameters"/>, so planned with its optional
+    /// values' tests answered from the start, where another prepare plans for every value and leaves the
+    /// first run to ask for that plan (F492). A statement whose text is wanted redacted is prepared as
+    /// any other, since the text is that of the plan prepared; and so is one the planner refuses, whose
+    /// refusal then points into the statement as it is written.
+    /// </summary>
+    private async ValueTask<PreparedQuery> PrepareOnceAsync(string sql, object? parameters, CancellationToken ct)
+    {
+        if (parameters is not null
+            && !_options.Redaction.IncludeRedactedSql
+            && !string.IsNullOrWhiteSpace(sql)
+            && ParameterRewriter.Parse(sql) is var rewriter
+            && ParameterBinder.Once(rewriter.Parameters, parameters) is { } values)
+        {
+            // Every value is given, the clock's too where the statement has one.
+            int[] shape = [.. rewriter.PrepareShape()];
+            if (ParameterBinder.Answered(rewriter.Parameters, values, shape, Binding, clockParameter: -1) is { } answered)
+            {
+                try
+                {
+                    return await PrepareAsync(sql, null, null, null, PrepareReason.Host, ct, answered).ConfigureAwait(false);
+                }
+                catch (Exception refused) when (refused is PlanningException or RecordedPlanMissingException)
+                {
+                    // Prepared as any other statement below, which refuses it in the host's own terms.
+                }
+            }
+        }
+
+        return await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// The one prepare underneath all of them. <paramref name="parameterValueHints"/> is what the
     /// hint overload passed; null falls back to the options', which is the same mechanism (D284).
+    /// <paramref name="answered"/> is the shape of the one run a statement is prepared for; null for any
+    /// other, whose shape is the statement's own.
     /// </summary>
     private ValueTask<PreparedQuery> PrepareAsync(
         string sql,
@@ -887,10 +922,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PrepareOptions? options,
         object? parameterValueHints,
         PrepareReason reason,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        int[]? answered = null) =>
         ChalkTelemetry.Listening
-            ? PrepareObservedAsync(sql, context, options, parameterValueHints, reason, ct)
-            : PrepareCoreAsync(sql, context, options, parameterValueHints, reason, ct);
+            ? PrepareObservedAsync(sql, context, options, parameterValueHints, reason, answered, ct)
+            : PrepareCoreAsync(sql, context, options, parameterValueHints, reason, answered, ct);
 
     private async ValueTask<PreparedQuery> PrepareObservedAsync(
         string sql,
@@ -898,6 +934,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PrepareOptions? options,
         object? parameterValueHints,
         PrepareReason reason,
+        int[]? answered,
         CancellationToken ct)
     {
         // A span for the prepare, and its duration, where a listener asks (D380).
@@ -905,7 +942,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         using var activity = ChalkTelemetry.Start(ChalkTelemetry.Prepare);
         try
         {
-            var prepared = await PrepareCoreAsync(sql, context, options, parameterValueHints, reason, ct)
+            var prepared = await PrepareCoreAsync(sql, context, options, parameterValueHints, reason, answered, ct)
                 .ConfigureAwait(false);
             ChalkTelemetry.Prepared(activity, started, prepared.PlanDigest, prepared.RedactedSql);
             return prepared;
@@ -923,6 +960,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PrepareOptions? options,
         object? parameterValueHints,
         PrepareReason reason,
+        int[]? answered,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
@@ -946,7 +984,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // parameters (D284). Every refusal — an unknown name, an empty list, a value with no IR type —
         // happens here, before anything is sent. A list expected is a list planned at its length (D409).
         var expected = ParameterBinder.Expected(rewriter.Parameters, parameterValueHints ?? options.ParameterValueHints);
-        var shape = ParameterBinder.PrepareShape(rewriter, expected);
+        var shape = answered ?? ParameterBinder.PrepareShape(rewriter, expected);
         var rendered = rewriter.Render(shape);
 
         // Declared types are one per parameter, a name written twice counted once (F307); the planner
@@ -1166,7 +1204,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ExecutionArena? arena = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, arena, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -1181,7 +1219,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ExecutionArena? arena = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, arena, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -1196,7 +1234,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ExecutionArena? arena = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, arena, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -1283,7 +1321,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ArenaPool pool,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, pool, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -1299,7 +1337,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ArenaPool pool,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, pool, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {
@@ -1315,7 +1353,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ArenaPool pool,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var prepared = await PrepareAsync(sql, options: null, ct).ConfigureAwait(false);
+        var prepared = await PrepareOnceAsync(sql, parameters, ct).ConfigureAwait(false);
         await using var execution = await ExecuteAsync(prepared, parameters, pool, ct).ConfigureAwait(false);
         await foreach (var batch in execution.Batches.WithCancellation(ct).ConfigureAwait(false))
         {

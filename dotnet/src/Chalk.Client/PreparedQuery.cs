@@ -26,6 +26,7 @@ public sealed class PreparedQuery
 {
     private readonly ChalkEngine _engine;
     private readonly ParameterRewriter _rewriter;
+    private readonly bool _hasOptionalValue;
     private readonly PrepareOptions _options;
     private readonly RenderedStatement _prepared;
 
@@ -71,6 +72,7 @@ public sealed class PreparedQuery
         }
 
         _rewriter = rewriter;
+        _hasOptionalValue = rewriter.Parameters.Any(p => p.OptionalValue);
         _options = options;
         Sql = sql;
         LogicalDigest = result.LogicalDigest;
@@ -1018,8 +1020,12 @@ public sealed class PreparedQuery
         }
 
         // One read: this execution runs the plan it finds here, whatever swaps in while it runs.
+        // A view's updates run the statement's own plan: a rebind may move an optional value to NULL, and
+        // an update should not wait for a plan.
         var state = Volatile.Read(ref _state);
-        var plan = await ShapePlanAsync(state, values, ct).ConfigureAwait(false);
+        var plan = await (version is null
+            ? RunPlanAsync(state, values, clockParameter, ct)
+            : ShapePlanAsync(state, values, ct)).ConfigureAwait(false);
 
         // Heard under the plan it runs, which for a list of another length is not the statement's (F438).
         var run = new StatementRun(bindings, plan.Compiled.Plan.PlanDigest, version);
@@ -1079,14 +1085,72 @@ public sealed class PreparedQuery
         ParameterBinder.ForPlaceholders(_options, _rewriter.Parameters, rendered.Slots);
 
     /// <summary>
-    /// The plan for the shape of <paramref name="values"/>: a list parameter's length, say. Each shape is
+    /// The plan for one run with <paramref name="values"/>. Where the statement tests an optional value,
+    /// as in <c>@id IS NULL OR id = @id</c>, it is a plan with the test answered: none of the filter for
+    /// NULL, and the filter alone, which an index serves, for a value (F492). The statement's own plan,
+    /// which tests as it runs and answers the same rows, serves wherever there is no such plan: past the
+    /// <see cref="PlanState.MostAnswered"/> kept, and where the planner cannot be reached or refuses it.
+    /// </summary>
+    private ValueTask<ShapePlan> RunPlanAsync(
+        PlanState state, object?[] values, int clockParameter, CancellationToken ct)
+    {
+        if (!_hasOptionalValue)
+        {
+            return ShapePlanAsync(state, values, ct);
+        }
+
+        var shape = ParameterBinder.ShapeOf(Parameters, values);
+        if (ParameterBinder.Answered(Parameters, values, shape, _engine.Binding, clockParameter) is not { } answered)
+        {
+            return ShapePlanAsync(state, shape, Key(shape), ct);
+        }
+
+        var key = Key(answered);
+        return state.Shapes.TryGetValue(key, out var plan) || state.Written.TryGetValue(key, out plan)
+            ? new(plan)
+            : state.KeepsAnswered(state.Family(Hinted, answered) ?? key)
+                ? AnsweredPlanAsync(state, answered, key, shape, ct)
+                : ShapePlanAsync(state, shape, Key(shape), ct);
+    }
+
+    private async ValueTask<ShapePlan> AnsweredPlanAsync(
+        PlanState state, int[] answered, string key, int[] shape, CancellationToken ct)
+    {
+        try
+        {
+            return await ShapePlanAsync(state, answered, key, ct).ConfigureAwait(false);
+        }
+        catch (ChalkException failure)
+            when (failure is PlannerUnavailableException or PlanningException or RecordedPlanMissingException)
+        {
+            // The statement needs no planner to run, so it runs without one, as it did before it had
+            // plans of its own to ask for.
+            _engine.PlanningLog.LogDebug(
+                failure, "{Digest:x16} runs the plan it was prepared with: the planner made none for these values", LogicalDigest);
+            var own = await ShapePlanAsync(state, shape, Key(shape), ct).ConfigureAwait(false);
+            if (failure.IsTransient || failure.Code == ChalkErrorCodes.PlannerUnavailable)
+            {
+                state.HoldAnswered();
+                return own;
+            }
+
+            return state.Shapes.GetOrAdd(key, own);
+        }
+    }
+
+    private ValueTask<ShapePlan> ShapePlanAsync(PlanState state, object?[] values, CancellationToken ct)
+    {
+        var shape = ParameterBinder.ShapeOf(Parameters, values);
+        return ShapePlanAsync(state, shape, Key(shape), ct);
+    }
+
+    /// <summary>
+    /// The plan for <paramref name="shape"/>: a list parameter's length, say. Each shape is
     /// compiled once and kept. Its plan is written from one made for other lengths where the statement
     /// has one that serves it (<see cref="PlanState.Family"/>), and otherwise the planner makes it.
     /// </summary>
-    private async ValueTask<ShapePlan> ShapePlanAsync(PlanState state, object?[] values, CancellationToken ct)
+    private async ValueTask<ShapePlan> ShapePlanAsync(PlanState state, int[] shape, string key, CancellationToken ct)
     {
-        var shape = ParameterBinder.ShapeOf(Parameters, values);
-        var key = Key(shape);
         if (state.Shapes.TryGetValue(key, out var plan) || state.Written.TryGetValue(key, out plan))
         {
             return plan;
@@ -1102,7 +1166,7 @@ public sealed class PreparedQuery
             return state.Keep(key, await CompileAsync(written, rendered, ct).ConfigureAwait(false));
         }
 
-        var hints = ParameterBinder.HintsFor(_hints, _prepared.Slots, rendered.Slots);
+        var hints = ParameterBinder.HintsFor(_hints, _prepared.Slots, rendered.Slots, shape);
         var result = await _engine
             .PlanAsync(rendered.Sql, PlannerOptions(rendered), Context, hints, ct)
             .ConfigureAwait(false);
@@ -1592,6 +1656,9 @@ public sealed class PreparedQuery
 
         private volatile bool _shortened;
 
+        /// <summary>Whether it was made with a test of an optional value answered (F492).</summary>
+        public bool Answered => rendered.Answered;
+
         /// <summary>The same result with its plan written for <paramref name="wanted"/>, or null.</summary>
         public PlanResult? For(RenderedStatement wanted, ParameterRewriter rewriter, Func<string, int> maxInList)
         {
@@ -1672,6 +1739,52 @@ public sealed class PreparedQuery
             }
 
             return Written.GetOrAdd(key, plan);
+        }
+
+        /// <summary>
+        /// How many plans with their optional values' tests answered a statement keeps (F492). Every
+        /// optional value doubles what it could have, and each is planned when it is first run.
+        /// </summary>
+        internal const int MostAnswered = 32;
+
+        private readonly ConcurrentDictionary<string, bool> _answered = new(StringComparer.Ordinal);
+
+        private int _answeredCount;
+        private long _heldUntil;
+
+        /// <summary>
+        /// Asks for no more of them for ten seconds: the planner cannot be reached, and a run should not
+        /// wait to find that out again.
+        /// </summary>
+        public void HoldAnswered() => Volatile.Write(ref _heldUntil, Environment.TickCount64 + 10_000);
+
+        /// <summary>
+        /// Whether the planner is to be asked for a plan of the shape <paramref name="key"/>, which takes
+        /// one of the <see cref="MostAnswered"/> places where it has none yet.
+        /// </summary>
+        public bool KeepsAnswered(string key)
+        {
+            if (Environment.TickCount64 < Volatile.Read(ref _heldUntil))
+            {
+                return false;
+            }
+
+            if (_answered.ContainsKey(key))
+            {
+                return true;
+            }
+
+            if (Volatile.Read(ref _answeredCount) >= MostAnswered)
+            {
+                return false;
+            }
+
+            if (_answered.TryAdd(key, true))
+            {
+                Interlocked.Increment(ref _answeredCount);
+            }
+
+            return true;
         }
 
         /// <summary>The length from which lists share a plan: Calcite's own threshold for a long list.</summary>
@@ -1770,10 +1883,39 @@ public sealed class PreparedQuery
         /// <summary>
         /// Judges drift from <paramref name="rows"/> from now on: the planner came to this same plan on
         /// them, numbered <paramref name="version"/>, so the plan is as current as one made on them
-        /// would be.
+        /// would be. The plans made for an optional value, or for NULL, may not be: what an index saves
+        /// moves with the rows. So each is made again by the next run that wants it.
         /// </summary>
-        public void Rebase((TableKey Table, long Rows)[] rows, string version) =>
+        public void Rebase((TableKey Table, long Rows)[] rows, string version)
+        {
             Volatile.Write(ref _basis, new Basis(rows, version));
+            if (_answered.IsEmpty)
+            {
+                return;
+            }
+
+            foreach (var plans in new[] { Shapes, Written })
+            {
+                foreach (var (key, plan) in plans)
+                {
+                    if (plan.Rendered.Answered)
+                    {
+                        plans.TryRemove(key, out _);
+                    }
+                }
+            }
+
+            foreach (var (family, lengths) in Planned)
+            {
+                if (lengths.Answered)
+                {
+                    Planned.TryRemove(family, out _);
+                }
+            }
+
+            _answered.Clear();
+            Volatile.Write(ref _answeredCount, 0);
+        }
 
         /// <summary>Whether this plan was made on numbers older than <paramref name="version"/>.</summary>
         public bool OlderThan(string version) => string.CompareOrdinal(PlannedOnVersion, version) < 0;

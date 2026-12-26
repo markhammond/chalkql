@@ -1461,6 +1461,17 @@ use that does say. That is what an optional filter needs:
 WHERE (@from IS NULL OR day >= @from) AND (@id IS NULL OR id = @id)
 ```
 
+A run with a value has a plan with the filter alone, `id = @id`, which an index can answer. A run
+with NULL has a plan without the filter. Each is planned the first time a run needs it, so two
+optional filters can come to four plans. A statement keeps up to 32 of them. Past that, or while
+the planner cannot be reached, it runs the plan it was prepared with, which tests the values as it
+runs and gives the same rows. That plan also serves:
+
+- a `?` parameter, since each `?` is a parameter of its own: write `@id` or `$1`
+- another test, such as `@code = ''`
+- a value a `BindingConverter` takes, since the converter may make it NULL
+- a standing view, so that `RebindAsync` can move between NULL and a value
+
 In `COALESCE`, a parameter takes the type the other values share, so `id = COALESCE(@id, id)`
 works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a parameter takes
 the type of the list, or of the subquery's column. Where the list is parameters alone, as in

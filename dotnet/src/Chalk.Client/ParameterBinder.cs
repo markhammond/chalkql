@@ -451,10 +451,14 @@ internal static class ParameterBinder
 
     /// <summary>
     /// <paramref name="hints"/>, given for the placeholders <paramref name="from"/>, for those of the same
-    /// statement rendered for lists of other lengths.
+    /// statement rendered for <paramref name="shape"/>. A plan for a value takes no hint of NULL, nor one
+    /// for NULL a hint of a value: it would be a hint of what the plan never runs with.
     /// </summary>
     public static IReadOnlyList<ParameterValueHint> HintsFor(
-        IReadOnlyList<ParameterValueHint> hints, IReadOnlyList<PlaceholderSlot> from, IReadOnlyList<PlaceholderSlot> to)
+        IReadOnlyList<ParameterValueHint> hints,
+        IReadOnlyList<PlaceholderSlot> from,
+        IReadOnlyList<PlaceholderSlot> to,
+        IReadOnlyList<int> shape)
     {
         if (hints.Count == 0)
         {
@@ -470,7 +474,8 @@ internal static class ParameterBinder
         var moved = new List<ParameterValueHint>();
         for (var i = 0; i < to.Count; i++)
         {
-            if (bySlot.TryGetValue(to[i], out var hint))
+            if (bySlot.TryGetValue(to[i], out var hint)
+                && shape[to[i].ParameterIndex] != (hint.Value is null ? PlaceholderSlot.SomeValue : PlaceholderSlot.NoValue))
             {
                 moved.Add(new ParameterValueHint { Ordinal = i, Value = hint.Value });
             }
@@ -534,6 +539,74 @@ internal static class ParameterBinder
         }
 
         return shape;
+    }
+
+    /// <summary>
+    /// <paramref name="shape"/> with each optional value's NULL told from its values, which gives the run a
+    /// plan with the statement's test of it answered (F492), or null where there is none to tell.
+    /// </summary>
+    /// <param name="parameters">The statement's parameters.</param>
+    /// <param name="values">Their values.</param>
+    /// <param name="shape">The shape of the statement's own plan for them.</param>
+    /// <param name="binding">
+    /// The engine's rule for a value: one a <see cref="BindingConverter"/> takes may yet become NULL, so
+    /// it is left for the statement to test.
+    /// </param>
+    /// <param name="clockParameter">The parameter the engine's clock fills, or -1: it has no value yet.</param>
+    public static int[]? Answered(
+        IReadOnlyList<ParameterDescriptor> parameters,
+        object?[] values,
+        int[] shape,
+        ValueBinding binding,
+        int clockParameter)
+    {
+        int[]? answered = null;
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            if (!parameters[i].OptionalValue || i == clockParameter || binding.Converts(values[i]))
+            {
+                continue;
+            }
+
+            answered ??= [.. shape];
+            answered[i] = values[i] is null or DBNull ? PlaceholderSlot.NoValue : PlaceholderSlot.SomeValue;
+        }
+
+        return answered;
+    }
+
+    /// <summary>
+    /// The values of a statement run once, in parameter order, or null where they do not fit it, which
+    /// binding them refuses in its own words.
+    /// </summary>
+    public static object?[]? Once(IReadOnlyList<ParameterDescriptor> parameters, object? container)
+    {
+        if (container is null || !parameters.Any(p => p.OptionalValue))
+        {
+            return null;
+        }
+
+        if (container is IReadOnlyList<object?> ordinals)
+        {
+            return ordinals.Count == parameters.Count ? [.. ordinals] : null;
+        }
+
+        if (parameters.Any(p => p.Name is null))
+        {
+            return null;
+        }
+
+        var bag = Bag(container);
+        var values = new object?[parameters.Count];
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (!bag.TryGetValue(parameters[i].Name!, out values[i]))
+            {
+                return null;
+            }
+        }
+
+        return values;
     }
 
     /// <summary>Refuses a list for a parameter that takes none; <paramref name="how"/> says how it was given.</summary>
