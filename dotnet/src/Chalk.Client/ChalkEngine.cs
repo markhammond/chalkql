@@ -966,6 +966,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         options ??= new PrepareOptions();
+        ArgumentOutOfRangeException.ThrowIfNegative(options.PlanCacheSize);
         if (context is not null && context.FoldMaxRows < 0)
         {
             throw new ArgumentException(

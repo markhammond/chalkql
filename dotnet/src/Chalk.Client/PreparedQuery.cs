@@ -26,7 +26,10 @@ public sealed class PreparedQuery
 {
     private readonly ChalkEngine _engine;
     private readonly ParameterRewriter _rewriter;
-    private readonly bool _hasOptionalValue;
+
+    /// <summary>Whether the plans of an optional value are kept: there is one, and the host keeps any (F492).</summary>
+    private readonly bool _plansOptionalValues;
+
     private readonly PrepareOptions _options;
     private readonly RenderedStatement _prepared;
 
@@ -72,7 +75,7 @@ public sealed class PreparedQuery
         }
 
         _rewriter = rewriter;
-        _hasOptionalValue = rewriter.Parameters.Any(p => p.OptionalValue);
+        _plansOptionalValues = options.PlanCacheSize > 0 && rewriter.Parameters.Any(p => p.OptionalValue);
         _options = options;
         Sql = sql;
         LogicalDigest = result.LogicalDigest;
@@ -101,7 +104,7 @@ public sealed class PreparedQuery
     /// <summary>The state of a plan made for the shape this statement was prepared with.</summary>
     private PlanState StateOf(PlanResult result, CompiledPlan compiled, IReadOnlyList<string>? names)
     {
-        var state = PlanState.Of(_engine, result, compiled, Key(_prepareShape), _prepared, names);
+        var state = PlanState.Of(_engine, result, compiled, Key(_prepareShape), _prepared, names, _options.PlanCacheSize);
         if (state.Family(Hinted, _prepareShape) is { } family)
         {
             state.Planned[family] = new PlannedLengths(result, _prepared, _prepareShape);
@@ -1089,13 +1092,13 @@ public sealed class PreparedQuery
     /// as in <c>@id IS NULL OR id = @id</c>, it is a plan with the test answered: none of the filter for
     /// NULL, and the filter alone, which an index serves, for a value (F492). The statement's own plan,
     /// which tests as it runs and answers the same rows, serves wherever there is no such plan: where no
-    /// place is to be had among the <see cref="AnsweredPlans.Most"/> kept, and where the planner cannot be
+    /// place is to be had among the <see cref="PrepareOptions.PlanCacheSize"/> kept, and where the planner cannot be
     /// reached or refuses it.
     /// </summary>
     private ValueTask<ShapePlan> RunPlanAsync(
         PlanState state, object?[] values, int clockParameter, CancellationToken ct)
     {
-        if (!_hasOptionalValue)
+        if (!_plansOptionalValues)
         {
             return ShapePlanAsync(state, values, ct);
         }
@@ -1941,7 +1944,8 @@ public sealed class PreparedQuery
             CompiledPlan compiled,
             string key,
             RenderedStatement rendered,
-            IReadOnlyList<string>? names)
+            IReadOnlyList<string>? names,
+            int planCacheSize)
         {
             var tablesRead = ChalkEngine.TablesRead(result.Plan);
             var shapes = new ConcurrentDictionary<string, ShapePlan>(StringComparer.Ordinal)
@@ -1961,7 +1965,7 @@ public sealed class PreparedQuery
                 MaxInLists(engine.Catalog, tablesRead),
                 tablesRead,
                 new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion),
-                new AnsweredPlans(engine.Clock));
+                new AnsweredPlans(engine.Clock, planCacheSize));
         }
 
         /// <summary>The same plan with the prepare shape's compiled plan replaced, as a decoration does.</summary>

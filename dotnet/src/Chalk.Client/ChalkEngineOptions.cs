@@ -381,6 +381,28 @@ public sealed record PrepareOptions
     public object? ParameterValueHints { get; init; }
 
     /// <summary>
+    /// How many more plans this statement keeps for its optional filters, <c>@id IS NULL OR id = @id</c>:
+    /// one for each set of them a run gives a value. 32 by default. 0 keeps none, so that every run uses
+    /// the plan the statement was prepared with. Negative is refused at prepare.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Ten optional filters come to 1,024 plans, each made when a run first needs it. With this many kept,
+    /// a run without a plan of its own uses the statement's, which gives the same rows and usually takes
+    /// longer; and a new plan replaces one that is out of use, at most once every two seconds. Raise it for
+    /// a statement whose runs often use more than this many.
+    /// </para>
+    /// <para>
+    /// Each plan takes memory for as long as the statement is kept: about 65 KB for one table and ten
+    /// filters. Where a filter is a list, plans for its other lengths are kept as well, at most two for
+    /// each counted here.
+    /// </para>
+    /// </remarks>
+    public int PlanCacheSize { get; init; } = DefaultPlanCacheSize;
+
+    internal const int DefaultPlanCacheSize = 32;
+
+    /// <summary>
     /// The SQL dialect this statement is written in (D34). <see cref="SqlConformance.Default"/> —
     /// standard SQL — unless a statement asks for another one.
     /// </summary>

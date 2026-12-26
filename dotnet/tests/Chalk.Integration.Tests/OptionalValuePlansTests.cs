@@ -1,4 +1,5 @@
 using Chalk.Client;
+using Chalk.Data;
 using Chalk.Entitlements;
 using Chalk.Ir;
 using Chalk.Sources.Poco;
@@ -114,7 +115,7 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
                 Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
             }
 
-            Assert.Equal(asked + AnsweredPlans.Most + 1, desk.Planner.Plans);
+            Assert.Equal(asked + PrepareOptions.DefaultPlanCacheSize + 1, desk.Planner.Plans);
         }
 
         // A minute on, one more: how long it has waited gives no more of them.
@@ -124,7 +125,105 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
             Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
         }
 
-        Assert.Equal(asked + AnsweredPlans.Most + 2, desk.Planner.Plans);
+        Assert.Equal(asked + PrepareOptions.DefaultPlanCacheSize + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// The host says how many of these plans a statement keeps, and it keeps as many after its rows have
+    /// moved. The rows are right whatever the number, and with none, no run asks the planner for a plan.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(Six.Combinations - 1)]
+    [InlineData(Six.Combinations)]
+    [InlineData(int.MaxValue)]
+    public async Task The_host_says_how_many_plans_are_kept(int size)
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(Six.Sql, new PrepareOptions { PlanCacheSize = size }, Ct);
+
+        // One more than are kept, since the first to come after them takes a place at once.
+        var made = size is 0 ? 0 : Math.Min(size, Six.Combinations - 1) + 1;
+        Assert.Equal(made, await AskedAsync());
+        Assert.Equal(0, await AskedAsync());
+        if (size is 0)
+        {
+            Assert.Same(query.Plan, (await RunAsync(desk.Engine, query, Six.Values(3))).Plan);
+        }
+
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", Fills(12_000)).DeferPlanning(), Ct);
+        await desk.Engine.PlanAsync(Ct);
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", Fills()).DeferPlanning(), Ct);
+        await desk.Engine.PlanAsync(Ct);
+        Assert.Equal(made, await AskedAsync());
+
+        async Task<int> AskedAsync()
+        {
+            var asked = desk.Planner.Plans;
+            for (var given = 0; given < Six.Combinations; given++)
+            {
+                Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
+            }
+
+            return desk.Planner.Plans - asked;
+        }
+    }
+
+    /// <summary>A data source's statements keep as many plans as the options it prepares them with say.</summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(2, 3)]
+    [InlineData(PrepareOptions.DefaultPlanCacheSize, 8)]
+    public async Task A_data_source_says_how_many_plans_its_statements_keep(int size, int made)
+    {
+        await using var desk = await DeskAsync();
+        await using var source = desk.Engine.AsDataSource(
+            new ChalkDataSourceOptions { Prepare = new PrepareOptions { PlanCacheSize = size } });
+        await using var connection = await source.OpenConnectionAsync(Ct);
+        var asked = desk.Planner.Plans;
+
+        for (var round = 0; round < 2; round++)
+        {
+            for (var given = 0; given < 8; given++)
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = Six.Sql;
+                foreach (var (value, name) in Six.Values(given).Zip("abcdef"))
+                {
+                    command.Parameters.Add(new ChalkParameter { ParameterName = $"@{name}", Value = value ?? DBNull.Value });
+                }
+
+                var rows = 0;
+                await using var reader = await command.ExecuteReaderAsync(Ct);
+                while (await reader.ReadAsync(Ct))
+                {
+                    rows++;
+                }
+
+                Assert.Equal(Six.Rows(given).Count, rows);
+            }
+
+            // The statement itself, and what its runs asked for.
+            Assert.Equal(1 + made, desk.Planner.Plans - asked);
+        }
+    }
+
+    /// <summary>A negative size is refused before the planner is asked for anything.</summary>
+    [Fact]
+    public async Task A_negative_number_of_plans_is_refused()
+    {
+        await using var desk = await DeskAsync();
+        var asked = desk.Planner.Plans;
+        var options = new PrepareOptions { PlanCacheSize = -1 };
+
+        var refused = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            async () => await desk.Engine.PrepareAsync(Six.Sql, options, Ct));
+        Assert.Contains(nameof(PrepareOptions.PlanCacheSize), refused.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => desk.Engine.AsDataSource(new ChalkDataSourceOptions { Prepare = options }));
+        Assert.Equal(asked, desk.Planner.Plans);
     }
 
     /// <summary>
@@ -136,8 +235,8 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
     {
         await using var desk = await DeskAsync();
         var query = await desk.Engine.PrepareAsync(Six.Sql, ct: Ct);
-        int[] first = [.. Enumerable.Range(0, AnsweredPlans.Most)];
-        Assert.Equal(AnsweredPlans.Most, await AskedAsync(first));
+        int[] first = [.. Enumerable.Range(0, PrepareOptions.DefaultPlanCacheSize)];
+        Assert.Equal(PrepareOptions.DefaultPlanCacheSize, await AskedAsync(first));
 
         // All but the sixth are run again, so its place is the one to give up, though five are older.
         int[] others = [.. first.Where(given => given != 5)];
@@ -280,7 +379,7 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         Assert.Equal(1, await AskedAsync(0, 1, 2, 3, 6, 9));
         Assert.Equal(1, await AskedAsync(1, 1, 2, 3, 6, 9));
 
-        for (var given = 2; given < AnsweredPlans.Most; given++)
+        for (var given = 2; given < PrepareOptions.DefaultPlanCacheSize; given++)
         {
             Assert.Equal(1, await AskedAsync(given, 2));
         }
@@ -329,8 +428,8 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         }, Ct)));
 
         var plans = Assert.IsType<PreparedQuery.PlanState>(query.Plans).Answered;
-        Assert.Equal(AnsweredPlans.Most, plans.Count);
-        Assert.Equal(AnsweredPlans.Most, Enumerable.Range(0, Six.Combinations).Count(given => plans.Find(Six.Key(given)) is not null));
+        Assert.Equal(PrepareOptions.DefaultPlanCacheSize, plans.Count);
+        Assert.Equal(PrepareOptions.DefaultPlanCacheSize, Enumerable.Range(0, Six.Combinations).Count(given => plans.Find(Six.Key(given)) is not null));
     }
 
     /// <summary>

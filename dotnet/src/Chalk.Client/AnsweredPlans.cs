@@ -5,7 +5,7 @@ namespace Chalk.Client;
 /// <summary>
 /// The plans of a statement with its optional values' tests answered (F492): in <c>@id IS NULL OR
 /// id = @id</c>, one for NULL and one for a value. Ten such filters come to 1,024 of them, so each is
-/// planned when a run first needs it, and at most <see cref="Most"/> are kept.
+/// planned when a run first needs it, and at most <see cref="PrepareOptions.PlanCacheSize"/> are kept.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -22,11 +22,12 @@ namespace Chalk.Client;
 /// a place to be had.
 /// </para>
 /// </remarks>
-internal sealed class AnsweredPlans(TimeProvider clock)
+/// <param name="clock">What times when a place may be given up, and how long the planner is left alone.</param>
+/// <param name="capacity">
+/// How many shapes keep a plan, 1 or more. The lengths of a list that share a plan are one.
+/// </param>
+internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
 {
-    /// <summary>How many shapes keep a plan. The lengths of a list that share a plan are one.</summary>
-    internal const int Most = 32;
-
     /// <summary>The least time between two plans that each take another's place.</summary>
     internal static readonly TimeSpan Between = TimeSpan.FromSeconds(2);
 
@@ -37,7 +38,7 @@ internal sealed class AnsweredPlans(TimeProvider clock)
     /// How many plans written for other lengths of a list are kept, over every place: one is quick to
     /// write again, and a statement may meet any length.
     /// </summary>
-    private const int MostWritten = 64;
+    private readonly long _mostWritten = 2L * capacity;
 
     private readonly ConcurrentDictionary<string, Kept> _planned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Kept> _written = new(StringComparer.Ordinal);
@@ -59,7 +60,7 @@ internal sealed class AnsweredPlans(TimeProvider clock)
     private volatile bool _full;
 
     /// <summary>As many places by the same clock, none of them taken.</summary>
-    public AnsweredPlans Afresh() => new(clock);
+    public AnsweredPlans Afresh() => new(clock, capacity);
 
     /// <summary>How many places are taken.</summary>
     internal int Count => _byKey.Count;
@@ -113,7 +114,7 @@ internal sealed class AnsweredPlans(TimeProvider clock)
                 return place;
             }
 
-            if (_places.Count >= Most)
+            if (_places.Count >= capacity)
             {
                 if (IsBefore(ref _roomFrom))
                 {
@@ -127,7 +128,7 @@ internal sealed class AnsweredPlans(TimeProvider clock)
             place = new Place(key);
             _places.Add(place);
             _byKey[key] = place;
-            _full = _places.Count >= Most;
+            _full = _places.Count >= capacity;
             return place;
         }
     }
@@ -198,7 +199,7 @@ internal sealed class AnsweredPlans(TimeProvider clock)
                 return;
             }
 
-            if (written && _written.Count >= MostWritten)
+            if (written && _written.Count >= _mostWritten)
             {
                 _written.Clear();
             }
