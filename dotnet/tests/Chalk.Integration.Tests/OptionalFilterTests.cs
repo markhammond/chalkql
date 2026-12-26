@@ -116,15 +116,8 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
 
     private const string Distinct = "SELECT DISTINCT {1} AS e FROM db.deals";
 
-    /// <summary>
-    /// The clauses above that refuse a parameter and take its value, with a part of the refusal: an
-    /// expression grouped by and selected, whose two uses of a name are two
-    /// parameters (F495). One that is mended fails the test until it is taken out of here.
-    /// </summary>
-    private static readonly (string Clause, string Refusal)[] Refused =
-    [
-        ("SELECT {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY {1}", "is not being grouped"),
-    ];
+    /// <summary>The clauses that refuse a parameter and take its value, with a part of the refusal.</summary>
+    private static readonly (string Clause, string Refusal)[] Refused = [];
 
     /// <summary>
     /// DuckDB and PostgreSQL are sent a <c>DISTINCT</c> as a grouping, and take the parameters in its two

@@ -15,8 +15,11 @@ import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.util.SqlBasicVisitor;
+import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.validate.SqlValidator;
+import org.apache.calcite.util.Litmus;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -45,6 +48,50 @@ final class ParameterUses {
    */
   ParameterUses(List<Integer> sameAs) {
     this.sameAs = sameAs;
+  }
+
+  /**
+   * The statement with each {@code ?} of a repeated parameter equal to the others. Calcite matches an
+   * expression in {@code SELECT} or {@code ORDER BY} with one in {@code GROUP BY} by comparing them,
+   * and two {@code ?} by their numbers, so {@code SELECT COALESCE(@x, id) … GROUP BY COALESCE(@x,
+   * id)} was refused as not grouped (F495).
+   */
+  SqlNode matchable(SqlNode statement) {
+    boolean repeats = false;
+    for (int i = 0; i < sameAs.size(); i++) {
+      repeats |= sameAs.get(i) != i;
+    }
+    if (!repeats) {
+      return statement;
+    }
+    SqlNode rewritten =
+        statement.accept(
+            new SqlShuttle() {
+              @Override
+              public SqlNode visit(SqlDynamicParam use) {
+                return new Use(use.getIndex(), use.getParserPosition());
+              }
+            });
+    return rewritten == null ? statement : rewritten;
+  }
+
+  /** One {@code ?}, equal to any other bound to the same value. It keeps its own number and type. */
+  private final class Use extends SqlDynamicParam {
+    Use(int index, SqlParserPos pos) {
+      super(index, pos);
+    }
+
+    @Override
+    public SqlNode clone(SqlParserPos pos) {
+      return new Use(getIndex(), pos);
+    }
+
+    @Override
+    public boolean equalsDeep(@Nullable SqlNode node, Litmus litmus) {
+      return node instanceof SqlDynamicParam other && parameter(other) == parameter(this)
+          ? litmus.succeed()
+          : litmus.fail("{} != {}", this, node);
+    }
   }
 
   /** Notes the parameter {@code call} tests, where it is such a test and nothing types it. */

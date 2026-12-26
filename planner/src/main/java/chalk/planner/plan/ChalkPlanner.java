@@ -370,7 +370,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     this.parameterUses = new ParameterUses(parameterSameAs);
     this.validator = createSqlValidator(createCatalogReader());
     try {
-      validatedSqlNode = validator.validate(sqlNode);
+      validatedSqlNode = validator.validate(parameterUses.matchable(sqlNode));
       parameterUses.settle(validatedSqlNode, validator);
     } catch (RuntimeException e) {
       throw new ValidationException(e);

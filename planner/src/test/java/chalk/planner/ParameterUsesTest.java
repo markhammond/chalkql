@@ -215,6 +215,33 @@ class ParameterUsesTest {
         .hasRootCauseMessage("Illegal use of dynamic parameter");
   }
 
+  // ---- GROUP BY ----
+
+  /** An expression with a repeated parameter is the one it is grouped by, wherever it stands (F495). */
+  @Test
+  void an_expression_with_a_repeated_parameter_is_found_among_the_grouped() {
+    assertThat(
+            types(
+                "SELECT COALESCE(?, trade_count) AS e, COUNT(*) AS n FROM bars"
+                    + " GROUP BY COALESCE(?, trade_count) ORDER BY COALESCE(?, trade_count)",
+                0, 0, 0))
+        .containsExactly("I32", "I32", "I32");
+    assertThat(
+            types(
+                "SELECT symbol, trade_count + ? AS e, COUNT(*) AS n FROM bars"
+                    + " GROUP BY ROLLUP(symbol, trade_count + ?) HAVING 3 < trade_count + ?",
+                0, 0, 0))
+        .containsExactly("I32", "I32", "I32");
+  }
+
+  /** Two positional parameters may be given two values, so they are not. */
+  @Test
+  void two_parameters_are_not_one_expression_to_group_by() {
+    assertThatThrownBy(
+            () -> types("SELECT trade_count + ? AS e FROM bars GROUP BY trade_count + ?"))
+        .hasRootCauseMessage("Expression 'trade_count' is not being grouped");
+  }
+
   // ---- helpers ----
 
   private static List<String> types(String sql, Integer... sameAs) {
