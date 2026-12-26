@@ -47,7 +47,6 @@
     "SupportsNullOrderingClause": false,
     "StringCollation": "Unspecified",
     "LikeMatchesCodePoints": false,
-    "ApproximateDecimal": false,
     "ApproximateDistinctCount": false,
     "ApproximateTopN": false,
     "ImplicitCoercionMatches": false,

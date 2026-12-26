@@ -3,6 +3,7 @@ package chalk.planner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import chalk.ir.v1.DecimalPushdown;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -774,7 +775,8 @@ class GeneratedSqlTest {
 
   /**
    * F334: MySQL is sent an integer division as {@code DIV}, which truncates towards zero as Chalk
-   * does, where its {@code /} would divide as decimals; a division with a fraction stays {@code /}.
+   * does, where its {@code /} would divide as decimals. A DECIMAL's division by three stays with Chalk,
+   * as MySQL's {@code /} keeps four places more than the dividend has.
    */
   @Test
   void mysql_is_sent_an_integer_division_as_div() {
@@ -787,7 +789,8 @@ class GeneratedSqlTest {
         .contains("WHERE \"volume\" DIV 3 = 2")
         .doesNotContain("/ 3");
     assertThat(remoteQuery(mysqlProfile(), "SELECT vwap / 3 AS q FROM db.bars").getQueryText())
-        .contains("\"vwap\" / 3")
+        .contains("\"vwap\"")
+        .doesNotContain("/ 3")
         .doesNotContain("DIV");
   }
 
@@ -924,8 +927,8 @@ class GeneratedSqlTest {
 
   /**
    * F377 leaves every other division as it was: PostgreSQL's integer division truncates as
-   * ChalkQL's does and its double division is a double's, and every other dialect is sent a DECIMAL
-   * division as written.
+   * ChalkQL's does and its double division is a double's. No other dialect divides a DECIMAL by three as
+   * ChalkQL does, so ChalkQL divides for each.
    */
   @Test
   void only_a_decimal_quotient_sent_to_postgresql_is_written_exactly() {
@@ -939,9 +942,274 @@ class GeneratedSqlTest {
         List.of(TestCatalogs.duckDbProfile(), TestCatalogs.sqliteProfile(), ansiProfile(), mysqlProfile())) {
       assertThat(remoteQuery(profile, "SELECT vwap / 3 AS q FROM db.bars").getQueryText())
           .as(profile.getDialect())
-          .contains("\"vwap\" / 3")
+          .contains("\"vwap\"")
+          .doesNotContain("/ 3")
           .doesNotContain("DIV(");
     }
+  }
+
+  /**
+   * F377: a division by a constant whose reciprocal ends is that multiplication, which PostgreSQL, DuckDB
+   * and MySQL compute exactly: by 4, by 0.8, by -8. One by 3 never ends, and a dialect that computes in
+   * doubles, or that ChalkQL has not measured, is sent the column.
+   */
+  @Test
+  void a_division_by_a_constant_whose_reciprocal_ends_is_sent_as_a_multiplication() {
+    String sql = "SELECT vwap / 4 AS q, vwap / 0.8 AS r, vwap / -8 AS s FROM db.bars WHERE vwap / 4 > 2";
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" * 0.25 AS DECIMAL(38, 20)) AS \"q\"")
+          .contains("CAST(\"vwap\" * 1.25 AS DECIMAL(")
+          .contains("CAST(\"vwap\" * -0.125 AS DECIMAL(38, 20)) AS \"s\"")
+          .contains("WHERE CAST(\"vwap\" * 0.25 AS DECIMAL(38, 20)) > 2")
+          .doesNotContain("DIV(")
+          .doesNotContain(" / ");
+    }
+    // Eighteen whole digits divided by four fit the eighteen DECIMAL(38, 20) has, so nothing guards it.
+    assertThat(remoteQuery(mysqlProfile(), sql).getQueryText())
+        .contains("CAST(\"vwap\" * 0.25 AS DECIMAL(38, 20)) AS \"q\"")
+        .doesNotContain("CASE WHEN");
+    for (DialectProfile profile : List.of(TestCatalogs.sqliteProfile(), ansiProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContain("0.25")
+          .doesNotContain(" / ");
+    }
+  }
+
+  /**
+   * F340: ChalkQL rounds {@code vwap * 2}, a DECIMAL(28, 10) times an integer, into a DECIMAL(38, 9), so a
+   * database is sent that cast wherever the product is: a select list, a filter, a grouping, a sum. MySQL's
+   * cast answers the largest DECIMAL for a value past it, so where one may be, it is sent a term that
+   * raises.
+   */
+  @Test
+  void a_decimal_result_chalkql_rounds_is_cast_into_its_scale() {
+    String product = "CAST(\"vwap\" * 2 AS DECIMAL(38, 9))";
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, "SELECT vwap * 2 AS p FROM db.bars WHERE vwap * 2 > 5").getQueryText())
+          .as(profile.getDialect())
+          .contains(product + " AS \"p\"")
+          .contains("WHERE " + product + " > 5");
+      assertThat(remoteQuery(profile, "SELECT vwap * 2 AS p, SUM(vwap * 2) AS s FROM db.bars GROUP BY vwap * 2").getQueryText())
+          .as(profile.getDialect())
+          .contains("GROUP BY " + product);
+      // Each step is rounded, as ChalkQL rounds each: the product at nine places, its square at six.
+      assertThat(remoteQuery(profile, "SELECT vwap * 2 * vwap AS p FROM db.bars").getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(" + product + " * \"vwap\" AS DECIMAL(38, 6))");
+    }
+    // Twice eighteen whole digits always fits the 29 of DECIMAL(38, 9); a product of 36 may not fit 32.
+    assertThat(remoteQuery(mysqlProfile(), "SELECT vwap * 2 AS p, vwap * vwap AS q FROM db.bars").getQueryText())
+        .contains("SELECT " + product + " AS \"p\", ")
+        .contains(
+            "CAST(\"vwap\" * \"vwap\" AS DECIMAL(38, 6))"
+                + " + CASE WHEN ABS(\"vwap\" * \"vwap\") >= 99999999999999999999999999999999.9999995"
+                + " THEN CAST(\"vwap\" * \"vwap\" AS SIGNED) * 2 ELSE 0 END AS \"q\"");
+    for (DialectProfile profile : List.of(TestCatalogs.sqliteProfile(), ansiProfile(), sqlServerProfile())) {
+      assertThat(remoteQuery(profile, "SELECT vwap * 2 AS p FROM db.bars WHERE vwap * 2 > 5").getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContain("* 2");
+    }
+  }
+
+  /** F378: a host's own cast of the result to its own type is that one cast, not lost and not doubled. */
+  @Test
+  void a_cast_written_over_a_rounded_decimal_is_written_once() {
+    String sql = "SELECT CAST(vwap * 2 AS DECIMAL(38, 9)) AS p FROM db.bars WHERE CAST(vwap * 2 AS DECIMAL(38, 9)) > 5";
+    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .as(profile.getDialect())
+          .contains("CAST(\"vwap\" * 2 AS DECIMAL(38, 9)) AS \"p\"")
+          .contains("WHERE CAST(\"vwap\" * 2 AS DECIMAL(38, 9)) > 5")
+          .doesNotContain("CAST(CAST(");
+    }
+    assertThat(remoteQuery(ansiProfile(), sql).getQueryText()).doesNotContain("* 2");
+  }
+
+  /**
+   * F340: DuckDB refuses a product of more than 38 places for any values, and raises for a sum of two
+   * DECIMAL(38, s) that ChalkQL adds, so both are ChalkQL's there. PostgreSQL is sent both. An answer that
+   * keeps every place is sent as it is written, with no cast.
+   */
+  @Test
+  void what_a_database_cannot_compute_for_every_value_stays_in_chalkql() {
+    String places = "SELECT CAST(vwap AS DECIMAL(38, 20)) * CAST(vwap AS DECIMAL(38, 20)) AS p FROM db.bars";
+    String sum = "SELECT CAST(vwap AS DECIMAL(38, 20)) + CAST(volume AS DECIMAL(38, 2)) AS p FROM db.bars";
+    for (String sql : List.of(places, sum)) {
+      assertThat(remoteQuery(TestCatalogs.postgresProfile(), sql).getQueryText())
+          .as(sql)
+          .containsPattern("CAST\\(CAST\\(\"vwap\" AS DECIMAL\\(38, 20\\)\\) [*+] ");
+      assertThat(remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText())
+          .as(sql)
+          .doesNotContainPattern("\\) [*+] ");
+    }
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile(), ansiProfile(), mysqlProfile())) {
+      assertThat(remoteQuery(profile, "SELECT vwap + 1.5 AS p FROM db.bars").getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .contains(" + 1.5 AS ")
+          .doesNotContain("CAST(");
+    }
+  }
+
+  private static DialectProfile pushing(DecimalPushdown pushdown, DialectProfile profile) {
+    return profile.toBuilder().setDecimalPushdown(pushdown).build();
+  }
+
+  /**
+   * An aggregate over arithmetic a database does its own way is one row for each group by default, in the
+   * database's digits, and every row to a host that is strict. Unset is the default. A database that
+   * answers as ChalkQL does is sent the same either way.
+   */
+  @Test
+  void an_aggregate_takes_the_databases_own_decimal_pushdown_unless_the_host_is_strict() {
+    String sql = "SELECT symbol, SUM(vwap / 3) AS s, AVG(vwap / 3) AS a, MAX(vwap / 3) AS m FROM db.bars GROUP BY symbol";
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile(), ansiProfile())) {
+      for (DecimalPushdown lenient :
+          List.of(
+              DecimalPushdown.DECIMAL_PUSHDOWN_UNSPECIFIED,
+              DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+              DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+        assertThat(remoteQuery(pushing(lenient, profile), sql).getQueryText())
+            .as(profile.getDialect() + " " + lenient)
+            .containsPattern("(?i)SUM\\(CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)\\)")
+            .contains("GROUP BY");
+      }
+      assertThat(
+              remoteQuery(pushing(DecimalPushdown.DECIMAL_PUSHDOWN_STRICT, profile), sql).getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContain("/ 3")
+          .doesNotContain("GROUP BY");
+    }
+    for (DecimalPushdown any :
+        List.of(
+            DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+      assertThat(remoteQuery(pushing(any, TestCatalogs.postgresProfile()), sql).getQueryText())
+          .as(any.name())
+          .contains("SUM(CAST(DIV(")
+          .contains("GROUP BY");
+      assertThat(
+              remoteQuery(
+                      pushing(any, TestCatalogs.duckDbProfile()),
+                      "SELECT symbol, SUM(vwap / 4) AS s FROM db.bars GROUP BY symbol")
+                  .getQueryText())
+          .as(any.name())
+          .contains("SUM(CAST(\"vwap\" * 0.25 AS DECIMAL(38, 20)))");
+    }
+  }
+
+  /**
+   * By default nothing but an aggregate's answer comes of a database's own digits: a filter, a grouping, a
+   * select list, a DISTINCT, and a condition inside an aggregate all stay ChalkQL's. A host that accepts
+   * them anywhere has them sent.
+   */
+  @Test
+  void what_decides_a_row_or_a_group_stays_chalkqls_by_default() {
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile())) {
+      for (String sql :
+          List.of(
+              "SELECT vwap / 3 AS q FROM db.bars",
+              "SELECT symbol FROM db.bars WHERE vwap / 3 > 2",
+              "SELECT symbol, SUM(vwap / 7) AS s FROM db.bars WHERE vwap / 3 > 2 GROUP BY symbol",
+              "SELECT vwap / 3 AS k, SUM(vwap / 3) AS s FROM db.bars GROUP BY vwap / 3",
+              "SELECT symbol, SUM(vwap / 7) AS s, COUNT(DISTINCT vwap / 3) AS d FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(vwap) FILTER (WHERE vwap / 3 > 2) AS s FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(CASE WHEN vwap / 3 > 2 THEN vwap / 7 END) AS s FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(CAST(vwap / 3 AS BIGINT)) AS s FROM db.bars GROUP BY symbol")) {
+        assertThat(remoteQuery(profile, sql).getQueryText())
+            .as(profile.getDialect() + ": " + sql)
+            .containsIgnoringCase("vwap")
+            .doesNotContain("/ 3")
+            .doesNotContain("/ 7");
+      }
+      DialectProfile anywhere = pushing(DecimalPushdown.DECIMAL_PUSHDOWN_ALL, profile);
+      assertThat(remoteQuery(anywhere, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2").getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("SELECT CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)")
+          .containsPattern("WHERE CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\) > 2");
+    }
+  }
+
+  /**
+   * A host that accepts other digits has accepted nothing else: a division whose divisor may be zero, and
+   * a product DuckDB refuses for any values, stay with ChalkQL at every setting.
+   */
+  @Test
+  void what_a_database_would_refuse_is_never_sent_whatever_the_host_accepts() {
+    String places =
+        "SELECT symbol, SUM(CAST(vwap AS DECIMAL(38, 20)) * CAST(vwap AS DECIMAL(38, 20))) AS p FROM db.bars GROUP BY symbol";
+    for (DecimalPushdown any :
+        List.of(
+            DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+      for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile())) {
+        assertThat(
+                remoteQuery(
+                        pushing(any, profile),
+                        "SELECT symbol, SUM(vwap / trade_count) AS s FROM db.bars GROUP BY symbol")
+                    .getQueryText())
+            .as(profile.getDialect() + " " + any)
+            .doesNotContain(" / ");
+      }
+      assertThat(remoteQuery(pushing(any, TestCatalogs.duckDbProfile()), places).getQueryText())
+          .as(any.name())
+          .doesNotContain("SUM(");
+    }
+  }
+
+  /**
+   * The squares {@code VAR_POP} sums are of {@code CAST(vwap AS DECIMAL(38, s))}, which has no more whole
+   * digits than {@code vwap} has. So MySQL holds each exactly, and is sent them for a strict host too.
+   */
+  @Test
+  void a_cast_that_only_widens_adds_no_digits_to_what_mysql_must_hold() {
+    assertThat(
+            remoteQuery(
+                    pushing(DecimalPushdown.DECIMAL_PUSHDOWN_STRICT, mysqlProfile()),
+                    "SELECT symbol, VAR_POP(vwap) AS v FROM db.bars GROUP BY symbol")
+                .getQueryText())
+        .contains("SUM(CAST(CAST(\"vwap\" AS DECIMAL(38, ")
+        .contains("GROUP BY");
+  }
+
+  /**
+   * SQLite's doubles hold fifteen digits, and a quotient is declared with more, so it is sent one only to a
+   * host that accepts its arithmetic anywhere: rounded, as its cast rounds nothing, and of a double, as it
+   * divides 10.00 by 3 as integers.
+   */
+  @Test
+  void sqlite_is_sent_a_quotient_only_where_its_arithmetic_is_accepted_anywhere() {
+    String sql = "SELECT symbol, SUM(vwap / 3) AS s FROM db.bars GROUP BY symbol";
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText()).doesNotContain("SUM(");
+    assertThat(
+            remoteQuery(
+                    pushing(DecimalPushdown.DECIMAL_PUSHDOWN_ALL, TestCatalogs.sqliteProfile()), sql)
+                .getQueryText())
+        .containsPattern("SUM\\(ROUND\\(CAST\\(\"vwap\" AS DOUBLE\\) / 3, \\d+\\)\\)")
+        .contains("GROUP BY");
+  }
+
+  /**
+   * F379: SQLite computes a DECIMAL as a double, exact to fifteen digits, so arithmetic declared with more
+   * is ChalkQL's, though none of its places are dropped; with fifteen or fewer it is sent.
+   */
+  @Test
+  void decimal_pushdown_wider_than_a_double_stays_in_chalkql_over_sqlite() {
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), "SELECT vwap + 1.5 AS p FROM db.bars").getQueryText())
+        .doesNotContain("1.5");
+    assertThat(
+            remoteQuery(TestCatalogs.sqliteProfile(), "SELECT CAST(trade_count AS DECIMAL(10, 2)) + 1.5 AS p FROM db.bars")
+                .getQueryText())
+        .contains("+ 1.5");
   }
 
   /**
