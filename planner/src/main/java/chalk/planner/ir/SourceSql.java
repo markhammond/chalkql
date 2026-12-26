@@ -1,6 +1,7 @@
 package chalk.planner.ir;
 
 import chalk.ir.v1.DialectProfile;
+import chalk.planner.catalog.ChalkTable;
 import chalk.planner.plan.SourceConvention;
 import chalk.planner.plan.SourceDialects;
 import chalk.planner.plan.rel.ProjectedRelOptTable;
@@ -99,18 +100,27 @@ public final class SourceSql {
    */
   static final int DERIVED_BASE = 1 << 20;
 
-  /** The SQL for {@code pushed}, in its source's dialect. */
-  public static Generated generate(RelNode pushed, SourceConvention convention) {
+  /**
+   * The SQL for {@code pushed}, in its source's dialect. {@code sendsLists} is whether a value
+   * compared with a list of parameters may be written as an {@code IN} list ({@link ParameterLists}).
+   */
+  public static Generated generate(RelNode pushed, SourceConvention convention, boolean sendsLists) {
     DialectProfile profile = convention.profile();
     SqlDialect dialect = SourceDialects.of(profile);
     Map<Integer, RexNode> derived = new java.util.TreeMap<>();
-    SqlImplementor.Result result =
-        new SourceRelToSqlConverter(dialect)
-            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
+    RelNode written = SourceRelToSqlConverter.forDialect(pushed, dialect, derived);
+    if (sendsLists) {
+      written =
+          SourceRelToSqlConverter.substitute(
+              written,
+              rel -> ParameterLists.of(rel.getCluster().getRexBuilder(), convention.capabilities()));
+    }
+    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
-    SqlNode node = SelectStar.named(result.asStatement(), pushed);
+    SqlNode node =
+        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
-    SqlString written =
+    SqlString sql =
         node.toSqlString(
             config ->
                 config
@@ -122,9 +132,9 @@ public final class SourceSql {
                     .withSelectListItemsOnSeparateLines(false));
 
     // Calcite hands back a null list rather than an empty one for a statement with no placeholder.
-    List<Integer> placeholders = written.getDynamicParameters();
+    List<Integer> placeholders = sql.getDynamicParameters();
     return new Generated(
-        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
+        singleLine(sql.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
   }
 
   /**
@@ -206,7 +216,8 @@ public final class SourceSql {
      * dialect keeps its argument's type and is left as written.
      */
     @Override
-    public Result visit(org.apache.calcite.rel.core.Aggregate e) {
+    public Result visit(org.apache.calcite.rel.core.Aggregate aggregate) {
+      org.apache.calcite.rel.core.Aggregate e = spelled(aggregate);
       Result result = super.visit(e);
       if (!SourceDialects.widensIntegerSums(dialect)) {
         return result;
@@ -243,6 +254,26 @@ public final class SourceSql {
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /** The aggregate with each least or greatest boolean under the name this dialect has for it (F265). */
+    private org.apache.calcite.rel.core.Aggregate spelled(org.apache.calcite.rel.core.Aggregate e) {
+      List<org.apache.calcite.rel.core.AggregateCall> calls = new ArrayList<>(e.getAggCallList());
+      boolean changed = false;
+      for (int i = 0; i < calls.size(); i++) {
+        org.apache.calcite.rel.core.AggregateCall call = calls.get(i);
+        if (!SourceDialects.isBooleanExtremum(call)) {
+          continue;
+        }
+        org.apache.calcite.sql.SqlAggFunction spelling = SourceDialects.booleanExtremum(dialect, call);
+        if (spelling != null && spelling != call.getAggregation()) {
+          calls.set(i, call.withFunction(spelling));
+          changed = true;
+        }
+      }
+      return changed
+          ? e.copy(e.getTraitSet(), e.getInput(), e.getGroupSet(), e.getGroupSets(), calls)
+          : e;
     }
 
     /**
@@ -283,9 +314,8 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
-      SqlIdentifier identifier =
-          new SqlIdentifier(remoteName(scan.getTable()), SqlParserPos.ZERO);
-      return result(identifier, ImmutableList.of(Clause.FROM), scan, null);
+      return result(
+          new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }
 
     /**
@@ -1137,7 +1167,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !from.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !from.equals(identifier.names.get(0))) {
           return identifier;
         }
         return new SqlIdentifier(
@@ -1257,7 +1289,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !qualifier.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !qualifier.equals(identifier.names.get(0))) {
           return identifier;
         }
         // A star stands for the whole row and has no per-field expression to put in its place: the
@@ -1310,17 +1344,20 @@ public final class SourceSql {
       }
     }
 
-    /**
-     * The name the source knows this table by: its own table name, unqualified. Chalk's schema is a
-     * federation-level name (A4) and the source's catalog and schema — where it has them — belong to
-     * the connection the adapter opened, not to the query text.
-     */
-    private static List<String> remoteName(RelOptTable table) {
-      List<String> qualified = table.getQualifiedName();
-      List<String> name = new ArrayList<>(1);
-      name.add(qualified.get(qualified.size() - 1));
-      return name;
+  }
+
+  /**
+   * The name the source knows this table by. Chalk's schema is a federation-level name (A4) and is
+   * never written. The source's own schema is written where the catalog says it, as the scan writes
+   * it (F273): without it, a table of the same name in the connection's default schema answered.
+   */
+  static List<String> remoteName(RelOptTable table) {
+    ChalkTable known = table.unwrap(ChalkTable.class);
+    if (known != null) {
+      return known.remoteName();
     }
+    List<String> qualified = table.getQualifiedName();
+    return List.of(qualified.get(qualified.size() - 1));
   }
 
   /** Whether this subtree reads only one table — the shape the corpus's simplest goldens have. */

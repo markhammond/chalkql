@@ -60,7 +60,10 @@ public sealed class PlannerProcessOptions
     /// <summary>How long to wait for the sidecar's listening line. JVM start-up dominates it.</summary>
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Extra JVM arguments, inserted before <c>-jar</c>.</summary>
+    /// <summary>
+    /// Extra JVM arguments, inserted before <c>-jar</c>. What Java then writes, such as the log
+    /// <c>-Xlog:gc</c> turns on, goes to <see cref="LoggerFactory"/> at Debug.
+    /// </summary>
     public IReadOnlyList<string> JvmArguments { get; init; } = [];
 
     /// <summary>
@@ -101,8 +104,9 @@ public sealed class PlannerProcessOptions
 /// });
 /// </code>
 ///
-/// The sidecar's stderr is forwarded to the logger at Debug; its stdout carries exactly one line,
-/// which is what this parses.
+/// The sidecar's own stdout carries exactly one line, which is what this parses. Every other line on
+/// stdout is Java's — its start-up errors, and any log <see cref="PlannerProcessOptions.JvmArguments"/>
+/// turns on — and goes with stderr to the logger at Debug.
 ///
 /// The sidecar goes with the host. Disposing stops it; a host that ends without disposing it — its
 /// shutdown cut short, a crash, a kill — closes the pipe the sidecar watches on its standard input,
@@ -115,21 +119,21 @@ public sealed class PlannerProcess : IAsyncDisposable
 
     private const string ListeningMarker = "chalk-planner listening on ";
 
-    /// <summary>Enough stderr to explain a failure without holding a whole run's logs.</summary>
+    /// <summary>Enough output to explain a failure without holding a whole run's logs.</summary>
     private const int DiagnosticLines = 50;
 
     private readonly Process _process;
     private readonly string? _socketPath;
     private readonly ILogger _log;
-    private readonly Queue<string> _stderr;
+    private readonly Queue<string> _output;
 
-    private PlannerProcess(Process process, Uri address, string? socketPath, ILogger log, Queue<string> stderr)
+    private PlannerProcess(Process process, Uri address, string? socketPath, ILogger log, Queue<string> output)
     {
         _process = process;
         Address = address;
         _socketPath = socketPath;
         _log = log;
-        _stderr = stderr;
+        _output = output;
     }
 
     /// <summary>Where the sidecar listens: <c>unix:///…</c> or <c>http://127.0.0.1:&lt;port&gt;</c>.</summary>
@@ -147,7 +151,7 @@ public sealed class PlannerProcess : IAsyncDisposable
     /// <summary>Starts a sidecar and waits for it to say it is listening.</summary>
     /// <exception cref="FileNotFoundException">No jar at <c>JarPath</c>, or no JDK to run it.</exception>
     /// <exception cref="TimeoutException">It did not print its listening line in time.</exception>
-    /// <exception cref="InvalidOperationException">It exited first; the message carries the exit code and stderr.</exception>
+    /// <exception cref="InvalidOperationException">It exited first; the message carries the exit code and what it wrote.</exception>
     public static async ValueTask<PlannerProcess> StartAsync(
         PlannerProcessOptions options, CancellationToken ct = default)
     {
@@ -233,32 +237,56 @@ public sealed class PlannerProcess : IAsyncDisposable
         }
 
         var process = Process.Start(start) ?? throw new InvalidOperationException($"could not start {java}");
-        var stderr = new Queue<string>();
+        var output = new Queue<string>();
+        var listening = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void Keep(string line)
+        {
+            log.LogDebug("planner: {Line}", line);
+            lock (output)
+            {
+                output.Enqueue(line);
+                while (output.Count > DiagnosticLines)
+                {
+                    output.Dequeue();
+                }
+            }
+        }
+
         process.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is { } line)
+            {
+                Keep(line);
+            }
+        };
+
+        // Read for as long as the sidecar runs, not only to its listening line: Java writes its log
+        // here when a host turns it on, and a pipe nobody reads fills and stops the planner (F476).
+        process.OutputDataReceived += (_, e) =>
         {
             if (e.Data is null)
             {
-                return;
+                listening.TrySetResult(null);
             }
-
-            log.LogDebug("planner: {Line}", e.Data);
-            lock (stderr)
+            else if (e.Data.StartsWith(ListeningMarker, StringComparison.Ordinal))
             {
-                stderr.Enqueue(e.Data);
-                while (stderr.Count > DiagnosticLines)
-                {
-                    stderr.Dequeue();
-                }
+                listening.TrySetResult(e.Data[ListeningMarker.Length..].Trim());
+            }
+            else
+            {
+                Keep(e.Data);
             }
         };
         process.BeginErrorReadLine();
+        process.BeginOutputReadLine();
 
         try
         {
-            var address = await ReadListeningLineAsync(process, stderr, options.StartTimeout, ct)
+            var address = await ListeningAddressAsync(process, listening.Task, output, options.StartTimeout, ct)
                 .ConfigureAwait(false);
             log.LogDebug("planner {Pid} listening on {Address}, from {Jar}", process.Id, address, jar);
-            return new PlannerProcess(process, address, socketPath, log, stderr);
+            return new PlannerProcess(process, address, socketPath, log, output);
         }
         catch
         {
@@ -291,12 +319,12 @@ public sealed class PlannerProcess : IAsyncDisposable
     /// </summary>
     internal void CloseHostPipe() => _process.StandardInput.Close();
 
-    /// <summary>The last lines the sidecar wrote to stderr, for a failure message.</summary>
+    /// <summary>The last lines the sidecar and its Java runtime wrote, for a failure message.</summary>
     public IReadOnlyList<string> Diagnostics()
     {
-        lock (_stderr)
+        lock (_output)
         {
-            return _stderr.ToArray();
+            return _output.ToArray();
         }
     }
 
@@ -456,33 +484,30 @@ public sealed class PlannerProcess : IAsyncDisposable
     }
 
     /// <summary>
-    /// The sidecar prints exactly one line on stdout when it binds (03-planner.md §1); everything
-    /// else goes to stderr, which is what makes this parse rather than guess.
+    /// The address the sidecar prints on stdout when it binds, the one line of its own there
+    /// (03-planner.md §1), which is what makes this parse rather than guess.
     /// </summary>
-    private static async Task<Uri> ReadListeningLineAsync(
-        Process process, Queue<string> stderr, TimeSpan startTimeout, CancellationToken ct)
+    private static async Task<Uri> ListeningAddressAsync(
+        Process process, Task<string?> listening, Queue<string> output, TimeSpan startTimeout, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(startTimeout);
 
         try
         {
-            while (await process.StandardOutput.ReadLineAsync(timeout.Token).ConfigureAwait(false) is { } line)
+            if (await listening.WaitAsync(timeout.Token).ConfigureAwait(false) is { } address)
             {
-                if (line.StartsWith(ListeningMarker, StringComparison.Ordinal))
-                {
-                    return Parse(line[ListeningMarker.Length..].Trim());
-                }
+                return Parse(address);
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(
                 $"the planner did not print its listening line within {startTimeout}."
-                + Environment.NewLine + Tail(stderr));
+                + Environment.NewLine + Tail(output));
         }
 
-        // Stdout is at EOF, so the process is on its way out; waiting lets the stderr reader drain
+        // Stdout is at EOF, so the process is on its way out; waiting lets both readers drain
         // before the message is built. Without this the most common failure — macOS's /usr/bin/java
         // stub, which is on PATH whether or not a JDK is installed — reports nothing at all.
         try
@@ -498,7 +523,7 @@ public sealed class PlannerProcess : IAsyncDisposable
             ? $" It exited with {process.ExitCode.ToString(CultureInfo.InvariantCulture)}."
             : string.Empty;
         throw new InvalidOperationException(
-            "the planner exited before printing its listening line." + exit + Environment.NewLine + Tail(stderr));
+            "the planner exited before printing its listening line." + exit + Environment.NewLine + Tail(output));
     }
 
     /// <summary><c>unix:/tmp/x.sock</c> or <c>127.0.0.1:53359</c>, as the sidecar prints them.</summary>
@@ -507,11 +532,11 @@ public sealed class PlannerProcess : IAsyncDisposable
             ? PlannerAddress.ForSocket(listenAddress["unix:".Length..])
             : new Uri("http://" + listenAddress);
 
-    private static string Tail(Queue<string> stderr)
+    private static string Tail(Queue<string> output)
     {
-        lock (stderr)
+        lock (output)
         {
-            return string.Join(Environment.NewLine, stderr);
+            return string.Join(Environment.NewLine, output);
         }
     }
 

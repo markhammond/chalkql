@@ -18,7 +18,9 @@ namespace Chalk.Client;
 /// A statement with list-valued parameters has one compiled plan per <em>shape</em> — the tuple of
 /// list lengths — because a plan containing n literals depends on n (D29). The one-element shape is
 /// compiled at prepare time so element types and validation errors surface there; other shapes are
-/// planned lazily on first use and cached.
+/// compiled on first use and kept. The planner is asked for each short length, and once for longer
+/// ones or for a list the prepare was given a hint of: the rest are written from the plan it made
+/// (<see cref="ListLengths"/>, D409).
 /// </remarks>
 public sealed class PreparedQuery
 {
@@ -79,7 +81,7 @@ public sealed class PreparedQuery
         RedactedSql =
             names is null || result.RedactedSql is null
                 ? result.RedactedSql
-                : ParameterNames.Substitute(result.RedactedSql, names, indexed: false);
+                : ParameterNames.Substitute(result.RedactedSql, names, indexed: false, rendered.Slots);
 
         Columns = Names(compiled.OutputSchema);
         Extensions = result.Extensions;
@@ -89,10 +91,28 @@ public sealed class PreparedQuery
 
         _prepared = rendered;
         _prepareShape = prepareShape;
-        _state = PlanState.Of(engine, result, compiled, Key(prepareShape), rendered, names);
+        _state = StateOf(result, compiled, names);
         AssignParameterTypes(rendered, compiled.ParameterTypes);
         engine.Track(this);
     }
+
+    /// <summary>The state of a plan made for the shape this statement was prepared with.</summary>
+    private PlanState StateOf(PlanResult result, CompiledPlan compiled, IReadOnlyList<string>? names)
+    {
+        var state = PlanState.Of(_engine, result, compiled, Key(_prepareShape), _prepared, names);
+        if (state.Family(Hinted, _prepareShape) is { } family)
+        {
+            state.Planned[family] = new PlannedLengths(result, _prepared, _prepareShape);
+        }
+
+        return state;
+    }
+
+    /// <summary>
+    /// Whether the parameter at <paramref name="parameter"/> is a list the prepare was given a hint of,
+    /// which the prepare then planned at the hint's length rather than for one element.
+    /// </summary>
+    private bool Hinted(int parameter) => _prepareShape[parameter] > 1;
 
     /// <summary>The SQL as the host wrote it, parameter styles and all.</summary>
     public string Sql { get; }
@@ -108,7 +128,8 @@ public sealed class PreparedQuery
 
     /// <summary>
     /// Which of this statement's placeholders were planned against a value the caller expected
-    /// (D284), in order. The ordinals only: nothing of a hint's value is retained.
+    /// (D284), in order; each element of an expected list is one. The ordinals only: nothing of a
+    /// hint's value is retained.
     /// </summary>
     public IReadOnlyList<int> HintedParameters { get; }
 
@@ -713,7 +734,7 @@ public sealed class PreparedQuery
         }
 
         var names = result.RedactedSql is null ? null : _rewriter.SlotNames(_prepared);
-        var next = PlanState.Of(_engine, result, compiled, Key(_prepareShape), _prepared, names);
+        var next = StateOf(result, compiled, names);
         return new PlanAgain(next, PlanAgainOutcome.New, result.Plan.PlanDigest, result.PlanCost, result.KnownPlanCost);
     }
 
@@ -995,13 +1016,14 @@ public sealed class PreparedQuery
         {
             throw new ContextRequiredException(RequiredContext);
         }
-        
-        var run = new StatementRun(bindings, PlanDigest, version);
-        _beforeRun?.Invoke(run);
 
         // One read: this execution runs the plan it finds here, whatever swaps in while it runs.
         var state = Volatile.Read(ref _state);
         var plan = await ShapePlanAsync(state, values, ct).ConfigureAwait(false);
+
+        // Heard under the plan it runs, which for a list of another length is not the statement's (F438).
+        var run = new StatementRun(bindings, plan.Compiled.Plan.PlanDigest, version);
+        _beforeRun?.Invoke(run);
 
         if (_options.RequireCurrentCatalog)
         {
@@ -1057,23 +1079,48 @@ public sealed class PreparedQuery
         ParameterBinder.ForPlaceholders(_options, _rewriter.Parameters, rendered.Slots);
 
     /// <summary>
-    /// The plan for the shape of <paramref name="values"/>: a list parameter's length, say, which the
-    /// statement is planned for once and then keeps.
+    /// The plan for the shape of <paramref name="values"/>: a list parameter's length, say. Each shape is
+    /// compiled once and kept. Its plan is written from one made for other lengths where the statement
+    /// has one that serves it (<see cref="PlanState.Family"/>), and otherwise the planner makes it.
     /// </summary>
     private async ValueTask<ShapePlan> ShapePlanAsync(PlanState state, object?[] values, CancellationToken ct)
     {
         var shape = ParameterBinder.ShapeOf(Parameters, values);
         var key = Key(shape);
-        if (state.Shapes.TryGetValue(key, out var plan))
+        if (state.Shapes.TryGetValue(key, out var plan) || state.Written.TryGetValue(key, out plan))
         {
             return plan;
         }
 
         var rendered = _rewriter.Render(shape);
-        var result = await _engine.PlanAsync(rendered.Sql, PlannerOptions(rendered), Context, ct).ConfigureAwait(false);
+        var family = state.Family(Hinted, shape);
+        if (family is not null
+            && state.Planned.TryGetValue(family, out var lengths)
+            && lengths.For(rendered, _rewriter, state.MaxInList) is { } written)
+        {
+            // Checked as a plan from the planner is: a plan written here holds to its policy's report too.
+            return state.Keep(key, await CompileAsync(written, rendered, ct).ConfigureAwait(false));
+        }
 
-        // A plan the prepare never saw is checked as the prepare's was, and refuses the execution
-        // when it fails.
+        var hints = ParameterBinder.HintsFor(_hints, _prepared.Slots, rendered.Slots);
+        var result = await _engine
+            .PlanAsync(rendered.Sql, PlannerOptions(rendered), Context, hints, ct)
+            .ConfigureAwait(false);
+        plan = await CompileAsync(result, rendered, ct).ConfigureAwait(false);
+        if (family is not null)
+        {
+            state.Planned.TryAdd(family, new PlannedLengths(result, rendered, shape));
+        }
+
+        return state.Shapes.GetOrAdd(key, plan);
+    }
+
+    /// <summary>
+    /// A plan the prepare never saw, checked as the prepare's was, which refuses the execution when it
+    /// fails, then compiled and labelled as the prepare's was.
+    /// </summary>
+    private async ValueTask<ShapePlan> CompileAsync(PlanResult result, RenderedStatement rendered, CancellationToken ct)
+    {
         _checkPlan?.Invoke(result);
         var compiled = await _engine.CompileAsync(result.Plan, _options, Context, ct).ConfigureAwait(false);
         if (_decorateSchema is { } decorate)
@@ -1085,7 +1132,7 @@ public sealed class PreparedQuery
             }
         }
 
-        return state.Shapes.GetOrAdd(key, new ShapePlan(compiled, rendered));
+        return new ShapePlan(compiled, rendered);
     }
 
     /// <summary>
@@ -1532,6 +1579,36 @@ public sealed class PreparedQuery
     internal sealed record ShapePlan(CompiledPlan Compiled, RenderedStatement Rendered);
 
     /// <summary>
+    /// A plan the planner made for one set of list lengths, from which the plans for others are written
+    /// (<see cref="ListLengths"/>).
+    /// </summary>
+    internal sealed class PlannedLengths(PlanResult planned, RenderedStatement rendered, IReadOnlyList<int> shape)
+    {
+        /// <summary>
+        /// The plan at the fewest elements it can be written from, made once: so another length costs what
+        /// that length does, and not what the planned one did as well. Null when it cannot be written.
+        /// </summary>
+        private (Plan Plan, RenderedStatement Rendered)? _short;
+
+        private volatile bool _shortened;
+
+        /// <summary>The same result with its plan written for <paramref name="wanted"/>, or null.</summary>
+        public PlanResult? For(RenderedStatement wanted, ParameterRewriter rewriter, Func<string, int> maxInList)
+        {
+            if (!_shortened)
+            {
+                var few = rewriter.Render([.. shape.Select(length => Math.Min(length, ListLengths.Fewest))]);
+                _short = ListLengths.Write(planned.Plan, rendered.Slots, few.Slots, maxInList) is { } plan ? (plan, few) : null;
+                _shortened = true;
+            }
+
+            return _short is { } from && ListLengths.Write(from.Plan, from.Rendered.Slots, wanted.Slots, maxInList) is { } written
+                ? planned.With(written)
+                : null;
+        }
+    }
+
+    /// <summary>
     /// One plan of this statement and what belongs to it: the plan, its text and its planning stats,
     /// the compiled plan of every binding shape planned under it, the tables it reads, and the row
     /// counts it was made on (D342).
@@ -1545,6 +1622,8 @@ public sealed class PreparedQuery
             PlanningState planningState,
             CompiledPlan compiled,
             ConcurrentDictionary<string, ShapePlan> shapes,
+            ConcurrentDictionary<string, PlannedLengths> planned,
+            Dictionary<string, int> maxInList,
             IReadOnlyList<TableKey>? tablesRead,
             Basis basis)
         {
@@ -1554,6 +1633,8 @@ public sealed class PreparedQuery
             PlanningState = planningState;
             Compiled = compiled;
             Shapes = shapes;
+            Planned = planned;
+            _maxInList = maxInList;
             TablesRead = tablesRead;
             _basis = basis;
         }
@@ -1571,6 +1652,100 @@ public sealed class PreparedQuery
 
         /// <summary>Every binding shape planned under this plan, by its key.</summary>
         public ConcurrentDictionary<string, ShapePlan> Shapes { get; }
+
+        /// <summary>The plans other list lengths are written from, by the lengths they serve (D409).</summary>
+        public ConcurrentDictionary<string, PlannedLengths> Planned { get; }
+
+        /// <summary>
+        /// The shapes whose plans were written here rather than planned. Bounded, unlike
+        /// <see cref="Shapes"/>: one is quick to write again, and a statement may meet any length.
+        /// </summary>
+        public ConcurrentDictionary<string, ShapePlan> Written { get; } = new(StringComparer.Ordinal);
+
+        private const int MostWritten = 64;
+
+        public ShapePlan Keep(string key, ShapePlan plan)
+        {
+            if (Written.Count >= MostWritten)
+            {
+                Written.Clear();
+            }
+
+            return Written.GetOrAdd(key, plan);
+        }
+
+        /// <summary>The length from which lists share a plan: Calcite's own threshold for a long list.</summary>
+        private const int Long = 20;
+
+        /// <summary>
+        /// The shapes that share a plan with <paramref name="shape"/>, as a key, or null when it shares its
+        /// plan with none (D409).
+        /// </summary>
+        /// <remarks>
+        /// A list the prepare was given a hint of is planned for that hint, whatever its length. Without
+        /// one, a list under <see cref="Long"/> has a plan for its length, and longer ones share a plan
+        /// with those within ten times their length: a plan is chosen for the rows it expects, and tenfold
+        /// is how far a table's row count may drift before its plan is stale (D342). Either way a list
+        /// longer than a source takes is planned apart from the ones it does take.
+        /// </remarks>
+        public string? Family(Func<int, bool> hinted, IReadOnlyList<int> shape)
+        {
+            var shares = false;
+            for (var i = 0; i < shape.Count; i++)
+            {
+                shares |= shape[i] > 0 && (hinted(i) || shape[i] >= Long);
+            }
+
+            if (!shares)
+            {
+                return null;
+            }
+
+            var key = new System.Text.StringBuilder();
+            for (var i = 0; i < shape.Count; i++)
+            {
+                var length = shape[i];
+                if (length <= 0 || (!hinted(i) && length < Long))
+                {
+                    key.Append(length).Append(',');
+                    continue;
+                }
+
+                key.Append(hinted(i) ? "any" : "x");
+                for (var tenfold = (long)Long * 10; !hinted(i) && length >= tenfold; tenfold *= 10)
+                {
+                    key.Append('0');
+                }
+
+                key.Append('/').Append(Limits.Count(limit => limit < length)).Append(',');
+            }
+
+            return key.ToString();
+        }
+
+        /// <summary>The most elements a source takes in an <c>IN</c> list; zero when it says nothing.</summary>
+        public int MaxInList(string source) => _maxInList.GetValueOrDefault(source);
+
+        private IEnumerable<int> Limits => _maxInList.Values.Where(limit => limit > 0).Distinct();
+
+        /// <summary>That limit for each source this plan reads that sets one.</summary>
+        private readonly Dictionary<string, int> _maxInList;
+
+        private static Dictionary<string, int> MaxInLists(
+            Chalk.Catalog.CatalogContext catalog, IReadOnlyList<TableKey>? tablesRead)
+        {
+            var limits = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var schema in catalog.Schemas)
+            {
+                var limit = schema.Capabilities.MaxInList;
+                if (limit > 0 && (tablesRead is null || tablesRead.Any(t => t.SourceId == schema.SourceId)))
+                {
+                    limits[schema.SourceId] = Math.Min(limit, limits.GetValueOrDefault(schema.SourceId, limit));
+                }
+            }
+
+            return limits;
+        }
 
         /// <summary>
         /// The tables this plan reads, collected once (D271 (d)): staleness is per table, and asking
@@ -1633,6 +1808,8 @@ public sealed class PreparedQuery
                 result.PlanningState,
                 compiled,
                 shapes,
+                new ConcurrentDictionary<string, PlannedLengths>(StringComparer.Ordinal),
+                MaxInLists(engine.Catalog, tablesRead),
                 tablesRead,
                 new Basis(PlannedRows(result.PlannedOn ?? engine.Catalog, tablesRead), result.PlannedOnVersion));
         }
@@ -1644,7 +1821,8 @@ public sealed class PreparedQuery
             {
                 [key] = new ShapePlan(compiled, rendered),
             };
-            return new PlanState(Plan, PlanText, Stats, PlanningState, compiled, shapes, TablesRead, Volatile.Read(ref _basis));
+            return new PlanState(
+                Plan, PlanText, Stats, PlanningState, compiled, shapes, Planned, _maxInList, TablesRead, Volatile.Read(ref _basis));
         }
     }
 }

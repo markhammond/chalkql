@@ -306,7 +306,8 @@ public static class DialectProfiles
         ParameterPlaceholder? parameterPlaceholder,
         bool? likeMatchesCodePoints,
         bool? equalityMatchesCodePoints,
-        uint? databaseMajorVersion = null) => new()
+        uint? databaseMajorVersion = null,
+        bool? binaryFunctionsCountBytes = null) => new()
     {
         Dialect = profile.Dialect,
         Quoting = profile.Quoting,
@@ -335,7 +336,23 @@ public static class DialectProfiles
         DynamicallyTyped = profile.DynamicallyTyped,
         FloatsAreDoubles = profile.FloatsAreDoubles,
         DatabaseMajorVersion = databaseMajorVersion ?? profile.DatabaseMajorVersion,
+        BinaryFunctionsCountBytes = binaryFunctionsCountBytes ?? profile.BinaryFunctionsCountBytes,
     };
+
+    /// <summary>
+    /// A copy of <paramref name="profile"/> that says its database's functions over binary values count
+    /// and join bytes as Chalk's do, so that they may be sent there (D416). For a database Chalk has not
+    /// measured, such as one of <see cref="Ansi"/>'s; see
+    /// <see cref="DialectProfileDescriptor.BinaryFunctionsCountBytes"/>.
+    /// </summary>
+    public static DialectProfileDescriptor WithBinaryFunctionsCountBytes(
+        this DialectProfileDescriptor profile, bool binaryFunctionsCountBytes)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return Copy(
+            profile, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+            binaryFunctionsCountBytes: binaryFunctionsCountBytes);
+    }
 
     /// <summary>
     /// A copy of <paramref name="profile"/> for a server of <paramref name="majorVersion"/>: Oracle's

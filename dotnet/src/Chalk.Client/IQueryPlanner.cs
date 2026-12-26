@@ -386,6 +386,22 @@ public sealed class PlanResult
     /// </summary>
     internal string PlannedOnVersion { get; set; } = string.Empty;
 
+    /// <summary>
+    /// This result for <paramref name="plan"/>, written from its own plan for lists of other lengths
+    /// (D409): the same statement, so its report and its identity are the same.
+    /// </summary>
+    internal PlanResult With(Plan plan) => new()
+    {
+        Plan = plan,
+        PlannedOn = PlannedOn,
+        PlannedOnVersion = PlannedOnVersion,
+        LogicalDigest = LogicalDigest,
+        TotalOrdering = TotalOrdering,
+        Stats = Stats,
+        PlanningState = PlanningState,
+        Extensions = Extensions,
+    };
+
     public ulong PlanDigest => Plan.PlanDigest;
 
     /// <summary>

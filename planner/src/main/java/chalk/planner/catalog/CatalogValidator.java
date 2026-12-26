@@ -42,6 +42,10 @@ import org.apache.calcite.sql.validate.SqlConformanceEnum;
  * caller.
  */
 public final class CatalogValidator {
+  /** The dialects {@code SourceDialects.measuredOverBytes} answers for, by the names a profile gives them. */
+  private static final java.util.Set<String> MEASURED_OVER_BYTES =
+      java.util.Set.of("postgresql", "postgres", "mysql", "sqlite", "duckdb", "oracle");
+
   private CatalogValidator() {}
 
   public static void validate(CatalogContext catalog) {
@@ -114,6 +118,10 @@ public final class CatalogValidator {
             ErrorCode.EMPTY_NAME, tablePath, "the table name is empty");
       }
       tablePath = tablePath + " (" + table.getName() + ")";
+      if (table.getRemoteNameList().stream().anyMatch(String::isBlank)) {
+        throw new InvalidCatalogException(
+            ErrorCode.EMPTY_NAME, tablePath, "a part of the table's remote name is empty");
+      }
       if (!tableNames.add(lower(table.getName()))) {
         throw new InvalidCatalogException(
             ErrorCode.DUPLICATE_NAME,
@@ -419,6 +427,18 @@ public final class CatalogValidator {
           "the dialect profile says equality_matches_code_points and"
               + " STRING_COLLATION_CASE_INSENSITIVE; a case-insensitive collation compares 'a' and"
               + " 'A' as equal, so the two contradict");
+    }
+    // D416: the claim is for a database ChalkQL has not measured. On one it has, it would change
+    // nothing, and a host that writes it would believe otherwise. Mirrors Chalk.Catalog's check.
+    if (profile.getBinaryFunctionsCountBytes()
+        && MEASURED_OVER_BYTES.contains(profile.getDialect().toLowerCase(java.util.Locale.ROOT))) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_CAPABILITIES,
+          path,
+          "the dialect profile says binary_functions_count_bytes of '"
+              + profile.getDialect()
+              + "', which ChalkQL has measured; it is sent the functions over bytes that answer as"
+              + " ChalkQL does, and the claim is only for a database that was not measured");
     }
     if (profile.getStringCollation() == StringCollation.STRING_COLLATION_CASE_INSENSITIVE
         || (profile.getStringCollation() == StringCollation.STRING_COLLATION_LOCALE

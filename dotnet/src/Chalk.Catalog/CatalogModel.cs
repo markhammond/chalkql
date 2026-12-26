@@ -264,6 +264,13 @@ public sealed class TableDescriptor
 {
     public required string Name { get; init; }
 
+    /// <summary>
+    /// The name the source knows this table by, its schema first where it has one: <c>sales.deals</c>.
+    /// SQL sent to the source names the table so, with each part quoted. Null means
+    /// <see cref="Name"/>.
+    /// </summary>
+    public string? RemoteName { get; init; }
+
     public required IReadOnlyList<ColumnDescriptor> Columns { get; init; }
 
     /// <summary>Exact or estimated. Negative means unknown.</summary>
@@ -1060,4 +1067,16 @@ public sealed class DialectProfileDescriptor
     /// default, is unknown, and each dialect takes its own default.
     /// </summary>
     public uint DatabaseMajorVersion { get; init; }
+
+    /// <summary>
+    /// The source's functions over binary values count and join bytes as Chalk's do, and its
+    /// <c>MIN</c> and <c>MAX</c> of them order byte by byte: <c>OCTET_LENGTH</c>, <c>SUBSTRING</c>,
+    /// <c>POSITION</c> and <c>||</c> (D416). A claim about a database Chalk has not measured, whose
+    /// functions over bytes Chalk otherwise computes itself. False, the default, claims nothing. The
+    /// catalog validator refuses it of a dialect Chalk has measured, <c>postgresql</c>, <c>mysql</c>,
+    /// <c>sqlite</c>, <c>duckdb</c> and <c>oracle</c>, where it would change nothing. A function the
+    /// database lacks then fails there, so leave it out of
+    /// <see cref="SourceCapabilities.PushableFunctions"/>.
+    /// </summary>
+    public bool BinaryFunctionsCountBytes { get; init; }
 }

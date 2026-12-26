@@ -1088,11 +1088,35 @@ public static class PlanValidator
                     GroupingMeasure(measure, keys, measurePath);
                 }
 
+                if (measure.UserFunction.Length == 0)
+                {
+                    ExtremumBy(measure.Function, measure.Args.Count, measure.Distinct, measurePath);
+                }
+
                 RequireSameType(
                     output.Fields[keys.Length + m].Type,
                     measure.Type,
                     $"{path}.row_type[{keys.Length + m}]",
                     "the measure's result type");
+            }
+        }
+
+        /// <summary><c>MAX_BY</c> and <c>MIN_BY</c> take a value and a key, and never <c>DISTINCT</c> (F255).</summary>
+        private static void ExtremumBy(AggregateFunctionId function, int args, bool distinct, string path)
+        {
+            if (function is not (AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy))
+            {
+                return;
+            }
+
+            if (args != 2)
+            {
+                throw Invalid("I-IR-7", path, $"{function} takes a value and a key, not {args} arguments");
+            }
+
+            if (distinct)
+            {
+                throw Invalid("I-IR-7", path, $"{function} takes no DISTINCT, which would change nothing");
             }
         }
 
@@ -1263,6 +1287,11 @@ public static class PlanValidator
                         plan.IrVersion,
                         IrVersion.Current,
                         $"The window call at {callPath} names a function this client does not know.");
+                }
+
+                if (call.FunctionCase == WindowCall.FunctionOneofCase.Aggregate)
+                {
+                    ExtremumBy(call.Aggregate, call.Args.Count, call.Distinct, callPath);
                 }
 
                 CheckType(call.Type, $"{callPath}.type");

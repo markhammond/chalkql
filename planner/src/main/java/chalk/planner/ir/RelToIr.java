@@ -115,13 +115,24 @@ public final class RelToIr {
   private final RexBuilder rexBuilder;
   private final RelMetadataQuery mq;
   private final IrVersionGate gate;
+  private final boolean sendsLists;
 
   public RelToIr(TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate) {
+    this(types, rexBuilder, mq, gate, true);
+  }
+
+  /**
+   * The same, saying whether a list of parameters may be sent to a source as an {@code IN} list,
+   * which a request that turned that capability off says no to.
+   */
+  public RelToIr(
+      TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate, boolean sendsLists) {
     this.types = types;
     this.rex = new RexToIr(types, rexBuilder);
     this.rexBuilder = rexBuilder;
     this.mq = mq;
     this.gate = gate;
+    this.sendsLists = sendsLists;
   }
 
   /**
@@ -848,7 +859,7 @@ public final class RelToIr {
     }
     List<RexNode> keySets = keySets(pushed);
     if (convention.isSql()) {
-      SourceSql.Generated generated = SourceSql.generate(pushed, convention);
+      SourceSql.Generated generated = SourceSql.generate(pushed, convention, sendsLists);
       ir.setQueryText(generated.sql());
       statementParameters(ir, generated, pushed, !keySets.isEmpty());
     } else {
@@ -1352,7 +1363,7 @@ public final class RelToIr {
     WindowCall.Builder ir =
         WindowCall.newBuilder()
             .setType(resultType)
-            .setDistinct(call.distinct)
+            .setDistinct(call.distinct && !isExtremumBy(function))
             .setIgnoreNulls(call.ignoreNulls);
 
     chalk.planner.catalog.UserFunction declared =
@@ -1367,6 +1378,13 @@ public final class RelToIr {
     }
 
     List<RexNode> operands = call.getOperands();
+    if (isExtremumBy(function)) {
+      for (RexNode operand : operands) {
+        if (operand instanceof RexInputRef ref && ref.getIndex() < inputRow.getFieldCount()) {
+          refuseIncomparableKey(inputRow, ref.getIndex(), function.getName());
+        }
+      }
+    }
     for (int i = 0; i < operands.size(); i++) {
       Type constantType = constantArgumentType(windowFunction, i, resultType);
       ir.addArgs(
@@ -1495,15 +1513,18 @@ public final class RelToIr {
       refuseIncomparableKey(inputRow, key, "GROUP BY or SELECT DISTINCT");
     }
     for (AggregateCall call : node.getAggCallList()) {
-      if (call.isDistinct()) {
+      if (call.isDistinct() || isExtremumBy(call.getAggregation())) {
         for (int argument : call.getArgList()) {
-          refuseIncomparableKey(inputRow, argument, call.getAggregation().getName() + "(DISTINCT)");
+          refuseIncomparableKey(
+              inputRow, argument, call.getAggregation().getName() + (call.isDistinct() ? "(DISTINCT)" : ""));
         }
       }
     }
     for (AggregateCall call : node.getAggCallList()) {
       Measure.Builder measure =
-          Measure.newBuilder().setDistinct(call.isDistinct()).setType(types.toIr(call.getType()));
+          Measure.newBuilder()
+              .setDistinct(call.isDistinct() && !isExtremumBy(call.getAggregation()))
+              .setType(types.toIr(call.getType()));
       chalk.planner.catalog.UserFunction declared =
           chalk.planner.plan.UserOperators.declarationOf(call.getAggregation());
       if (declared != null) {
@@ -1589,6 +1610,14 @@ public final class RelToIr {
   }
 
   /**
+   * {@code MAX_BY} or {@code MIN_BY} (F255). Rows tied on the key are told apart by the value, so both
+   * arguments are compared; and a row counted twice changes no answer, so {@code DISTINCT} is dropped.
+   */
+  private static boolean isExtremumBy(SqlAggFunction function) {
+    return function.getKind() == SqlKind.ARG_MAX || function.getKind() == SqlKind.ARG_MIN;
+  }
+
+  /**
    * Whether a holistic aggregate's argument at this position is a constant rather than a value: a
    * percentile's fraction and {@code LISTAGG}'s separator (D57). Calcite pushes both into the
    * projection below the aggregate and names the column, so they arrive as field references; the IR
@@ -1603,13 +1632,12 @@ public final class RelToIr {
   }
 
   /**
-   * The literal the input's projection puts in that column, or a field reference when it is not a
-   * literal — in which case the executor refuses it, naming the aggregate.
+   * The literal the input puts in that column, or a field reference when it is not a literal — in
+   * which case the executor refuses it, naming the aggregate.
    */
   private Expr constantOrField(RelNode input, int column, RelDataType inputRow) {
-    if (input instanceof org.apache.calcite.rel.core.Project project
-        && column < project.getProjects().size()
-        && project.getProjects().get(column) instanceof RexLiteral literal) {
+    RexLiteral literal = literalIn(input, column);
+    if (literal != null) {
       Type type = types.toIr(literal.getType());
       return Expr.newBuilder()
           .setType(type)
@@ -1618,6 +1646,27 @@ public final class RelToIr {
     }
 
     return fieldRef(column, inputRow);
+  }
+
+  /**
+   * The literal every row of {@code rel} has in that column, or null. It is written in a projection,
+   * which a database may have taken into its own query (F347), so this looks below what hands a row on
+   * as it is.
+   */
+  private static @Nullable RexLiteral literalIn(RelNode rel, int column) {
+    if (rel instanceof org.apache.calcite.rel.core.Project project) {
+      RexNode written = project.getProjects().get(column);
+      if (written instanceof RexInputRef below) {
+        return literalIn(project.getInput(), below.getIndex());
+      }
+      return written instanceof RexLiteral literal ? literal : null;
+    }
+    return rel instanceof org.apache.calcite.rel.core.Filter
+            || rel instanceof org.apache.calcite.rel.core.Sort
+            || rel instanceof chalk.planner.plan.rel.ChalkLimit
+            || rel instanceof chalk.planner.plan.rel.SourceToLocalConverter
+        ? literalIn(rel.getInput(0), column)
+        : null;
   }
 
   /**

@@ -11,8 +11,8 @@ namespace Chalk.Client;
 /// shape, which holds no values and belongs to no request.
 /// </param>
 /// <param name="PlanDigest">
-/// The digest of the plan the run is heard under: the statement's own for an execution, and for a
-/// maintained update the plan the view keeps, which a plan made in the background may since have
+/// The digest of the plan the run is heard under: for an execution the plan it runs, which is another
+/// than the statement's for a list of another length (F438), and for a maintained update the plan the view keeps, which a plan made in the background may since have
 /// replaced as the statement's (design 69 §4).
 /// </param>
 /// <param name="Version">

@@ -176,7 +176,7 @@ public final class OperandCoercion {
   }
 
   /** Nullability may differ; kind, DECIMAL scale and temporal precision may not (I-IR-2). */
-  private static boolean compatible(Type left, Type right) {
+  static boolean compatible(Type left, Type right) {
     if (left.getKind() != right.getKind()) {
       return false;
     }

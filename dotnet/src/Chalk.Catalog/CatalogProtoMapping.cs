@@ -338,6 +338,11 @@ internal static class CatalogProtoMapping
             CostProfile = ToProto(table.CostProfile),
             Entitlement = ToProto(table.Entitlement),
         };
+        if (table.RemoteName is { } remoteName)
+        {
+            message.RemoteName.AddRange(remoteName.Split('.'));
+        }
+
         message.Columns.AddRange(table.Columns.Select(c => new Column
         {
             Name = c.Name,
@@ -524,6 +529,7 @@ internal static class CatalogProtoMapping
     private static TableDescriptor FromProto(Table message) => new()
     {
         Name = message.Name,
+        RemoteName = message.RemoteName.Count == 0 ? null : string.Join('.', message.RemoteName),
         RowCount = message.RowCount,
         RowCountKind = message.RowCountKind,
         CostProfile = FromProto(message.CostProfile),
@@ -695,6 +701,7 @@ internal static class CatalogProtoMapping
             EqualityMatchesCodePoints = profile.EqualityMatchesCodePoints,
             FloatsAreDoubles = profile.FloatsAreDoubles,
             DatabaseMajorVersion = profile.DatabaseMajorVersion,
+            BinaryFunctionsCountBytes = profile.BinaryFunctionsCountBytes,
             ApproximateDecimal = profile.ApproximateDecimal,
             ApproximateDistinctCount = profile.ApproximateDistinctCount,
             ApproximateTopN = profile.ApproximateTopN,
@@ -725,6 +732,7 @@ internal static class CatalogProtoMapping
         EqualityMatchesCodePoints = message.EqualityMatchesCodePoints,
         FloatsAreDoubles = message.FloatsAreDoubles,
         DatabaseMajorVersion = message.DatabaseMajorVersion,
+        BinaryFunctionsCountBytes = message.BinaryFunctionsCountBytes,
         ApproximateDecimal = message.ApproximateDecimal,
         ApproximateDistinctCount = message.ApproximateDistinctCount,
         ApproximateTopN = message.ApproximateTopN,

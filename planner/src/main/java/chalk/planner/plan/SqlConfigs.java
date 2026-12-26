@@ -14,7 +14,9 @@ import org.apache.calcite.config.NullCollation;
 import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.parser.SqlParser;
 import org.apache.calcite.sql.parser.babel.SqlBabelParserImpl;
+import org.apache.calcite.sql.validate.SqlConformance;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
+import org.apache.calcite.sql.validate.SqlDelegatingConformance;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql2rel.SqlToRelConverter;
 
@@ -30,13 +32,66 @@ import org.apache.calcite.sql2rel.SqlToRelConverter;
 public final class SqlConfigs {
   /**
    * Standard SQL, which is what a statement gets when the request says nothing. This is the D34
-   * amendment to D15's pinned {@code LENIENT}: {@code !=}, {@code %}, GROUP BY on a SELECT alias,
-   * {@code OFFSET start LIMIT count} and {@code LIMIT start, count} are rejected here and accepted
-   * under {@code LENIENT} and {@code BABEL}, which a caller may now ask for per statement.
+   * amendment to D15's pinned {@code LENIENT}: GROUP BY on a SELECT alias, {@code OFFSET start LIMIT
+   * count} and {@code LIMIT start, count} are rejected here and accepted under {@code LENIENT} and
+   * {@code BABEL}, which a caller may now ask for per statement. {@code !=} and {@code %} are read here
+   * too ({@link #parser}).
    */
   public static final SqlConformanceEnum DEFAULT_CONFORMANCE = SqlConformanceEnum.DEFAULT;
 
   private SqlConfigs() {}
+
+  /**
+   * A conformance level, but for what ChalkQL settles itself. Calcite passes it on by its name, and in
+   * places asks whether it <em>is</em> {@code BIG_QUERY} or {@code ORACLE_12}, so a level that needs
+   * nothing settled is passed as it stands.
+   */
+  private static class Level extends SqlDelegatingConformance {
+    private final SqlConformanceEnum level;
+
+    Level(SqlConformanceEnum level) {
+      super(level);
+      this.level = level;
+    }
+
+    @Override
+    public String toString() {
+      return level.name();
+    }
+  }
+
+  /**
+   * As the validator reads it: a column neither grouped by nor aggregated is refused at every level.
+   * Babel's alone lets it be, as {@code ANY_VALUE} of the column, and writes the same round a column
+   * of a {@code ROLLUP}, whose totals would then be some row's value and not NULL (F479).
+   */
+  private static final class Validated extends Level {
+    Validated(SqlConformanceEnum level) {
+      super(level);
+    }
+
+    @Override
+    public boolean isNonStrictGroupBy() {
+      return false;
+    }
+  }
+
+  /** As the parser reads it: with {@code !=} for {@code <>} and {@code %} for {@code MOD}. */
+  private static final class Read extends Level {
+    Read(SqlConformanceEnum level) {
+      super(level);
+    }
+
+    @Override
+    public boolean isBangEqualAllowed() {
+      return true;
+    }
+
+    @Override
+    public boolean isPercentRemainderAllowed() {
+      return true;
+    }
+  }
 
   /**
    * {@link Lex#MYSQL_ANSI}: double quotes quote, unquoted identifiers keep their case, matching is
@@ -56,12 +111,25 @@ public final class SqlConfigs {
    * match case-insensitively under {@code BABEL} exactly as they do under {@code DEFAULT}. Giving
    * Babel its own Lex would have changed identifier behaviour with the dialect, which D15 says is
    * not conformance's business.
+   *
+   * <p>{@code !=} and {@code %} are read as {@code <>} and {@code MOD} by {@code DEFAULT}, by the
+   * pragmatic levels and by {@code SQL_SERVER_2008} too, whose database has both (D415). A strict level,
+   * which a caller asks for to hear of what the standard lacks, still refuses them, and Oracle's still
+   * refuse {@code %}, which Oracle does not have.
    */
   public static SqlParser.Config parser(SqlConformanceEnum conformance) {
-    SqlParser.Config config = SqlParser.config().withLex(Lex.MYSQL_ANSI).withConformance(conformance);
+    SqlParser.Config config =
+        SqlParser.config().withLex(Lex.MYSQL_ANSI).withConformance(read(conformance));
     return conformance == SqlConformanceEnum.BABEL
         ? config.withParserFactory(SqlBabelParserImpl.FACTORY)
         : config;
+  }
+
+  private static SqlConformance read(SqlConformanceEnum conformance) {
+    return switch (conformance) {
+      case DEFAULT, PRAGMATIC_99, PRAGMATIC_2003, SQL_SERVER_2008 -> new Read(conformance);
+      default -> conformance;
+    };
   }
 
   /**
@@ -75,7 +143,8 @@ public final class SqlConfigs {
         .withIdentifierExpansion(true)
         .withTypeCoercionEnabled(true)
         .withTypeCoercionFactory(ChalkTypeCoercion::new)
-        .withConformance(conformance);
+        .withConformance(
+            conformance == SqlConformanceEnum.BABEL ? new Validated(conformance) : conformance);
   }
 
   /**
@@ -178,7 +247,7 @@ public final class SqlConfigs {
   public static String summary() {
     return "lex=MYSQL_ANSI"
         + ";charset=" + org.apache.calcite.util.Util.getDefaultCharset().name()
-        + ";conformance=" + DEFAULT_CONFORMANCE
+        + ";conformance=" + DEFAULT_CONFORMANCE + "+!=+%"
         + ";nullCollation=HIGH"
         + ";identifierExpansion=true"
         + ";typeCoercion=true"

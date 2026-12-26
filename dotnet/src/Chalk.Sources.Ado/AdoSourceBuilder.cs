@@ -640,8 +640,7 @@ public sealed class AdoSourceBuilder
 
                     var builder = new AdoTableBuilder(
                         request.Name,
-                        match,
-                        request.RemoteName);
+                        match);
 
                     request.Configure?.Invoke(builder);
                     registrations.Add(builder.Build());
@@ -740,6 +739,7 @@ public sealed class AdoSourceBuilder
                 Descriptor = new TableDescriptor
                 {
                     Name = descriptor.Name,
+                    RemoteName = descriptor.RemoteName,
                     Columns = descriptor.Columns,
                     RowCount = descriptor.RowCount,
                     RowCountKind = descriptor.RowCountKind,
@@ -845,6 +845,7 @@ public sealed class AdoSourceBuilder
         IReadOnlyList<ForeignKeyDescriptor> keys) => new()
     {
         Name = table.Name,
+        RemoteName = table.RemoteName,
         Columns = table.Columns,
         RowCount = table.RowCount,
         RowCountKind = table.RowCountKind,
@@ -864,6 +865,7 @@ public sealed class AdoSourceBuilder
         RowCountKind kind) => new()
     {
         Name = table.Name,
+        RemoteName = table.RemoteName,
         Columns = table.Columns,
         RowCount = rowCount,
         RowCountKind = kind,
@@ -953,14 +955,16 @@ public sealed class AdoTableBuilder
     /// </summary>
     internal AdoTableBuilder(
         string name,
-        TableRegistration discovered,
-        string remoteName)
+        TableRegistration discovered)
     {
         ArgumentNullException.ThrowIfNull(discovered);
 
         _name = name;
         _columns = discovered.Descriptor.Columns;
-        _remoteName = remoteName;
+
+        // The name discovery found it under, schema and all: the host may have said the table's name
+        // alone, and the connection's default schema can hold another of that name.
+        _remoteName = discovered.RemoteName;
         _discovered = discovered.Descriptor;
 
         _uniqueKeys.AddRange(discovered.Descriptor.UniqueKeys);
@@ -1079,6 +1083,10 @@ public sealed class AdoTableBuilder
         new TableDescriptor
         {
             Name = _name,
+
+            // Said only where it differs, so that a table known by its own name leaves the catalog as
+            // it was.
+            RemoteName = _remoteName == _name ? null : _remoteName,
             Columns = _columns,
             RowCount = _rowCount,
             RowCountKind = _rowCountKind,

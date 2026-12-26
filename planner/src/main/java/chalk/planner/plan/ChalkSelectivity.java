@@ -116,16 +116,29 @@ public final class ChalkSelectivity {
     // between TPC-H Q6 choosing its index and keeping its scan. Bounds are therefore collected per
     // column and turned into one interval width; everything else still multiplies.
     Map<Integer, Interval> intervals = new LinkedHashMap<>();
+    // `x NOT IN (?, ?, …)` arrives as `x <> ? AND x <> ? …`. With nothing known of the values, that is one
+    // guess about the list and not one for each element: twelve quarters multiplied to no rows at all, and
+    // a query over everything else was planned for one row (F440).
+    Map<Integer, Estimate> excluded = new LinkedHashMap<>();
     for (RexNode conjunct : RelOptUtil.conjunctions(expanded)) {
       Bound bound = bound(conjunct, table, fields, rows, hints, cluster);
       if (bound == null) {
-        estimate = estimate.times(conjunct(conjunct, table, fields, rows, hints, cluster));
+        Estimate one = conjunct(conjunct, table, fields, rows, hints, cluster);
+        int column = one.guessed() ? excludedColumn(conjunct, fields) : -1;
+        if (column < 0) {
+          estimate = estimate.times(one);
+        } else {
+          excluded.putIfAbsent(column, one);
+        }
       } else {
         intervals.computeIfAbsent(bound.column(), column -> new Interval(bound.hinted())).add(bound);
       }
     }
     for (Interval interval : intervals.values()) {
       estimate = estimate.times(interval.estimate());
+    }
+    for (Estimate list : excluded.values()) {
+      estimate = estimate.times(list);
     }
 
     // Never zero: Volcano divides by row counts, and a plan that claims no rows at all defeats
@@ -207,6 +220,42 @@ public final class ChalkSelectivity {
     Estimate estimate() {
       return new Estimate(clamp(upper - lower), false, hinted);
     }
+  }
+
+  /**
+   * Calcite's guess at the share of a database table's rows that satisfy {@code predicate}, with a list a
+   * value is not in counted as one condition (F440).
+   */
+  public static double guess(@Nullable RexNode predicate, RexBuilder rexBuilder) {
+    if (predicate == null) {
+      return 1.0;
+    }
+    List<RexNode> conjuncts = RelOptUtil.conjunctions(predicate);
+    java.util.Set<RexNode> excluded = new java.util.HashSet<>();
+    List<RexNode> counted = new java.util.ArrayList<>(conjuncts.size());
+    for (RexNode conjunct : conjuncts) {
+      if (conjunct.getKind() != SqlKind.NOT_EQUALS
+          || !RexUtil.isConstant(((RexCall) conjunct).getOperands().get(1))
+          || excluded.add(((RexCall) conjunct).getOperands().get(0))) {
+        counted.add(conjunct);
+      }
+    }
+    return RelMdUtil.guessSelectivity(
+        counted.size() == conjuncts.size() ? predicate : RexUtil.composeConjunction(rexBuilder, counted));
+  }
+
+  /** The table column a {@code <>} compares with a value that is not a column, or -1. */
+  private static int excludedColumn(RexNode conjunct, List<Integer> fields) {
+    if (conjunct.getKind() != SqlKind.NOT_EQUALS) {
+      return -1;
+    }
+    RexCall call = (RexCall) conjunct;
+    RexNode left = call.getOperands().get(0);
+    RexNode right = call.getOperands().get(1);
+    if (left instanceof RexInputRef == right instanceof RexInputRef) {
+      return -1;
+    }
+    return columnOf(left instanceof RexInputRef ? left : right, fields);
   }
 
   /**

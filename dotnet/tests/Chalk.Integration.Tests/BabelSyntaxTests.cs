@@ -101,7 +101,7 @@ public sealed class BabelSyntaxTests(SharedSidecar sidecar)
     /// <summary>
     /// And a statement Babel parses that Chalk is not a home for fails at planning with a named
     /// kind and a message that says what was unsupported — never a wrong answer, and never the
-    /// internal error it was before <c>BabelStatementSupport</c> (ADR 0039 §2).
+    /// internal error it was before <c>QueriesOnly</c> (ADR 0039 §2).
     /// </summary>
     [Fact]
     public async Task A_babel_statement_that_is_not_a_query_is_unsupported_not_internal()
@@ -118,7 +118,7 @@ public sealed class BabelSyntaxTests(SharedSidecar sidecar)
 
         Assert.Equal(PlanErrorKinds.Unsupported, error.Kind);
         Assert.Contains("CREATE TABLE", error.Message, StringComparison.Ordinal);
-        Assert.Contains("Chalk plans queries", error.Message, StringComparison.Ordinal);
+        Assert.Contains("ChalkQL runs queries", error.Message, StringComparison.Ordinal);
     }
 
     private async Task AssertSameRowsAsync(

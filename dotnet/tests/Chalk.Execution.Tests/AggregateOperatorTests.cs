@@ -294,7 +294,7 @@ public sealed class AggregateOperatorTests
             IrBuilder.Read(Trades.Name, row),
             [0],
             [("a", IrBuilder.Agg(
-                AggregateFunctionId.BoolOr, IrBuilder.Bool(true), IrBuilder.Ref(row, 3)))]));
+                AggregateFunctionId.AnyValue, IrBuilder.Fp64(true), IrBuilder.Ref(row, 2)))]));
 
         Assert.Throws<UnsupportedFeatureException>(() => Runner.Compile(plan, Source));
     }

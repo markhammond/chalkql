@@ -827,7 +827,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// </param>
     /// <remarks>
     /// A hint informs an estimate and never a truth: the rows are the rows whatever is hinted, and
-    /// the values bound at execution need not resemble the hints.
+    /// the values bound at execution need not resemble the hints. A list parameter hinted with a typical
+    /// list has one plan for a list of any length.
     /// </remarks>
     public ValueTask<PreparedQuery> PrepareAsync(
         string sql,
@@ -940,18 +941,20 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         context = context?.Bound(Binding);
 
         var rewriter = ParameterRewriter.Parse(sql);
-        var shape = rewriter.PrepareShape();
+
+        // What the caller expects each parameter to be worth, resolved against this statement's own
+        // parameters (D284). Every refusal — an unknown name, an empty list, a value with no IR type —
+        // happens here, before anything is sent. A list expected is a list planned at its length (D409).
+        var expected = ParameterBinder.Expected(rewriter.Parameters, parameterValueHints ?? options.ParameterValueHints);
+        var shape = ParameterBinder.PrepareShape(rewriter, expected);
         var rendered = rewriter.Render(shape);
 
         // Declared types are one per parameter, a name written twice counted once (F307); the planner
         // takes one per placeholder, so each rendering repeats them where it repeats a parameter.
         ParameterBinder.CheckDeclared(rewriter.Parameters, rewriter.Style, options.ParameterTypes);
 
-        // What the caller expects each parameter to be worth, resolved against this statement's own
-        // parameters and expanded to the placeholders the planner numbers (D284). Every refusal —
-        // an unknown name, a list, a value with no IR type — happens here, before anything is sent.
-        var hints = ParameterBinder.ResolveHints(
-            rewriter.Parameters, rendered.Slots, parameterValueHints ?? options.ParameterValueHints);
+        // The same, expanded to the placeholders the planner numbers.
+        var hints = ParameterBinder.ResolveHints(rewriter.Parameters, rendered.Slots, expected);
 
         PlanResult result;
         try
@@ -969,9 +972,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // ordering, the statement is judged as planned for a list of several values as well, so the
         // verdict holds for every list a run binds and nothing is refused mid-read (design 86 §8 n).
         var totalOrdering = result.TotalOrdering;
-        if (options.TotalOrdering != TotalOrderingPolicy.Off && rewriter.Parameters.Any(p => p.AcceptsList))
+        if (options.TotalOrdering != TotalOrderingPolicy.Off && shape.Contains(1))
         {
-            var several = rewriter.Render([.. shape.Select((length, i) => rewriter.Parameters[i].AcceptsList ? 2 : length)]);
+            var several = rewriter.Render([.. shape.Select(length => length == 1 ? 2 : length)]);
             var judged = await PlanAsync(
                     several.Sql, ParameterBinder.ForPlaceholders(options, rewriter.Parameters, several.Slots), context, ct)
                 .ConfigureAwait(false);

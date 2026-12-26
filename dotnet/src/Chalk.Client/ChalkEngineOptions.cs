@@ -364,8 +364,13 @@ public sealed record PrepareOptions
     /// A hint informs an estimate and never a truth. It changes which plan is chosen and nothing
     /// else: the same rows come back whatever is hinted, and the values bound at execution need not
     /// resemble the hints at all. A name the statement does not have is refused rather than ignored,
-    /// so a misspelt hint cannot silently become no hint; so is a list, because the plan's shape
-    /// depends on a list's length rather than on a representative value.
+    /// so a misspelt hint cannot silently become no hint.
+    /// </para>
+    /// <para>
+    /// The hint for a list parameter, <c>IN @ids</c>, is a typical list: its length says how many rows
+    /// to expect, and its elements how common each is. The statement then has one plan for a list of any
+    /// length (D409): the planner is asked once, at prepare, and again only for a list longer than a
+    /// database the statement reads takes. An empty list is refused, since it is typical of nothing.
     /// </para>
     /// </remarks>
     public object? ParameterValueHints { get; init; }

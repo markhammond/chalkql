@@ -334,20 +334,15 @@ internal sealed class WindowSumTree : WindowSegmentTree
 /// </summary>
 internal sealed class WindowExtremumTree : WindowSegmentTree
 {
-    private readonly bool _max;
-    private WindowColumn? _column;
+    private readonly WindowExtremumOrder _order;
     private int[] _rows = [];
-    private byte[] _leftScratch = new byte[16];
-    private byte[] _rightScratch = new byte[16];
 
-    public WindowExtremumTree(bool max) => _max = max;
+    public WindowExtremumTree(WindowExtremumOrder order) => _order = order;
 
     /// <summary>The row holding the answer of the last query sequence, or -1 when there is none.</summary>
     public int Winner { get; private set; } = -1;
 
     public void Reset() => Winner = -1;
-
-    public void Attach(WindowColumn column) => _column = column;
 
     protected override void Allocate(ExecutionArena arena, int nodes)
     {
@@ -362,7 +357,7 @@ internal sealed class WindowExtremumTree : WindowSegmentTree
     }
 
     protected override void SetLeaf(int node, int row) =>
-        _rows[node] = row >= 0 && _column!.IsValid(row) ? row : -1;
+        _rows[node] = row >= 0 && _order.IsCandidate(row) ? row : -1;
 
     protected override void Merge(int node, int left, int right) =>
         _rows[node] = Better(_rows[left], _rows[right]);
@@ -382,14 +377,7 @@ internal sealed class WindowExtremumTree : WindowSegmentTree
             return left;
         }
 
-        var column = _column!;
-        var comparison = LaneComparer.Compare(
-            column.Kind, column.Lane(left, _leftScratch), column.Lane(right, _rightScratch));
-        if (comparison == 0)
-        {
-            return Math.Min(left, right);
-        }
-
-        return (_max ? comparison > 0 : comparison < 0) ? left : right;
+        var comparison = _order.Compare(left, right);
+        return comparison == 0 ? Math.Min(left, right) : comparison > 0 ? left : right;
     }
 }
