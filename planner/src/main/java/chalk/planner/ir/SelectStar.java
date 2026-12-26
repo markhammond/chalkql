@@ -42,10 +42,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * asked for cannot check what it got.
  */
 final class SelectStar {
-  private final Map<String, List<String>> columnsOfTable;
-  private final Set<String> ambiguous;
+  private final Map<List<String>, List<String>> columnsOfTable;
+  private final Set<List<String>> ambiguous;
 
-  private SelectStar(Map<String, List<String>> columnsOfTable, Set<String> ambiguous) {
+  private SelectStar(Map<List<String>, List<String>> columnsOfTable, Set<List<String>> ambiguous) {
     this.columnsOfTable = columnsOfTable;
     this.ambiguous = ambiguous;
   }
@@ -57,8 +57,8 @@ final class SelectStar {
    * the same node.
    */
   static SqlNode named(SqlNode statement, RelNode pushed) {
-    Map<String, List<String>> columns = new HashMap<>();
-    Set<String> ambiguous = new HashSet<>();
+    Map<List<String>, List<String>> columns = new HashMap<>();
+    Set<List<String>> ambiguous = new HashSet<>();
     scans(pushed, columns, ambiguous);
     SelectStar expansion = new SelectStar(columns, ambiguous);
     SqlNode result = statement.accept(new Shuttle(expansion));
@@ -137,10 +137,9 @@ final class SelectStar {
    * the plan's order. A name two scans disagree about is left unresolved rather than guessed.
    */
   private static void scans(
-      RelNode rel, Map<String, List<String>> columns, Set<String> ambiguous) {
+      RelNode rel, Map<List<String>, List<String>> columns, Set<List<String>> ambiguous) {
     if (rel instanceof TableScan scan) {
-      List<String> qualified = scan.getTable().getQualifiedName();
-      String name = qualified.get(qualified.size() - 1);
+      List<String> name = SourceSql.remoteName(scan.getTable());
       List<String> fields = scan.getRowType().getFieldNames();
       List<String> seen = columns.putIfAbsent(name, fields);
       if (seen != null && !seen.equals(fields)) {
@@ -213,7 +212,7 @@ final class SelectStar {
     }
     if (from instanceof SqlIdentifier identifier) {
       String table = identifier.names.get(identifier.names.size() - 1);
-      return append(columnsOfTable(table), qualify ? table : null, out);
+      return append(columnsOfTable(identifier.names), qualify ? table : null, out);
     }
     return append(namesOf(from), null, out);
   }
@@ -230,7 +229,7 @@ final class SelectStar {
       return namesOf(order.query);
     }
     if (node instanceof SqlIdentifier identifier) {
-      return columnsOfTable(identifier.names.get(identifier.names.size() - 1));
+      return columnsOfTable(identifier.names);
     }
     if (!(node instanceof SqlSelect select) || select.getSelectList() == null) {
       return null;
@@ -252,7 +251,7 @@ final class SelectStar {
     return names;
   }
 
-  private @Nullable List<String> columnsOfTable(String table) {
+  private @Nullable List<String> columnsOfTable(List<String> table) {
     return ambiguous.contains(table) ? null : columnsOfTable.get(table);
   }
 

@@ -830,6 +830,11 @@ var source = new AdoSourceBuilder("sales", SqliteFactory.Instance, connectionStr
     .Build();
 ```
 
+Name a table's schema where it is not the database's default. Discover the schema with
+`.DiscoverTables("risk")`, or register one table by hand with
+`.AddTable("limits", columns, remoteName: "risk.limits")`. ChalkQL names the table in full
+in every query it sends.
+
 Presets ship for **SQLite**, **DuckDB**, **PostgreSQL** and **ANSI**. Each has its own
 dialect subclass, and a conformance-kit run behind it. SQLite has no interval type, so
 arithmetic with an interval, such as `ts + INTERVAL '6' HOUR`, is never sent to it: Chalk
@@ -1130,8 +1135,14 @@ working out the answer itself from your `ScanAsync`. Then it compares the two. I
 - asks each function your source declares beyond the shared list where databases were
   found to differ: `POSITION`, `REPLACE`, `STARTS_WITH` and `ENDS_WITH`, the one-sided
   trims, `POWER` and `EXP`. It writes each the way the planner writes it for your dialect;
-- when the profile says `EqualityMatchesCodePoints`, checks that strings differing only in
-  case, in how an accent is encoded, or in a trailing space compare and group as different;
+- when the profile says its collation is binary, or says `EqualityMatchesCodePoints`, checks
+  that strings differing only in case, in how an accent is encoded, or in a trailing space
+  compare and group as different. Many collations called binary ignore trailing spaces, such
+  as MySQL's `utf8mb4_bin`; its `utf8mb4_0900_bin` does not;
+- when the profile says `BinaryFunctionsCountBytes`, checks that the functions you declared
+  work in bytes, so that `OCTET_LENGTH(X'ABCDEF')` is 3. It also checks that the database
+  compares two binary values as ChalkQL does: byte by byte from the left, each byte a number
+  from 0 to 255. So `X'7F'` comes before `X'80'`, and `X'AB'` before `X'AB00'`;
 - checks that each unique key you declared really is unique.
 
 It needs no planner and no sidecar.
@@ -2043,22 +2054,26 @@ rename anything to suit it:
   ```
 - **The names ChalkQL writes into a policy itself**, such as a tenancy column in the row
   predicate or a column filled into a mask template, are quoted where they need it.
+- **A reserved word straight after `AS` is the name you are giving**, and is that name wherever
+  the statement uses it. `SELECT YEAR(ts) AS year, SUM(qty) AS value FROM trades GROUP BY
+  YEAR(ts) ORDER BY year` needs no quotes, and its columns are called `year` and `value`.
 - **A reserved word that names nothing** is refused, saying so and how to quote it.
 - **A word SQL reads as a function without parentheses** (`USER`, `CURRENT_USER`,
   `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME` and their kin) is the function wherever
   it is written unquoted, so it never reaches a column of the same name. Where such a
-  column is in scope, the statement or condition is refused as ambiguous. Quote the name
-  to read the column: `WHERE "User" = 'ann'`.
+  column is in scope, or a name you gave after `AS`, the statement or condition is refused
+  as ambiguous. Quote the name to read the column: `WHERE "User" = 'ann'`.
 
 ## SQL dialect
 
-By default, statements are standard SQL. Some familiar non-standard forms need a dialect
-that allows them: `!=` for `<>`, `%` for `MOD`, `GROUP BY` on a `SELECT` alias, and
-`OFFSET` before `LIMIT`. A statement asks for one like this:
+By default, statements are standard SQL, with `!=` for `<>` and `%` for `MOD` as most
+databases have them. Some familiar non-standard forms need a dialect that allows them:
+`GROUP BY` on a `SELECT` alias, and `OFFSET` before `LIMIT`. A statement asks for one like
+this:
 
 ```csharp
 await engine.PrepareAsync(
-    "SELECT currency, COUNT(*) AS n FROM usd_rates WHERE currency != 'EUR' GROUP BY currency",
+    "SELECT UPPER(currency) AS code, COUNT(*) AS n FROM usd_rates GROUP BY code",
     new PrepareOptions { Conformance = SqlConformance.Lenient });
 ```
 
@@ -2076,7 +2091,9 @@ accepted. It has a member for each level the sidecar's Calcite has: `Default`,
 `Pragmatic2003`, `MySql5`, `Oracle10`, `Oracle12`, `SqlServer2008`, `Presto`,
 `BigQuery`. You choose it per statement, so one engine can serve queries written to
 different rules. Stricter levels reject more, not less. For example, SQL:2003 requires a
-`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`.
+`FROM` clause, so `SELECT 1` fails under `Strict2003` and plans under `Default`. The three
+`Strict` levels also refuse `!=` and `%`, and the two for Oracle refuse `%`, which Oracle does
+not have. At every level, a column of a grouped query must be grouped by or aggregated.
 
 `SqlConformance` and `SqlLibrary` (both in `Chalk.Catalog`) are names, not numbers.
 `SqlConformance.Lenient.Name` is `"LENIENT"`, Calcite's own constant, and that name is
@@ -2088,6 +2105,35 @@ the engine is created for a source's `DialectProfile`.
 
 Identifier quoting and case sensitivity are *not* part of the dialect. They are the same
 under every level, `Babel` included (see [Identifiers](#identifiers)).
+
+### Functions that need no library
+
+A function has a place in every statement, with no function library to ask for, when the
+databases that have it agree on what it means. Where they disagree, as on `CONCAT` and
+`SUBSTR`, you name the one you mean: `Libraries = [SqlLibrary.Postgresql]`. Beside standard
+SQL's own functions, these need none:
+
+| Function | What it gives |
+|---|---|
+| `LENGTH(x)` | The number of characters, as `CHAR_LENGTH(x)`, where MySQL alone counts bytes. Of [bytes](#bytes), how many there are. |
+| `LEFT(x, n)`, `RIGHT(x, n)` | The first and last characters ([below](#text-cut-to-a-length)), or [bytes](#bytes). |
+| `ILIKE`, `STARTS_WITH`, `ENDS_WITH`, `LTRIM`, `RTRIM` | As PostgreSQL and DuckDB have them. |
+| `IFNULL(x, y)`, `NVL(x, y)` | `y` where `x` is NULL, as `COALESCE(x, y)`. |
+| `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
+| `GREATEST(…)`, `LEAST(…)` | The greatest or least of its arguments. |
+| `POW(x, y)` | `POWER(x, y)`. |
+| `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
+| `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
+| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+| `BOOL_OR(x)`, `BOOL_AND(x)` | Whether any row's `x` is true, or every row's ([below](#bool_or-and-bool_and)). |
+| `MAX_BY(value, key)`, `MIN_BY(value, key)` | The value in the row with the greatest or the least key ([below](#max_by-and-min_by)). |
+
+`CAST(x AS TEXT)` is `CAST(x AS VARCHAR)`. `ANY_VALUE(x)` gives the least of a group's values,
+so it is the same on every run, and is NULL only where the group has no value. `FLOOR`,
+`CEIL`, `ROUND` and `TRUNCATE` of a whole number give it back, and `ROUND(1250, -2)` is
+`1300`.
+
+You cannot declare a function of your own by any of these names ([Functions](#functions)).
 
 ### `LIKE`
 
@@ -2234,6 +2280,103 @@ for a timestamp, `CURRENT_TIMESTAMP(9)`, and up to 6 for a time, `CURRENT_TIME(0
 source is never sent the current time, so it cannot use a "now" of its own. A comparison
 with it is made in the host.
 
+### The date of a timestamp with a time zone
+
+A `TIMESTAMP WITH TIME ZONE` is read in UTC, wherever its table is: its date, its time of
+day, and the day or the month after it. `CAST(placed_at AS DATE)` for 1 February 02:30 UTC
+is 1 February, also over a database whose session is in New York. Compared with a
+`TIMESTAMP` or a `DATE`, that side is read as UTC too.
+
+PostgreSQL and DuckDB are told the zone in the statement, `AT TIME ZONE 'UTC'`, so they
+still do the work, and their `TimeZone` setting changes nothing. Any other database would
+read its session's zone, so ChalkQL reads the timestamp itself.
+
+To find one day's rows, compare the column with two bounds, which can use an index on it:
+
+```sql
+WHERE placed_at >= DATE '2026-02-01' AND placed_at < DATE '2026-02-02'
+```
+
+Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at AS DATE)`:
+
+```sql
+CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
+```
+
+### Text cut to a length
+
+`CAST(x AS VARCHAR(n))` keeps the first `n` characters, whether `x` is a column, a parameter or
+a constant, and whichever source holds it. An emoji is one character. `CHAR(n)` cuts the same
+way. A filter such as `CAST(name AS VARCHAR(4)) = 'Acme'` is still sent to SQLite, DuckDB,
+PostgreSQL, MySQL and Oracle.
+
+`LEFT(x, n)` is the first `n` characters and `RIGHT(x, n)` the last. They need no function
+library, and `n` may be a number, a parameter or a column. A shorter text comes back whole. A
+negative `n` is refused, because databases disagree on what it means. With `n` written as a
+number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
+Oracle too.
+
+### Bytes
+
+`X'ABCDEF'` is three bytes, written as pairs of hexadecimal digits, and `X''` is none. It is the
+same three bytes to every source. Databases do not agree on that spelling, so ChalkQL sends each
+its own: `'\xABCDEF'` as a `BYTEA` to PostgreSQL, `'\xAB\xCD\xEF'` to DuckDB, `HEXTORAW('ABCDEF')`
+to Oracle, `0xABCDEF` to SQL Server.
+
+These count and join bytes, over a column or a constant:
+
+| Expression | What it gives |
+|---|---|
+| `LENGTH(b)`, `OCTET_LENGTH(b)` | How many bytes there are: 3 for `X'ABCDEF'`. |
+| `LEFT(b, n)`, `RIGHT(b, n)` | The first and last `n` bytes. |
+| `SUBSTRING(b FROM i FOR n)` | `n` bytes from the `i`th. |
+| `POSITION(X'CD' IN b)` | The byte where the first match starts, or 0. |
+| `b \|\| X'01'` | The bytes of both. |
+| `OVERLAY(b PLACING X'01' FROM i)` | `b` with new bytes in place of its own. |
+| `STARTS_WITH(b, X'AB')`, `ENDS_WITH(b, X'EF')` | Whether `b` starts or ends with those bytes. |
+| `CAST(b AS VARBINARY(n))` | The first `n` bytes. |
+
+A database is sent the ones it has and answers as ChalkQL does, and the rest are worked out in the
+host. Bytes compare byte by byte, and a shorter value comes before a longer one it starts.
+
+A parameter takes a `byte[]`. Beside a binary column, as in `b = @key`, that is all it needs. In a
+function, write `LEFT(CAST(@key AS VARBINARY), 2)`, so that ChalkQL knows it is bytes.
+
+Bytes and text are kept apart. `CHAR_LENGTH(b)`, `UPPER(b)`, `b = 'abc'` and `b || 'abc'` are
+refused, and the message says which cast to write:
+
+| Expression | What it gives |
+|---|---|
+| `CAST(b AS VARCHAR)` | The text whose UTF-8 the bytes are: `abc` for `X'616263'`. |
+| `CAST(b AS VARCHAR(n))` | The same, cut to `n` characters. |
+| `CAST(t AS VARBINARY)` | The text's UTF-8 bytes. |
+| `CAST(t AS VARBINARY(n))` | The first `n` of them, which may end inside a character. |
+| `OCTET_LENGTH(t)` | How many bytes the text takes. `CHAR_LENGTH(t)` counts its characters. |
+
+Bytes that are not UTF-8 have no text, so the cast fails with `InvalidUtf8`, and the message does not
+quote them. To get NULL instead of an error, write `SAFE_CAST(b AS VARCHAR)` and prepare the statement
+with `Libraries = [SqlLibrary.BigQuery]`, or `TRY_CAST(b AS VARCHAR)` with
+`Libraries = [SqlLibrary.Mssql]`.
+
+ChalkQL makes these casts itself, because databases do not agree on them: the same three bytes are
+`\xabcdef` to PostgreSQL and `\xAB\xCD\xEF` to DuckDB.
+
+`BLOB` is another name for `VARBINARY` with no length, as `TEXT` is for `VARCHAR`. Neither keeps fewer
+bytes than it is given, and neither name is sent to a database: PostgreSQL is sent `BYTEA`, SQLite and
+DuckDB `BLOB`, MySQL `BINARY`, SQL Server `VARBINARY(MAX)`, and Oracle the bytes with no cast. An error
+message names the type `VARBINARY`.
+
+ChalkQL was measured against PostgreSQL, MySQL, SQLite, DuckDB and Oracle, and sends each the functions
+over bytes that it answers alike. For any other database it works them out itself, unless the host says
+that the database counts bytes too:
+
+```csharp
+.Dialect(DialectProfiles.Ansi.WithBinaryFunctionsCountBytes(true))
+```
+
+The conformance kit checks that claim. It is refused for a database that was measured, where it would
+change nothing.
+
 ### Dates and times as text
 
 `CAST` of a `DATE`, a `TIME` or a `TIMESTAMP` to `VARCHAR` writes it as PostgreSQL and
@@ -2249,6 +2392,15 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
+
+`CAST` of a timestamp to fewer digits of a second cuts them and never rounds: 12:00:00.99 is
+12:00:00. `TIMESTAMP` with no precision written has none, so `CAST(ts AS TIMESTAMP)` keeps
+whole seconds, and `CAST(ts AS TIMESTAMP(6))` the microseconds. PostgreSQL and DuckDB would
+round, so they are sent `DATE_TRUNC` for seconds and milliseconds. ChalkQL makes a cast to 1,
+2, 4 or 5 digits itself.
+
+> **Known exception:** over DuckDB, a `TIMESTAMP_NS` from before 1970 can come back a unit late
+> when cast to fewer digits, because DuckDB drops its nanoseconds towards 1970 first.
 
 `CAST` of text to a timestamp reads it as PostgreSQL and DuckDB do, whatever the machine's
 time zone. A zone the text writes, an offset such as `+02:00` or a `Z`, names an instant:
@@ -2282,6 +2434,39 @@ each database is sent are in [Numbers](numbers.md).
 text, dates or timestamps. A NULL argument is skipped, as PostgreSQL and DuckDB skip it, so
 `LEAST(5, NULL)` is 5, and the result is NULL only when every argument is. Text compares by
 code point, as `ORDER BY` does.
+
+### `BOOL_OR` and `BOOL_AND`
+
+`BOOL_OR(x)` is true when any row's `x` is, and `BOOL_AND(x)` when every row's is. `SOME` and
+`EVERY` are the SQL standard's names for the same two. A NULL is skipped, so the answer is NULL
+only where the group holds nothing else.
+
+Where the source takes `MIN` and `MAX`, the aggregate runs in the database: as `BOOL_OR` and
+`BOOL_AND` in PostgreSQL, and as `MAX` and `MIN` of the boolean in DuckDB, MySQL and SQLite. For any
+other dialect ChalkQL computes it from the rows. An access policy may allow all four names over a
+column that may only be aggregated. It may not allow `MIN` or `MAX`, which report one row's value.
+
+### `MAX_BY` and `MIN_BY`
+
+`MAX_BY(value, key)` is the value in the row with the greatest key, and `MIN_BY` in the row with
+the least. The last price of each instrument is `MAX_BY(price, ts)`:
+
+```sql
+SELECT instrument, MAX_BY(price, ts) AS last_price
+FROM trades
+GROUP BY instrument
+```
+
+- A row whose key is NULL is skipped. The value is what its row holds, NULL included.
+- When rows tie on the key, `MAX_BY` takes the greatest of their values and `MIN_BY` the least, and a
+  NULL only when every one of them is NULL. The answer never depends on the order the rows are read
+  in.
+- `ARG_MAX` and `ARG_MIN` are the same two.
+- They work over a window and in a view kept by maintenance.
+
+ChalkQL computes them from the rows a database sends, since the databases that have a function of the
+same name break a tie, or treat a NULL value, in ways of their own. An access policy counts them as
+reporting one row's value, so they are refused over a column that may only be aggregated.
 
 ### Keyset paging: comparing rows
 
@@ -2427,12 +2612,16 @@ await engine.PrepareAsync(
     });
 
 // And a much smaller set of reserved words: value, year, user, start, language,
-// system and position are ordinary identifiers here, and parse failures
-// everywhere else. (table and select stay reserved.)
+// system and position are ordinary identifiers here. Everywhere else they are
+// names only after AS. (table and select stay reserved.)
 await engine.PrepareAsync(
-    "SELECT id AS value FROM events",
+    "SELECT value.id FROM events value",
     new PrepareOptions { Conformance = SqlConformance.Babel });
 ```
+
+A library's function means what it means there. `CONCAT` skips a NULL in PostgreSQL's and SQL
+Server's libraries, so `CONCAT(symbol, NULL, '!')` is `BTCUSDT!`, and is NULL if any argument
+is in MySQL's and BigQuery's. Oracle's takes two arguments and is NULL only where both are.
 
 `SELECT * EXCLUDE (col)`, `SELECT * EXCEPT (col)` and `SELECT * REPLACE (expr AS col)`
 need none of this. They are in the core parser, and work at every level, `Default`
@@ -3620,7 +3809,8 @@ A schema declares functions the way it declares tables, and they travel with the
 catalog. Declaring one moves the catalog's *epoch* (its version), and every plan made in
 that epoch knows about the function. A function may not take a name a built-in already
 has. That is a registration error, not a shadowing, so a query that means `UPPER` never
-quietly gets somebody else's.
+quietly gets somebody else's. The built-in names include those
+[that need no library](#functions-that-need-no-library), such as `LENGTH` and `DATE_TRUNC`.
 
 ```csharp
 var source = new PocoSourceBuilder("mem")
@@ -4695,8 +4885,9 @@ principal is not shown, and whether a statement fails says nothing about such a 
 The conditions that cannot leak still reach the source and its indexes. They are written
 with comparisons, `AND`, `OR` and `NOT`, the `IS` tests, `IN` lists, `LIKE`, a lossless
 cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `LOWER`,
-`TRIM`, concatenation, `CHAR_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING` with a literal
-length, `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
+`TRIM`, concatenation, `CHAR_LENGTH`, `OCTET_LENGTH`, `FINGERPRINT`, `PRESENT`, `SUBSTRING`,
+`LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)` or `VARBINARY`,
+`ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
 `FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
 Anything that reads no

@@ -32,7 +32,6 @@ import org.apache.calcite.sql.validate.SqlNameMatcher;
 import org.apache.calcite.sql.validate.SqlValidator;
 import org.apache.calcite.sql.validate.SqlValidatorUtil;
 import org.apache.calcite.sql2rel.SqlToRelConverter;
-import org.apache.calcite.sql2rel.StandardConvertletTable;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -258,14 +257,16 @@ public final class DescriptorConverter {
     // in a statement (ReservedNames); the policy compiler quotes the names it writes itself.
     List<List<String>> tables = ImmutableList.<List<String>>builder().add(qualified).addAll(parents).build();
     SqlNode parsed;
+    String ambiguous;
     try {
-      parsed =
+      var reserved =
           chalk.planner.plan.ReservedWords.parse(
-                  text,
-                  parserConfig,
-                  word -> name(tables, word, true),
-                  t -> SqlParser.create(t, parserConfig).parseQuery())
-              .node();
+              text,
+              parserConfig,
+              word -> name(tables, word, true),
+              t -> SqlParser.create(t, parserConfig).parseQuery());
+      parsed = reserved.node();
+      ambiguous = chalk.planner.plan.ReservedWords.ambiguousLabel(parsed, reserved.labels());
     } catch (org.apache.calcite.sql.parser.SqlParseException e) {
       throw new PolicyException(
           ErrorCode.INVALID_ENTITLEMENT,
@@ -278,7 +279,9 @@ public final class DescriptorConverter {
               + ". Its row predicate, rule conditions, masks and placeholders are SQL in Chalk's own"
               + " dialect over the table's columns and @ctx names.");
     }
-    String ambiguous = chalk.planner.plan.ReservedWords.ambiguity(parsed, word -> name(tables, word, false));
+    if (ambiguous == null) {
+      ambiguous = chalk.planner.plan.ReservedWords.ambiguity(parsed, word -> name(tables, word, false));
+    }
     if (ambiguous != null) {
       throw new PolicyException(
           ErrorCode.INVALID_ENTITLEMENT,
@@ -310,7 +313,7 @@ public final class DescriptorConverter {
 
     SqlToRelConverter converter =
         new SqlToRelConverter(
-            null, validator, catalogReader, cluster, StandardConvertletTable.INSTANCE,
+            null, validator, catalogReader, cluster, chalk.planner.ir.SqlBodyInliner.CONVERTLETS,
             converterConfig);
     RelRoot root = converter.convertQuery(validated, false, true);
 

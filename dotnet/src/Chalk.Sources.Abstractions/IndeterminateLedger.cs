@@ -113,6 +113,8 @@ internal sealed class IndeterminateLedger
         {
             OperationCanceledException => false,
             ExecutionException { InnerException: { } inner } => IsDataError(inner),
+            // A row's bytes that are no text are that row's data, as a text that is no number is (D416).
+            InvalidUtf8Exception { IsCast: true } => true,
             ChalkException => false,
             InvalidOperationException or FormatException or ArithmeticException or InvalidCastException
                 or ArgumentException or DbException => true,

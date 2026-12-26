@@ -191,6 +191,9 @@ public final class SourceDialects {
    */
   private static @Nullable SqlDialect stockDialect(
       SqlDialect.DatabaseProduct product, SqlDialect.Context context) {
+    if (product == SqlDialect.DatabaseProduct.MSSQL) {
+      return new ChalkSqlDialects.SqlServer(context.withDatabaseProduct(product));
+    }
     SqlDialect sample;
     try {
       sample = product.getDialect();
@@ -308,6 +311,79 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect's {@code SUBSTRING(x, 1, n)} keeps the first {@code n} code points, as
+   * Chalk's does (F465). Measured on 2026-12-24 on SQLite 3.53, DuckDB, PostgreSQL 16, MySQL 8.4 and
+   * Oracle 26ai: characters past the first 65,536, combining marks and joined emoji, a text shorter
+   * than n, an empty one, and n = 0.
+   */
+  public static boolean cutsTextAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect answers a function over binary values as Chalk does, which counts and joins
+   * their bytes. Measured on 2026-12-24 on PostgreSQL 16, MySQL 8.4, SQLite 3.53 and DuckDB. DuckDB has
+   * no {@code SUBSTRING} or {@code POSITION} of a blob. Oracle's functions read the hexadecimal digits
+   * of a {@code RAW}, and it answers none of these alike. SQLite's {@code ||} of two blobs is a text, and
+   * its {@code SUBSTR} of an empty blob is NULL. A function that picks one of its values changes none,
+   * and is sent anywhere.
+   */
+  public static boolean answersOverBytesAsChalkDoes(
+      SqlDialect dialect, chalk.ir.v1.FunctionId id) {
+    boolean postgres = dialect instanceof ChalkSqlDialects.Postgres;
+    boolean mysql = dialect instanceof ChalkSqlDialects.MySql;
+    boolean sqlite = dialect instanceof ChalkSqlDialects.Sqlite;
+    boolean duckdb = dialect instanceof ChalkSqlDialects.DuckDb;
+    return switch (id) {
+      case FUNCTION_ID_COALESCE, FUNCTION_ID_NULLIF -> true;
+      case FUNCTION_ID_OCTET_LENGTH -> postgres || mysql || sqlite || duckdb;
+      case FUNCTION_ID_CONCAT -> postgres || mysql || duckdb;
+      case FUNCTION_ID_POSITION -> postgres || mysql || sqlite;
+      case FUNCTION_ID_SUBSTRING -> postgres || mysql;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of binary values were measured to be Chalk's.
+   * PostgreSQL 16 has neither.
+   */
+  public static boolean hasAnExtremumOfBytes(SqlDialect dialect) {
+    return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
+  }
+
+  /**
+   * Whether functions over binary values were measured on this dialect's database, so that {@link
+   * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
+   * ({@code binary_functions_count_bytes}).
+   */
+  public static boolean measuredOverBytes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.MySql
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect can be sent the last {@code length} characters of a text (D414), as {@code
+   * RIGHT(x, n)} or SQLite's {@code SUBSTR(x, -n)}. Measured on 2026-12-24 as {@link
+   * #cutsTextAsChalkDoes} was. In SQLite {@code SUBSTR(x, -0)} is the whole text, and an {@code n}
+   * near 2^31 gives an empty one; its texts hold a billion bytes at most, by default. Oracle has no
+   * {@code RIGHT}, and its {@code SUBSTR(x, -n)} is NULL where the text is shorter than {@code n}.
+   */
+  public static boolean keepsLastCharactersAsChalkDoes(SqlDialect dialect, int length) {
+    if (dialect instanceof ChalkSqlDialects.Sqlite) {
+      return length > 0 && length <= 1_000_000_000;
+    }
+    return !(dialect instanceof ChalkSqlDialects.Oracle);
+  }
+
+  /**
    * Whether this call is a cast of a double or a float to a DECIMAL, which no dialect is sent (F354).
    * Chalk casts the number's exact value, rounded into the scale half away from zero (F135).
    * PostgreSQL 16.13 and DuckDB (through DuckDB.NET 1.5.5), measured on 2026-12-17, cast its decimal
@@ -409,6 +485,81 @@ public final class SourceDialects {
    */
   public static boolean writesDecimalDivisionExactly(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /** Whether an aggregate is the least or the greatest of its booleans, however it is spelled (F265). */
+  public static boolean isBooleanExtremum(org.apache.calcite.rel.core.AggregateCall call) {
+    SqlKind kind = call.getAggregation().getKind();
+    return (kind == SqlKind.MIN || kind == SqlKind.MAX)
+        && call.getType().getSqlTypeName() == SqlTypeName.BOOLEAN;
+  }
+
+  /**
+   * How this dialect spells the least or the greatest of some booleans, or null where that is not known
+   * (F265). PostgreSQL has {@code bool_and} and {@code bool_or} and no {@code MIN} or {@code MAX} of a
+   * boolean. DuckDB has all four. SQLite and MySQL store a boolean as 0 or 1 and have {@code MIN} and
+   * {@code MAX} alone. A NULL is skipped, and no rows answer NULL, in all of them, as in ChalkQL.
+   */
+  public static org.apache.calcite.sql.SqlAggFunction booleanExtremum(
+      SqlDialect dialect, org.apache.calcite.rel.core.AggregateCall call) {
+    boolean max = call.getAggregation().getKind() == SqlKind.MAX;
+    if (dialect instanceof ChalkSqlDialects.Postgres) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR
+          : org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND;
+    }
+    if (dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlStdOperatorTable.MAX
+          : org.apache.calcite.sql.fun.SqlStdOperatorTable.MIN;
+    }
+    return null;
+  }
+
+  /**
+   * Whether this dialect writes an interval's literal in the unit its text counts (F429): {@code INTERVAL
+   * '9' MONTH} for three quarters, where Calcite writes {@code '9' QUARTER}. PostgreSQL's and DuckDB's
+   * do, and are measured to read every interval written so.
+   */
+  public static boolean writesTheUnitAnIntervalCounts(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether a {@code TIMESTAMP WITH TIME ZONE} is read in UTC by this dialect once {@code AT TIME ZONE
+   * 'UTC'} is written beside it (F426, {@link UtcTimestamps}). PostgreSQL and DuckDB both turn an
+   * instant into its wall clock there and a wall clock into its instant, measured on 2026-12-23 with
+   * sessions in New York on either side of a change of the clocks. Every other dialect is left to
+   * read its session's time zone, so nothing that would is sent to it.
+   */
+  public static boolean readsInstantsInUtc(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether this dialect has dates, times and timestamps to cast to (F431). SQLite has not: it takes any
+   * name for a type, reads {@code DATE} and {@code TIMESTAMP(3)} as a number's, and answers the number a
+   * text begins with. Every other dialect ChalkQL writes has them.
+   */
+  public static boolean hasDatetimeTypes(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Sqlite);
+  }
+
+  /**
+   * Whether a cast of a timestamp to fewer digits of a second is cut by this dialect as ChalkQL cuts it
+   * (F430), once written as {@link TimestampDigits} writes it: PostgreSQL's and DuckDB's to whole
+   * seconds, to milliseconds, and to the six digits they keep. Both round the cast itself, and so may a
+   * dialect ChalkQL has not measured, so ChalkQL makes any other.
+   */
+  public static boolean cutsDigitsAsChalkDoes(SqlDialect dialect, RexCall cast) {
+    return cutsDigits(dialect) && TimestampDigits.isWritten(cast);
+  }
+
+  /** Whether {@link TimestampDigits} writes this dialect's casts of a timestamp to fewer digits. */
+  public static boolean cutsDigits(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
   }
 
   /**

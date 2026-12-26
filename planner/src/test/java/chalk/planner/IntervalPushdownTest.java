@@ -45,6 +45,83 @@ class IntervalPushdownTest {
     assertThat(remoteSql(TestCatalogs.postgresProfile(), sql)).contains("INTERVAL '6' HOUR");
   }
 
+  /**
+   * Months are sent as days are, and beside a timestamp with a time zone in UTC: a database moves that
+   * one in its session's time zone, where the month and its last day can be others.
+   */
+  @Test
+  void months_and_days_are_added_to_a_timestamp_with_a_time_zone_in_utc() {
+    for (String unit : List.of("DAY", "MONTH", "YEAR")) {
+      String sql =
+          "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) + INTERVAL '1' " + unit + " >= ?";
+      String zoned =
+          "SELECT symbol FROM db.bars"
+              + " WHERE CAST(CAST(ts AS TIMESTAMP(6)) AS TIMESTAMP(6) WITH LOCAL TIME ZONE) + INTERVAL '1' "
+              + unit
+              + " >= ?";
+
+      assertThat(remoteSql(TestCatalogs.sqliteProfile(), sql)).doesNotContain("INTERVAL");
+      assertThat(remoteSql(TestCatalogs.sqliteProfile(), zoned)).doesNotContain("INTERVAL");
+      for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+        assertThat(remoteSql(profile, sql))
+            .contains("INTERVAL '1' " + unit)
+            .doesNotContain("TIME ZONE");
+        assertThat(remoteSql(profile, zoned)).contains(" + INTERVAL '1' " + unit + ") AT TIME ZONE 'UTC')");
+      }
+    }
+  }
+
+  /**
+   * F429: the unit written is the one the text counts, with the sign inside the text and in one field,
+   * which is what DuckDB and PostgreSQL both read. Calcite writes three quarters as {@code '9' QUARTER}.
+   */
+  @Test
+  void an_interval_is_written_in_the_unit_it_counts() {
+    java.util.Map<String, String> written =
+        java.util.Map.of(
+            "INTERVAL '3' QUARTER", "INTERVAL '9' MONTH",
+            "INTERVAL '2' WEEK", "INTERVAL '14' DAY",
+            "INTERVAL -'1' DAY", "INTERVAL '-1' DAY",
+            "INTERVAL '1-2' YEAR TO MONTH", "INTERVAL '14' MONTH",
+            "INTERVAL -'1-2' YEAR TO MONTH", "INTERVAL '-14' MONTH",
+            "INTERVAL '1 02' DAY TO HOUR", "INTERVAL '93600' SECOND",
+            "INTERVAL '1 02:03:04.5' DAY TO SECOND", "INTERVAL '93784.5",
+            "INTERVAL '100' DAY(3)", "INTERVAL '100' DAY");
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      written.forEach(
+          (interval, sent) ->
+              assertThat(remoteSql(profile, moved(interval)))
+                  .as(profile.getDialect() + ": " + interval)
+                  .contains(sent));
+    }
+  }
+
+  /** MySQL has quarters and weeks too, and would add nine of them for three: ChalkQL adds those. */
+  @Test
+  void a_unit_the_text_does_not_count_is_not_sent_to_another_database() {
+    DialectProfile mysql = TestCatalogs.postgresProfile().toBuilder().setDialect("mysql").build();
+
+    assertThat(remoteSql(mysql, moved("INTERVAL '3' QUARTER"))).doesNotContain("INTERVAL");
+    assertThat(remoteSql(mysql, moved("INTERVAL '2' WEEK"))).doesNotContain("INTERVAL");
+    assertThat(remoteSql(mysql, moved("INTERVAL '3' MONTH"))).contains("INTERVAL '3' MONTH");
+  }
+
+  /** Calcite divides an interval of microseconds by an operator no database reads. */
+  @Test
+  void microseconds_a_row_counts_are_added_by_chalkql() {
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(
+              remoteSql(
+                  profile,
+                  "SELECT TIMESTAMPADD(MICROSECOND, trade_count, CAST(ts AS TIMESTAMP(6))) FROM db.bars"))
+          .doesNotContain("INTERVAL");
+    }
+  }
+
+  private static String moved(String interval) {
+    return "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) + " + interval + " >= ?";
+  }
+
   /** Only the SQLite dialect says it has no interval type; the others keep Calcite's answer. */
   @Test
   void only_the_sqlite_dialect_has_no_interval_type() {

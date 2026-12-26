@@ -407,6 +407,9 @@ public final class PushdownGate {
     if (sarg == null || sarg.isNone() || sarg.isAll()) {
       return false;
     }
+    if (emptyStringIsNull() && holdsNoBytes(literal)) {
+      return false;
+    }
     // Points are equalities and a range is an order: design 88 sends the first under a collation
     // whose equality is Chalk's, and D89 the second only under a binary one.
     if (isCharacter(operand.getType())
@@ -520,7 +523,10 @@ public final class PushdownGate {
    */
   private boolean comparison(RexCall call) {
     boolean equality = call.getKind() == SqlKind.EQUALS || call.getKind() == SqlKind.NOT_EQUALS;
-    return allPushable(call) && !comparesStrings(call, equality) && !truncates(call);
+    return allPushable(call)
+        && !comparesStrings(call, equality)
+        && !truncates(call)
+        && !readsTheSessionsZone(call);
   }
 
   /**
@@ -723,7 +729,14 @@ public final class PushdownGate {
       // would answer NULL where Chalk answers ''.
       return false;
     }
-    if (node instanceof RexInputRef || node instanceof RexLiteral) {
+    if (emptyStringIsNull() && holdsNoBytes(node)) {
+      // The same database reads HEXTORAW('') as NULL, so `code <> X''` would keep no row.
+      return false;
+    }
+    if (node instanceof RexLiteral literal) {
+      return !miscountsItsUnit(literal);
+    }
+    if (node instanceof RexInputRef) {
       return true;
     }
     if (node instanceof RexDynamicParam) {
@@ -791,9 +804,13 @@ public final class PushdownGate {
           !truncates(call.getType())
               && !writesDatetimeAsText(call)
               && !readsDatetimeFromText(call)
+              && !readsTheSessionsZone(call)
+              && !roundsDigitsOfASecond(call)
+              && !castsToATypeItHasNot(call)
               && !roundsAFraction(call)
               && !castsADoubleToDecimal(call)
-              && !roundsIntoADecimalOtherwise(call);
+              && !roundsIntoADecimalOtherwise(call)
+              && !betweenBytesAndAnotherType(call);
       case CASE -> supportsCase() && !truncates(call.getType());
       default -> function(call);
     };
@@ -879,6 +896,26 @@ public final class PushdownGate {
           FunctionId.FUNCTION_ID_TRIM, FunctionId.FUNCTION_ID_LTRIM, FunctionId.FUNCTION_ID_RTRIM,
           FunctionId.FUNCTION_ID_UPPER, FunctionId.FUNCTION_ID_LOWER, FunctionId.FUNCTION_ID_CHAR_LENGTH);
 
+  /** The literal {@code X''}, alone or in the list or range of a search. */
+  private static boolean holdsNoBytes(RexNode node) {
+    if (!(node instanceof RexLiteral literal)
+        || !org.apache.calcite.sql.type.SqlTypeUtil.isBinary(literal.getType())) {
+      return false;
+    }
+    if (literal.getValue() instanceof org.apache.calcite.util.Sarg<?> search) {
+      return search.rangeSet.asRanges().stream()
+          .anyMatch(
+              range ->
+                  range.hasLowerBound() && isNoBytes(range.lowerEndpoint())
+                      || range.hasUpperBound() && isNoBytes(range.upperEndpoint()));
+    }
+    return isNoBytes(literal.getValue());
+  }
+
+  private static boolean isNoBytes(Object value) {
+    return value instanceof org.apache.calcite.avatica.util.ByteString bytes && bytes.length() == 0;
+  }
+
   /** A string parameter, whose value may be {@code ''}. */
   public static boolean isTextParameter(RexNode node) {
     return node instanceof RexDynamicParam && isText(node);
@@ -915,6 +952,10 @@ public final class PushdownGate {
    * produce {@code ''}, which give NULL there (design 93).
    */
   private static boolean answersAsChalkWithEmptyStringsNull(RexCall call) {
+    // A cut that keeps a character gives '' only for '', which the database does not hold (F465).
+    if (TextCut.is(call)) {
+      return TextCut.length(call) > 0;
+    }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null) {
       return true;
@@ -954,6 +995,37 @@ public final class PushdownGate {
     return !capabilities.hasSupportsCase() || capabilities.getSupportsCase();
   }
 
+  /**
+   * A cast from a binary value to any other type, or to one from it. No two databases measured write
+   * the same bytes as the same text ({@code \xabcdef}, {@code \xAB\xCD\xEF}, or the bytes taken
+   * for characters), so the source is not asked: ChalkQL reads and writes UTF-8 itself (D416).
+   */
+  private static boolean betweenBytesAndAnotherType(RexCall cast) {
+    return org.apache.calcite.sql.type.SqlTypeUtil.isBinary(cast.getType())
+        != org.apache.calcite.sql.type.SqlTypeUtil.isBinary(cast.getOperands().get(0).getType());
+  }
+
+  /**
+   * Whether this call counts or joins bytes and the source's database would do so otherwise ({@link
+   * SourceDialects#answersOverBytesAsChalkDoes}). Of a database that was not measured, the host may say
+   * that it does not ({@code binary_functions_count_bytes}, D416). A source that interprets the pushed
+   * plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean answersOverBytesOtherwise(RexCall call, FunctionId id) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && call.getOperands().stream()
+            .anyMatch(o -> org.apache.calcite.sql.type.SqlTypeUtil.isBinary(o.getType()))
+        && !((SourceDialects.answersOverBytesAsChalkDoes(dialect(), id) || claimedOverBytes())
+            // PostgreSQL's and DuckDB's CONCAT gives a text; their || gives bytes.
+            && (id != FunctionId.FUNCTION_ID_CONCAT
+                || call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.CONCAT));
+  }
+
+  /** Whether the host answers for this database's functions over bytes, which nobody measured. */
+  private boolean claimedOverBytes() {
+    return profile.getBinaryFunctionsCountBytes() && !SourceDialects.measuredOverBytes(dialect());
+  }
+
   /** Whether the IR function this call maps to is one the source declared. */
   private boolean function(RexCall call) {
     // A rule condition's guard (F302): no source has it, so a source is handed the condition itself,
@@ -967,14 +1039,96 @@ public final class PushdownGate {
     if (declared != null) {
       return canPushNative(declared);
     }
+    // The last bytes of a value are kept here: PostgreSQL has no RIGHT of a BYTEA.
+    if (TextCut.is(call)
+        && (answersOverBytesOtherwise(call, FunctionId.FUNCTION_ID_SUBSTRING)
+            || TextCut.isLast(call) && org.apache.calcite.sql.type.SqlTypeUtil.isBinary(call.getType()))) {
+      return false;
+    }
+    // F465: a cast's cut to its length, which is SUBSTRING from the first character. A dialect it was
+    // measured on is sent it undeclared; any other, and a source that reads the plan, by declaration.
+    if (TextCut.is(call)
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && SourceDialects.cutsTextAsChalkDoes(dialect())) {
+      return !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_SUBSTRING)
+          && (!TextCut.isLast(call) || SourceDialects.keepsLastCharactersAsChalkDoes(dialect(), TextCut.length(call)));
+    }
     FunctionId id = FunctionMapping.tryFunctionOf(call);
     if (id == null || id == FunctionId.FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
     return pushableFunctions.contains(id)
         && !unsupportedFunctions.contains(id)
+        && !answersOverBytesOtherwise(call, id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
-        && !divisorMayBeZeroThere(call);
+        && !divisorMayBeZeroThere(call)
+        && !dividesAnInterval(call)
+        && !readsTheSessionsZone(call);
+  }
+
+  /**
+   * F429: an interval in quarters, weeks or parts of a second, whose text Calcite counts in months, days
+   * or seconds beside the unit it was written in: {@code '9' QUARTER} for three of them. It goes to a SQL
+   * source only where its dialect writes the unit the text counts ({@link
+   * SourceDialects#writesTheUnitAnIntervalCounts}); a dialect that has the unit would add another length.
+   */
+  private boolean miscountsItsUnit(RexLiteral literal) {
+    org.apache.calcite.sql.SqlIntervalQualifier qualifier = literal.getType().getIntervalQualifier();
+    return qualifier != null
+        && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && qualifier.timeUnitRange.startUnit != qualifier.typeName().getStartUnit()
+        && !SourceDialects.writesTheUnitAnIntervalCounts(dialect());
+  }
+
+  /**
+   * F429: Calcite's own division of an interval, which {@code TIMESTAMPADD(MICROSECOND, n, ts)} is
+   * planned with and which it writes {@code /INT}: no database reads that, so ChalkQL divides. A source
+   * that interprets the pushed plan evaluates it as the IR says, so it is not asked.
+   */
+  private boolean dividesAnInterval(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && (call.getOperator() == org.apache.calcite.sql.fun.SqlStdOperatorTable.DIVIDE_INTEGER
+            || call.getOperator()
+                == org.apache.calcite.sql.fun.SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER);
+  }
+
+  /**
+   * F426: what a database would answer in its session's time zone and ChalkQL answers in UTC, a
+   * {@code TIMESTAMP WITH TIME ZONE} read as a date for one ({@link UtcTimestamps#readsAZone}), goes
+   * to a SQL source only where its dialect is written the zone ({@link
+   * SourceDialects#readsInstantsInUtc}). A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean readsTheSessionsZone(RexCall call) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && UtcTimestamps.readsAZone(call)
+        && !SourceDialects.readsInstantsInUtc(dialect());
+  }
+
+  /**
+   * F430: a time or a timestamp cast to fewer digits of a second, which ChalkQL cuts and a database
+   * rounds, goes to a SQL source only where its dialect is written the cut ({@link
+   * SourceDialects#cutsDigitsAsChalkDoes}). A cast to as many digits as the source ever stores drops none
+   * there, whatever the column's type says. A source that interprets the pushed plan evaluates it as the
+   * IR says, so it is not asked.
+   */
+  private boolean roundsDigitsOfASecond(RexCall cast) {
+    int stored = profile.getMaxTimestampPrecision();
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && TimestampDigits.drops(cast)
+        && (stored <= 0 || cast.getType().getPrecision() < stored)
+        && !SourceDialects.cutsDigitsAsChalkDoes(dialect(), cast);
+  }
+
+  /**
+   * F431: a cast to a date, a time or a timestamp, sent to a database that has no such type. SQLite reads
+   * the type's name as a number's: {@code CAST(ts AS DATE)} of 7 March 2026 is 2026 there, equal to no
+   * date, so a filter on it kept no row and said nothing. ChalkQL makes the cast.
+   */
+  private boolean castsToATypeItHasNot(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && org.apache.calcite.sql.type.SqlTypeUtil.isDatetime(cast.getType())
+        && !SourceDialects.hasDatetimeTypes(dialect());
   }
 
   /**
@@ -1178,6 +1332,16 @@ public final class PushdownGate {
     if (id == null || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
+    // BOOL_AND and BOOL_OR are MIN and MAX over booleans, so a source that declares those answers
+    // these, where its dialect is known to have a spelling for them (F265).
+    if (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_AND) {
+      id = AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN;
+    } else if (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_OR) {
+      id = AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX;
+    }
+    if (SourceDialects.isBooleanExtremum(call) && SourceDialects.booleanExtremum(dialect(), call) == null) {
+      return false;
+    }
     if (!pushableAggregates.contains(id)) {
       return false;
     }
@@ -1199,6 +1363,14 @@ public final class PushdownGate {
         return false;
       }
       if (truncates(type)) {
+        return false;
+      }
+      if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(type)
+          && (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN
+              || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX)
+          && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+          && !SourceDialects.hasAnExtremumOfBytes(dialect())
+          && !claimedOverBytes()) {
         return false;
       }
       if (type.getSqlTypeName() == SqlTypeName.DECIMAL

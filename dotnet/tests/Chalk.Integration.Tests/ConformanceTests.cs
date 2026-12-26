@@ -10,9 +10,10 @@ namespace Chalk.Integration.Tests;
 /// SQL — is what a statement gets when it asks for nothing.
 /// </summary>
 /// <remarks>
-/// Four constructs that Calcite's own conformance rules gate, one of which (<c>OFFSET</c> before
-/// <c>LIMIT</c>) the parser decides and three of which the validator does, so a level that reached
-/// only one of the two configurations would show up here. The fifth case goes the other way: a
+/// Two constructs that Calcite's own conformance rules gate, one of which (<c>OFFSET</c> before
+/// <c>LIMIT</c>) the parser decides and the other the validator, so a level that reached only one of
+/// the two configurations would show up here. <c>!=</c> and <c>%</c> need no level, and are refused
+/// by the strict ones. Another case goes that way too: a
 /// stricter dialect rejects something the default accepts, which is the half that proves the option
 /// is not simply "be more permissive".
 /// </remarks>
@@ -24,8 +25,6 @@ public sealed class ConformanceTests(SharedSidecar sidecar)
     /// <summary>The constructs D34 names, with the error the default dialect answers with.</summary>
     public static TheoryData<string, string, string> LenientOnly() => new()
     {
-        { "!=", "SELECT symbol FROM bars WHERE symbol != 'BTCUSDT'", PlanErrorKinds.Parse },
-        { "%", "SELECT symbol FROM bars WHERE volume % 2 = 0", PlanErrorKinds.Parse },
         {
             "OFFSET before LIMIT",
             "SELECT symbol, ts FROM bars ORDER BY ts, symbol OFFSET 3 LIMIT 5",
@@ -52,6 +51,23 @@ public sealed class ConformanceTests(SharedSidecar sidecar)
         Assert.False(
             string.IsNullOrWhiteSpace(error.Message),
             $"{construct}: the default dialect rejected it without saying why");
+    }
+
+    /// <summary>D415: what every database reads needs no level, and a strict one still refuses it.</summary>
+    [Theory]
+    [InlineData("SELECT symbol FROM bars WHERE symbol != 'BTCUSDT'")]
+    [InlineData("SELECT symbol FROM bars WHERE volume % 2 = 0")]
+    public async Task Bang_equal_and_percent_need_no_level(string sql)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+
+        Assert.NotEqual(0UL, (await PlanAsync(sql, SqlConformance.Default)).PlanDigest);
+
+        foreach (var strict in new[] { SqlConformance.Strict92, SqlConformance.Strict99, SqlConformance.Strict2003 })
+        {
+            var error = await Assert.ThrowsAsync<PlanningException>(() => PlanAsync(sql, strict).AsTask());
+            Assert.Equal(PlanErrorKinds.Parse, error.Kind);
+        }
     }
 
     [Theory]
@@ -111,13 +127,13 @@ public sealed class ConformanceTests(SharedSidecar sidecar)
         var error = await Assert.ThrowsAsync<PlanningException>(
             () => planner.PlanAsync(new PlanRequest
             {
-                Sql = "SELECT symbol FROM bars WHERE symbol != 'BTCUSDT'",
+                Sql = "SELECT symbol AS s, COUNT(*) AS n FROM bars GROUP BY s",
                 ContextId = Fixture.Catalog.ContextId,
                 CatalogEpoch = Fixture.Catalog.Epoch,
                 // No Options at all: the wire enum's zero value means DEFAULT.
             }).AsTask());
 
-        Assert.Equal(PlanErrorKinds.Parse, error.Kind);
+        Assert.Equal(PlanErrorKinds.Validation, error.Kind);
     }
 
     /// <summary>The dialect is a per-statement option, not part of the planner's identity (D34).</summary>
@@ -220,7 +236,7 @@ public sealed class ConformanceTests(SharedSidecar sidecar)
             Planner = sidecar.CreatePlanner(),
         });
 
-        const string Sql = "SELECT symbol, ts FROM bars WHERE symbol != 'BTCUSDT' ORDER BY ts, symbol";
+        const string Sql = "SELECT symbol AS s, COUNT(*) AS n FROM bars GROUP BY s ORDER BY s";
 
         await Assert.ThrowsAsync<PlanningException>(
             () => engine.PrepareAsync(Sql).AsTask());
@@ -228,7 +244,7 @@ public sealed class ConformanceTests(SharedSidecar sidecar)
         var prepared = await engine.PrepareAsync(
             Sql, new PrepareOptions { Conformance = SqlConformance.Lenient });
 
-        Assert.Equal(["symbol", "ts"], prepared.OutputSchema.FieldsList.Select(f => f.Name));
+        Assert.Equal(["s", "n"], prepared.OutputSchema.FieldsList.Select(f => f.Name));
     }
 
     private async ValueTask<Chalk.Ir.Plan> PlanAsync(string sql, SqlConformance conformance)

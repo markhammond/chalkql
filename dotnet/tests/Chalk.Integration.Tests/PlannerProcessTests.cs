@@ -1,4 +1,5 @@
 using Chalk.Client;
+using Chalk.Sources.Poco;
 using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
@@ -115,6 +116,63 @@ public sealed class PlannerProcessTests
             File.Delete(corrupt);
         }
     }
+
+    /// <summary>
+    /// F476: Java prints its own start-up error to standard output, not standard error, and a host
+    /// must see it all the same.
+    /// </summary>
+    [Fact]
+    public async Task A_sidecar_java_cannot_start_reports_what_java_said()
+    {
+        SkipWithoutJar();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await PlannerProcess.StartAsync(
+                new PlannerProcessOptions { JarPath = Jar, JvmArguments = ["-Xms64m", "-Xmx32m"] },
+                TestContext.Current.CancellationToken));
+
+        Assert.Contains("It exited with 1.", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Error occurred during initialization of VM", error.Message, StringComparison.Ordinal);
+        Assert.Contains("larger value than the maximum heap size", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// F476: a host may turn on Java's own log, which goes to standard output. It is read for as long as
+    /// the sidecar runs, so a full pipe never stops the planner.
+    /// </summary>
+    [Fact]
+    public async Task A_sidecar_that_logs_to_its_standard_output_still_plans()
+    {
+        SkipWithoutJar();
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var sidecar = await PlannerProcess.StartAsync(
+            new PlannerProcessOptions { JarPath = Jar, JvmArguments = ["-Xlog:class+load=info"] }, ct);
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions
+            {
+                ContextId = "logged",
+                Sources =
+                [
+                    new PocoSourceBuilder("db", "db").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                        .AddTable("numbers", new List<Number> { new(1), new(2), new(3) }).Build(),
+                ],
+                Planner = sidecar.CreatePlanner(),
+            },
+            ct);
+
+        await using var execution = await engine.ExecuteAsync(
+            await engine.PrepareAsync("SELECT COUNT(*) FROM db.numbers WHERE id > 1", ct), ct: ct);
+        await foreach (var batch in execution.Batches.WithCancellation(ct))
+        {
+            Assert.Equal(1, batch.Length);
+            batch.Dispose();
+        }
+
+        Assert.Contains(sidecar.Diagnostics(), line => line.Contains("[class,load]", StringComparison.Ordinal));
+    }
+
+    private sealed record Number(int Id);
 
     /// <summary>
     /// A sidecar that never prints its line must not hang a host for ever. <c>suspend=y</c> parks the

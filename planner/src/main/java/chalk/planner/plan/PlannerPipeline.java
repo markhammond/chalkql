@@ -700,10 +700,9 @@ public final class PlannerPipeline implements AutoCloseable {
     long t0 = System.nanoTime();
     SqlNode parsed = planner.parse(sql);
 
-    // Babel's grammar has productions the core parser does not — CREATE TABLE, BEGIN, COMMIT, SHOW,
-    // DISCARD — so under BABEL a statement that is not a query can reach code that assumed one.
-    // Refused here by name (D259, ADR 0039 §2); a no-op under every other conformance.
-    BabelStatementSupport.check(parsed, conformance);
+    // Everything below assumes a query, and both parsers read statements that are none: an INSERT, and
+    // under BABEL a CREATE TABLE or a BEGIN. Refused here by name (D259, F407, ADR 0039 §2).
+    QueriesOnly.check(parsed);
 
     long t1 = System.nanoTime();
     // The star policy and the star provenance, on the parse tree and before validation (§3.11,
@@ -969,6 +968,9 @@ public final class PlannerPipeline implements AutoCloseable {
       // AVG alone would refuse a correct plan (§3.10).
       chalk.planner.entitlement.TaintCheck.logical(logical);
     }
+
+    // D415: ANY_VALUE as MIN, once the pass has read the name the statement wrote.
+    logical = AnyValues.rewrite(logical);
 
     // The statement's identity, before any rule (D342): the rules below read statistics in two
     // places, and this must not move with them.

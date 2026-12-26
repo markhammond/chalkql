@@ -118,92 +118,125 @@ internal static class DialectProbes
     }
 
     /// <summary>
-    /// Design 88: a profile whose collation is not binary may still say its string equality is
-    /// Chalk's, byte for byte, as PostgreSQL's is under any deterministic collation. Asked only when
-    /// it says so; under a binary collation the collation check above asks the same thing. Strings
-    /// that differ only in case, in how an accent is encoded, and in a trailing space must compare
-    /// as different, and the dataset's text column must group into as many groups as it has distinct
-    /// texts. A nondeterministic collation — ICU's case-insensitive ones, say — fails it.
+    /// Whether strings are equal only where their code points are. A binary collation claims it, and so
+    /// may a profile of another (design 88), as PostgreSQL's equality is Chalk's under any deterministic
+    /// collation. Strings that differ only in case, in how an accent is encoded, and in a trailing space
+    /// must compare as different, and the dataset's text column must group into as many groups as it has
+    /// distinct texts. A nondeterministic collation — ICU's case-insensitive ones, say — fails it.
     /// </summary>
+    /// <remarks>
+    /// F341: many collations called binary pad the shorter string with spaces before they compare, as the
+    /// SQL standard lets them: MySQL's <c>utf8mb4_bin</c> and <c>latin1_bin</c>, and SQLite's <c>RTRIM</c>.
+    /// Under one, <c>'pad' = 'pad '</c>, and a tab sorts before the end of a string. This check used to pass
+    /// a binary claim unasked, so <c>=</c>, <c>GROUP BY</c>, a join and a range then answered otherwise.
+    /// </remarks>
     private static async Task<ConformanceFinding> EqualityAsync(
         ConformanceContext context, CancellationToken ct)
     {
         const string subject = "string equality";
         var profile = context.Profile;
-        if (profile.StringCollation == StringCollation.Binary || !profile.EqualityMatchesCodePoints)
+        var binary = profile.StringCollation == StringCollation.Binary;
+        if (!binary && !profile.EqualityMatchesCodePoints)
         {
             return new ConformanceFinding
             {
                 Subject = subject,
-                Declared = profile.StringCollation == StringCollation.Binary
-                    ? "StringCollation.Binary, whose equality is Chalk's by definition"
-                    : "EqualityMatchesCodePoints is not claimed",
-                Observed = profile.StringCollation == StringCollation.Binary
-                    ? "not asked here: the string collation check asks it"
-                    : "not asked",
+                Declared = "EqualityMatchesCodePoints is not claimed",
+                Observed = "not asked",
                 Outcome = ConformanceOutcome.Skipped,
             };
         }
 
-        const string declared =
-            "EqualityMatchesCodePoints: strings equal only when their code points are, whatever the order";
-        const string advice =
-            "Clear the claim with WithEqualityMatchesCodePoints(false). This database compares "
-            + "strings for equality by its collation, as a nondeterministic one does, so a pushed =, "
-            + "IN, join or GROUP BY would match or merge strings Chalk keeps apart.";
-
-        var number = context.Column("int_value");
-        var literals = "SELECT "
-            + $"CASE WHEN 'alpha' = 'ALPHA' THEN 1 ELSE 0 END AS {context.Column("c")}, "
-            + $"CASE WHEN '\u00E9' = 'e\u0301' THEN 1 ELSE 0 END AS {context.Column("a")}, "
-            + $"CASE WHEN 'a' = 'a ' THEN 1 ELSE 0 END AS {context.Column("s")} "
-            + $"FROM {context.TableName()} WHERE {number} = -7";
-        IReadOnlyList<ColumnDescriptor> three =
-        [
-            new() { Name = "c", Type = ChalkType.Int64(true) },
-            new() { Name = "a", Type = ChalkType.Int64(true) },
-            new() { Name = "s", Type = ChalkType.Int64(true) },
-        ];
-        var (rows, failure) = await TryAsync(context, literals, three, ct).ConfigureAwait(false);
-        if (failure is not null || rows.Count == 0)
-        {
-            return failure is null
-                ? new ConformanceFinding
-                {
-                    Subject = subject,
-                    Declared = declared,
-                    Observed = "no row came back",
-                    Outcome = ConformanceOutcome.Skipped,
-                    Advice = $"The query was: {literals}",
-                }
-                : Refused(subject, literals, failure);
-        }
+        var declared = binary
+            ? "StringCollation.Binary: strings equal only when their code points are"
+            : "EqualityMatchesCodePoints: strings equal only when their code points are, whatever the order";
+        var advice = binary
+            ? "Declare StringCollation.Locale, and leave EqualityMatchesCodePoints unset. This column's "
+                + "collation compares by more than code points, as one that pads with spaces does, so a "
+                + "pushed =, IN, join or GROUP BY would match or merge strings Chalk keeps apart. Or give the "
+                + "column a collation that does not: in MySQL that is utf8mb4_0900_bin, not utf8mb4_bin."
+            : "Clear the claim with WithEqualityMatchesCodePoints(false). This database compares "
+                + "strings for equality by its collation, as a nondeterministic one does, so a pushed =, "
+                + "IN, join or GROUP BY would match or merge strings Chalk keeps apart.";
 
         var equal = new List<string>();
-        string[] pairs = ["'alpha' = 'ALPHA'", "a precomposed é = a decomposed é", "'a' = 'a '"];
-        for (var i = 0; i < pairs.Length; i++)
+        if (!binary)
         {
-            if (ConformanceValues.Text(rows[0][i]) != "0")
+            // Under a binary claim the column alone is asked: a constant beside a constant compares under the
+            // connection's collation, which nothing here claims, and Chalk compares two constants itself.
+            var number = context.Column("int_value");
+            var literals = "SELECT "
+                + $"CASE WHEN 'alpha' = 'ALPHA' THEN 1 ELSE 0 END AS {context.Column("c")}, "
+                + $"CASE WHEN '\u00E9' = 'e\u0301' THEN 1 ELSE 0 END AS {context.Column("a")}, "
+                + $"CASE WHEN 'a' = 'a ' THEN 1 ELSE 0 END AS {context.Column("s")} "
+                + $"FROM {context.TableName()} WHERE {number} = -7";
+            IReadOnlyList<ColumnDescriptor> three =
+            [
+                new() { Name = "c", Type = ChalkType.Int64(true) },
+                new() { Name = "a", Type = ChalkType.Int64(true) },
+                new() { Name = "s", Type = ChalkType.Int64(true) },
+            ];
+            var (rows, failure) = await TryAsync(context, literals, three, ct).ConfigureAwait(false);
+            if (failure is not null || rows.Count == 0)
             {
-                equal.Add(pairs[i]);
+                return failure is null
+                    ? new ConformanceFinding
+                    {
+                        Subject = subject,
+                        Declared = declared,
+                        Observed = "no row came back",
+                        Outcome = ConformanceOutcome.Skipped,
+                        Advice = $"The query was: {literals}",
+                    }
+                    : Refused(subject, literals, failure);
+            }
+
+            string[] pairs = ["'alpha' = 'ALPHA'", "a precomposed é = a decomposed é", "'a' = 'a '"];
+            for (var i = 0; i < pairs.Length; i++)
+            {
+                if (ConformanceValues.Text(rows[0][i]) != "0")
+                {
+                    equal.Add(pairs[i]);
+                }
             }
         }
 
-        // The literals above compare under the database's default collation; the kit's own column
-        // may have another, so it is asked too, as the collation check asks it.
+        // The kit's own column has a collation of its own, so it is asked too, as the collation check
+        // asks it: itself, with a trailing space, and an accent encoded the other way.
         var text = context.Column("text_value");
-        var matching = context.SelectIdsWhere($"{text} = 'alpha'");
-        var (matched, matchFailure) = await TryAsync(context, matching, ct).ConfigureAwait(false);
-        if (matchFailure is not null)
+        var textColumn = ConformanceDataset.Columns.ToList().FindIndex(c => c.Name == "text_value");
+        (string Literal, string Written)[] texts =
+            [("alpha", "'alpha'"), ("alpha ", "'alpha '"), ("cafe\u0301", "a decomposed 'café'")];
+        foreach (var (literal, written) in texts)
         {
-            return Refused(subject, matching, matchFailure);
+            var matching = context.SelectIdsWhere($"{text} = '{literal}'");
+            var (matched, matchFailure) = await TryAsync(context, matching, ct).ConfigureAwait(false);
+            if (matchFailure is not null)
+            {
+                return Refused(subject, matching, matchFailure);
+            }
+
+            var chalkMatches = context.Rows.Count(r => r[textColumn] is string value && value == literal);
+            if (matched.Count != chalkMatches)
+            {
+                equal.Add($"text_value = {written} matched {matched.Count} rows where Chalk matches {chalkMatches}");
+            }
         }
 
-        var textColumn = ConformanceDataset.Columns.ToList().FindIndex(c => c.Name == "text_value");
-        var chalkMatches = context.Rows.Count(r => r[textColumn] is "alpha");
-        if (matched.Count != chalkMatches)
+        // A collation that pads puts 'alpha' after 'alpha' and a tab, since a space is after a tab.
+        if (binary)
         {
-            equal.Add($"text_value = 'alpha' matched {matched.Count} rows where Chalk matches {chalkMatches}");
+            var past = context.SelectIdsWhere($"{text} > 'alpha\t' AND {text} = 'alpha'");
+            var (after, pastFailure) = await TryAsync(context, past, ct).ConfigureAwait(false);
+            if (pastFailure is not null)
+            {
+                return Refused(subject, past, pastFailure);
+            }
+
+            if (after.Count > 0)
+            {
+                equal.Add("'alpha' came after 'alpha' and a tab");
+            }
         }
 
         var grouped = $"SELECT COUNT(*) AS {context.Column("n")} FROM "
