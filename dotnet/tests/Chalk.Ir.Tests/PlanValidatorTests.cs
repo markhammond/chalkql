@@ -668,6 +668,29 @@ public sealed class PlanValidatorTests
         Assert.Contains("one of the aggregate's keys", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary><c>MAX_BY</c> and <c>MIN_BY</c> take a value and a key, and never a <c>DISTINCT</c>.</summary>
+    [Theory]
+    [InlineData(AggregateFunctionId.MaxBy, 1, false, "a value and a key")]
+    [InlineData(AggregateFunctionId.MinBy, 3, false, "a value and a key")]
+    [InlineData(AggregateFunctionId.MaxBy, 2, true, "no DISTINCT")]
+    public void An_extremum_by_takes_a_value_and_a_key(AggregateFunctionId function, int arguments, bool distinct, string said)
+    {
+        var aggregate = new Aggregate { Input = BarsRead() };
+        aggregate.Groupings.Add(new Grouping { Keys = { 0u } });
+        aggregate.Measures.Add(Agg(
+            function, Bars.Fields[2].Type, Ref(Bars, 2), distinct, extraArgs: Enumerable.Repeat(Ref(Bars, 1), arguments - 1)));
+        var rel = new Rel
+        {
+            RowType = Row(F("symbol", Str()), F("v", Bars.Fields[2].Type)),
+            HashAggregate = new HashAggregate { Aggregate = aggregate },
+        };
+
+        var ex = AssertInvalid(Restamp(IrBuilder.Plan(rel)));
+
+        Assert.Equal("I-IR-7", ex.Invariant);
+        Assert.Contains(said, ex.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>A sorted aggregate's input is in one grouping's order, so it has one grouping.</summary>
     [Fact]
     public void A_stream_aggregate_carries_one_grouping()

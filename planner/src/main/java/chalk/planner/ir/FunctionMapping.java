@@ -82,12 +82,12 @@ public final class FunctionMapping {
     map.put("SIGN", FunctionId.FUNCTION_ID_SIGN);
 
     map.put("||", FunctionId.FUNCTION_ID_CONCAT);
-    map.put("CONCAT", FunctionId.FUNCTION_ID_CONCAT);
     map.put("UPPER", FunctionId.FUNCTION_ID_UPPER);
     map.put("LOWER", FunctionId.FUNCTION_ID_LOWER);
     map.put("SUBSTRING", FunctionId.FUNCTION_ID_SUBSTRING);
     map.put("CHAR_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
     map.put("CHARACTER_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
+    map.put("OCTET_LENGTH", FunctionId.FUNCTION_ID_OCTET_LENGTH);
     map.put("LTRIM", FunctionId.FUNCTION_ID_LTRIM);
     map.put("RTRIM", FunctionId.FUNCTION_ID_RTRIM);
     map.put("REPLACE", FunctionId.FUNCTION_ID_REPLACE);
@@ -113,6 +113,8 @@ public final class FunctionMapping {
     map.put("PRESENT", FunctionId.FUNCTION_ID_PRESENT);
     // The pass's own guard round a rule's condition (F302), never a statement's.
     map.put("$CHALK$GUARDED", FunctionId.FUNCTION_ID_GUARDED);
+    // F465: a cast's cut to its length, the first characters of a text.
+    map.put("$CHALK$CUT", FunctionId.FUNCTION_ID_SUBSTRING);
     return Map.copyOf(map);
   }
 
@@ -208,8 +210,17 @@ public final class FunctionMapping {
       case COUNT -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_COUNT;
       case SUM -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_SUM;
       case SUM0 -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_SUM0;
-      case MIN -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN;
-      case MAX -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX;
+      // BOOL_AND and BOOL_OR, and the standard's EVERY and SOME, are MIN and MAX over a boolean to
+      // Calcite. The IR keeps them apart: what an entitlement lets a caller aggregate depends on
+      // which was written (F265).
+      case MIN ->
+          isBooleanExtremum(function)
+              ? AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_AND
+              : AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN;
+      case MAX ->
+          isBooleanExtremum(function)
+              ? AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_OR
+              : AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX;
       case AVG -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_AVG;
       case ANY_VALUE -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_ANY_VALUE;
       case BIT_AND -> throw unsupportedAggregate(function);
@@ -221,17 +232,27 @@ public final class FunctionMapping {
       case LISTAGG, STRING_AGG -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_LISTAGG;
       case ARRAY_AGG -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_ARRAY_AGG;
       case MODE -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MODE;
+      // MAX_BY and MIN_BY, and the standard table's ARG_MAX and ARG_MIN (F255).
+      case ARG_MAX -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX_BY;
+      case ARG_MIN -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN_BY;
       // GROUPING_ID is GROUPING under another name, as Calcite defines both (D338). GROUP_ID never
       // arrives: Calcite numbers a repeated set itself, as a literal in a union of aggregates.
       case GROUPING, GROUPING_ID -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_GROUPING;
       default ->
           switch (function.getName().toUpperCase(Locale.ROOT)) {
-            case "BOOL_AND", "EVERY" -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_AND;
-            case "BOOL_OR", "SOME" -> AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_OR;
             case "APPROX_COUNT_DISTINCT" ->
                 AggregateFunctionId.AGGREGATE_FUNCTION_ID_APPROX_COUNT_DISTINCT;
             default -> throw unsupportedAggregate(function);
           };
+    };
+  }
+
+  /** Whether this MIN or MAX was written as an aggregate of booleans: {@code BOOL_OR}, {@code EVERY}. */
+  private static boolean isBooleanExtremum(SqlAggFunction function) {
+    return switch (function.getName().toUpperCase(Locale.ROOT)) {
+      case "BOOL_AND", "BOOL_OR", "EVERY", "SOME", "BOOLAND_AGG", "BOOLOR_AGG", "LOGICAL_AND", "LOGICAL_OR" ->
+          true;
+      default -> false;
     };
   }
 

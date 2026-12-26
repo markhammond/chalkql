@@ -405,9 +405,11 @@ not allow, or writes a LIKE pattern that is malformed under its escape.
 
 SQLSTATE `0A000` (feature not supported).
 
-A statement that is not a query: one that changes a schema, a transaction or a session.
+A statement that is not a query: one that changes data, such as an `INSERT`, `UPDATE`, `DELETE`
+or `MERGE`, or one that changes a schema, a transaction or a session. ChalkQL runs queries and
+never changes data. It is refused by name before the tables it names are looked up.
 
-**What to do:** Run it against the source directly.
+**What to do:** Run it on the database that holds the table.
 
 ### UnsupportedSql
 
@@ -635,10 +637,20 @@ register its implementation.
 
 SQLSTATE `22021` (character not in repertoire).
 
-Bytes that were about to become a STRING value are not valid UTF-8, from a POCO member, a source
-or a user function.
+Bytes that were about to become a STRING value are not valid UTF-8. They came from a POCO member, a
+source or a user function, or from a statement that casts a binary value to text.
 
-**What to do:** Return valid UTF-8, or declare the member BINARY if it is not text.
+**What to do:**
+
+- **A member, a source or a function gave the bytes:** return valid UTF-8, or declare the member
+  BINARY if it is not text.
+- **The statement has a cast, such as `CAST(b AS VARCHAR)`:** some value of `b` is not text. To get
+  NULL for those values instead of an error, write `SAFE_CAST(b AS VARCHAR)`. That function comes from
+  BigQuery, so prepare the statement with `Libraries = [SqlLibrary.BigQuery]`. SQL Server's
+  `TRY_CAST(b AS VARCHAR)` does the same, with `Libraries = [SqlLibrary.Mssql]`.
+
+A cast in an access policy does not fail the statement this way. A row predicate leaves the row out,
+and a rule's condition counts as false for that row.
 
 ### MemoryBudgetExceeded
 

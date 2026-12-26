@@ -407,6 +407,51 @@ internal sealed class IdentityCastExpr : IVectorExpr
     public Vector Evaluate(EvalContext context) => _operand.Evaluate(context);
 }
 
+/// <summary>
+/// A cast between bytes and text (D416): the bytes are the text's UTF-8, both ways, so no byte
+/// changes. Bytes that are not UTF-8 have no text, and are refused before they enter a STRING column.
+/// </summary>
+internal sealed class Utf8CastExpr : CastExprBase
+{
+    public Utf8CastExpr(ChalkType type, IVectorExpr operand, CastFailure onFailure)
+        : base(type, operand, onFailure)
+    {
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var operand = Operand.Evaluate(context);
+        var length = context.Length;
+        var decodes = Type.Kind == TypeKind.String;
+        Scratch.BeginVarLen(length, nullable: true);
+        var lanes = VarOperand.From(operand);
+        for (var i = 0; i < length; i++)
+        {
+            if (!IsValidAt(operand, i))
+            {
+                Scratch.AppendNull();
+                continue;
+            }
+
+            var bytes = lanes[i];
+            if (!decodes || System.Text.Unicode.Utf8.IsValid(bytes))
+            {
+                Scratch.AppendValue(bytes);
+            }
+            else if (OnFailure == CastFailure.Null)
+            {
+                Scratch.AppendNull();
+            }
+            else
+            {
+                throw Chalk.Sources.InvalidUtf8Exception.OfCast(i);
+            }
+        }
+
+        return Scratch.FinishVarLen();
+    }
+}
+
 /// <summary>Reading and writing the numeric lanes a cast moves between.</summary>
 internal static class NumberLanes
 {

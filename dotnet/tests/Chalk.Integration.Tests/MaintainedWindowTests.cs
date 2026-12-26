@@ -111,6 +111,8 @@ public sealed class MaintainedWindowTests(SharedSidecar sidecar, ITestOutputHelp
         { "a running minimum of prices", "MIN(price) OVER (PARTITION BY account ORDER BY ts RANGE UNBOUNDED PRECEDING)" },
         { "a running count of prices", "CAST(COUNT(price) OVER (PARTITION BY account ORDER BY seq ROWS UNBOUNDED PRECEDING) AS DOUBLE)" },
         { "a running maximum of quantities", "CAST(MAX(qty) OVER (PARTITION BY account ORDER BY ts RANGE UNBOUNDED PRECEDING) AS DOUBLE)" },
+        { "the price of the largest fill so far, some NULL", "MAX_BY(price, qty) OVER (PARTITION BY account ORDER BY seq ROWS UNBOUNDED PRECEDING)" },
+        { "the price of the smallest of five fills", "MIN_BY(price, qty) OVER (PARTITION BY account ORDER BY seq ROWS 4 PRECEDING)" },
         { "a dense rank of quantities", "CAST(DENSE_RANK() OVER (PARTITION BY account ORDER BY qty) AS DOUBLE)" },
         { "the first price, NULLs ignored", "FIRST_VALUE(price) IGNORE NULLS OVER (PARTITION BY account ORDER BY seq ROWS UNBOUNDED PRECEDING)" },
         { "a lag of two", "CAST(LAG(qty, 2, -1) OVER (PARTITION BY account ORDER BY seq) AS DOUBLE)" },

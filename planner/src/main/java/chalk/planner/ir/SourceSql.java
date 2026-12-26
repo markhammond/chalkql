@@ -1,6 +1,7 @@
 package chalk.planner.ir;
 
 import chalk.ir.v1.DialectProfile;
+import chalk.planner.catalog.ChalkTable;
 import chalk.planner.plan.SourceConvention;
 import chalk.planner.plan.SourceDialects;
 import chalk.planner.plan.rel.ProjectedRelOptTable;
@@ -116,7 +117,8 @@ public final class SourceSql {
     }
     SqlImplementor.Result result = new SourceRelToSqlConverter(dialect).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
-    SqlNode node = SelectStar.named(result.asStatement(), pushed);
+    SqlNode node =
+        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
     SqlString sql =
         node.toSqlString(
@@ -214,7 +216,8 @@ public final class SourceSql {
      * dialect keeps its argument's type and is left as written.
      */
     @Override
-    public Result visit(org.apache.calcite.rel.core.Aggregate e) {
+    public Result visit(org.apache.calcite.rel.core.Aggregate aggregate) {
+      org.apache.calcite.rel.core.Aggregate e = spelled(aggregate);
       Result result = super.visit(e);
       if (!SourceDialects.widensIntegerSums(dialect)) {
         return result;
@@ -251,6 +254,26 @@ public final class SourceSql {
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /** The aggregate with each least or greatest boolean under the name this dialect has for it (F265). */
+    private org.apache.calcite.rel.core.Aggregate spelled(org.apache.calcite.rel.core.Aggregate e) {
+      List<org.apache.calcite.rel.core.AggregateCall> calls = new ArrayList<>(e.getAggCallList());
+      boolean changed = false;
+      for (int i = 0; i < calls.size(); i++) {
+        org.apache.calcite.rel.core.AggregateCall call = calls.get(i);
+        if (!SourceDialects.isBooleanExtremum(call)) {
+          continue;
+        }
+        org.apache.calcite.sql.SqlAggFunction spelling = SourceDialects.booleanExtremum(dialect, call);
+        if (spelling != null && spelling != call.getAggregation()) {
+          calls.set(i, call.withFunction(spelling));
+          changed = true;
+        }
+      }
+      return changed
+          ? e.copy(e.getTraitSet(), e.getInput(), e.getGroupSet(), e.getGroupSets(), calls)
+          : e;
     }
 
     /**
@@ -291,19 +314,19 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
-      SqlIdentifier identifier =
-          new SqlIdentifier(remoteName(scan.getTable()), SqlParserPos.ZERO);
-      return result(identifier, ImmutableList.of(Clause.FROM), scan, null);
+      return result(
+          new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }
 
     /**
      * The subtree this converter is given, with the dialect's own operator substituted wherever the
      * standard one would mean something else there (F27, ADR 0027).
      *
-     * <p>Two substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
-     * dialect whose {@code /} is real division; and one whose result type is a DECIMAL, on a
-     * dialect whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}).
-     * They are made here rather than in the dialect because only the rel tree knows the type — a
+     * <p>Four substitutions today: a {@code DIVIDE} whose result type is an integer kind, on a
+     * dialect whose {@code /} is real division; one whose result type is a DECIMAL, on a dialect
+     * whose {@code /} rounds at a scale of its own (F377, {@link ExactDecimalDivision}); what a dialect
+     * would read in its session's time zone (F426, {@link chalk.planner.plan.UtcTimestamps}); and a
+     * timestamp's digits it would round (F430, {@link chalk.planner.plan.TimestampDigits}). They are made here rather than in the dialect because only the rel tree knows the type — a
      * {@code SqlCall} carries none — and on the way in rather than by overriding a visit method
      * because {@code SqlImplementor.visitRoot} is final and every {@code Project}, {@code Filter}
      * and {@code Join} would otherwise need its own override.
@@ -363,10 +386,27 @@ public final class SourceSql {
                       rel instanceof org.apache.calcite.rel.core.Filter
                           || rel instanceof org.apache.calcite.rel.core.Join));
 
+      // F426: a TIMESTAMP WITH TIME ZONE read on a calendar, in UTC rather than the session's zone.
+      RelNode inUtc =
+          SourceDialects.readsInstantsInUtc(dialect)
+              ? substitute(
+                  tested,
+                  rel -> chalk.planner.plan.UtcTimestamps.shuttle(rel.getCluster().getRexBuilder()))
+              : tested;
+
+      // F430: a timestamp cast to fewer digits, cut rather than rounded. After the zones, whose casts of
+      // an instant are by then casts of its wall clock.
+      RelNode cut =
+          SourceDialects.cutsDigits(dialect)
+              ? substitute(
+                  inUtc,
+                  rel -> chalk.planner.plan.TimestampDigits.shuttle(rel.getCluster().getRexBuilder()))
+              : inUtc;
+
       // Design 93: a UTF-16 column ordered, searched or transformed through the dialect's conversion
       // to a character set that orders by code point; compared for equality as stored.
       SqlOperator conversion = SourceDialects.utf16Conversion(dialect);
-      RelNode converted = conversion == null ? tested : Utf16Converted.apply(tested, conversion);
+      RelNode converted = conversion == null ? cut : Utf16Converted.apply(cut, conversion);
 
       return substitute(converted, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
     }
@@ -1195,7 +1235,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !from.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !from.equals(identifier.names.get(0))) {
           return identifier;
         }
         return new SqlIdentifier(
@@ -1315,7 +1357,9 @@ public final class SourceSql {
 
       @Override
       public SqlNode visit(SqlIdentifier identifier) {
-        if (identifier.names.size() != 2 || !qualifier.equals(identifier.names.get(0))) {
+        if (identifier instanceof TableName
+            || identifier.names.size() != 2
+            || !qualifier.equals(identifier.names.get(0))) {
           return identifier;
         }
         // A star stands for the whole row and has no per-field expression to put in its place: the
@@ -1368,17 +1412,20 @@ public final class SourceSql {
       }
     }
 
-    /**
-     * The name the source knows this table by: its own table name, unqualified. Chalk's schema is a
-     * federation-level name (A4) and the source's catalog and schema — where it has them — belong to
-     * the connection the adapter opened, not to the query text.
-     */
-    private static List<String> remoteName(RelOptTable table) {
-      List<String> qualified = table.getQualifiedName();
-      List<String> name = new ArrayList<>(1);
-      name.add(qualified.get(qualified.size() - 1));
-      return name;
+  }
+
+  /**
+   * The name the source knows this table by. Chalk's schema is a federation-level name (A4) and is
+   * never written. The source's own schema is written where the catalog says it, as the scan writes
+   * it (F273): without it, a table of the same name in the connection's default schema answered.
+   */
+  static List<String> remoteName(RelOptTable table) {
+    ChalkTable known = table.unwrap(ChalkTable.class);
+    if (known != null) {
+      return known.remoteName();
     }
+    List<String> qualified = table.getQualifiedName();
+    return List.of(qualified.get(qualified.size() - 1));
   }
 
   /** Whether this subtree reads only one table — the shape the corpus's simplest goldens have. */

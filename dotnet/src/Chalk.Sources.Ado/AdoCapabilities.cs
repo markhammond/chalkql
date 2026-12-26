@@ -265,6 +265,8 @@ public static class AdoCapabilities
         FunctionId.Upper,
         FunctionId.Lower,
         FunctionId.CharLength,
+        // The number of bytes; the planner sends it to a dialect it was measured on.
+        FunctionId.OctetLength,
         FunctionId.Trim,
         FunctionId.Coalesce,
         FunctionId.Nullif,
