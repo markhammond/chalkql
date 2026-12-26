@@ -1466,6 +1466,11 @@ works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a 
 the type of the list, or of the subquery's column. Where the list is parameters alone, as in
 `@me IN @names`, nothing says what any of them is: write `CAST(@me AS VARCHAR) IN @names`.
 
+In arithmetic, a parameter takes the type of the number beside it: in `qty * @factor > 100`,
+`@factor` is `qty`'s type. Where `qty` is an `INTEGER`, a factor of `1.5` is refused rather than
+rounded, so write `qty * CAST(@factor AS DECIMAL(6, 2)) > 100`. In `@a * @b` neither says what
+the other is: write a `CAST` around one of them.
+
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
 column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`

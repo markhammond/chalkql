@@ -557,6 +557,8 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
             .withConformance(uncheckedArithmetic(sqlValidatorConfig.conformance()))
             .withIdentifierExpansion(true)) {
       private final ParameterBesideInterval besideInterval = new ParameterBesideInterval();
+      private final java.util.Set<SqlNode> lookedWithin =
+          java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
       /**
        * A parameter the host declared a type for takes that type, rather than one inferred from
@@ -574,6 +576,12 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         }
         if (type != null) {
           setValidatedNodeType(node, type);
+          return;
+        }
+        if (node instanceof org.apache.calcite.sql.SqlDynamicParam
+            && inferredType.equals(getUnknownType())
+            && getValidatedNodeTypeIfKnown(node) != null) {
+          // What stands around it says nothing, and what stands beside it already has.
           return;
         }
         if (node instanceof org.apache.calcite.sql.SqlCall call) {
@@ -594,6 +602,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           inferWithinBranches(scope, branches);
         }
         if (node instanceof org.apache.calcite.sql.SqlCall comparison) {
+          inferWithinOperands(scope, comparison);
           inferAcrossRows(scope, comparison);
           inferFromList(scope, comparison);
           parameterUses.tested(comparison, use -> typeOf(use) == null);
@@ -748,6 +757,64 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
             inferUnknownTypes(getUnknownType(), scope, call);
           } catch (org.apache.calcite.runtime.CalciteException untyped) {
             // The CASE's own inference has its say, as before.
+          }
+        }
+      }
+
+      /**
+       * A parameter in arithmetic takes its type from beside it before what stands around the
+       * arithmetic asks for the arithmetic's own (F436). In {@code qty * ? > 100} Calcite types the
+       * comparison by its first operand that has a type, and asked the product for one while its
+       * parameter had none, so the statement was refused; {@code 100 < qty * ?} was not. The same
+       * goes for any call that takes its first known operand's type: more arithmetic, {@code
+       * BETWEEN}, {@code IN}, {@code CAST}.
+       *
+       * <p>What can't be typed from within is left to its context, as it was, and so is a parameter
+       * an interval is added to, which may be a datetime (F192). Each operand is looked into once,
+       * since a call around this one looks into it too, and would double the work at every level of a
+       * long sum.
+       */
+      private void inferWithinOperands(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope,
+          org.apache.calcite.sql.SqlCall call) {
+        boolean remainder =
+            call.getKind() == org.apache.calcite.sql.SqlKind.MOD && call.operandCount() == 2;
+        if (!remainder
+            && call.getOperator().getOperandTypeInference()
+                != org.apache.calcite.sql.type.InferTypes.FIRST_KNOWN) {
+          return;
+        }
+
+        inferWithin(scope, call.getOperandList());
+        if (remainder) {
+          // MOD(qty, ?) is as much arithmetic as qty / ?, though Calcite infers nothing for it.
+          pairedWith(scope, call.operand(0), call.operand(1));
+          pairedWith(scope, call.operand(1), call.operand(0));
+        }
+      }
+
+      private void inferWithin(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope, List<SqlNode> operands) {
+        for (SqlNode operand : operands) {
+          if (!(operand instanceof org.apache.calcite.sql.SqlCall within)
+              || within.isA(org.apache.calcite.sql.SqlKind.QUERY)
+              || !holdsParameter(within)
+              || !lookedWithin.add(within)) {
+            continue;
+          }
+          if (within.getKind() == org.apache.calcite.sql.SqlKind.ROW) {
+            inferWithin(scope, within.getOperandList());
+            continue;
+          }
+
+          if (ParameterBesideInterval.movesByInterval(within, node -> typeOrNull(scope, node))) {
+            continue;
+          }
+
+          try {
+            inferUnknownTypes(getUnknownType(), scope, within);
+          } catch (org.apache.calcite.runtime.CalciteException | UnsupportedOperationException untyped) {
+            // Its context has its say, as before.
           }
         }
       }
