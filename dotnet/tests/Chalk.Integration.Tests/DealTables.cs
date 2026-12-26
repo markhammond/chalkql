@@ -135,7 +135,7 @@ public abstract class DealTables(SharedSidecar sidecar, SharedPostgres postgres,
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
         var connection = postgres.Fixture.CreateDatabase(
-            "deals_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases));
+            "deals_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         await using var create = new NpgsqlCommand(
