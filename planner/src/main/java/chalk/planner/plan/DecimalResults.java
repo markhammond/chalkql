@@ -201,7 +201,7 @@ public final class DecimalResults {
 
   /**
    * Whether this dialect may be sent this {@link #rounds rounded} result, or this {@link #divides
-   * division}, to compute by its own rule, where the host accepts one ({@code DecimalArithmetic}): cast
+   * division}, to compute by its own rule, where the host accepts one ({@code DecimalPushdown}): cast
    * into its declared type, it differs from ChalkQL's in its digits and in nothing else. So not one the
    * dialect would refuse, clamp or raise for where ChalkQL answers, nor one it answers as ChalkQL does
    * already.

@@ -3,7 +3,7 @@ package chalk.planner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import chalk.ir.v1.DecimalArithmetic;
+import chalk.ir.v1.DecimalPushdown;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -1057,8 +1057,8 @@ class GeneratedSqlTest {
     }
   }
 
-  private static DialectProfile accepting(DecimalArithmetic arithmetic, DialectProfile profile) {
-    return profile.toBuilder().setDecimalArithmetic(arithmetic).build();
+  private static DialectProfile pushing(DecimalPushdown pushdown, DialectProfile profile) {
+    return profile.toBuilder().setDecimalPushdown(pushdown).build();
   }
 
   /**
@@ -1067,38 +1067,38 @@ class GeneratedSqlTest {
    * answers as ChalkQL does is sent the same either way.
    */
   @Test
-  void an_aggregate_takes_the_databases_own_decimal_arithmetic_unless_the_host_is_strict() {
+  void an_aggregate_takes_the_databases_own_decimal_pushdown_unless_the_host_is_strict() {
     String sql = "SELECT symbol, SUM(vwap / 3) AS s, AVG(vwap / 3) AS a, MAX(vwap / 3) AS m FROM db.bars GROUP BY symbol";
     for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile(), ansiProfile())) {
-      for (DecimalArithmetic lenient :
+      for (DecimalPushdown lenient :
           List.of(
-              DecimalArithmetic.DECIMAL_ARITHMETIC_UNSPECIFIED,
-              DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
-              DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
-        assertThat(remoteQuery(accepting(lenient, profile), sql).getQueryText())
+              DecimalPushdown.DECIMAL_PUSHDOWN_UNSPECIFIED,
+              DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+              DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+        assertThat(remoteQuery(pushing(lenient, profile), sql).getQueryText())
             .as(profile.getDialect() + " " + lenient)
             .containsPattern("(?i)SUM\\(CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)\\)")
             .contains("GROUP BY");
       }
       assertThat(
-              remoteQuery(accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT, profile), sql).getQueryText())
+              remoteQuery(pushing(DecimalPushdown.DECIMAL_PUSHDOWN_STRICT, profile), sql).getQueryText())
           .as(profile.getDialect())
           .containsIgnoringCase("vwap")
           .doesNotContain("/ 3")
           .doesNotContain("GROUP BY");
     }
-    for (DecimalArithmetic any :
+    for (DecimalPushdown any :
         List.of(
-            DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT,
-            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
-            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
-      assertThat(remoteQuery(accepting(any, TestCatalogs.postgresProfile()), sql).getQueryText())
+            DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+      assertThat(remoteQuery(pushing(any, TestCatalogs.postgresProfile()), sql).getQueryText())
           .as(any.name())
           .contains("SUM(CAST(DIV(")
           .contains("GROUP BY");
       assertThat(
               remoteQuery(
-                      accepting(any, TestCatalogs.duckDbProfile()),
+                      pushing(any, TestCatalogs.duckDbProfile()),
                       "SELECT symbol, SUM(vwap / 4) AS s FROM db.bars GROUP BY symbol")
                   .getQueryText())
           .as(any.name())
@@ -1130,7 +1130,7 @@ class GeneratedSqlTest {
             .doesNotContain("/ 3")
             .doesNotContain("/ 7");
       }
-      DialectProfile anywhere = accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE, profile);
+      DialectProfile anywhere = pushing(DecimalPushdown.DECIMAL_PUSHDOWN_ALL, profile);
       assertThat(remoteQuery(anywhere, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2").getQueryText())
           .as(profile.getDialect())
           .containsPattern("SELECT CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)")
@@ -1146,21 +1146,21 @@ class GeneratedSqlTest {
   void what_a_database_would_refuse_is_never_sent_whatever_the_host_accepts() {
     String places =
         "SELECT symbol, SUM(CAST(vwap AS DECIMAL(38, 20)) * CAST(vwap AS DECIMAL(38, 20))) AS p FROM db.bars GROUP BY symbol";
-    for (DecimalArithmetic any :
+    for (DecimalPushdown any :
         List.of(
-            DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT,
-            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
-            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
+            DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
       for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile())) {
         assertThat(
                 remoteQuery(
-                        accepting(any, profile),
+                        pushing(any, profile),
                         "SELECT symbol, SUM(vwap / trade_count) AS s FROM db.bars GROUP BY symbol")
                     .getQueryText())
             .as(profile.getDialect() + " " + any)
             .doesNotContain(" / ");
       }
-      assertThat(remoteQuery(accepting(any, TestCatalogs.duckDbProfile()), places).getQueryText())
+      assertThat(remoteQuery(pushing(any, TestCatalogs.duckDbProfile()), places).getQueryText())
           .as(any.name())
           .doesNotContain("SUM(");
     }
@@ -1174,7 +1174,7 @@ class GeneratedSqlTest {
   void a_cast_that_only_widens_adds_no_digits_to_what_mysql_must_hold() {
     assertThat(
             remoteQuery(
-                    accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT, mysqlProfile()),
+                    pushing(DecimalPushdown.DECIMAL_PUSHDOWN_STRICT, mysqlProfile()),
                     "SELECT symbol, VAR_POP(vwap) AS v FROM db.bars GROUP BY symbol")
                 .getQueryText())
         .contains("SUM(CAST(CAST(\"vwap\" AS DECIMAL(38, ")
@@ -1192,7 +1192,7 @@ class GeneratedSqlTest {
     assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText()).doesNotContain("SUM(");
     assertThat(
             remoteQuery(
-                    accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE, TestCatalogs.sqliteProfile()), sql)
+                    pushing(DecimalPushdown.DECIMAL_PUSHDOWN_ALL, TestCatalogs.sqliteProfile()), sql)
                 .getQueryText())
         .containsPattern("SUM\\(ROUND\\(CAST\\(\"vwap\" AS DOUBLE\\) / 3, \\d+\\)\\)")
         .contains("GROUP BY");
@@ -1203,7 +1203,7 @@ class GeneratedSqlTest {
    * is ChalkQL's, though none of its places are dropped; with fifteen or fewer it is sent.
    */
   @Test
-  void decimal_arithmetic_wider_than_a_double_stays_in_chalkql_over_sqlite() {
+  void decimal_pushdown_wider_than_a_double_stays_in_chalkql_over_sqlite() {
     assertThat(remoteQuery(TestCatalogs.sqliteProfile(), "SELECT vwap + 1.5 AS p FROM db.bars").getQueryText())
         .doesNotContain("1.5");
     assertThat(

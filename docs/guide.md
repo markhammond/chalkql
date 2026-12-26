@@ -850,7 +850,7 @@ A source is described by two things:
 - The **profile** says how the source writes and *evaluates* SQL: identifier quoting and
   case, string collation, where NULLs sort, decimal and timestamp precision, whether it
   may count distinct values approximately, and the placeholder style its driver takes. It
-  also says [whose DECIMAL arithmetic](numbers.md#whose-decimal-arithmetic) the host accepts.
+  also says how much [DECIMAL arithmetic](numbers.md#pushing-decimal-arithmetic-down) is pushed down.
 - The **capabilities** say what the source may be asked to do: which filter shapes,
   functions and aggregates it takes; whether projection, sorts, limits, grouping and
   joins can be sent to it; and limits on the number of rows pushed to it and the length
@@ -2431,8 +2431,8 @@ each database is sent are in [Numbers](numbers.md).
 
 There is one exception. By default, an aggregate over a DECIMAL division or a rounded product, such
 as `SUM(price / 3)`, is computed by the database in its own way, so that it can group the rows, and
-the last digits of the answer can differ. `DecimalArithmetic.Strict` on a source's profile turns
-this off: see [Whose DECIMAL arithmetic](numbers.md#whose-decimal-arithmetic).
+the last digits of the answer can differ. `DecimalPushdown.Strict` on a source's profile turns
+this off: see [Pushing DECIMAL arithmetic down](numbers.md#pushing-decimal-arithmetic-down).
 
 ### `LEAST` and `GREATEST`
 

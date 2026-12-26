@@ -146,7 +146,7 @@ internal sealed class DecimalArithmeticExpr : VectorExprBase
 
             Decimals.WriteUnscaled(
                 lane,
-                Numeric.DecimalArithmetic.Apply(
+                DecimalArithmetic.Apply(
                     _function,
                     Decimals.ReadUnscaled(a[i]),
                     _leftScale,

@@ -580,7 +580,7 @@ public final class SourceDialects {
   /**
    * Whether this dialect answers this DECIMAL arithmetic by its own rule, with other digits than ChalkQL's
    * and nothing else different, in the form {@link DecimalResults} writes. It is sent where the host
-   * accepts it ({@code DecimalArithmetic}).
+   * accepts it ({@code DecimalPushdown}).
    */
   public static boolean answersDecimalArithmeticItsOwnWay(SqlDialect dialect, RexCall call) {
     return DecimalResults.isWrittenItsOwnWay(dialect, call);

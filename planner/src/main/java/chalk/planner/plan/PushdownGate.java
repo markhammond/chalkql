@@ -1,7 +1,7 @@
 package chalk.planner.plan;
 
 import chalk.ir.v1.AggregateFunctionId;
-import chalk.ir.v1.DecimalArithmetic;
+import chalk.ir.v1.DecimalPushdown;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.NullCollation;
@@ -102,7 +102,7 @@ public final class PushdownGate {
     this.unsupportedFunctions = setOf(capabilities.getUnsupportedFunctionsList(), FunctionId.class);
     this.pushableAggregates =
         setOf(capabilities.getPushableAggregatesList(), AggregateFunctionId.class);
-    this.sourcesOwnDecimals = profile.getDecimalArithmetic() == DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE;
+    this.sourcesOwnDecimals = profile.getDecimalPushdown() == DecimalPushdown.DECIMAL_PUSHDOWN_ALL;
     this.outside = null;
   }
 
@@ -129,8 +129,8 @@ public final class PushdownGate {
    * made from such a number is asked of this gate, since there a digit decides more than a digit.
    */
   public @org.checkerframework.checker.nullness.qual.Nullable PushdownGate insideAggregates() {
-    return switch (profile.getDecimalArithmetic()) {
-      case DECIMAL_ARITHMETIC_UNSPECIFIED, DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES ->
+    return switch (profile.getDecimalPushdown()) {
+      case DECIMAL_PUSHDOWN_UNSPECIFIED, DECIMAL_PUSHDOWN_AGGREGATES ->
           capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL ? new PushdownGate(this) : null;
       default -> null;
     };
@@ -1087,7 +1087,7 @@ public final class PushdownGate {
 
   /** Whether the host accepts the source's own DECIMAL arithmetic anywhere, past the digits it holds too. */
   private boolean takesAnyDecimalOfTheSources() {
-    return profile.getDecimalArithmetic() == DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE;
+    return profile.getDecimalPushdown() == DecimalPushdown.DECIMAL_PUSHDOWN_ALL;
   }
 
   /**

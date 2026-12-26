@@ -426,7 +426,7 @@ public final class PushdownRules {
 
   /**
    * An aggregate and the projection that computes its arguments, sent together where the host accepts the
-   * source's own DECIMAL arithmetic in an aggregate ({@code DecimalArithmetic}). {@code SUM(price / 3)}
+   * source's own DECIMAL arithmetic in an aggregate ({@code DecimalPushdown}). {@code SUM(price / 3)}
    * over a database that divides at a scale of its own is one row for each group with other last digits, or
    * every row to be divided here.
    *

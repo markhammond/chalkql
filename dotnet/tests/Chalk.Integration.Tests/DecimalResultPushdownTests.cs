@@ -69,7 +69,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
     public async Task A_rounded_decimal_result_answers_as_chalkql_answers_it(string place)
     {
         SkipUnless(place);
-        await using var engine = await EngineAsync(place, DecimalArithmetic.Strict);
+        await using var engine = await EngineAsync(place, DecimalPushdown.Strict);
         await using var here = await EngineAsync("reference");
 
         var failures = new List<string>();
@@ -155,7 +155,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
     public async Task The_sources_arithmetic_accepted_anywhere_differs_in_its_last_digits(string place)
     {
         SkipUnless(place);
-        await using var engine = await EngineAsync(place, DecimalArithmetic.Source);
+        await using var engine = await EngineAsync(place, DecimalPushdown.All);
         await using var here = await EngineAsync("reference");
 
         var failures = new List<string>();
@@ -179,17 +179,17 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
     /// accepted anywhere.
     /// </summary>
     [Theory]
-    [InlineData("postgresql", DecimalArithmetic.Strict, true)]
-    [InlineData("postgresql", DecimalArithmetic.SourceInAggregates, true)]
-    [InlineData("duckdb", DecimalArithmetic.Strict, false)]
-    [InlineData("duckdb", DecimalArithmetic.SourceInAggregates, true)]
-    [InlineData("duckdb-arrow", DecimalArithmetic.SourceInAggregates, true)]
-    [InlineData("duckdb", DecimalArithmetic.Source, true)]
-    [InlineData("sqlite", DecimalArithmetic.Strict, false)]
-    [InlineData("sqlite", DecimalArithmetic.SourceInAggregates, false)]
-    [InlineData("sqlite", DecimalArithmetic.Source, true)]
+    [InlineData("postgresql", DecimalPushdown.Strict, true)]
+    [InlineData("postgresql", DecimalPushdown.Aggregates, true)]
+    [InlineData("duckdb", DecimalPushdown.Strict, false)]
+    [InlineData("duckdb", DecimalPushdown.Aggregates, true)]
+    [InlineData("duckdb-arrow", DecimalPushdown.Aggregates, true)]
+    [InlineData("duckdb", DecimalPushdown.All, true)]
+    [InlineData("sqlite", DecimalPushdown.Strict, false)]
+    [InlineData("sqlite", DecimalPushdown.Aggregates, false)]
+    [InlineData("sqlite", DecimalPushdown.All, true)]
     public async Task A_sum_of_quotients_is_grouped_where_the_host_accepts_the_arithmetic(
-        string place, DecimalArithmetic accepted, bool grouped)
+        string place, DecimalPushdown accepted, bool grouped)
     {
         SkipUnless(place);
         await using var engine = await EngineAsync(place, accepted);
@@ -343,7 +343,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
     public async Task A_planned_dialect_groups_a_sum_of_quotients_unless_the_host_is_strict(string dialect)
     {
         SkipUnless("vectorised");
-        foreach (var accepted in new[] { DecimalArithmetic.Strict, DecimalArithmetic.SourceInAggregates, DecimalArithmetic.Source })
+        foreach (var accepted in new[] { DecimalPushdown.Strict, DecimalPushdown.Aggregates, DecimalPushdown.All })
         {
             var profile = new DialectProfileDescriptor
             {
@@ -355,7 +355,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
                 MaxTimestampPrecision = 6,
                 DefaultNullCollation = NullCollation.Low,
                 ParameterPlaceholder = ParameterPlaceholder.NamedAt,
-                DecimalArithmetic = accepted,
+                DecimalPushdown = accepted,
             };
             await using var engine = await CreateAsync(
                 dialect + accepted,
@@ -374,15 +374,15 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
             var filtered = await SentAsync(engine, "SELECT i FROM amounts WHERE a / 3 > 1");
             var unguarded = await SentAsync(engine, "SELECT i, SUM(a / i) AS s FROM amounts GROUP BY i");
 
-            Assert.Equal(accepted != DecimalArithmetic.Strict, sent.Contains("GROUP BY", StringComparison.Ordinal));
-            Assert.Equal(accepted != DecimalArithmetic.Strict, sent.Contains(" / 3 AS DECIMAL(26, 15)))", StringComparison.Ordinal));
-            Assert.Equal(accepted == DecimalArithmetic.Source, filtered.Contains(" / 3", StringComparison.Ordinal));
+            Assert.Equal(accepted != DecimalPushdown.Strict, sent.Contains("GROUP BY", StringComparison.Ordinal));
+            Assert.Equal(accepted != DecimalPushdown.Strict, sent.Contains(" / 3 AS DECIMAL(26, 15)))", StringComparison.Ordinal));
+            Assert.Equal(accepted == DecimalPushdown.All, filtered.Contains(" / 3", StringComparison.Ordinal));
             Assert.DoesNotContain(" / ", unguarded, StringComparison.Ordinal);
 
             // MySQL holds the square of a DECIMAL(15, 4) exactly, so a strict host has it grouped there too.
             var deviation = await SentAsync(engine, "SELECT i, STDDEV_POP(a) AS s FROM amounts GROUP BY i");
             Assert.Equal(
-                dialect == "mysql" || accepted != DecimalArithmetic.Strict,
+                dialect == "mysql" || accepted != DecimalPushdown.Strict,
                 deviation.Contains("GROUP BY", StringComparison.Ordinal));
         }
     }
@@ -443,13 +443,13 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         }
     }
 
-    /// <summary>An engine over one place; what it <paramref name="accepts"/> is left unsaid where null.</summary>
-    private async Task<ChalkEngine> EngineAsync(string place, DecimalArithmetic? accepts = null) => await CreateAsync(place + accepts, place switch
+    /// <summary>An engine over one place; its <paramref name="pushdown"/> is left unsaid where null.</summary>
+    private async Task<ChalkEngine> EngineAsync(string place, DecimalPushdown? pushdown = null) => await CreateAsync(place + pushdown, place switch
     {
-        "sqlite" => await SqliteAsync(DialectProfiles.Sqlite.With(decimalArithmetic: accepts)),
-        "duckdb" => await DuckAsync(arrow: false, DialectProfiles.DuckDb.With(decimalArithmetic: accepts)),
-        "duckdb-arrow" => await DuckAsync(arrow: true, DialectProfiles.DuckDb.With(decimalArithmetic: accepts)),
-        "postgresql" => await PostgresAsync(DialectProfiles.PostgreSql.With(decimalArithmetic: accepts)),
+        "sqlite" => await SqliteAsync(DialectProfiles.Sqlite.With(decimalPushdown: pushdown)),
+        "duckdb" => await DuckAsync(arrow: false, DialectProfiles.DuckDb.With(decimalPushdown: pushdown)),
+        "duckdb-arrow" => await DuckAsync(arrow: true, DialectProfiles.DuckDb.With(decimalPushdown: pushdown)),
+        "postgresql" => await PostgresAsync(DialectProfiles.PostgreSql.With(decimalPushdown: pushdown)),
         _ => new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("amounts", Amounts).Build(),
     });
 

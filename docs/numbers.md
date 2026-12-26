@@ -174,7 +174,7 @@ The answer is the same either way; only where the work is done differs.
 
 There is one exception, which a host can change: by default, a database computes DECIMALs its
 own way inside an aggregate, so the last digits of `SUM(price / 3)` can differ. See
-[Whose DECIMAL arithmetic](#whose-decimal-arithmetic).
+[Pushing DECIMAL arithmetic down](#pushing-decimal-arithmetic-down).
 
 In the table, **sent** means ChalkQL delegates the computation to the database; **kept** means
 ChalkQL evaluates it itself.
@@ -200,7 +200,7 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
 
 \* Sent inside an aggregate, unless the host is strict: see
-[Whose DECIMAL arithmetic](#whose-decimal-arithmetic).
+[Pushing DECIMAL arithmetic down](#pushing-decimal-arithmetic-down).
 
 Why each is sent or kept:
 
@@ -262,26 +262,27 @@ a zero divisor, as `/` does. DuckDB and SQLite divide as doubles, and MySQL keep
 more than the dividend has. So outside an aggregate ChalkQL divides for them, over the columns
 they send.
 
-### Whose DECIMAL arithmetic
+### Pushing DECIMAL arithmetic down
 
 Computing a DECIMAL exactly as ChalkQL does can mean fetching every row. `SUM(price / 3)` over
 ten million rows is ten million rows to a host that wants ChalkQL's digits from a database that
 divides otherwise, and one row for each group to a host that doesn't mind the last few. The
-host chooses, for each source, on its profile:
+host chooses how much is pushed down, for each source, on its profile:
 
 ```csharp
-DialectProfiles.DuckDb.With(decimalArithmetic: DecimalArithmetic.Strict)
+DialectProfiles.DuckDb.With(decimalPushdown: DecimalPushdown.Strict)
 ```
 
-| `DecimalArithmetic` | Inside an aggregate | In a filter, a grouping, a join or a select list |
+| `DecimalPushdown` | Whose digits inside an aggregate | Whose digits in a filter, a grouping, a join or a select list |
 |---|---|---|
 | `Strict` | ChalkQL's | ChalkQL's |
-| `SourceInAggregates`, the default | the source's | ChalkQL's |
-| `Source` | the source's | the source's |
+| `Aggregates`, the default | the database's | ChalkQL's |
+| `All` | the database's | the database's |
 
-The setting matters only where the two differ. Where the table above says a computation is
-sent, the database answers as ChalkQL does and is sent it at every setting, so a plain `SUM`,
-an `AVG`, or anything over PostgreSQL's DECIMALs has ChalkQL's digits whichever is chosen.
+The setting decides only what is pushed down although the digits differ. Where the table above
+says a computation is sent, the database answers as ChalkQL does and is sent it at every
+setting. So `Strict` still pushes down a plain `SUM`, an `AVG`, and anything over PostgreSQL's
+DECIMALs, and they have ChalkQL's digits whichever is chosen.
 
 **What can differ by default.** The last digits of an aggregate over a division, or over a
 product that is rounded, and whatever is decided by them: a `HAVING` on that aggregate, or an
@@ -297,15 +298,15 @@ MySQL 8.4 keeps one more, and is about 0.00033 less. For amounts that must recon
 last place, choose `Strict`, or give the column more places before dividing:
 `CAST(price AS DECIMAL(28, 12)) / 3`.
 
-**With `Source`,** a filter or a join over such a value can keep a row ChalkQL would not, or
+**With `All`,** a filter or a join over such a value can keep a row ChalkQL would not, or
 drop one it would, and so can a policy's filter, which decides who sees the row. A third of
 `12345.6789012345` is `4115.2263004115`, but DuckDB's double is not quite that, so
 `WHERE a / 3 = 4115.2263004115` finds no row there.
 
-**What no setting changes.** A division whose divisor may be zero, or a value too large for its
-type, is still answered as ChalkQL answers it. A product DuckDB would refuse for having more
+**What `All` still keeps back.** A division whose divisor may be zero, or a value too large for
+its type, is still answered as ChalkQL answers it. A product DuckDB would refuse for having more
 than 38 places is still ChalkQL's. SQLite computes in doubles of fifteen digits, fewer than
-nearly every quotient is declared with, so it is sent one only under `Source`; and a filter,
+nearly every quotient is declared with, so it is sent one only under `All`; and a filter,
 a `MIN` or a `MAX` over a DECIMAL of more than fifteen digits stays with ChalkQL even then.
 
 ### Comparing a column with a constant
@@ -408,7 +409,7 @@ so it answers NULL alike in ChalkQL and in every database, whether ChalkQL runs 
 database runs it alone, and an aggregate over it agrees everywhere, as the table's last row
 shows. Since its divisor cannot be zero, ChalkQL sends it to every database, so the division
 also runs where the data is. A DECIMAL's goes to PostgreSQL, which divides one as ChalkQL does,
-and elsewhere only [inside an aggregate](#whose-decimal-arithmetic).
+and elsewhere only [inside an aggregate](#pushing-decimal-arithmetic-down).
 
 ChalkQL does not rewrite a division so itself: a NULL in place of an error would drop rows
 from a sum, an average or a count without saying so.
@@ -510,7 +511,7 @@ rounds, a `TRUNCATE`, a cast into a DECIMAL that drops digits, or a division or 
 divisor may be zero: ChalkQL computes those for it, so those answers are ChalkQL's, though
 more rows may come back to be computed. Nor is it sent a DECIMAL division, or a DECIMAL result
 that is rounded, unless it is MySQL and the table above says so, or it is
-[inside an aggregate](#whose-decimal-arithmetic) and the host is not strict. Each is sent once
+[inside an aggregate](#pushing-decimal-arithmetic-down) and the host is not strict. Each is sent once
 that database has been measured to answer as ChalkQL does.
 
 Two things can still differ until such a database has a preset. A cast to `REAL` is sent to it

@@ -940,7 +940,7 @@ public interface ICrossSourceJoinPolicy
 /// <remarks>
 /// Every unset field reads conservatively: no quoting, case-sensitive matching, no null-ordering
 /// clause, no binary collation, no approximate count permitted, no implicit coercion trusted.
-/// <see cref="DecimalArithmetic"/> alone has a default of its own. Start from a preset in
+/// <see cref="DecimalPushdown"/> alone has a default of its own. Start from a preset in
 /// <see cref="DialectProfiles"/> and override what differs.
 /// </remarks>
 public sealed class DialectProfileDescriptor
@@ -1025,23 +1025,23 @@ public sealed class DialectProfileDescriptor
     public bool EqualityMatchesCodePoints { get; init; }
 
     /// <summary>
-    /// Whose DECIMAL arithmetic the host accepts from this source where its digits differ from Chalk's: a
+    /// How much DECIMAL arithmetic is pushed down to this source where its digits differ from Chalk's: a
     /// division, or a result Chalk rounds. Each value allows all that the one before it does, and under any
-    /// of them a form that answers as Chalk does is the one sent.
+    /// of them a form that answers as Chalk does is the one sent, so a plain <c>SUM</c> always is.
     /// <list type="bullet">
-    /// <item><see cref="Chalk.Ir.DecimalArithmetic.Strict"/>: Chalk's alone, to the digit. Arithmetic the
+    /// <item><see cref="Chalk.Ir.DecimalPushdown.Strict"/>: Chalk's alone, to the digit. Arithmetic the
     /// source would answer otherwise is computed by Chalk, over the rows it sends, an aggregate's
     /// included.</item>
-    /// <item><see cref="Chalk.Ir.DecimalArithmetic.SourceInAggregates"/>, the default: the source's own
+    /// <item><see cref="Chalk.Ir.DecimalPushdown.Aggregates"/>, the default: the source's own
     /// inside an aggregate, so <c>SUM(price / 3)</c> is one row for each group. Its answer can differ in
     /// its last digits, and so can what is decided by that answer: a <c>HAVING</c>, or an
     /// <c>ORDER BY … LIMIT</c>. A filter, a grouping, a join and a select list stay Chalk's.</item>
-    /// <item><see cref="Chalk.Ir.DecimalArithmetic.Source"/>: the source's own anywhere, so a row at a
+    /// <item><see cref="Chalk.Ir.DecimalPushdown.All"/>: the source's own anywhere, so a row at a
     /// boundary may be kept by one and not by the other.</item>
     /// </list>
     /// A division whose divisor may be zero, and an overflow, are guarded under all three.
     /// </summary>
-    public DecimalArithmetic DecimalArithmetic { get; init; } = DecimalArithmetic.SourceInAggregates;
+    public DecimalPushdown DecimalPushdown { get; init; } = DecimalPushdown.Aggregates;
 
     public bool ApproximateDistinctCount { get; init; }
 
