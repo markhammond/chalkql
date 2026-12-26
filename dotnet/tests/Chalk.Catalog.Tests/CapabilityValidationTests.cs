@@ -272,6 +272,34 @@ public sealed class CapabilityValidationTests
     }
 
     /// <summary>The whole profile survives the wire, field for field.</summary>
+    /// <summary>
+    /// How much DECIMAL arithmetic is pushed down reaches the planner as it was set, is an aggregate's
+    /// where nothing was set, and is kept by a later <c>With</c> about something else.
+    /// </summary>
+    [Fact]
+    public void How_much_decimal_arithmetic_is_pushed_down_round_trips_and_has_a_default()
+    {
+        Assert.Equal(DecimalPushdown.Aggregates, DialectProfiles.DuckDb.DecimalPushdown);
+        Assert.Equal(DecimalPushdown.Aggregates, new DialectProfileDescriptor().DecimalPushdown);
+        Assert.Equal(DecimalPushdown.Aggregates, RoundTripped(DialectProfiles.DuckDb));
+        Assert.Equal(
+            DecimalPushdown.Aggregates,
+            RoundTripped(DialectProfiles.DuckDb.With(decimalPushdown: DecimalPushdown.Unspecified)));
+        foreach (var pushdown in new[] { DecimalPushdown.Strict, DecimalPushdown.All })
+        {
+            var profile = DialectProfiles.PostgreSql.With(decimalPushdown: pushdown).With(timeZone: "Europe/London");
+            Assert.Equal(pushdown, RoundTripped(profile));
+        }
+
+        static DecimalPushdown RoundTripped(DialectProfileDescriptor profile) =>
+            CatalogSerialization.FromProto(
+                Ir.CatalogContext.Parser.ParseFrom(
+                    Google.Protobuf.MessageExtensions.ToByteArray(
+                        CatalogSerialization.ToProto(
+                            Catalog(new SourceCapabilities { QueryLanguage = QueryLanguage.Sql }, profile)))))
+                .Schemas[0].DialectProfile.DecimalPushdown;
+    }
+
     [Fact]
     public void A_dialect_profile_round_trips_through_the_proto()
     {

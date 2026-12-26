@@ -12,7 +12,8 @@ namespace Chalk.Integration.Tests;
 /// F377: a division whose result is a DECIMAL answers alike in ChalkQL and in PostgreSQL. ChalkQL
 /// types a quotient as SQL Server does and rounds the exact quotient once, half away from zero, into
 /// that scale; PostgreSQL's <c>/</c> rounds at a scale of its own. So PostgreSQL is sent
-/// <c>CAST(DIV(a * 10^(s+1), b) * 10^-(s+1) AS DECIMAL(p, s))</c>, and each statement here answers
+/// <c>CAST(DIV(a * 10^(s+1), b) * 10^-(s+1) AS DECIMAL(p, s))</c>, or a multiplication where the divisor
+/// is a constant such as 4096, and each statement here answers
 /// the same in process, under both executors, as pushed, and as written down: midpoints of either
 /// sign, a scale reduced past 38 digits and one reduced below the dividend's, a constant, a column,
 /// an integer and a parameter as divisor, an integer dividend, a predicate, a join condition, a
@@ -112,7 +113,9 @@ public sealed class PostgresDecimalDivisionTests(SharedSidecar sidecar, SharedPo
             }
 
             var sent = await SentAsync(vectorised, sql, ct);
-            if (!sent.Contains("DIV(", StringComparison.Ordinal) || sent.Contains(" / ", StringComparison.Ordinal))
+            // By 4096, whose reciprocal ends, it is a multiplication; by anything else, the exact form.
+            var form = sql.Contains("/ 4096", StringComparison.Ordinal) ? "* 0.000244140625" : "DIV(";
+            if (!sent.Contains(form, StringComparison.Ordinal) || sent.Contains(" / ", StringComparison.Ordinal))
             {
                 failures.Add($"{sql} was not sent its division in the exact form: {sent}");
             }

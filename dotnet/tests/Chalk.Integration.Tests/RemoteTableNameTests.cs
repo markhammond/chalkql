@@ -177,7 +177,7 @@ public sealed class RemoteTableNameTests(SharedSidecar sidecar, SharedPostgres p
         if (place == "postgresql")
         {
             var connection = postgres.Fixture.CreateDatabase(
-                "names_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases));
+                "names_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
             await using var db = new NpgsqlConnection(connection);
             await db.OpenAsync();
             await using var create = new NpgsqlCommand(Tables, db);

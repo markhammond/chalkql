@@ -126,7 +126,7 @@ public sealed class ConcatLibraryTests(SharedSidecar sidecar, SharedPostgres pos
     private async Task<string> PostgresDatabaseAsync()
     {
         var connection = postgres.Fixture.CreateDatabase(
-            "words_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases));
+            "words_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         await using var create = new NpgsqlCommand(Table, db);

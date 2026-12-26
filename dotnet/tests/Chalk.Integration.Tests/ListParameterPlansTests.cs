@@ -291,6 +291,142 @@ public sealed class ListParameterPlansTests(SharedSidecar sidecar, ITestOutputHe
         }
     }
 
+    /// <summary>
+    /// Statements that leave a filter out when no list is given (F452), each beside the filter as it is
+    /// with a list and as it is with none: a table in process, by its index and without one, and one in
+    /// DuckDB and in SQLite; the test written after its list, and with <c>IS NOT NULL</c>.
+    /// </summary>
+    public static TheoryData<string, string, string, string> OptionalLists() => new()
+    {
+        { "SELECT id FROM main.fills WHERE ", "@xs IS NULL OR id IN @xs", "id IN @xs", "TRUE" },
+        { "SELECT id FROM main.fills WHERE desk <> @desk AND ", "(qty IN @xs OR @xs IS NULL)", "qty IN @xs", "TRUE" },
+        { "SELECT id FROM main.fills WHERE ", "@xs IS NOT NULL AND id NOT IN @xs", "id NOT IN @xs", "FALSE" },
+        { "SELECT o_orderkey FROM duck.orders WHERE ", "@xs IS NULL OR o_custkey IN @xs", "o_custkey IN @xs", "TRUE" },
+        { "SELECT o_orderkey FROM sqlite.orders WHERE ", "@xs /* none */ is  null OR o_custkey IN @xs", "o_custkey IN @xs", "TRUE" },
+    };
+
+    /// <summary>
+    /// NULL leaves the filter out, where an empty list finds nothing. Whether there is a list is part of
+    /// the shape: the list's plan serves every length, and NULL's is planned once.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(OptionalLists))]
+    public async Task An_optional_list_is_left_out_by_a_null(string select, string filter, string withList, string withNone)
+    {
+        await using var desk = await DeskAsync();
+        var sql = select + filter;
+        int[] lengths = [1, 3, 25];
+        var expected = new List<List<string>>();
+        foreach (var length in lengths)
+        {
+            expected.Add(await WrittenRowsAsync(select + withList, length));
+        }
+
+        var everything = await WrittenRowsAsync(select + withNone, 1);
+        var nothing = await WrittenRowsAsync(select + (withList.Contains("NOT", StringComparison.Ordinal) ? "TRUE" : "FALSE"), 1);
+        var query = await desk.Engine.PrepareAsync(sql, Hint(sql, 3), ct: Ct);
+
+        var asked = desk.Planner.Plans;
+        foreach (var (length, rows) in lengths.Zip(expected))
+        {
+            Assert.NotEmpty(rows);
+            Assert.Equal(rows, await RowsAsync(desk.Engine, query, Values(sql, length)));
+        }
+
+        Assert.Equal(asked, desk.Planner.Plans);
+        foreach (var none in new object?[] { null, DBNull.Value })
+        {
+            var values = new Dictionary<string, object?> { ["xs"] = none };
+            if (HasDesk(sql))
+            {
+                values["desk"] = 3;
+            }
+
+            Assert.Equal(everything, await RowsAsync(desk.Engine, query, values));
+        }
+
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+        Assert.Equal(nothing, await RowsAsync(desk.Engine, query, Values(sql, 0)));
+
+        async Task<List<string>> WrittenRowsAsync(string statement, int length) =>
+            await RowsAsync(desk.Engine, await desk.Engine.PrepareAsync(WrittenOut(statement, length), ct: Ct), null);
+    }
+
+    /// <summary>The test costs a list nothing: it seeks the index as the bare filter does, and NULL scans.</summary>
+    [Fact]
+    public async Task An_optional_list_still_seeks_an_index()
+    {
+        await using var desk = await DeskAsync();
+        const string sql = "SELECT id, desk FROM main.fills WHERE @xs IS NULL OR id IN @xs";
+
+        var list = await desk.Engine.PrepareAsync(sql, Hint(sql, 3), ct: Ct);
+        var none = await desk.Engine.PrepareAsync(sql, new { xs = DBNull.Value }, ct: Ct);
+
+        Assert.Contains(PlanWalker.Rels(list.Plan), r => r.KindCase == Rel.KindOneofCase.IndexLookup);
+        Assert.DoesNotContain(PlanWalker.Rels(none.Plan), r => r.KindCase is Rel.KindOneofCase.IndexLookup or Rel.KindOneofCase.Filter);
+
+        // Either serves the other: what is given at prepare is only what is expected.
+        Assert.Equal(9_000, (await RowsAsync(desk.Engine, list, new { xs = (int[]?)null })).Count);
+        Assert.Equal(2, (await RowsAsync(desk.Engine, none, new { xs = new[] { 1, 2 } })).Count);
+    }
+
+    /// <summary>One value bound where a list may be is a list of it, and NULL is IN nothing.</summary>
+    [Fact]
+    public async Task One_value_is_a_list_of_it()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE id IN @xs", ct: Ct);
+        var asked = desk.Planner.Plans;
+
+        Assert.Equal(["7"], await RowsAsync(desk.Engine, query, new { xs = 7 }));
+        Assert.Empty(await RowsAsync(desk.Engine, query, new { xs = (int[]?)null }));
+        Assert.Equal(asked, desk.Planner.Plans);
+    }
+
+    /// <summary>A parameter cannot be a list in one place and a value in another, and the refusal names it.</summary>
+    [Theory]
+    [InlineData("SELECT id FROM main.fills WHERE id IN @xs OR qty = @xs")]
+    [InlineData("SELECT id FROM main.fills WHERE qty = @xs\n  AND id NOT IN @xs")]
+    public async Task A_list_used_as_one_value_is_named(string sql)
+    {
+        await using var desk = await DeskAsync();
+
+        var refused = await Assert.ThrowsAsync<PlanningException>(() => desk.Engine.PrepareAsync(sql, ct: Ct).AsTask());
+
+        Assert.Contains("@xs follows IN, where it is a list, and the statement also uses it as one value.", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Encountered", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>An optional list shows a principal their own rows, with a list and with none.</summary>
+    [Fact]
+    public async Task An_entitled_optional_list_keeps_its_policy()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = TenancyFixture.ContextId,
+            Sources = [TenancyFixture.Shared.Source],
+            Planner = sidecar.CreatePlanner(),
+            Functions = TenancyAdoFixture.RegisterFunctions,
+        });
+        var entitled = engine.WithEntitlements();
+        const string all = "SELECT id, org_id, first_name, last_name FROM members";
+        var seen = new HashSet<int>();
+
+        foreach (var (_, context) in TenancyFixture.Principals)
+        {
+            var query = await entitled.PrepareAsync($"{all} WHERE @xs IS NULL OR id IN @xs", context, ct: Ct);
+            var mine = await RowsAsync(engine, await entitled.PrepareAsync(all, context, ct: Ct), null);
+            var few = await RowsAsync(engine, await entitled.PrepareAsync($"{all} WHERE id IN (1, 2, 3)", context, ct: Ct), null);
+
+            Assert.Equal(mine, await RowsAsync(engine, query, new { xs = (int[]?)null }));
+            Assert.Equal(few, await RowsAsync(engine, query, new { xs = new[] { 1, 2, 3 } }));
+            seen.Add(mine.Count);
+        }
+
+        Assert.True(seen.Count > 1, "every principal saw the same number of rows");
+    }
+
     /// <summary>One corpus statement read through a list over its first column of integers or strings.</summary>
     private sealed record Listed(string Sql, PrepareOptions Options, object Element)
     {
@@ -423,7 +559,7 @@ public sealed class ListParameterPlansTests(SharedSidecar sidecar, ITestOutputHe
         public void Executed(EntitlementsAuditEvent audited) => Events.Add(audited);
     }
 
-    private sealed class CountingPlanner(IQueryPlanner inner) : IQueryPlanner
+    internal sealed class CountingPlanner(IQueryPlanner inner) : IQueryPlanner
     {
         private int _plans;
 

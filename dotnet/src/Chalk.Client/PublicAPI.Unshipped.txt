@@ -1852,3 +1852,6 @@ static Chalk.Client.ChalkMath.Round(float value, int digits, System.MidpointRoun
 static Chalk.Client.ChalkMath.RuntimeRoundsExactly.get -> bool
 const Chalk.Client.Rpc.PlanRequest.ParameterSameAsFieldNumber = 20 -> int
 ~Chalk.Client.Rpc.PlanRequest.ParameterSameAs.get -> Google.Protobuf.Collections.RepeatedField<uint>
+const Chalk.Client.Rpc.ParameterHint.TypeFieldNumber = 4 -> int
+~Chalk.Client.Rpc.ParameterHint.Type.get -> Chalk.Ir.Type
+~Chalk.Client.Rpc.ParameterHint.Type.set -> void

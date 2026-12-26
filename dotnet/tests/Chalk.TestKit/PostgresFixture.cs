@@ -207,7 +207,8 @@ public sealed class PostgresFixture : IDisposable
     /// <summary>
     /// A fresh database on this server, for a test class that needs its own. Created with
     /// <c>createdb</c> rather than a driver, so this project stays free of a PostgreSQL client
-    /// dependency; the caller's own provider connects to it.
+    /// dependency; the caller's own provider connects to it. A class that makes one for each case adds
+    /// <c>;Pooling=false</c>: a pool keeps a connection open to each for minutes, and the server has sixty.
     /// </summary>
     public string CreateDatabase(string name)
     {

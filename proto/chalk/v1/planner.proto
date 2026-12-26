@@ -254,18 +254,22 @@ message PlanRequest {
 // One parameter's expected value, for estimation.
 //
 // The ordinal is the parameter's own index, as `Plan.parameter_types` numbers it. The value is
-// checked against the parameter's inferred type by family once the statement has validated: a hint
-// of another family is refused naming the parameter, its type and the hint's, and never its value.
+// converted to the parameter's inferred type once the statement has validated, as binding it would
+// convert it: a hint the parameter could not be bound to is refused naming the parameter, its type
+// and the hint's, and never its value.
 message ParameterHint {
   uint32 ordinal = 1;
   oneof value {
-    // The expected value, typed by its own value case. Coerced to the column's exact type where an
-    // estimate needs it, as a literal bound is.
+    // The expected value, of `type`. Coerced to the column's exact type where an estimate needs it,
+    // as a literal bound is.
     Literal literal = 2;
     // The caller expects SQL NULL here. Always true when set; a comparison against it selects no
     // row, which is what makes it different from saying nothing.
     bool is_null = 3;
   }
+  // The type of `literal`: the scale its decimal, or the precision its timestamp, is counted in.
+  // Absent from a client that does not say, whose literal is read in the parameter's own.
+  Type type = 4;
 }
 
 // How a statement's literals are turned into pseudonyms. The salt is the

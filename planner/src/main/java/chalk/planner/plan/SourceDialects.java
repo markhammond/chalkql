@@ -480,8 +480,8 @@ public final class SourceDialects {
    * 2026-12-20 against PostgreSQL 16.13, its quotient rounded once more into ChalkQL's scale was
    * wrong in 2,170 of 7,594 cases, and the exact form, built on its {@code div} (see {@code
    * ExactDecimalDivision}), in none. Its {@code div} raises on a zero divisor, as its {@code /}
-   * does, so {@link #answersAZeroDivisorAsChalkDoes} holds for the form too. Every other dialect is
-   * sent {@code /} as before.
+   * does, so {@link #answersAZeroDivisorAsChalkDoes} holds for the form too. No other dialect has such a
+   * form: DuckDB and SQLite divide as doubles, and MySQL at four places more than the dividend has.
    */
   public static boolean writesDecimalDivisionExactly(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
@@ -560,6 +560,30 @@ public final class SourceDialects {
   /** Whether {@link TimestampDigits} writes this dialect's casts of a timestamp to fewer digits. */
   public static boolean cutsDigits(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether this dialect answers this DECIMAL arithmetic as ChalkQL does, in the form it is sent (F340,
+   * F377). A sum, a difference or a product whose exact answer fits its declared type is sent as written.
+   * One ChalkQL rounds is sent where {@link DecimalResults} can write the rounding. A division is sent as
+   * the multiplication it is where the divisor is such a constant, and otherwise only where {@link
+   * #writesDecimalDivisionExactly}. Anything else is ChalkQL's, so a dialect it has not measured is sent
+   * none of these.
+   */
+  public static boolean answersDecimalArithmeticAsChalkDoes(SqlDialect dialect, RexCall call) {
+    if (DecimalResults.divides(call)) {
+      return writesDecimalDivisionExactly(dialect) || DecimalResults.multipliesInstead(dialect, call);
+    }
+    return !DecimalResults.rounds(call) || DecimalResults.isWritten(dialect, call);
+  }
+
+  /**
+   * Whether this dialect answers this DECIMAL arithmetic by its own rule, with other digits than ChalkQL's
+   * and nothing else different, in the form {@link DecimalResults} writes. It is sent where the host
+   * accepts it ({@code DecimalPushdown}).
+   */
+  public static boolean answersDecimalArithmeticItsOwnWay(SqlDialect dialect, RexCall call) {
+    return DecimalResults.isWrittenItsOwnWay(dialect, call);
   }
 
   /**

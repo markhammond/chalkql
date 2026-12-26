@@ -351,6 +351,33 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A list that may be left out: NULL keeps every row, an empty list none, and one value is a list of
+    /// it, with the parameter's type declared and without.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_optional_list_is_left_out_by_a_null(bool declared)
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var all = new ChalkCommand("SELECT Id FROM trades ORDER BY Id", connection);
+        await using var command = new ChalkCommand(
+            "SELECT Id FROM trades WHERE @ids IS NULL OR Id IN @ids ORDER BY Id", connection);
+        var ids = declared ? new ChalkParameter("ids", ChalkType.Int64()) : new ChalkParameter { ParameterName = "ids" };
+        command.Parameters.Add(ids);
+
+        foreach (var (value, expected) in new (object, int[])[]
+        {
+            (new[] { 9L, 2L }, [2, 9]), (DBNull.Value, [.. await IntsAsync(all)]), (Array.Empty<long>(), []), (5L, [5]),
+        })
+        {
+            ids.Value = value;
+            Assert.Equal(expected, await IntsAsync(command));
+        }
+    }
+
+    /// <summary>
     /// <see cref="DbType.DateTime"/> declares nothing, since every tool writes it for any
     /// <see cref="DateTime"/>: a UTC instant compared with a <c>TIMESTAMP WITH TIME ZONE</c> binds,
     /// typed from the column.

@@ -87,7 +87,11 @@ class NationalStringsTest {
         .contains("\"c_name\" = 'Customer#1'")
         .doesNotContain("TO_CHAR");
     assertThat(oracle("SELECT c_custkey FROM db.customer WHERE c_name IN ('a', 'b')"))
-        .doesNotContain("TO_CHAR");
+        .contains("\"c_name\" IN ('a', 'b')");
+    assertThat(oracle("SELECT c_custkey FROM db.customer WHERE c_name NOT IN ('a', 'b')"))
+        .contains("\"c_name\" NOT IN ('a', 'b')");
+    assertThat(oracle("SELECT c_custkey FROM db.customer WHERE c_name IN (?, ?)"))
+        .contains("\"c_name\" IN (?, ?)");
   }
 
   @Test

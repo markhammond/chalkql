@@ -35,10 +35,17 @@ public sealed class ParameterDescriptor
     public required IReadOnlyList<int> Occurrences { get; init; }
 
     /// <summary>
-    /// True when every occurrence directly follows <c>IN</c> or <c>NOT IN</c>, so a list may be bound
-    /// to it and expanded (D29). Binding a list anywhere else is an error naming the parameter.
+    /// True when every occurrence directly follows <c>IN</c> or <c>NOT IN</c>, or is only tested by
+    /// <c>IS [NOT] NULL</c>, and one does follow <c>IN</c>, so a list may be bound to it and expanded
+    /// (D29, F452). Binding a list anywhere else is an error naming the parameter.
     /// </summary>
     public required bool AcceptsList { get; init; }
+
+    /// <summary>
+    /// True when a list may be bound and the statement asks whether one was, as in <c>@ids IS NULL OR id
+    /// IN @ids</c>: NULL leaves the filter out, and is a shape of its own (F452).
+    /// </summary>
+    internal bool OptionalList { get; init; }
 
     /// <summary>
     /// The type the planner inferred for this parameter — the element type when
@@ -69,6 +76,9 @@ internal readonly record struct PlaceholderSlot(int ParameterIndex, int ElementI
 {
     public const int Scalar = -1;
     public const int EmptyListNull = -2;
+
+    /// <summary>The shape of an optional list that is NULL: no list at all, where an empty one has no elements.</summary>
+    public const int NoList = -3;
 }
 
 /// <summary>The SQL to send, and what each of its <c>?</c> placeholders takes.</summary>
@@ -163,6 +173,30 @@ internal sealed class ParameterRewriter
         return offset < 0 || column < 1 ? -1 : offset + column - 1;
     }
 
+    /// <summary>
+    /// As <see cref="PlaceholderAt(string, int, int)"/>, or the <c>?</c> that directly follows what
+    /// <paramref name="at"/> spans: a parser stops at <c>IN ?</c> on the <c>IN</c>.
+    /// </summary>
+    public static int PlaceholderAt(string sql, SqlPosition at)
+    {
+        var placeholder = PlaceholderAt(sql, at.Line, at.Column);
+        if (placeholder >= 0 || at.EndLine < 1 || sql.Split('\n').ElementAtOrDefault(at.EndLine - 1) is not { } line)
+        {
+            return placeholder;
+        }
+
+        var next = at.EndColumn;
+        while (next < line.Length && char.IsWhiteSpace(line[next]))
+        {
+            next++;
+        }
+
+        return PlaceholderAt(sql, at.EndLine, next + 1);
+    }
+
+    /// <summary>Whether a parameter directly follows <c>IN</c> or <c>NOT IN</c> anywhere, a list's place.</summary>
+    public bool FollowsIn(int parameter) => _occurrences.Exists(o => o.ParameterIndex == parameter && o.FollowsIn);
+
     /// <summary>Parses a statement and returns its rewriter, or throws naming the problem.</summary>
     public static ParameterRewriter Parse(string sql)
     {
@@ -235,6 +269,23 @@ internal sealed class ParameterRewriter
             var parameter = occurrence.ParameterIndex;
             var length = shape[parameter];
 
+            if (occurrence.TestedForNull && Parameters[parameter].AcceptsList)
+            {
+                // The shape says whether there is a list, and each shape has its own plan. So the test is
+                // written as a constant, which the planner folds away: the filter goes, or is all there is
+                // and can use an index.
+                sql.Append(length == PlaceholderSlot.NoList ? "CAST(NULL AS INTEGER)" : "1");
+                continue;
+            }
+
+            if (length == PlaceholderSlot.NoList)
+            {
+                // Nothing is IN no list, and nothing is NOT IN it: both are unknown.
+                sql.Append("(?)");
+                slots.Add(new PlaceholderSlot(parameter, PlaceholderSlot.EmptyListNull));
+                continue;
+            }
+
             if (length == PlaceholderSlot.Scalar)
             {
                 sql.Append('?');
@@ -297,7 +348,7 @@ internal sealed class ParameterRewriter
     private readonly record struct Segment(string Text, int Occurrence);
 
     /// <summary>One <c>?</c>, <c>$n</c> or <c>@name</c> in the source text.</summary>
-    private readonly record struct Occurrence(int ParameterIndex, bool FollowsIn, bool NegatedIn);
+    private readonly record struct Occurrence(int ParameterIndex, bool FollowsIn, bool NegatedIn, bool TestedForNull);
 
     private sealed class Scanner(string sql)
     {
@@ -308,6 +359,8 @@ internal sealed class ParameterRewriter
         private readonly Dictionary<int, int> _byOrdinal = [];
         private readonly List<List<int>> _occurrencesByParameter = [];
         private readonly List<bool> _acceptsList = [];
+        private readonly List<bool> _followsIn = [];
+        private readonly List<bool> _testedForNull = [];
         private readonly List<int> _ordinals = [];
 
         private string? _firstStyleToken;
@@ -407,7 +460,8 @@ internal sealed class ParameterRewriter
                     Name = Style == ParameterStyle.Named ? _names[i] : null,
                     Ordinal = Style == ParameterStyle.Ordinal ? _ordinals[i] : i + 1,
                     Occurrences = _occurrencesByParameter[i],
-                    AcceptsList = _acceptsList[i],
+                    AcceptsList = _acceptsList[i] && _followsIn[i],
+                    OptionalList = _acceptsList[i] && _followsIn[i] && _testedForNull[i],
                 });
             }
 
@@ -424,13 +478,18 @@ internal sealed class ParameterRewriter
             var followsIn = string.Equals(_previousWord, "IN", StringComparison.OrdinalIgnoreCase);
             var negated = followsIn && string.Equals(_wordBeforeThat, "NOT", StringComparison.OrdinalIgnoreCase);
 
+            var tested = !followsIn && IsTestedForNull(end);
+
             // A parameter accepts a list only if *every* occurrence sits in an IN position; one that
-            // does not would have to be both a list and a scalar.
-            _acceptsList[parameterIndex] = _acceptsList[parameterIndex] && followsIn;
+            // does not would have to be both a list and a scalar. Asking whether there is a list at all
+            // is neither.
+            _acceptsList[parameterIndex] = _acceptsList[parameterIndex] && (followsIn || tested);
+            _followsIn[parameterIndex] |= followsIn;
+            _testedForNull[parameterIndex] |= tested;
 
             _occurrencesByParameter[parameterIndex].Add(_occurrences.Count);
             _segments.Add(new Segment(string.Empty, _occurrences.Count));
-            _occurrences.Add(new Occurrence(parameterIndex, followsIn, negated));
+            _occurrences.Add(new Occurrence(parameterIndex, followsIn, negated, tested));
 
             _wordBeforeThat = _previousWord;
             _previousWord = "?";
@@ -469,6 +528,8 @@ internal sealed class ParameterRewriter
             var index = _occurrencesByParameter.Count;
             _occurrencesByParameter.Add([]);
             _acceptsList.Add(true);
+            _followsIn.Add(false);
+            _testedForNull.Add(false);
             _ordinals.Add(style == ParameterStyle.Ordinal ? ordinal : index + 1);
             return index;
         }
@@ -534,6 +595,52 @@ internal sealed class ParameterRewriter
         {
             var end = sql.IndexOf("*/", start + 2, StringComparison.Ordinal);
             return end < 0 ? sql.Length : end + 2;
+        }
+
+        /// <summary>Whether what follows an occurrence is <c>IS NULL</c> or <c>IS NOT NULL</c>.</summary>
+        private bool IsTestedForNull(int at) =>
+            NextWord(ref at, "IS") && (NextWord(ref at, "NULL") || (NextWord(ref at, "NOT") && NextWord(ref at, "NULL")));
+
+        /// <summary>
+        /// Whether the next word at <paramref name="at"/> is <paramref name="word"/>, past spaces and
+        /// comments, and if so moves beyond it.
+        /// </summary>
+        private bool NextWord(ref int at, string word)
+        {
+            var i = at;
+            while (i < sql.Length)
+            {
+                if (char.IsWhiteSpace(sql[i]))
+                {
+                    i++;
+                }
+                else if (sql.AsSpan(i).StartsWith("--", StringComparison.Ordinal))
+                {
+                    i = SkipLineComment(i);
+                }
+                else if (sql.AsSpan(i).StartsWith("/*", StringComparison.Ordinal))
+                {
+                    i = SkipBlockComment(i);
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            var end = i;
+            while (end < sql.Length && IsNamePart(sql[end]))
+            {
+                end++;
+            }
+
+            if (!sql.AsSpan(i, end - i).Equals(word, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            at = end;
+            return true;
         }
 
         /// <summary>

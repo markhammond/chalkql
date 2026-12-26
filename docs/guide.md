@@ -849,7 +849,8 @@ A source is described by two things:
 
 - The **profile** says how the source writes and *evaluates* SQL: identifier quoting and
   case, string collation, where NULLs sort, decimal and timestamp precision, whether it
-  may answer approximately, and the placeholder style its driver takes.
+  may count distinct values approximately, and the placeholder style its driver takes. It
+  also says how much [DECIMAL arithmetic](numbers.md#pushing-decimal-arithmetic-down) is pushed down.
 - The **capabilities** say what the source may be asked to do: which filter shapes,
   functions and aggregates it takes; whether projection, sorts, limits, grouping and
   joins can be sent to it; and limits on the number of rows pushed to it and the length
@@ -1398,7 +1399,18 @@ There are three styles of parameter, and one statement uses only one of them:
 
 Say a parameter always comes after `IN` or `NOT IN`, and you bind a non-string
 enumerable to it. It then expands into an `IN (?, ?, …)` list, as in Dapper. An empty
-list gives no rows for `IN`, and all rows for `NOT IN`.
+list gives no rows for `IN`, and all rows for `NOT IN`. One value is a list of it.
+
+A list may also be tested by `IS NULL` or `IS NOT NULL`, to leave a filter out when there is
+no list:
+
+```sql
+WHERE @ids IS NULL OR id IN @ids
+```
+
+Bind NULL for no list. An empty list is still a list, and finds nothing. NULL has a plan of its
+own, so the test costs a list nothing: `id IN @ids` still seeks an index. The same parameter
+cannot be a list in one place and one value in another, as in `id IN @ids OR ref = @ids`.
 
 Hint a list at prepare to plan it once for every length:
 
@@ -2446,6 +2458,11 @@ integer rounds, and `TRUNCATE` drops the fraction; an average of an integer or a
 DECIMAL with at least six decimal places; and `REAL` is 4 bytes and `DOUBLE` 8, whatever a database
 calls them. How each number is typed, rounded and cast, DECIMAL arithmetic's result types, and what
 each database is sent are in [Numbers](numbers.md).
+
+There is one exception. By default, an aggregate over a DECIMAL division or a rounded product, such
+as `SUM(price / 3)`, is computed by the database in its own way, so that it can group the rows, and
+the last digits of the answer can differ. `DecimalPushdown.Strict` on a source's profile turns
+this off: see [Pushing DECIMAL arithmetic down](numbers.md#pushing-decimal-arithmetic-down).
 
 ### `LEAST` and `GREATEST`
 
@@ -3653,8 +3670,9 @@ await view.RebindAsync(new { level = 5_520.0 });
   the list it is made with. Kept incrementally, a parameter a `LIMIT` reads is refused too: it is
   fixed when the maintained plan starts. A view that recomputes rebinds it.
 - **Refused at a rebind**, before anything moves: a name the view did not declare, a list where it
-  was bound to one value, a list of another length, or beyond its capacity. A rebind whose update
-  fails leaves the view with the values and the rows it held.
+  was bound to one value, a list of another length, or beyond its capacity. A list tested by
+  `IS NULL` stays a list, or stays NULL, since each has its own plan. A rebind whose update fails
+  leaves the view with the values and the rows it held.
 
 ### A view under an access policy
 

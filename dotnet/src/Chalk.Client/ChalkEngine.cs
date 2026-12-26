@@ -963,7 +963,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 rendered.Sql, ParameterBinder.ForPlaceholders(options, rewriter.Parameters, rendered.Slots), context, hints, ct)
                 .ConfigureAwait(false);
         }
-        catch (PlanningException untyped) when (Untyped(untyped, rewriter, rendered) is { } named)
+        catch (PlanningException refusal)
+            when ((Untyped(refusal, rewriter, rendered) ?? ListAsOneValue(refusal, rewriter, rendered)) is { } named)
         {
             throw named;
         }
@@ -1052,6 +1053,38 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             refusal.Violations,
             $"Illegal use of dynamic parameter: {parameter} has nothing beside it to give it a type. Write "
             + $"CAST({parameter} AS DOUBLE), say, or declare its type in PrepareOptions.ParameterTypes.",
+            position,
+            planningState: null,
+            refusal);
+    }
+
+    /// <summary>
+    /// The parser's refusal of <c>IN ?</c>, said again naming the parameter: it follows <c>IN</c>, where
+    /// it is a list, and the statement also uses it as one value (F452). Null for any other refusal.
+    /// </summary>
+    private static PlanningException? ListAsOneValue(
+        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
+    {
+        if (refusal.Kind != PlanErrorKinds.Parse
+            || refusal.Position is not { Line: > 0 } position
+            || ParameterRewriter.PlaceholderAt(rendered.Sql, position) is not (>= 0 and var placeholder)
+            || placeholder >= rendered.Slots.Count)
+        {
+            return null;
+        }
+
+        var index = rendered.Slots[placeholder].ParameterIndex;
+        var parameter = rewriter.Parameters[index];
+        if (parameter.AcceptsList || !rewriter.FollowsIn(index))
+        {
+            return null;
+        }
+
+        return new PlanningException(
+            refusal.Violations,
+            $"{parameter} follows IN, where it is a list, and the statement also uses it as one value. A list "
+            + "parameter follows IN or NOT IN wherever it is used, or is tested by IS NULL or IS NOT NULL. Use "
+            + $"another parameter for the one value, or write IN ({parameter}) if it is never a list.",
             position,
             planningState: null,
             refusal);

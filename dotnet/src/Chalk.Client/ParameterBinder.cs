@@ -344,8 +344,12 @@ internal static class ParameterBinder
         var shape = rewriter.PrepareShape();
         return expected is null
             ? shape
-            : [.. shape.Select((length, i) =>
-                expected[i] is object?[] elements ? Math.Max(elements.Length, ListLengths.Fewest) : length)];
+            : [.. shape.Select((length, i) => expected[i] switch
+            {
+                object?[] elements => Math.Max(elements.Length, ListLengths.Fewest),
+                DBNull when rewriter.Parameters[i].OptionalList => PlaceholderSlot.NoList,
+                _ => length,
+            })];
     }
 
     /// <summary>How many of a list's expected elements the planner is told the value of.</summary>
@@ -392,12 +396,57 @@ internal static class ParameterBinder
                 Ordinal = i,
                 Value = value is DBNull
                     ? null
-                    : ContextValues.ToLiteral(
-                        value, $"the value hint for parameter {parameters[slot.ParameterIndex]}"),
+                    : Literal(value, parameters[slot.ParameterIndex]),
             });
         }
 
         return hints;
+    }
+
+    /// <summary>
+    /// A hint's value as the planner is sent it, in the value's own type: the planner converts it to the
+    /// parameter's, which nothing here knows yet. Whatever a parameter binds from may be a hint (F450),
+    /// so the types with no counterpart in the IR go as the one binding reads them as.
+    /// </summary>
+    private static Ir.Expr Literal(object value, ParameterDescriptor parameter)
+    {
+        value = value switch
+        {
+            Enum named => System.Convert.ChangeType(
+                named, Enum.GetUnderlyingType(named.GetType()), CultureInfo.InvariantCulture),
+            char character => character.ToString(),
+            Utf8String text => text.ToString(),
+            ReadOnlyMemory<byte> bytes => bytes.ToArray(),
+            _ => value,
+        };
+        value = value switch
+        {
+            byte number => (short)number,
+            ushort number => (int)number,
+            uint number => (long)number,
+            ulong number => (decimal)number,
+            _ => value,
+        };
+
+        var what = $"the value hint for parameter {parameter}";
+        if (value is TimeSpan span)
+        {
+            return ContextValues.ToLiteral(span, ChalkType.IntervalDay(), what);
+        }
+
+        try
+        {
+            return ContextValues.ToLiteral(value, what);
+        }
+        catch (ArgumentException unknown)
+        {
+            throw new ParameterBindingException(
+                parameter.Subject,
+                $"a {value.GetType().Name} was given as the value hint for parameter {parameter}, and a hint is "
+                + "a value ChalkQL binds itself: no BindingConverter is asked. Hint the value yours makes of "
+                + "it, or leave the parameter out to hint nothing about it.",
+                unknown);
+        }
     }
 
     /// <summary>
@@ -458,7 +507,8 @@ internal static class ParameterBinder
     }
 
     /// <summary>
-    /// The shape of an execution: the list length for each list-valued parameter, and
+    /// The shape of an execution: the list length for each list parameter, one value bound to it being a
+    /// list of that value; <see cref="PlaceholderSlot.NoList"/> for an optional one that is NULL; and
     /// <see cref="PlaceholderSlot.Scalar"/> for the rest.
     /// </summary>
     public static int[] ShapeOf(IReadOnlyList<ParameterDescriptor> parameters, object?[] values)
@@ -470,7 +520,12 @@ internal static class ParameterBinder
         {
             if (!IsList(values[i]))
             {
-                shape[i] = PlaceholderSlot.Scalar;
+                shape[i] = parameters[i] switch
+                {
+                    { OptionalList: true } when values[i] is null or DBNull => PlaceholderSlot.NoList,
+                    { AcceptsList: true } => 1,
+                    _ => PlaceholderSlot.Scalar,
+                };
                 continue;
             }
 
@@ -490,7 +545,7 @@ internal static class ParameterBinder
                 parameter.Subject,
                 $"a list was {how} parameter {parameter}, but it is not in an IN position. "
                 + "Only a parameter whose every occurrence directly follows IN or NOT IN can be "
-                + "expanded into a list.");
+                + "expanded into a list. It may also be tested by IS NULL or IS NOT NULL.");
         }
     }
 
@@ -543,8 +598,9 @@ internal static class ParameterBinder
 
                 default:
                     elements ??= new List<object?>?[parameters.Count];
-                    elements[slot.ParameterIndex] ??=
-                        [.. ((IEnumerable)values[slot.ParameterIndex]!).Cast<object?>()];
+                    elements[slot.ParameterIndex] ??= IsList(values[slot.ParameterIndex])
+                        ? [.. ((IEnumerable)values[slot.ParameterIndex]!).Cast<object?>()]
+                        : [values[slot.ParameterIndex]];
                     value = elements[slot.ParameterIndex]![slot.ElementIndex];
                     break;
             }
