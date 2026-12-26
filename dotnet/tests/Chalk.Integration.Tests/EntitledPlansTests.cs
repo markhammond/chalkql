@@ -118,6 +118,26 @@ public sealed class EntitledPlansTests(SharedSidecar sidecar)
         Assert.Equal(30, await CountAsync(desk.Engine, entitled, [1, 2, 3, 4]));
     }
 
+    /// <summary>
+    /// A list of another length than the statement was prepared for runs a plan of its own, and is audited
+    /// under that one (F438).
+    /// </summary>
+    [Fact]
+    public async Task A_list_of_another_length_is_audited_under_the_plan_it_runs()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var audit = new RecordingAudit();
+        await using var desk = await DeskAsync(new TamperingPlanner(sidecar.CreatePlanner()));
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", Fills(60, books: 6)), Ct);
+        var entitled = await desk.Engine.WithEntitlements(audit: audit)
+            .PrepareAsync("SELECT seq FROM fills WHERE book IN @books ORDER BY seq", Reader, ct: Ct);
+
+        await using var execution = await desk.Engine.ExecuteAsync(entitled, new { books = new[] { 1, 2, 3 } }, ct: Ct);
+
+        Assert.NotEqual(entitled.PlanDigest, execution.Plan.PlanDigest);
+        Assert.Equal(execution.Plan.PlanDigest, Assert.Single(audit.Events).PlanDigest);
+    }
+
     // ---- the parts ----
 
     /// <summary>Fills of organizations 0, 1 and 2 in turn; the reader sees two in three.</summary>

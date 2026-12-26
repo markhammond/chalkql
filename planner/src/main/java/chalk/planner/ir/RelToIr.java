@@ -115,13 +115,24 @@ public final class RelToIr {
   private final RexBuilder rexBuilder;
   private final RelMetadataQuery mq;
   private final IrVersionGate gate;
+  private final boolean sendsLists;
 
   public RelToIr(TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate) {
+    this(types, rexBuilder, mq, gate, true);
+  }
+
+  /**
+   * The same, saying whether a list of parameters may be sent to a source as an {@code IN} list,
+   * which a request that turned that capability off says no to.
+   */
+  public RelToIr(
+      TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate, boolean sendsLists) {
     this.types = types;
     this.rex = new RexToIr(types, rexBuilder);
     this.rexBuilder = rexBuilder;
     this.mq = mq;
     this.gate = gate;
+    this.sendsLists = sendsLists;
   }
 
   /**
@@ -848,7 +859,7 @@ public final class RelToIr {
     }
     List<RexNode> keySets = keySets(pushed);
     if (convention.isSql()) {
-      SourceSql.Generated generated = SourceSql.generate(pushed, convention);
+      SourceSql.Generated generated = SourceSql.generate(pushed, convention, sendsLists);
       ir.setQueryText(generated.sql());
       statementParameters(ir, generated, pushed, !keySets.isEmpty());
     } else {
