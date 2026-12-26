@@ -2030,6 +2030,11 @@ internal static class PlanCompiler
                 // orders by the value itself, and so does an aggregate with no ORDER BY.
                 var keyExpr = measure.UserFunction.Length == 0
                     && Aggregates.IsPercentile(measure.Function) ? null : ordered?.Expr;
+                if (measure.UserFunction.Length == 0 && Aggregates.IsExtremumBy(measure.Function))
+                {
+                    keyExpr = measure.Args[1];
+                }
+
                 var key = keyExpr is null ? null : compiler.Compile(keyExpr);
 
                 // D297: a DISTINCT measure hashes its operand and an ordered one sorts by its
@@ -2038,6 +2043,12 @@ internal static class PlanCompiler
                 if (measure.Distinct && argumentType is { } distinctType)
                 {
                     ColumnKinds.RequireComparable(distinctType, "a DISTINCT aggregate's argument");
+                }
+
+                if (measure.UserFunction.Length == 0 && Aggregates.IsExtremumBy(measure.Function))
+                {
+                    ColumnKinds.RequireComparable(argument!.Type, "MAX_BY and MIN_BY's value");
+                    ColumnKinds.RequireComparable(key!.Type, "MAX_BY and MIN_BY's key");
                 }
 
                 if (ordered is not null && (key ?? argument) is { } orderedBy)

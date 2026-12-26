@@ -210,6 +210,16 @@ public final class OperandCoercion {
                 .build();
         continue;
       }
+      if (isInstantAndWallClock(widest.getKind(), type.getKind())) {
+        // F428: a wall clock beside an instant is the instant it is in UTC, as the planner casts it in a
+        // comparison. A subtraction reaches here without that cast.
+        widest =
+            widest.toBuilder()
+                .setKind(TypeKind.TYPE_KIND_TIMESTAMP_TZ)
+                .setPrecision(Math.max(widest.getPrecision(), type.getPrecision()))
+                .build();
+        continue;
+      }
       int left = NUMERIC_WIDTH.indexOf(widest.getKind());
       int right = NUMERIC_WIDTH.indexOf(type.getKind());
       if (left < 0 || right < 0) {
@@ -236,6 +246,11 @@ public final class OperandCoercion {
 
   private static boolean isInterval(TypeKind kind) {
     return kind == TypeKind.TYPE_KIND_INTERVAL_DAY || kind == TypeKind.TYPE_KIND_INTERVAL_YEAR;
+  }
+
+  private static boolean isInstantAndWallClock(TypeKind left, TypeKind right) {
+    return (left == TypeKind.TYPE_KIND_TIMESTAMP_TZ && right == TypeKind.TYPE_KIND_TIMESTAMP)
+        || (left == TypeKind.TYPE_KIND_TIMESTAMP && right == TypeKind.TYPE_KIND_TIMESTAMP_TZ);
   }
 
   private static boolean isTemporal(TypeKind kind) {

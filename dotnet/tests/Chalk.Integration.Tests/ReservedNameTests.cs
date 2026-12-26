@@ -27,6 +27,7 @@ namespace Chalk.Integration.Tests;
 /// word naming a schema, table or column quotes it and parses again; a reserved word that names
 /// nothing is refused saying how to quote it; and a word SQL reads as a function without
 /// parentheses, such as <c>USER</c>, is refused as ambiguous where a column of that name is in scope.
+/// A reserved word straight after <c>AS</c> is the name being given (D415).
 /// </para>
 /// </remarks>
 [Collection(SidecarCollection.Name)]
@@ -86,7 +87,7 @@ public sealed class ReservedNameTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(entitlements: null);
 
         var error = await Assert.ThrowsAsync<PlanningException>(
-            () => engine.PrepareAsync("SELECT DatumId AS window FROM national.datums", ct: Ct).AsTask());
+            () => engine.PrepareAsync("SELECT window FROM national.datums", ct: Ct).AsTask());
 
         Assert.Equal(PlanErrorKinds.Parse, error.Kind);
         Assert.Contains("'window' is a reserved word: to use it as a name, quote it as \"window\".", error.Message, StringComparison.Ordinal);
@@ -112,6 +113,76 @@ public sealed class ReservedNameTests(SharedSidecar sidecar)
         Assert.Equal(
             ["D1"],
             await IdsAsync(engine, await engine.PrepareAsync("SELECT DatumId FROM national.datums WHERE \"User\" = 'ann'", ct: Ct)));
+    }
+
+    /// <summary>
+    /// D415: a reserved word straight after <c>AS</c> is the name being given, as written, and is that
+    /// name where the statement uses it again.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT DatumId AS year FROM national.datums ORDER BY year DESC", "year", "D2,D1")]
+    [InlineData("SELECT DatumId AS value FROM national.datums ORDER BY value DESC", "value", "D2,D1")]
+    [InlineData("SELECT DatumId, -Lat AS value FROM national.datums ORDER BY value", "DatumId", "D2,D1")]
+    [InlineData("SELECT DatumId, -Lat AS value FROM national.datums AS d ORDER BY d.value", "DatumId", "D1,D2")]
+    [InlineData("SELECT DatumId, -Lat AS value FROM national.datums WHERE value = 'second' ORDER BY value", "DatumId", "D2")]
+    [InlineData("SELECT DatumId AS Window FROM national.datums ORDER BY window", "Window", "D1,D2")]
+    [InlineData("SELECT DatumId AS\n  user FROM national.datums ORDER BY \"user\" DESC", "user", "D2,D1")]
+    [InlineData("SELECT DatumId AS \"user\" FROM national.datums ORDER BY DatumId", "user", "D1,D2")]
+    [InlineData("SELECT o.year FROM (SELECT DatumId AS year FROM national.datums) AS o WHERE year = 'D2'", "year", "D2")]
+    [InlineData("WITH d AS (SELECT DatumId AS start FROM national.datums) SELECT start FROM d WHERE start <> 'D2'", "start", "D1")]
+    [InlineData("SELECT table.DatumId FROM national.datums AS table WHERE table.Open", "DatumId", "D1")]
+    [InlineData("SELECT DatumId AS value FROM national.datums WHERE Value <> 'give it AS year' ORDER BY DatumId", "value", "D1,D2")]
+    [InlineData("SELECT MIN(DatumId) AS value, CAST(CURRENT_DATE AS VARCHAR) <> '' AS \"set\" FROM national.datums", "value", "D1")]
+    public async Task A_reserved_word_after_as_is_the_name_given(string sql, string name, string expected)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(entitlements: null);
+
+        var statement = await engine.PrepareAsync(sql, ct: Ct);
+
+        Assert.Equal(name, statement.OutputSchema.FieldsList[0].Name);
+        Assert.Equal(expected.Split(','), (await RowsAsync(engine, statement)).Select(r => (string)r[0]!));
+    }
+
+    /// <summary>
+    /// A word SQL reads as a function may be given as a name, but then it says nothing about which is
+    /// meant where the name is in scope. It is refused there, and nowhere else.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT At AS localtime FROM national.datums ORDER BY localtime", true)]
+    [InlineData("SELECT current_date FROM (SELECT At AS current_date FROM national.datums) AS d", true)]
+    [InlineData("WITH d AS (SELECT At AS current_date FROM national.datums) SELECT 1 AS one FROM d WHERE current_date IS NULL", true)]
+    [InlineData("SELECT CAST(At AS DATE) AS current_date FROM national.datums WHERE At < CURRENT_DATE", false)]
+    [InlineData("SELECT CURRENT_DATE AS current_date, COUNT(*) AS n FROM national.datums GROUP BY CURRENT_DATE ORDER BY current_date", false)]
+    [InlineData("SELECT CAST(At AS DATE) AS current_date FROM national.datums ORDER BY \"current_date\"", false)]
+    public async Task A_name_that_is_also_a_function_is_refused_where_either_could_be_meant(string sql, bool ambiguous)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(entitlements: null);
+
+        if (!ambiguous)
+        {
+            await engine.PrepareAsync(sql, ct: Ct);
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<PlanningException>(() => engine.PrepareAsync(sql, ct: Ct).AsTask());
+        Assert.Contains("is a name given after AS and also SQL's", error.Message, StringComparison.Ordinal);
+        Assert.Contains("to read the name", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A query with its parentheses forgotten is not a name, and is refused where it starts.</summary>
+    [Fact]
+    public async Task A_query_after_as_is_not_a_name()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(entitlements: null);
+
+        var error = await Assert.ThrowsAsync<PlanningException>(
+            () => engine.PrepareAsync("WITH d AS SELECT DatumId FROM national.datums", ct: Ct).AsTask());
+
+        Assert.Equal(PlanErrorKinds.Parse, error.Kind);
+        Assert.Contains("line 1, column 11", error.Message, StringComparison.Ordinal);
     }
 
     // ---- policies ----

@@ -1,5 +1,7 @@
 package chalk.planner.plan;
 
+import java.math.BigDecimal;
+import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.sql.SqlAbstractDateTimeLiteral;
@@ -11,6 +13,7 @@ import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDialect;
+import org.apache.calcite.sql.SqlIntervalLiteral;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
@@ -24,6 +27,7 @@ import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.type.InferTypes;
 import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.util.NlsString;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -175,18 +179,35 @@ public final class ChalkSqlDialects {
    * <p>Calcite's default spells one as {@code CAST(x AS VARCHAR CHARACTER SET "UTF-8")}, which is
    * SQL:2011 and which none of the engines Chalk pushes to parses. Chalk has one encoding — UTF-8,
    * end to end — so the clause carries no information any source could act on, and the precision
-   * goes with it: a source that stores the column already knows how wide it is, and a cast that
-   * declared a width would truncate where Chalk does not.
+   * goes with it: Chalk cuts to a length it was asked for itself, in a call of its own ({@link
+   * TextCut}, F465), and a cast the planner added to a type that has one must not cut.
+   *
+   * <p>A {@code CHAR} is written {@code VARCHAR} (F482): without its length it is one character long
+   * in PostgreSQL, so {@code CAST(name AS CHAR(4))} gave {@code S} for {@code SMITH}.
    *
    * <p>It is reached most often by an entitlement's placeholder, which is a typed NULL of a string
    * column (D161), and by any statement that casts to a string.
+   *
+   * <p>A binary type is each dialect's own ({@link #named}).
    */
-  private static @Nullable SqlNode castSpec(SqlDialect dialect, RelDataType type) {
+  private static @Nullable SqlNode castSpec(RelDataType type) {
     if (!SqlTypeUtil.inCharFamily(type)) {
       return null;
     }
     return new SqlDataTypeSpec(
-        new SqlBasicTypeNameSpec(type.getSqlTypeName(), SqlParserPos.ZERO), SqlParserPos.ZERO);
+        new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, SqlParserPos.ZERO), SqlParserPos.ZERO);
+  }
+
+  /**
+   * A database's own name for bytes of any length (D416). {@code VARBINARY} is none of these
+   * databases' by that meaning: PostgreSQL and Oracle have no such type, SQLite reads the name as a
+   * number's, and SQL Server cuts to 30 bytes where no length follows it. The gate sends such a cast of
+   * a NULL or of bytes only, and a length the statement writes is cut by {@link TextCut}.
+   */
+  private static SqlNode named(String bytes, RelDataType type) {
+    return new SqlDataTypeSpec(
+        new org.apache.calcite.sql.SqlAlienSystemTypeNameSpec(bytes, type.getSqlTypeName(), SqlParserPos.ZERO),
+        SqlParserPos.ZERO);
   }
 
   /**
@@ -380,6 +401,14 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // OCTET_LENGTH is only in SQLite 3.43 and later; LENGTH of a blob is its bytes in every version.
+      if (call.getOperator() == SqlStdOperatorTable.OCTET_LENGTH) {
+        SqlWriter.Frame bytes = writer.startFunCall("LENGTH");
+        call.operand(0).unparse(writer, 0, 0);
+        writer.endFunCall(bytes);
+        return;
+      }
+
       if (isAffixTest(call)) {
         SqlCall glob =
             GLOB.createCall(SqlParserPos.ZERO, call.operand(0), affixPattern(call, "*", GLOB_ESCAPES));
@@ -400,7 +429,10 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BLOB", type);
+      }
+      SqlNode chalk = castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
     }
 
@@ -432,6 +464,86 @@ public final class ChalkSqlDialects {
       operand.unparse(writer, 0, 0);
     }
     writer.endFunCall(frame);
+  }
+
+  /**
+   * An interval's literal as PostgreSQL and DuckDB both read one (F429): {@code INTERVAL '-3' MONTH}, its
+   * sign inside the text and one plain unit after it.
+   *
+   * <p>Calcite writes the sign before the text, {@code INTERVAL -'3' MONTH}, a syntax error in both, and
+   * {@code '1-2' YEAR TO MONTH}, which DuckDB has not. Worse, it counts the text of {@code INTERVAL '3'
+   * QUARTER} in months and still writes the unit as {@code QUARTER}: {@code '9' QUARTER}, which PostgreSQL
+   * refuses and DuckDB reads as 27 months, and {@code INTERVAL '2' WEEK} the same way as 14 weeks. So the
+   * unit is taken from the interval's type, which is what the text counts, and an interval of several
+   * fields is written in months or in seconds. The length is the same: no interval written here is added
+   * where a day is not 24 hours, since a timestamp with a time zone is moved in UTC ({@link
+   * UtcTimestamps}). Measured on both on 2026-12-23.
+   */
+  private static void unparseInterval(SqlWriter writer, SqlIntervalLiteral literal) {
+    SqlIntervalLiteral.IntervalValue value =
+        literal.getValueAs(SqlIntervalLiteral.IntervalValue.class);
+    org.apache.calcite.sql.type.SqlTypeName type = value.getIntervalQualifier().typeName();
+    String text = value.getIntervalLiteral().trim();
+    TimeUnit unit = type.getStartUnit();
+    BigDecimal length;
+    if (type.getStartUnit() == type.getEndUnit()) {
+      length = new BigDecimal(text);
+    } else {
+      unit = type.getEndUnit() == TimeUnit.MONTH ? TimeUnit.MONTH : TimeUnit.SECOND;
+      // A unit's multiplier counts months for a year, and milliseconds for a day and what is shorter.
+      length = BigDecimal.ZERO;
+      TimeUnit field = type.getStartUnit();
+      for (String part : text.split("[ :-]")) {
+        length = length.add(new BigDecimal(part).multiply(field.multiplier));
+        field = next(field);
+      }
+      length = length.divide(unit.multiplier);
+    }
+
+    writer.keyword("INTERVAL");
+    writer.literal("'" + (value.getSign() < 0 ? length.negate() : length).toPlainString() + "'");
+    writer.keyword(unit.name());
+  }
+
+  /** The unit of the field after one of this, in an interval of several: {@code DAY TO SECOND}. */
+  private static TimeUnit next(TimeUnit unit) {
+    return switch (unit) {
+      case YEAR -> TimeUnit.MONTH;
+      case DAY -> TimeUnit.HOUR;
+      case HOUR -> TimeUnit.MINUTE;
+      default -> TimeUnit.SECOND;
+    };
+  }
+
+  /**
+   * {@code TIMESTAMP WITH TIME ZONE} in a cast, for PostgreSQL and DuckDB (F427). Calcite spells the
+   * type {@code TIMESTAMP(p) WITH LOCAL TIME ZONE}, a syntax error in both. PostgreSQL takes the
+   * precision, and DuckDB, which keeps six digits, refuses one. Null for any other type.
+   */
+  private static @Nullable SqlNode zonedCastSpec(RelDataType type, boolean withPrecision) {
+    if (!UtcTimestamps.isInstant(type)) {
+      return null;
+    }
+    return new SqlDataTypeSpec(
+        new SqlBasicTypeNameSpec(
+            org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_TZ,
+            withPrecision ? type.getPrecision() : RelDataType.PRECISION_NOT_SPECIFIED,
+            SqlParserPos.ZERO),
+        SqlParserPos.ZERO);
+  }
+
+  /**
+   * An instant's literal with its zone, {@code TIMESTAMP WITH TIME ZONE '2026-02-01 01:00:00+00:00'}
+   * (F427), or false for any other literal. Calcite writes {@code WITH LOCAL TIME ZONE}, which neither
+   * PostgreSQL nor DuckDB parses, and no zone, which both would read in the session's.
+   */
+  private static boolean unparseInstant(SqlWriter writer, SqlAbstractDateTimeLiteral literal) {
+    if (literal.getTypeName()
+        != org.apache.calcite.sql.type.SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE) {
+      return false;
+    }
+    writer.literal("TIMESTAMP WITH TIME ZONE '" + literal.toFormattedString() + "+00:00'");
+    return true;
   }
 
   /** DuckDB, with the fetch spelled the way DuckDB documents it. */
@@ -501,8 +613,26 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BLOB", type);
+      }
+      SqlNode zoned = zonedCastSpec(type, false);
+      SqlNode chalk = zoned != null ? zoned : castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseDateTimeLiteral(
+        SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
+      if (!unparseInstant(writer, literal)) {
+        super.unparseDateTimeLiteral(writer, literal, leftPrec, rightPrec);
+      }
+    }
+
+    @Override
+    public void unparseSqlIntervalLiteral(
+        SqlWriter writer, SqlIntervalLiteral literal, int leftPrec, int rightPrec) {
+      unparseInterval(writer, literal);
     }
 
     @Override
@@ -515,6 +645,17 @@ public final class ChalkSqlDialects {
   public static final class Postgres extends org.apache.calcite.sql.dialect.PostgresqlSqlDialect {
     public Postgres(Context context) {
       super(context);
+    }
+
+    /**
+     * The aggregate as it is. Calcite writes a {@code MAX} of a boolean as {@code BOOL_OR} here, and for
+     * one with a {@code FILTER} it writes {@code BOOL_AND(MAX(x))}, which PostgreSQL refuses. The
+     * aggregate already has PostgreSQL's name by the time it is written ({@link
+     * SourceDialects#booleanExtremum}), its {@code FILTER} with it.
+     */
+    @Override
+    public SqlNode rewriteMaxMinExpr(SqlNode aggregate, org.apache.calcite.rel.type.RelDataType type) {
+      return aggregate;
     }
 
     /**
@@ -580,8 +721,26 @@ public final class ChalkSqlDialects {
 
     @Override
     public @Nullable SqlNode getCastSpec(RelDataType type) {
-      SqlNode chalk = castSpec(this, type);
+      if (SqlTypeUtil.isBinary(type)) {
+        return named("BYTEA", type);
+      }
+      SqlNode zoned = zonedCastSpec(type, true);
+      SqlNode chalk = zoned != null ? zoned : castSpec(type);
       return chalk != null ? chalk : super.getCastSpec(type);
+    }
+
+    @Override
+    public void unparseDateTimeLiteral(
+        SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
+      if (!unparseInstant(writer, literal)) {
+        super.unparseDateTimeLiteral(writer, literal, leftPrec, rightPrec);
+      }
+    }
+
+    @Override
+    public void unparseSqlIntervalLiteral(
+        SqlWriter writer, SqlIntervalLiteral literal, int leftPrec, int rightPrec) {
+      unparseInterval(writer, literal);
     }
 
     @Override
@@ -655,6 +814,12 @@ public final class ChalkSqlDialects {
       parts.add(node);
     }
 
+    /** A binary type is {@code BINARY} in a MySQL cast, which has no {@code VARBINARY}. */
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      return SqlTypeUtil.isBinary(type) ? named("BINARY", type) : super.getCastSpec(type);
+    }
+
     @Override
     public String toString() {
       return "ChalkMysqlSqlDialect";
@@ -694,8 +859,20 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // Bytes cast to bytes are the bytes. A RAW must have a length, and any would be a limit.
+      if (call.getKind() == SqlKind.CAST
+          && call.operand(1) instanceof SqlDataTypeSpec spec
+          && spec.getTypeName().getSimple().equals(RAW)
+          && !org.apache.calcite.sql.SqlUtil.isNullLiteral(call.operand(0), false)) {
+        call.operand(0).unparse(writer, leftPrec, rightPrec);
+        return;
+      }
+
       super.unparseCall(writer, call, leftPrec, rightPrec);
     }
+
+    /** The widest {@code RAW} every Oracle takes. */
+    private static final String RAW = "RAW(2000)";
 
     /**
      * Casts in Oracle's own types (F393). A string is a {@code VARCHAR2} of at most 4,000 bytes:
@@ -713,6 +890,7 @@ public final class ChalkSqlDialects {
                 + ")";
             case DOUBLE -> "BINARY_DOUBLE";
             case REAL, FLOAT -> "BINARY_FLOAT";
+            case BINARY, VARBINARY -> RAW;
             default -> null;
           };
       if (spelled == null) {
@@ -732,6 +910,21 @@ public final class ChalkSqlDialects {
     @Override
     public String toString() {
       return "ChalkOracleSqlDialect";
+    }
+  }
+
+  /**
+   * SQL Server, whose bytes of any length are {@code VARBINARY(MAX)}: a cast to {@code VARBINARY} alone
+   * keeps 30. The form is its documented one; ChalkQL has not been measured on SQL Server.
+   */
+  public static final class SqlServer extends org.apache.calcite.sql.dialect.MssqlSqlDialect {
+    public SqlServer(Context context) {
+      super(context);
+    }
+
+    @Override
+    public @Nullable SqlNode getCastSpec(RelDataType type) {
+      return SqlTypeUtil.isBinary(type) ? named("VARBINARY(MAX)", type) : super.getCastSpec(type);
     }
   }
 
