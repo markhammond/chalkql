@@ -557,6 +557,13 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
             .withConformance(uncheckedArithmetic(sqlValidatorConfig.conformance()))
             .withIdentifierExpansion(true)) {
       private final ParameterBesideInterval besideInterval = new ParameterBesideInterval();
+      private final ParameterInText inText = new ParameterInText(getTypeFactory());
+
+      @Override
+      public SqlNode validate(SqlNode statement) {
+        inText.read(statement);
+        return super.validate(statement);
+      }
 
       /**
        * A parameter the host declared a type for takes that type, rather than one inferred from
@@ -588,6 +595,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           return;
         }
         if (node instanceof org.apache.calcite.sql.fun.SqlCase branches) {
+          inferConditions(scope, branches);
           inferWithinBranches(scope, branches);
         }
         if (node instanceof org.apache.calcite.sql.SqlCall comparison) {
@@ -727,6 +735,36 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         }
       }
 
+      /**
+       * The parameters of a {@code CASE}'s conditions take their types before the {@code CASE} is
+       * asked for its own, as it is where it is an operand (F451): in {@code price / CASE WHEN ? = 0
+       * THEN 1 ELSE 2 END} the arithmetic asked first, and the planner failed on a parameter of no type.
+       *
+       * <p>{@code NULLIF(?, 0)} is {@code CASE WHEN ? = 0 THEN NULL ELSE ? END} by now, and its result
+       * takes the type its condition gave the same parameter. Beside nothing but the NULL, it was of
+       * type NULL.
+       */
+      private void inferConditions(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope,
+          org.apache.calcite.sql.fun.SqlCase branches) {
+        RelDataType truth =
+            getTypeFactory().createSqlType(org.apache.calcite.sql.type.SqlTypeName.BOOLEAN);
+        for (SqlNode condition : branches.getWhenOperands()) {
+          if (holdsParameter(condition)) {
+            inferUnknownTypes(truth, scope, condition);
+          }
+        }
+
+        if (branches.getElseOperand() instanceof org.apache.calcite.sql.SqlDynamicParam value
+            && branches.getWhenOperands().size() == 1
+            && branches.getWhenOperands().get(0) instanceof org.apache.calcite.sql.SqlCall test
+            && test.getKind() == org.apache.calcite.sql.SqlKind.EQUALS
+            && test.operand(0) instanceof org.apache.calcite.sql.SqlDynamicParam tested
+            && tested.getIndex() == value.getIndex()) {
+          inferUnknownTypes(getValidatedNodeType(tested), scope, value);
+        }
+      }
+
       private boolean holdsParameter(org.apache.calcite.sql.SqlNode node) {
         try {
           node.accept(
@@ -756,6 +794,9 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           setValidatedNodeType(expr, type);
           return type;
         }
+        if (expr instanceof org.apache.calcite.sql.fun.SqlCase branches) {
+          inferConditions(scope, branches);
+        }
         RelDataType derived;
         try {
           derived = super.deriveType(scope, expr);
@@ -784,10 +825,13 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
             : null;
       }
 
-      /** A parameter's declared type, or else the one F192's rule gave it. */
+      /** A parameter's declared type, or else the one F192's rule or F451's gave it. */
       private @Nullable RelDataType typeOf(org.apache.calcite.sql.SqlNode node) {
         RelDataType type = declaredType(node);
-        return type != null ? type : besideInterval.typeOf(node);
+        if (type == null) {
+          type = besideInterval.typeOf(node);
+        }
+        return type != null ? type : inText.typeOf(node);
       }
 
       /**

@@ -347,15 +347,16 @@ internal sealed class Utf8Lowerer
 }
 
 /// <summary>
-/// A LIKE whose pattern is a parameter (D314): the pattern is fixed for an execution, so it is
-/// checked and compiled once, when the first batch arrives, rather than once per plan — which is
-/// what a literal pattern gets — or once per row.
+/// A LIKE whose pattern is a parameter (D314), or is computed from parameters and literals alone, as
+/// <c>? || '%'</c> is (F451): the pattern is fixed for an execution, so it is checked and compiled
+/// once, when the first batch arrives, rather than once per plan — which is what a literal pattern
+/// gets — or once per row.
 /// </summary>
 /// <remarks>
 /// <para>
 /// A NULL pattern makes every row's answer NULL, as <c>x LIKE NULL</c> is in SQL. A malformed one is
-/// refused with the <see cref="ArgumentException"/> the client raises before the execution starts
-/// (D312); reaching it here means something executed a plan without going through the client.
+/// refused with an <see cref="ArgumentException"/>. The client refuses a parameter's before the
+/// execution starts (D312), so only a computed one is met here.
 /// </para>
 /// <para>
 /// The compiled matcher is kept beside the text it was compiled from and reused while the value is
@@ -364,20 +365,20 @@ internal sealed class Utf8Lowerer
 /// the pattern per batch.
 /// </para>
 /// </remarks>
-internal sealed class ParameterLikeExpr : VectorExprBase
+internal sealed class ExecutionLikeExpr : VectorExprBase
 {
     private readonly IVectorExpr _value;
-    private readonly int _slot;
+    private readonly IVectorExpr _pattern;
     private readonly string? _escape;
     private readonly Utf8Lowerer? _fold;
     private Compiled? _compiled;
 
     /// <param name="fold">ILIKE (D316): values and the pattern's literals lowered as LOWER lowers.</param>
-    public ParameterLikeExpr(ChalkType type, IVectorExpr value, int slot, string? escape, bool fold = false)
+    public ExecutionLikeExpr(ChalkType type, IVectorExpr value, IVectorExpr pattern, string? escape, bool fold)
         : base(type)
     {
         _value = value;
-        _slot = slot;
+        _pattern = pattern;
         _escape = escape;
         _fold = fold ? new Utf8Lowerer() : null;
     }
@@ -385,7 +386,8 @@ internal sealed class ParameterLikeExpr : VectorExprBase
     public override Vector Evaluate(EvalContext context)
     {
         var length = context.Length;
-        var scalar = context.Parameters[_slot];
+        var pattern = _pattern.Evaluate(context);
+        var scalar = pattern.IsScalar ? pattern.Scalar : ScalarValue.FromLane(pattern.View, 0, _pattern.Type);
         if (scalar.IsNull)
         {
             return Vector.FromScalar(ScalarValue.Null(Type), length);

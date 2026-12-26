@@ -1024,13 +1024,19 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     private static PlanningException? Untyped(PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
     {
         if (rewriter.Style is not (ParameterStyle.Named or ParameterStyle.Ordinal)
-            || refusal.Position is not { Line: > 0 } position
-            || !refusal.Message.Contains("Illegal use of dynamic parameter", StringComparison.Ordinal))
+            || refusal.Position is not { Line: > 0 } position)
         {
             return null;
         }
 
-        var placeholder = ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column);
+        // Refused where it stands, or, where the call around it was asked for its type first, as that
+        // call's operand of no type: Cannot apply 'ABS' to arguments of type 'ABS(<UNKNOWN>)'.
+        var placeholder =
+            refusal.Message.Contains("Illegal use of dynamic parameter", StringComparison.Ordinal)
+                ? ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column)
+                : refusal.Message.Contains("<UNKNOWN>", StringComparison.Ordinal)
+                    ? ParameterRewriter.PlaceholderWithin(rendered.Sql, position)
+                    : -1;
         if (placeholder < 0 || placeholder >= rendered.Slots.Count)
         {
             return null;

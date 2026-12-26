@@ -15,7 +15,8 @@ namespace Chalk.Integration.Tests;
 
 /// <summary>
 /// A parameter of every type, in every place that gives it none of its own (F447): tested by
-/// <c>IS NULL</c>, in <c>COALESCE</c>, and on the left of <c>IN</c>. The commonest is the optional
+/// <c>IS NULL</c>, in <c>COALESCE</c>, and on the left of <c>IN</c>; and inside a text function or
+/// <c>NULLIF</c> (F451). The commonest is the optional
 /// filter, <c>@id IS NULL OR id = @id</c>, which took the test's parameter for text and refused a
 /// number or a date bound to it. Each statement runs with a value and with NULL, in process and over
 /// every database, against rows chosen by the rule written out here.
@@ -66,6 +67,34 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         ("@x IN (SELECT {0} FROM db.deals) AND {0} = @x", (cell, x) => Same(cell, x)),
     ];
 
+    /// <summary>
+    /// A parameter inside a text function, and inside <c>NULLIF</c> (F451), with SQL's answer for a deal
+    /// and a value: null where a NULL leaves it unknown.
+    /// </summary>
+    private static readonly (string Where, Func<Deal, string?, bool?> Keeps)[] TextPlaces =
+    [
+        ("code = LOWER(@x)", (d, x) => Same(d.Code, x?.ToLowerInvariant())),
+        ("UPPER(code) = UPPER(@x)", (d, x) => Same(d.Code?.ToUpperInvariant(), x?.ToUpperInvariant())),
+        ("code = TRIM(@x)", (d, x) => Same(d.Code, x?.Trim(' '))),
+        ("code = UPPER(TRIM(@x)) OR code = LTRIM(RTRIM(@x))", (d, x) => Same(d.Code, x?.Trim(' '))),
+        ("code = REPLACE(@x, ' ', '')", (d, x) => Same(d.Code, x?.Replace(" ", string.Empty, StringComparison.Ordinal))),
+        ("code = SUBSTRING(@x, 2, 1)", (d, x) => Same(d.Code, x is null ? null : x.Length > 1 ? x[1..2] : string.Empty)),
+        ("CHAR_LENGTH(@x) = 1", (_, x) => Same(x?.Length, 1)),
+        ("POSITION(code IN @x) > 0", (d, x) => Both(d.Code, x, (code, given) => given.Contains(code, StringComparison.Ordinal))),
+        ("code LIKE @x || '%'", (d, x) => Both(d.Code, x, (code, given) => code.StartsWith(given, StringComparison.Ordinal))),
+        ("code LIKE '%' || LOWER(@x) || '%'", (d, x) => Both(d.Code, x, (code, given) => code.Contains(given.ToLowerInvariant(), StringComparison.Ordinal))),
+        ("@x IS NULL OR code LIKE @x || '%'", (d, x) => x is null ? true : Both(d.Code, x, (code, given) => code.StartsWith(given, StringComparison.Ordinal))),
+        ("@x LIKE @x", (_, x) => Same(x, x)),
+        ("UPPER(@x) LIKE LOWER(@x) || '%'", (_, x) => Both(x, x, (_, given) => given.All(c => !char.IsLetter(c)))),
+        ("CASE WHEN id < 3 THEN code LIKE @x || '%' ELSE code NOT LIKE @x || '%' END",
+            (d, x) => Both(d.Code, x, (code, given) => code.StartsWith(given, StringComparison.Ordinal) == d.Id < 3)),
+        ("code = NULLIF(@x, '')", (d, x) => Same(d.Code, x is "" ? null : x)),
+        ("code = COALESCE(NULLIF(TRIM(@x), ''), 'a')", (d, x) => Same(d.Code, x?.Trim(' ') is null or "" ? "a" : x.Trim(' '))),
+    ];
+
+    private static bool? Both(string? cell, string? x, Func<string, string, bool> holds) =>
+        cell is null || x is null ? null : holds(cell, x);
+
     private static bool? Same(object? cell, object? x) => cell is null || x is null ? null : cell.Equals(x);
 
     [Theory]
@@ -100,6 +129,43 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         await using var engine = await EngineAsync("postgresql", await PostgresAsync());
         await CheckAsync(engine);
         await SentAsync(engine);
+    }
+
+    /// <summary>
+    /// <c>NULLIF</c> of a number takes the type its comparison gives it, wherever it stands, and a text
+    /// function counts in whole numbers.
+    /// </summary>
+    [Fact]
+    public async Task A_number_in_nullif_or_a_text_function_takes_its_type()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+        var ratio = await engine.PrepareAsync("SELECT id FROM db.deals WHERE 10 / NULLIF(@x, 0) > 3 ORDER BY id");
+        var rest = await engine.PrepareAsync("SELECT id FROM db.deals WHERE SUBSTRING(code FROM @x) = code ORDER BY id");
+
+        Assert.Equal(["I32?", "I32?"], ratio.ParameterTypes.Concat(rest.ParameterTypes).Select(t => t.ToString()));
+        Assert.Equal([1, 2, 3, 4], await IdsAsync(engine, ratio, new { x = 2 }));
+        Assert.Empty(await IdsAsync(engine, ratio, new { x = 5 }));
+        Assert.Empty(await IdsAsync(engine, ratio, new { x = 0 }));
+        Assert.Empty(await IdsAsync(engine, ratio, new { x = (int?)null }));
+        Assert.Equal([1, 2, 3], await IdsAsync(engine, rest, new { x = 1 }));
+        Assert.Empty(await IdsAsync(engine, rest, new { x = 2 }));
+    }
+
+    /// <summary>
+    /// A function over numbers takes any of them, so it does not say what its parameter is, and the
+    /// refusal says how to. A number is still not text.
+    /// </summary>
+    [Fact]
+    public async Task A_parameter_in_a_function_over_numbers_is_told_its_type()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+
+        var refused = await Assert.ThrowsAsync<PlanningException>(
+            async () => await engine.PrepareAsync("SELECT id FROM db.deals WHERE ABS(@x) = 1"));
+        Assert.Contains("Write CAST(@x AS", refused.Message, StringComparison.Ordinal);
+
+        var upper = await engine.PrepareAsync("SELECT id FROM db.deals WHERE code = UPPER(@x)");
+        await Assert.ThrowsAsync<ParameterBindingException>(() => IdsAsync(engine, upper, new { x = 1 }));
     }
 
     /// <summary>Two filters, each optional, in the four ways a host can leave them out.</summary>
@@ -167,8 +233,8 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     }
 
     /// <summary>
-    /// Every type in every place: one plan prepared without values serves a value and NULL, and a
-    /// plan prepared with either gives the same rows.
+    /// Every type in every place, and text in every function: one plan prepared without values serves a
+    /// value and NULL, and a plan prepared with either gives the same rows.
     /// </summary>
     private static async Task CheckAsync(ChalkEngine engine)
     {
@@ -177,34 +243,46 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         {
             foreach (var (column, cell, value) in Columns)
             {
-                var sql = "SELECT id FROM db.deals WHERE "
-                    + string.Format(CultureInfo.InvariantCulture, where, column) + " ORDER BY id";
-                try
-                {
-                    var plain = await engine.PrepareAsync(sql);
-                    foreach (var x in new[] { value, null })
-                    {
-                        var parameters = new Dictionary<string, object?> { ["x"] = x };
-                        var expected = Deals.Where(d => keeps(cell(d), x) is true).Select(d => d.Id).ToList();
-                        var hinted = await engine.PrepareAsync(sql, parameters);
-                        foreach (var prepared in new[] { plain, hinted })
-                        {
-                            var actual = await IdsAsync(engine, prepared, parameters);
-                            if (!expected.SequenceEqual(actual))
-                            {
-                                wrong.Add($"{sql} with {x ?? "NULL"}: [{string.Join(",", actual)}] for [{string.Join(",", expected)}]");
-                            }
-                        }
-                    }
-                }
-                catch (Exception refused) when (refused is ChalkException or ParameterBindingException)
-                {
-                    wrong.Add($"{sql}: {refused.Message.ReplaceLineEndings(" ")}");
-                }
+                await CheckAsync(
+                    engine, string.Format(CultureInfo.InvariantCulture, where, column), [value, null], (d, x) => keeps(cell(d), x), wrong);
             }
         }
 
+        foreach (var (where, keeps) in TextPlaces)
+        {
+            await CheckAsync(engine, where, ["b", "B", " b ", "bb", string.Empty, null], (d, x) => keeps(d, (string?)x), wrong);
+        }
+
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong:\n" + string.Join("\n", wrong));
+    }
+
+    private static async Task CheckAsync(
+        ChalkEngine engine, string where, object?[] values, Func<Deal, object?, bool?> keeps, List<string> wrong)
+    {
+        var sql = $"SELECT id FROM db.deals WHERE {where} ORDER BY id";
+        try
+        {
+            var plain = await engine.PrepareAsync(sql);
+            foreach (var x in values)
+            {
+                var parameters = new Dictionary<string, object?> { ["x"] = x };
+                var expected = Deals.Where(d => keeps(d, x) is true).Select(d => d.Id).ToList();
+                var hinted = await engine.PrepareAsync(sql, parameters);
+                foreach (var prepared in new[] { plain, hinted })
+                {
+                    var actual = await IdsAsync(engine, prepared, parameters);
+                    if (!expected.SequenceEqual(actual))
+                    {
+                        wrong.Add($"{sql} with {(x is string text ? $"'{text}'" : x ?? "NULL")}: "
+                            + $"[{string.Join(",", actual)}] for [{string.Join(",", expected)}]");
+                    }
+                }
+            }
+        }
+        catch (Exception refused) when (refused is ChalkException or ParameterBindingException)
+        {
+            wrong.Add($"{sql}: {refused.Message.ReplaceLineEndings(" ")}");
+        }
     }
 
     /// <summary>The database is sent the optional filter, and answers it.</summary>

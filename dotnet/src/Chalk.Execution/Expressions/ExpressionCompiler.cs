@@ -343,7 +343,7 @@ internal sealed class ExpressionCompiler
                     : expr.Call.Function == FunctionId.Coalesce && type.Kind == TypeKind.Composite
                     // D295: COALESCE over composites of one type, the first operand that holds one.
                     ? CompositeChoiceExpr.Coalesce(type, [.. expr.Call.Args.Select(Compile)])
-                    : KernelRegistry.Bind(expr, Compile),
+                    : KernelRegistry.Bind(expr, Compile, constant: _withinConstant > 0),
             Expr.KindOneofCase.Cast => Cast(expr, type),
             Expr.KindOneofCase.IfThen => IfThen(expr, type),
             Expr.KindOneofCase.InList => new InListExpr(

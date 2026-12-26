@@ -1466,6 +1466,11 @@ works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a 
 the type of the list, or of the subquery's column. Where the list is parameters alone, as in
 `@me IN @names`, nothing says what any of them is: write `CAST(@me AS VARCHAR) IN @names`.
 
+A parameter passed to a text function is text, as in `code = UPPER(@code)` and
+`code LIKE @prefix || '%'`, or a whole number where the function counts characters, as in
+`SUBSTRING(code FROM @start)`. In `NULLIF(@x, 0)` a parameter takes the type it is compared
+with. A function over numbers takes any of them, so say which: `ABS(CAST(@x AS DOUBLE))`.
+
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
 column, `@trigger` is an `INTEGER` at the first use and a `DOUBLE` at the second, so `-2`
@@ -1567,17 +1572,19 @@ You may register one converter per type, and the type must be concrete. An inter
 abstract class or `int?` would never be chosen. The engine refuses anything else when it
 is created.
 
-A `LIKE` pattern may be a parameter. Its value is the pattern exactly as ADO.NET and
-Dapper pass it: `%` and `_` in it are wildcards, and there is no escape character unless
+A `LIKE` pattern may be a parameter, or computed from parameters and literals, as
+`@prefix || '%'` is. A parameter's value is the pattern exactly as ADO.NET and Dapper pass it: `%` and `_` in it are wildcards, and there is no escape character unless
 the statement names one with `ESCAPE`. Any value is answered, on every source:
 
-- Where an index serves the lookup, the index is asked for the value's literal start,
+- Where an index serves the lookup, the index is asked for a parameter's literal start,
   and the rest of the pattern is checked on the rows it reads.
 - Elsewhere, the pattern is compiled once per execution.
 
 A value that is malformed under the statement's escape (see [`LIKE`](#like)) is refused
 by `ExecuteAsync` with a `ParameterBindingException` naming the parameter, before anything
-reaches a source. To match user input literally, name an escape and escape the input:
+reaches a source. A computed pattern is checked only as rows are matched, and a database it is
+sent to may answer a malformed one. To match user input literally, name an escape and escape
+the input:
 
 ```csharp
 var query = await engine.PrepareAsync("SELECT id FROM items WHERE sku LIKE ? ESCAPE '\\'");
