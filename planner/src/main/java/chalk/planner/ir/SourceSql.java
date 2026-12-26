@@ -100,19 +100,27 @@ public final class SourceSql {
    */
   static final int DERIVED_BASE = 1 << 20;
 
-  /** The SQL for {@code pushed}, in its source's dialect. */
-  public static Generated generate(RelNode pushed, SourceConvention convention) {
+  /**
+   * The SQL for {@code pushed}, in its source's dialect. {@code sendsLists} is whether a value
+   * compared with a list of parameters may be written as an {@code IN} list ({@link ParameterLists}).
+   */
+  public static Generated generate(RelNode pushed, SourceConvention convention, boolean sendsLists) {
     DialectProfile profile = convention.profile();
     SqlDialect dialect = SourceDialects.of(profile);
     Map<Integer, RexNode> derived = new java.util.TreeMap<>();
-    SqlImplementor.Result result =
-        new SourceRelToSqlConverter(dialect)
-            .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
+    RelNode written = SourceRelToSqlConverter.forDialect(pushed, dialect, derived);
+    if (sendsLists) {
+      written =
+          SourceRelToSqlConverter.substitute(
+              written,
+              rel -> ParameterLists.of(rel.getCluster().getRexBuilder(), convention.capabilities()));
+    }
+    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
         ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
-    SqlString written =
+    SqlString sql =
         node.toSqlString(
             config ->
                 config
@@ -124,9 +132,9 @@ public final class SourceSql {
                     .withSelectListItemsOnSeparateLines(false));
 
     // Calcite hands back a null list rather than an empty one for a statement with no placeholder.
-    List<Integer> placeholders = written.getDynamicParameters();
+    List<Integer> placeholders = sql.getDynamicParameters();
     return new Generated(
-        singleLine(written.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
+        singleLine(sql.getSql()), placeholders == null ? List.of() : placeholders, Map.copyOf(derived));
   }
 
   /**

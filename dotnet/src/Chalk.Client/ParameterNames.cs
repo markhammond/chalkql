@@ -26,7 +26,12 @@ internal static class ParameterNames
     /// True for the plan text, whose placeholders carry their index (<c>?3</c> is the fourth); false
     /// for a statement, whose bare <c>?</c>s are taken in order.
     /// </param>
-    public static string Substitute(string text, IReadOnlyList<string> names, bool indexed)
+    /// <param name="slots">
+    /// Given for a statement, which element of a list each placeholder is, so that a list is named once
+    /// as the host wrote it, <c>IN (@ids)</c>, however many elements it was planned for.
+    /// </param>
+    public static string Substitute(
+        string text, IReadOnlyList<string> names, bool indexed, IReadOnlyList<PlaceholderSlot>? slots = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(names);
@@ -34,6 +39,9 @@ internal static class ParameterNames
         var result = new StringBuilder(text.Length + names.Count * 8);
         var next = 0;
         var i = 0;
+
+        // Where the last name put back ends, in the text it came from and in the one written.
+        var (after, written) = (0, 0);
         while (i < text.Length)
         {
             var c = text[i];
@@ -101,8 +109,19 @@ internal static class ParameterNames
                         return text;
                     }
 
-                    result.Append(names[next++]);
+                    if (slots is not null && slots[next].ElementIndex > 0 && text.AsSpan(after, i - after).Trim() is ",")
+                    {
+                        // One more element of the list just named.
+                        result.Length = written;
+                    }
+                    else
+                    {
+                        result.Append(names[next]);
+                    }
+
+                    next++;
                     i++;
+                    (after, written) = (i, result.Length);
                     continue;
 
                 default:

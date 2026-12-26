@@ -377,8 +377,9 @@ public static class CorpusQueries
         }
 
         var rewriter = ParameterRewriter.Parse(query.Sql);
-        var rendered = rewriter.Render(rewriter.PrepareShape());
-        return ParameterBinder.ResolveHints(rewriter.Parameters, rendered.Slots, container);
+        var expected = ParameterBinder.Expected(rewriter.Parameters, container);
+        var rendered = rewriter.Render(ParameterBinder.PrepareShape(rewriter, expected));
+        return ParameterBinder.ResolveHints(rewriter.Parameters, rendered.Slots, expected);
     }
 
     /// <summary>Every query in {@code corpus/queries/m7-pushdown} — the pushdown corpus (D87).</summary>

@@ -248,7 +248,8 @@ internal static class ParameterBinder
     }
 
     /// <summary>
-    /// What the caller expects each rendered <c>?</c> to be worth, for planning only (D284).
+    /// What the caller expects each logical parameter to be worth, for planning only (D284), or null
+    /// where it said nothing. Null for a container that hints nothing at all.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -261,27 +262,111 @@ internal static class ParameterBinder
     /// </para>
     /// <para>
     /// A name the statement does not have is refused rather than ignored: a misspelt hint that
-    /// quietly became "no hint" would leave a caller wondering why the plan never moved. A
-    /// list-valued hint is refused too — the plan's shape depends on the list's <em>length</em>,
-    /// which is not something a representative value can stand in for.
+    /// quietly became "no hint" would leave a caller wondering why the plan never moved.
     /// </para>
-    /// <para>
+    /// </remarks>
+    public static object?[]? Expected(IReadOnlyList<ParameterDescriptor> parameters, object? container)
+    {
+        if (container is null || parameters.Count == 0)
+        {
+            return null;
+        }
+
+        var expected = new object?[parameters.Count];
+        if (container is IReadOnlyList<object?> ordinals)
+        {
+            if (ordinals.Count > parameters.Count)
+            {
+                throw new ArgumentException(
+                    $"{ordinals.Count} parameter value hints were given and the statement has "
+                    + $"{parameters.Count} parameters. Hints are sparse — leave an entry null to "
+                    + "hint nothing about it — but there is no parameter for the extra ones.");
+            }
+
+            for (var i = 0; i < ordinals.Count; i++)
+            {
+                expected[i] = Expected(ordinals[i], parameters[i]);
+            }
+
+            return expected;
+        }
+
+        var bag = Bag(container);
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].Name is { } name && bag.Remove(name, out var value))
+            {
+                expected[i] = Expected(value, parameters[i]);
+            }
+        }
+
+        if (bag.Count > 0)
+        {
+            throw new ArgumentException(
+                "these parameter value hints were given but the statement has no such parameter: "
+                + string.Join(", ", bag.Keys.Order(StringComparer.OrdinalIgnoreCase).Select(k => "@" + k))
+                + ". A hint is optional, but a hint for a parameter that is not there is a mistake "
+                + "rather than nothing said.");
+        }
+
+        return expected;
+    }
+
+    /// <summary>
+    /// One expected value; a list's as an array of its elements. A list with no elements says nothing
+    /// about a typical one, and one for a parameter that takes no list could never be bound, so either is
+    /// refused naming the parameter.
+    /// </summary>
+    private static object? Expected(object? value, ParameterDescriptor parameter)
+    {
+        if (!IsList(value))
+        {
+            return value;
+        }
+
+        RequireList(parameter, "given as the value hint for");
+        object?[] elements = [.. ((IEnumerable)value!).Cast<object?>()];
+        return elements.Length > 0
+            ? elements
+            : throw new ParameterBindingException(
+                parameter.Subject,
+                $"an empty list was given as the value hint for parameter {parameter}. Hint a typical list, "
+                + "or leave the parameter out to hint nothing about it.");
+    }
+
+    /// <summary>
+    /// The shape a statement is prepared for: one element for a list, or, where a list is expected, as
+    /// many elements as it has, so that its length says how many rows to expect. Never fewer than a plan
+    /// for other lengths can be written from, since a hinted list has one plan for them all (D409).
+    /// </summary>
+    public static IReadOnlyList<int> PrepareShape(ParameterRewriter rewriter, object?[]? expected)
+    {
+        var shape = rewriter.PrepareShape();
+        return expected is null
+            ? shape
+            : [.. shape.Select((length, i) =>
+                expected[i] is object?[] elements ? Math.Max(elements.Length, ListLengths.Fewest) : length)];
+    }
+
+    /// <summary>How many of a list's expected elements the planner is told the value of.</summary>
+    private const int MostElementsHinted = 100;
+
+    /// <summary>
+    /// What the caller expects each rendered <c>?</c> to be worth (D284), from what it expects of each
+    /// parameter.
+    /// </summary>
+    /// <remarks>
     /// A named parameter that occurs three times is one hint and three rendered placeholders, so the
-    /// hint is expanded to every occurrence: the planner numbers parameters by the <c>?</c> it sees.
-    /// </para>
+    /// hint is expanded to every occurrence: the planner numbers parameters by the <c>?</c> it sees. A
+    /// list's elements are hinted one by one, the first <see cref="MostElementsHinted"/> of them: they say
+    /// how common the list's values are, and the rest are estimated as any value is.
     /// </remarks>
     public static IReadOnlyList<ParameterValueHint> ResolveHints(
         IReadOnlyList<ParameterDescriptor> parameters,
         IReadOnlyList<PlaceholderSlot> slots,
-        object? container)
+        object?[]? expected)
     {
-        if (container is null || parameters.Count == 0)
-        {
-            return [];
-        }
-
-        var byParameter = SparseValues(parameters, container);
-        if (byParameter is null)
+        if (expected is null)
         {
             return [];
         }
@@ -290,12 +375,13 @@ internal static class ParameterBinder
         for (var i = 0; i < slots.Count; i++)
         {
             var slot = slots[i];
-            if (slot.ParameterIndex < 0 || slot.ParameterIndex >= byParameter.Length)
+            var value = expected[slot.ParameterIndex];
+            if (value is object?[] elements)
             {
-                continue;
+                // A list shorter than the plan is made for stands in it more than once.
+                value = slot.ElementIndex < MostElementsHinted ? elements[slot.ElementIndex % elements.Length] : null;
             }
 
-            var value = byParameter[slot.ParameterIndex];
             if (value is null)
             {
                 continue;
@@ -315,71 +401,33 @@ internal static class ParameterBinder
     }
 
     /// <summary>
-    /// The hint for each logical parameter, or null where the caller said nothing. Null for a
-    /// container that hints nothing at all.
+    /// <paramref name="hints"/>, given for the placeholders <paramref name="from"/>, for those of the same
+    /// statement rendered for lists of other lengths.
     /// </summary>
-    private static object?[]? SparseValues(
-        IReadOnlyList<ParameterDescriptor> parameters, object container)
+    public static IReadOnlyList<ParameterValueHint> HintsFor(
+        IReadOnlyList<ParameterValueHint> hints, IReadOnlyList<PlaceholderSlot> from, IReadOnlyList<PlaceholderSlot> to)
     {
-        var resolved = new object?[parameters.Count];
-        if (container is IReadOnlyList<object?> ordinals)
+        if (hints.Count == 0)
         {
-            if (ordinals.Count > parameters.Count)
-            {
-                throw new ArgumentException(
-                    $"{ordinals.Count} parameter value hints were given and the statement has "
-                    + $"{parameters.Count} parameters. Hints are sparse — leave an entry null to "
-                    + "hint nothing about it — but there is no parameter for the extra ones.");
-            }
-
-            for (var i = 0; i < ordinals.Count; i++)
-            {
-                resolved[i] = Hinted(ordinals[i], parameters[i]);
-            }
-
-            return resolved;
+            return hints;
         }
 
-        var bag = Bag(container);
-        for (var i = 0; i < parameters.Count; i++)
+        var bySlot = new Dictionary<PlaceholderSlot, ParameterValueHint>();
+        foreach (var hint in hints)
         {
-            if (parameters[i].Name is { } name && bag.Remove(name, out var value))
+            bySlot.TryAdd(from[hint.Ordinal], hint);
+        }
+
+        var moved = new List<ParameterValueHint>();
+        for (var i = 0; i < to.Count; i++)
+        {
+            if (bySlot.TryGetValue(to[i], out var hint))
             {
-                resolved[i] = Hinted(value, parameters[i]);
+                moved.Add(new ParameterValueHint { Ordinal = i, Value = hint.Value });
             }
         }
 
-        if (bag.Count > 0)
-        {
-            throw new ArgumentException(
-                "these parameter value hints were given but the statement has no such parameter: "
-                + string.Join(", ", bag.Keys.Order(StringComparer.OrdinalIgnoreCase).Select(k => "@" + k))
-                + ". A hint is optional, but a hint for a parameter that is not there is a mistake "
-                + "rather than nothing said.");
-        }
-
-        return resolved;
-    }
-
-    /// <summary>One hinted value, refused by name when it is a list.</summary>
-    private static object? Hinted(object? value, ParameterDescriptor parameter)
-    {
-        if (value is null)
-        {
-            return null;
-        }
-
-        if (IsList(value))
-        {
-            throw new ParameterBindingException(
-                $"Parameter {parameter}",
-                $"a list was given as the value hint for parameter {parameter}. A list parameter is "
-                + "expanded into one placeholder per element, so the plan's shape depends on the "
-                + "list's length rather than on a representative value, and a hint cannot say "
-                + "anything useful about it.");
-        }
-
-        return value;
+        return moved;
     }
 
     /// <summary>The container's entries by name: a dictionary as it stands, a POCO by reflection.</summary>
@@ -426,19 +474,24 @@ internal static class ParameterBinder
                 continue;
             }
 
-            if (!parameters[i].AcceptsList)
-            {
-                throw new ParameterBindingException(
-                    $"Parameter {parameters[i]}",
-                    $"a list was bound to parameter {parameters[i]}, but it is not in an IN position. "
-                    + "Only a parameter whose every occurrence directly follows IN or NOT IN can be "
-                    + "expanded into a list.");
-            }
-
+            RequireList(parameters[i], "bound to");
             shape[i] = ((IEnumerable)values[i]!).Cast<object?>().Count();
         }
 
         return shape;
+    }
+
+    /// <summary>Refuses a list for a parameter that takes none; <paramref name="how"/> says how it was given.</summary>
+    private static void RequireList(ParameterDescriptor parameter, string how)
+    {
+        if (!parameter.AcceptsList)
+        {
+            throw new ParameterBindingException(
+                parameter.Subject,
+                $"a list was {how} parameter {parameter}, but it is not in an IN position. "
+                + "Only a parameter whose every occurrence directly follows IN or NOT IN can be "
+                + "expanded into a list.");
+        }
     }
 
     /// <summary>
