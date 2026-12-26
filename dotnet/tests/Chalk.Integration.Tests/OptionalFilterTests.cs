@@ -19,7 +19,7 @@ namespace Chalk.Integration.Tests;
 /// filter, <c>@id IS NULL OR id = @id</c>, which took the test's parameter for text and refused a
 /// number or a date bound to it. Each statement runs with a value and with NULL, in process and over
 /// every database, against rows chosen by the rule written out here. And in every clause a statement has,
-/// not its filter alone, a parameter answers as its value written out would (F493).
+/// not its filter alone, a parameter answers as its value written out would (F493-F496).
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres postgres)
@@ -82,7 +82,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         "(@x IS NULL) = ({0} = @x)",
         "@x IS NOT NULL AND {0} <> @x",
         "@x IS NULL OR {0} = @x",
-        "@x IN ({0}, NULL)",
+        ListWithNull,
         "{0} IS NOT DISTINCT FROM @x",
     ];
 
@@ -91,17 +91,24 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     [
         "SELECT id, {1} AS e FROM db.deals",
         "SELECT *, @x IS NULL AS o, {1} AS e FROM db.deals",
-        Distinct,
+        "SELECT DISTINCT {1} AS e FROM db.deals",
+        "SELECT DISTINCT {1} AS e FROM db.deals ORDER BY {1}",
         "SELECT id FROM db.deals ORDER BY {1}, id",
+        "SELECT id FROM db.deals ORDER BY {1} DESC, id DESC",
         "SELECT id, {1} AS e FROM db.deals ORDER BY e, id",
         "SELECT {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY {1}",
+        "SELECT {1} AS e, COUNT({1}) AS n FROM db.deals GROUP BY {1} HAVING COUNT(*) > 0 ORDER BY {1}",
+        "SELECT flag, {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY ROLLUP(flag, {1})",
         "SELECT COUNT({1}) AS e FROM db.deals",
         "SELECT id, COUNT({1}) OVER (PARTITION BY flag) AS e FROM db.deals",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY {1}, id) AS e FROM db.deals",
         "SELECT q.e FROM (SELECT {1} AS e FROM db.deals) AS q",
         "WITH q AS (SELECT id, {1} AS e FROM db.deals) SELECT id, e FROM q",
         "SELECT id, (SELECT COUNT({1}) FROM db.deals) AS e FROM db.deals",
         "SELECT {1} AS e FROM db.deals UNION ALL SELECT {1} FROM db.deals",
     ];
+
+    private const string ListWithNull = "@x IN ({0}, NULL)";
 
     /// <summary>Every clause that takes a condition, with <c>{1}</c> for it.</summary>
     private static readonly string[] ConditionClauses =
@@ -113,17 +120,6 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         "SELECT COUNT(*) FILTER (WHERE {1}) AS n FROM db.deals",
         "SELECT id FROM db.deals WHERE id IN (SELECT id FROM db.deals WHERE {1})",
     ];
-
-    private const string Distinct = "SELECT DISTINCT {1} AS e FROM db.deals";
-
-    /// <summary>The clauses that refuse a parameter and take its value, with a part of the refusal.</summary>
-    private static readonly (string Clause, string Refusal)[] Refused = [];
-
-    /// <summary>
-    /// DuckDB and PostgreSQL are sent a <c>DISTINCT</c> as a grouping, and take the parameters in its two
-    /// halves for different ones (F496).
-    /// </summary>
-    private static readonly (string Clause, string Refusal)[] RefusedByPlace = [.. Refused, (Distinct, "GROUP BY")];
 
     private static bool? Same(object? cell, object? x) => cell is null || x is null ? null : cell.Equals(x);
 
@@ -142,21 +138,21 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_process(ExecutionEngine executor)
     {
         await using var engine = await EngineAsync("poco", Poco(), executor);
-        await CheckClausesAsync(engine, Refused, "id", "price", "code", "at_time");
+        await CheckClausesAsync(engine, "id", "price", "code", "at_time");
     }
 
     [Fact]
     public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_sqlite()
     {
         await using var engine = await EngineAsync("sqlite", await SqliteAsync());
-        await CheckClausesAsync(engine, Refused, "id", "code", "day");
+        await CheckClausesAsync(engine, "id", "code", "day");
     }
 
     [Fact]
     public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_duckdb()
     {
         await using var engine = await EngineAsync("duckdb", await DuckDbAsync());
-        await CheckClausesAsync(engine, RefusedByPlace, "id", "code", "day");
+        await CheckClausesAsync(engine, "id", "code", "day");
     }
 
     [Fact]
@@ -164,7 +160,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
         await using var engine = await EngineAsync("postgresql", await PostgresAsync());
-        await CheckClausesAsync(engine, RefusedByPlace, "id", "code", "day");
+        await CheckClausesAsync(engine, "id", "code", "day");
     }
 
     [Fact]
@@ -302,8 +298,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     /// each of <paramref name="columns"/>, with a value and with NULL. The rows, and for <c>ORDER BY</c>
     /// their order, are those of the statement with a literal in its place.
     /// </summary>
-    private static async Task CheckClausesAsync(
-        ChalkEngine engine, (string Clause, string Refusal)[] refused, params string[] columns)
+    private static async Task CheckClausesAsync(ChalkEngine engine, params string[] columns)
     {
         var forms =
             from place in Columns
@@ -312,7 +307,6 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                 .Concat(ConditionClauses.SelectMany(clause => Conditions.Select(use => (Clause: clause, Use: use))))
             select (place.Column, place.Value, form.Clause, form.Use);
         var wrong = new System.Collections.Concurrent.ConcurrentBag<string>();
-        var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
         var ran = 0;
 
         await Parallel.ForEachAsync(forms, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (form, _) =>
@@ -331,6 +325,16 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                     // A window over what a literal folds to, a constant, which has no plan of its own.
                     continue;
                 }
+                catch (ChalkException) when (form.Use == ListWithNull && sql.Contains("ORDER BY", StringComparison.Ordinal))
+                {
+                    // Refused with a value in its place too, where it is both grouped and sorted by (F497).
+                    continue;
+                }
+                catch (ChalkException refusal)
+                {
+                    wrong.Add($"{WrittenOut(sql, form.Column, x)}: {refusal.Message.ReplaceLineEndings(" ")}");
+                    continue;
+                }
 
                 try
                 {
@@ -344,19 +348,12 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                 }
                 catch (Exception refusal) when (refusal is ChalkException or ParameterBindingException)
                 {
-                    if (refused.Any(r => r.Clause == form.Clause && refusal.Message.Contains(r.Refusal, StringComparison.Ordinal)))
-                    {
-                        seen[form.Clause] = true;
-                        continue;
-                    }
-
                     wrong.Add($"{sql} with {x ?? "NULL"}: {refusal.Message.ReplaceLineEndings(" ")}");
                 }
             }
         });
 
         Assert.True(wrong.IsEmpty, $"{wrong.Count} wrong, {ran} ran:\n" + string.Join("\n", wrong.Order(StringComparer.Ordinal)));
-        Assert.Equal(refused.Select(r => r.Clause).Order(StringComparer.Ordinal), seen.Keys.Order(StringComparer.Ordinal));
         Assert.True(ran > 200 * columns.Length, $"only {ran} ran");
     }
 
@@ -515,9 +512,12 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
             .Build();
     }
 
+    private static int databases;
+
     private async Task<AdoSource> PostgresAsync()
     {
-        var connectionString = postgres.Fixture.CreateDatabase("optional_filters_" + Environment.ProcessId);
+        var connectionString = postgres.Fixture.CreateDatabase(
+            $"optional_filters_{Environment.ProcessId}_{Interlocked.Increment(ref databases)}");
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var create = new NpgsqlCommand(

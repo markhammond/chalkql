@@ -242,6 +242,27 @@ class ParameterUsesTest {
         .hasRootCauseMessage("Expression 'trade_count' is not being grouped");
   }
 
+  /**
+   * A database is sent such an expression once, in a sub-query, and groups by its name: PostgreSQL
+   * and DuckDB take the {@code ?} in SELECT and the one in GROUP BY for two values (F496).
+   */
+  @Test
+  void a_database_groups_by_the_name_of_an_expression_with_a_parameter() {
+    assertThat(remote("SELECT DISTINCT COALESCE(?, trade_count) AS e FROM db.bars").getQueryText())
+        .isEqualToNormalizingWhitespace(
+            "SELECT \"e\" FROM (SELECT COALESCE(?, \"trade_count\") AS \"e\" FROM \"bars\") AS \"t\""
+                + " GROUP BY \"e\"");
+    assertThat(
+            remote(
+                    "SELECT trade_count + ? AS e, COUNT(*) AS n FROM db.bars WHERE symbol = ?"
+                        + " GROUP BY trade_count + ?",
+                    0, 1, 0)
+                .getQueryText())
+        .containsOnlyOnce("+ ?");
+    assertThat(remote("SELECT DISTINCT trade_count + 1 AS e FROM db.bars").getQueryText())
+        .doesNotContain("(SELECT");
+  }
+
   // ---- helpers ----
 
   private static List<String> types(String sql, Integer... sameAs) {
