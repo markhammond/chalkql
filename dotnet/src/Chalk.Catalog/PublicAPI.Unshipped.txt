@@ -126,8 +126,6 @@ Chalk.Catalog.CrossSourceJoinPolicy.Pairs.init -> void
 Chalk.Catalog.CrossSourceJoinPolicy.UnknownRowCountAssumption.get -> long
 Chalk.Catalog.CrossSourceJoinPolicy.UnknownRowCountAssumption.init -> void
 Chalk.Catalog.DialectProfileDescriptor
-Chalk.Catalog.DialectProfileDescriptor.ApproximateDecimal.get -> bool
-Chalk.Catalog.DialectProfileDescriptor.ApproximateDecimal.init -> void
 Chalk.Catalog.DialectProfileDescriptor.ApproximateDistinctCount.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.ApproximateDistinctCount.init -> void
 Chalk.Catalog.DialectProfileDescriptor.ApproximateTopN.get -> bool
@@ -136,6 +134,8 @@ Chalk.Catalog.DialectProfileDescriptor.CaseSensitiveIdentifiers.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.CaseSensitiveIdentifiers.init -> void
 Chalk.Catalog.DialectProfileDescriptor.Conformance.get -> Chalk.Catalog.SqlConformance?
 Chalk.Catalog.DialectProfileDescriptor.Conformance.init -> void
+Chalk.Catalog.DialectProfileDescriptor.DecimalArithmetic.get -> Chalk.Ir.DecimalArithmetic
+Chalk.Catalog.DialectProfileDescriptor.DecimalArithmetic.init -> void
 Chalk.Catalog.DialectProfileDescriptor.DefaultNullCollation.get -> Chalk.Ir.NullCollation
 Chalk.Catalog.DialectProfileDescriptor.DefaultNullCollation.init -> void
 Chalk.Catalog.DialectProfileDescriptor.Dialect.get -> string!
@@ -639,7 +639,7 @@ static Chalk.Catalog.DialectProfiles.DuckDb.get -> Chalk.Catalog.DialectProfileD
 static Chalk.Catalog.DialectProfiles.PostgreSql.get -> Chalk.Catalog.DialectProfileDescriptor!
 static Chalk.Catalog.DialectProfiles.Sqlite.get -> Chalk.Catalog.DialectProfileDescriptor!
 static Chalk.Catalog.DialectProfiles.With(this Chalk.Catalog.DialectProfileDescriptor! profile, bool likeMatchesCodePoints) -> Chalk.Catalog.DialectProfileDescriptor!
-static Chalk.Catalog.DialectProfiles.With(this Chalk.Catalog.DialectProfileDescriptor! profile, Chalk.Ir.StringCollation? stringCollation = null, bool? supportsNullOrderingClause = null, Chalk.Ir.NullCollation? defaultNullCollation = null, Chalk.Catalog.SqlConformance? conformance = null, System.Collections.Generic.IReadOnlyList<Chalk.Catalog.SqlLibrary>? libraries = null, uint? maxNumericPrecision = null, uint? maxTimestampPrecision = null, bool? hasBoolean = null, string? timeZone = null, bool? approximateDecimal = null, bool? approximateDistinctCount = null, bool? approximateTopN = null, bool? implicitCoercionMatches = null, Chalk.Ir.ParameterPlaceholder? parameterPlaceholder = null) -> Chalk.Catalog.DialectProfileDescriptor!
+static Chalk.Catalog.DialectProfiles.With(this Chalk.Catalog.DialectProfileDescriptor! profile, Chalk.Ir.StringCollation? stringCollation = null, bool? supportsNullOrderingClause = null, Chalk.Ir.NullCollation? defaultNullCollation = null, Chalk.Catalog.SqlConformance? conformance = null, System.Collections.Generic.IReadOnlyList<Chalk.Catalog.SqlLibrary>? libraries = null, uint? maxNumericPrecision = null, uint? maxTimestampPrecision = null, bool? hasBoolean = null, string? timeZone = null, Chalk.Ir.DecimalArithmetic? decimalArithmetic = null, bool? approximateDistinctCount = null, bool? approximateTopN = null, bool? implicitCoercionMatches = null, Chalk.Ir.ParameterPlaceholder? parameterPlaceholder = null) -> Chalk.Catalog.DialectProfileDescriptor!
 static Chalk.Catalog.KeyOrder.operator !=(Chalk.Catalog.KeyOrder left, Chalk.Catalog.KeyOrder right) -> bool
 static Chalk.Catalog.KeyOrder.operator ==(Chalk.Catalog.KeyOrder left, Chalk.Catalog.KeyOrder right) -> bool
 static Chalk.Catalog.SourceCapabilities.None.get -> Chalk.Catalog.SourceCapabilities!

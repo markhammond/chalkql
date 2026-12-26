@@ -30,8 +30,10 @@ message DialectProfile {
   IdentifierCasing unquoted_casing = 4;
   bool case_sensitive_identifiers = 5;
 
-  // Numbered enums until 0.4 (D318).
-  reserved 6, 7;
+  // 6 and 7 were numbered enums until 0.4 (D318). 15 was `approximate_decimal`, which never changed
+  // what was sent; `decimal_arithmetic` asks its question.
+  reserved 6, 7, 15;
+  reserved "approximate_decimal";
 
   // What the SOURCE accepts — OFFSET/LIMIT order, `!=`, `%`, APPLY — as a Calcite
   // SqlConformanceEnum constant name. Empty keeps the dialect preset's own level. Distinct from the
@@ -67,7 +69,6 @@ message DialectProfile {
   StringCollation string_collation = 14;
 
   // Whether the source may answer approximately. Each gates exactly one shape.
-  bool approximate_decimal = 15;
   bool approximate_distinct_count = 16;
   bool approximate_top_n = 17;
 
@@ -117,6 +118,25 @@ message DialectProfile {
   // oracle), where it would change nothing. A function the source lacks fails there: leave it out of
   // `pushable_functions`.
   bool binary_functions_count_bytes = 26;
+
+  // Whose DECIMAL arithmetic the host accepts from this source, where the source's digits differ from
+  // Chalk's. Unspecified means SOURCE_IN_AGGREGATES.
+  DecimalArithmetic decimal_arithmetic = 27;
+}
+
+// Whose DECIMAL arithmetic a host accepts. Each value allows all that the one before it does. A form
+// that answers as Chalk does is sent under any of them, and preferred.
+enum DecimalArithmetic {
+  // SOURCE_IN_AGGREGATES.
+  DECIMAL_ARITHMETIC_UNSPECIFIED = 0;
+  // Chalk's, to the digit: arithmetic the source would answer otherwise is computed by Chalk, over the
+  // rows the source sends.
+  DECIMAL_ARITHMETIC_STRICT = 1;
+  // The source's own inside an aggregate, whose answer can then differ in its last digits, and with it
+  // what that answer decides (a HAVING). Chalk's in a filter, a grouping, a join and a select list.
+  DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES = 2;
+  // The source's own anywhere.
+  DECIMAL_ARITHMETIC_SOURCE = 3;
 }
 
 // How a driver spells a bound parameter. Distinct from Chalk.Client's own ParameterStyle,

@@ -577,11 +577,13 @@ public final class SourceDialects {
     return !DecimalResults.rounds(call) || DecimalResults.isWritten(dialect, call);
   }
 
-  /** Whether {@link DecimalResults} writes this dialect's DECIMAL arithmetic. */
-  public static boolean writesRoundedDecimals(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Postgres
-        || dialect instanceof ChalkSqlDialects.DuckDb
-        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect;
+  /**
+   * Whether this dialect answers this DECIMAL arithmetic by its own rule, with other digits than ChalkQL's
+   * and nothing else different, in the form {@link DecimalResults} writes. It is sent where the host
+   * accepts it ({@code DecimalArithmetic}).
+   */
+  public static boolean answersDecimalArithmeticItsOwnWay(SqlDialect dialect, RexCall call) {
+    return DecimalResults.isWrittenItsOwnWay(dialect, call);
   }
 
   /**

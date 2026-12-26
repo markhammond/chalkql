@@ -702,7 +702,10 @@ internal static class CatalogProtoMapping
             FloatsAreDoubles = profile.FloatsAreDoubles,
             DatabaseMajorVersion = profile.DatabaseMajorVersion,
             BinaryFunctionsCountBytes = profile.BinaryFunctionsCountBytes,
-            ApproximateDecimal = profile.ApproximateDecimal,
+            // The default is left unsaid, so a catalog that says nothing has the bytes it always had.
+            DecimalArithmetic = profile.DecimalArithmetic == DecimalArithmetic.SourceInAggregates
+                ? DecimalArithmetic.Unspecified
+                : profile.DecimalArithmetic,
             ApproximateDistinctCount = profile.ApproximateDistinctCount,
             ApproximateTopN = profile.ApproximateTopN,
             ImplicitCoercionMatches = profile.ImplicitCoercionMatches,
@@ -733,7 +736,9 @@ internal static class CatalogProtoMapping
         FloatsAreDoubles = message.FloatsAreDoubles,
         DatabaseMajorVersion = message.DatabaseMajorVersion,
         BinaryFunctionsCountBytes = message.BinaryFunctionsCountBytes,
-        ApproximateDecimal = message.ApproximateDecimal,
+        DecimalArithmetic = message.DecimalArithmetic == DecimalArithmetic.Unspecified
+            ? DecimalArithmetic.SourceInAggregates
+            : message.DecimalArithmetic,
         ApproximateDistinctCount = message.ApproximateDistinctCount,
         ApproximateTopN = message.ApproximateTopN,
         ImplicitCoercionMatches = message.ImplicitCoercionMatches,

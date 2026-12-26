@@ -272,6 +272,34 @@ public sealed class CapabilityValidationTests
     }
 
     /// <summary>The whole profile survives the wire, field for field.</summary>
+    /// <summary>
+    /// Whose DECIMAL arithmetic a host accepts reaches the planner as it was set, is the source's in
+    /// aggregates where nothing was set, and is kept by a later <c>With</c> about something else.
+    /// </summary>
+    [Fact]
+    public void Whose_decimal_arithmetic_is_accepted_round_trips_and_has_a_default()
+    {
+        Assert.Equal(DecimalArithmetic.SourceInAggregates, DialectProfiles.DuckDb.DecimalArithmetic);
+        Assert.Equal(DecimalArithmetic.SourceInAggregates, new DialectProfileDescriptor().DecimalArithmetic);
+        Assert.Equal(DecimalArithmetic.SourceInAggregates, RoundTripped(DialectProfiles.DuckDb));
+        Assert.Equal(
+            DecimalArithmetic.SourceInAggregates,
+            RoundTripped(DialectProfiles.DuckDb.With(decimalArithmetic: DecimalArithmetic.Unspecified)));
+        foreach (var arithmetic in new[] { DecimalArithmetic.Strict, DecimalArithmetic.Source })
+        {
+            var profile = DialectProfiles.PostgreSql.With(decimalArithmetic: arithmetic).With(timeZone: "Europe/London");
+            Assert.Equal(arithmetic, RoundTripped(profile));
+        }
+
+        static DecimalArithmetic RoundTripped(DialectProfileDescriptor profile) =>
+            CatalogSerialization.FromProto(
+                Ir.CatalogContext.Parser.ParseFrom(
+                    Google.Protobuf.MessageExtensions.ToByteArray(
+                        CatalogSerialization.ToProto(
+                            Catalog(new SourceCapabilities { QueryLanguage = QueryLanguage.Sql }, profile)))))
+                .Schemas[0].DialectProfile.DecimalArithmetic;
+    }
+
     [Fact]
     public void A_dialect_profile_round_trips_through_the_proto()
     {

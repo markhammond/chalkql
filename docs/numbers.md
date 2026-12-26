@@ -172,6 +172,10 @@ ChalkQL sends a computation to a database only where the database has been measu
 ChalkQL's answer. Otherwise, the database is sent the column, and ChalkQL computes the rest.
 The answer is the same either way; only where the work is done differs.
 
+There is one exception, which a host can change: by default, a database computes DECIMALs its
+own way inside an aggregate, so the last digits of `SUM(price / 3)` can differ. See
+[Whose DECIMAL arithmetic](#whose-decimal-arithmetic).
+
 In the table, **sent** means ChalkQL delegates the computation to the database; **kept** means
 ChalkQL evaluates it itself.
 
@@ -189,11 +193,14 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | Integer division | sent, as `/` | sent, as `//` | sent, as `/` | sent: as `DIV` to MySQL, as `/` elsewhere |
 | A division or `MOD` whose divisor may be zero | sent for an integer or a DECIMAL; kept for a double | sent for a double; kept for an integer or a DECIMAL | kept | kept |
 | A division of integers or doubles by a constant other than zero, or by `NULLIF(x, 0)` | sent | sent | sent | sent |
-| A DECIMAL sum, difference or product that is rounded | sent, rounded there | a product: sent, rounded there; a sum: kept | kept | kept; sent to MySQL, rounded there |
-| A DECIMAL division by a constant such as `4` or `0.8` | sent, as a product | sent, as a product | kept | kept; sent to MySQL, as a product |
-| Any other DECIMAL division | sent, as `DIV` | kept | kept | kept |
+| A DECIMAL sum, difference or product that is rounded | sent, rounded there | a product: sent, rounded there; a sum: kept | kept | kept*; sent to MySQL, rounded there |
+| A DECIMAL division by a constant such as `4` or `0.8` | sent, as a product | sent, as a product | kept | kept*; sent to MySQL, as a product |
+| Any other DECIMAL division | sent, as `DIV` | kept* | kept | kept* |
 | DECIMAL arithmetic of more than 15 digits | sent | sent | kept: computed as a double | sent |
 | `ROUND`, `FLOOR`, `CEIL` | kept | kept | kept | kept |
+
+\* Sent inside an aggregate, unless the host is strict: see
+[Whose DECIMAL arithmetic](#whose-decimal-arithmetic).
 
 Why each is sent or kept:
 
@@ -251,9 +258,55 @@ as numbers. `DIV` divides exactly and drops the rest, so this is the quotient cu
 past the scale `s`. The cast then rounds it to `s` places, half away from zero. A division gets
 this form wherever it is: in a select list, a `WHERE`, a `GROUP BY`, a join condition, an
 aggregate's argument, and the sum over a count an average is sent as. `DIV` raises an error on
-a zero divisor, as `/` does. No other database divides a DECIMAL as ChalkQL does: DuckDB and
-SQLite divide as doubles, and MySQL keeps four places more than the dividend has. ChalkQL
-divides for them, over the columns they send.
+a zero divisor, as `/` does. DuckDB and SQLite divide as doubles, and MySQL keeps four places
+more than the dividend has. So outside an aggregate ChalkQL divides for them, over the columns
+they send.
+
+### Whose DECIMAL arithmetic
+
+Computing a DECIMAL exactly as ChalkQL does can mean fetching every row. `SUM(price / 3)` over
+ten million rows is ten million rows to a host that wants ChalkQL's digits from a database that
+divides otherwise, and one row for each group to a host that doesn't mind the last few. The
+host chooses, for each source, on its profile:
+
+```csharp
+DialectProfiles.DuckDb.With(decimalArithmetic: DecimalArithmetic.Strict)
+```
+
+| `DecimalArithmetic` | Inside an aggregate | In a filter, a grouping, a join or a select list |
+|---|---|---|
+| `Strict` | ChalkQL's | ChalkQL's |
+| `SourceInAggregates`, the default | the source's | ChalkQL's |
+| `Source` | the source's | the source's |
+
+The setting matters only where the two differ. Where the table above says a computation is
+sent, the database answers as ChalkQL does and is sent it at every setting, so a plain `SUM`,
+an `AVG`, or anything over PostgreSQL's DECIMALs has ChalkQL's digits whichever is chosen.
+
+**What can differ by default.** The last digits of an aggregate over a division, or over a
+product that is rounded, and whatever is decided by them: a `HAVING` on that aggregate, or an
+`ORDER BY … LIMIT` by it. Which rows it reads, and which group each is in, are still ChalkQL's
+to decide. So is a condition inside it: `SUM(CASE WHEN a / 3 > 1 THEN b END)` is ChalkQL's, as
+is `COUNT(DISTINCT a / 3)`.
+
+**How far.** Each value is rounded to the type ChalkQL gives it, but may have been computed to
+fewer digits, and a sum adds the differences up. DuckDB divides as doubles, good to about
+fifteen digits. MySQL 9.7 keeps four places more than the column has: over a million rows of
+`10.0000`, `SUM(price / 3)` is `3333333.33` there, about 0.0033 less than the exact answer.
+MySQL 8.4 keeps one more, and is about 0.00033 less. For amounts that must reconcile to the
+last place, choose `Strict`, or give the column more places before dividing:
+`CAST(price AS DECIMAL(28, 12)) / 3`.
+
+**With `Source`,** a filter or a join over such a value can keep a row ChalkQL would not, or
+drop one it would, and so can a policy's filter, which decides who sees the row. A third of
+`12345.6789012345` is `4115.2263004115`, but DuckDB's double is not quite that, so
+`WHERE a / 3 = 4115.2263004115` finds no row there.
+
+**What no setting changes.** A division whose divisor may be zero, or a value too large for its
+type, is still answered as ChalkQL answers it. A product DuckDB would refuse for having more
+than 38 places is still ChalkQL's. SQLite computes in doubles of fifteen digits, fewer than
+nearly every quotient is declared with, so it is sent one only under `Source`; and a filter,
+a `MIN` or a `MAX` over a DECIMAL of more than fifteen digits stays with ChalkQL even then.
 
 ### Comparing a column with a constant
 
@@ -354,8 +407,8 @@ Where consistency comes first, write `a / NULLIF(b, 0)`. It divides by NULL wher
 so it answers NULL alike in ChalkQL and in every database, whether ChalkQL runs it or the
 database runs it alone, and an aggregate over it agrees everywhere, as the table's last row
 shows. Since its divisor cannot be zero, ChalkQL sends it to every database, so the division
-also runs where the data is. A DECIMAL's goes to PostgreSQL alone, the only one that divides a
-DECIMAL as ChalkQL does.
+also runs where the data is. A DECIMAL's goes to PostgreSQL, which divides one as ChalkQL does,
+and elsewhere only [inside an aggregate](#whose-decimal-arithmetic).
 
 ChalkQL does not rewrite a division so itself: a NULL in place of an error would drop rows
 from a sum, an average or a count without saying so.
@@ -456,8 +509,9 @@ A database without a ChalkQL preset, such as MySQL or SQL Server, is not sent a 
 rounds, a `TRUNCATE`, a cast into a DECIMAL that drops digits, or a division or `MOD` whose
 divisor may be zero: ChalkQL computes those for it, so those answers are ChalkQL's, though
 more rows may come back to be computed. Nor is it sent a DECIMAL division, or a DECIMAL result
-that is rounded, unless it is MySQL and the table above says so. Each is sent once that
-database has been measured to answer as ChalkQL does.
+that is rounded, unless it is MySQL and the table above says so, or it is
+[inside an aggregate](#whose-decimal-arithmetic) and the host is not strict. Each is sent once
+that database has been measured to answer as ChalkQL does.
 
 Two things can still differ until such a database has a preset. A cast to `REAL` is sent to it
 unless its profile says its floats are doubles, which a MySQL profile should. And integer

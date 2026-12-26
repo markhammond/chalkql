@@ -115,6 +115,24 @@ public final class DecimalResults {
     return type.getPrecision() - places(type);
   }
 
+  /**
+   * The type whose values are all this operand can have: its own, or that of what a cast has only widened.
+   * {@code STDDEV_POP} squares {@code CAST(price AS DECIMAL(38, 6))}, which still has the eleven whole
+   * digits {@code price} has.
+   */
+  private static RelDataType held(RexNode operand) {
+    RexNode held = operand;
+    while (held instanceof RexCall cast
+        && cast.getKind() == SqlKind.CAST
+        && SqlTypeUtil.isExactNumeric(cast.getType())
+        && SqlTypeUtil.isExactNumeric(cast.getOperands().get(0).getType())
+        && places(cast.getOperands().get(0).getType()) <= places(cast.getType())
+        && wholeDigits(cast.getOperands().get(0).getType()) <= wholeDigits(cast.getType())) {
+      held = cast.getOperands().get(0);
+    }
+    return held.getType();
+  }
+
   /** The largest value a DECIMAL or an integer of this many digits and places can be. */
   private static BigDecimal largest(RelDataType type) {
     return BigDecimal.TEN.pow(wholeDigits(type)).subtract(BigDecimal.ONE.movePointLeft(places(type)));
@@ -171,7 +189,7 @@ public final class DecimalResults {
     }
     RelDataType dividend = call.getOperands().get(0).getType();
     int places = places(dividend) + by.scale();
-    int whole = wholeDigits(dividend) + Math.max(0, by.precision() - by.scale());
+    int whole = wholeDigits(held(call.getOperands().get(0))) + Math.max(0, by.precision() - by.scale());
     if (dialect instanceof ChalkSqlDialects.Postgres) {
       return true;
     }
@@ -181,9 +199,40 @@ public final class DecimalResults {
     return dialect instanceof MysqlSqlDialect && mysqlHolds(call, whole, places, by);
   }
 
+  /**
+   * Whether this dialect may be sent this {@link #rounds rounded} result, or this {@link #divides
+   * division}, to compute by its own rule, where the host accepts one ({@code DecimalArithmetic}): cast
+   * into its declared type, it differs from ChalkQL's in its digits and in nothing else. So not one the
+   * dialect would refuse, clamp or raise for where ChalkQL answers, nor one it answers as ChalkQL does
+   * already.
+   */
+  static boolean isWrittenItsOwnWay(SqlDialect dialect, RexCall call) {
+    boolean divides = divides(call);
+    if (!divides && !rounds(call)) {
+      return false;
+    }
+    if (divides
+        ? SourceDialects.writesDecimalDivisionExactly(dialect) || multipliesInstead(dialect, call)
+        : isWritten(dialect, call)) {
+      return false;
+    }
+    if (dialect instanceof ChalkSqlDialects.DuckDb) {
+      return divides; // As doubles. A product or a sum it does not answer exactly, it refuses or raises for.
+    }
+    if (dialect instanceof MysqlSqlDialect) {
+      // At four places more than the dividend has, or at thirty.
+      return mysqlHolds(call, wholeDigits(call), Math.min(exactPlaces(call), MYSQL_PLACES), null);
+    }
+    return true;
+  }
+
   private static int wholeDigits(RexCall call) {
-    int left = wholeDigits(call.getOperands().get(0).getType());
-    int right = wholeDigits(call.getOperands().get(1).getType());
+    if (call.getKind() == SqlKind.DIVIDE) {
+      // Divided by the least there is: 0.01 for a DECIMAL(5, 2), a hundred times as much.
+      return wholeDigits(held(call.getOperands().get(0))) + places(call.getOperands().get(1).getType());
+    }
+    int left = wholeDigits(held(call.getOperands().get(0)));
+    int right = wholeDigits(held(call.getOperands().get(1)));
     return call.getKind() == SqlKind.TIMES ? left + right : Math.max(left, right) + 1;
   }
 
@@ -198,12 +247,14 @@ public final class DecimalResults {
 
   /** Whether some value the operands' types allow is past what the declared type holds, once rounded. */
   private static boolean mayNotFit(RexCall call, @Nullable BigDecimal by) {
-    BigDecimal left = largest(call.getOperands().get(0).getType());
+    BigDecimal left = largest(held(call.getOperands().get(0)));
     BigDecimal most;
     if (by != null) {
       most = left.multiply(by.abs());
+    } else if (call.getKind() == SqlKind.DIVIDE) {
+      most = left.movePointRight(places(call.getOperands().get(1).getType()));
     } else {
-      BigDecimal right = largest(call.getOperands().get(1).getType());
+      BigDecimal right = largest(held(call.getOperands().get(1)));
       most = call.getKind() == SqlKind.TIMES ? left.multiply(right) : left.add(right);
     }
     return most.compareTo(firstPast(call.getType())) >= 0;
@@ -221,8 +272,8 @@ public final class DecimalResults {
   /**
    * Rewrites each {@link #rounds rounded} result, and each division that is a multiplication, into {@link
    * Rounded}, carrying the same type, so nothing above it moves. The gate has sent only those {@link
-   * #isWritten} and {@link #multipliesInstead} allow; a division left as it is has another form
-   * ({@code ExactDecimalDivision}).
+   * #isWritten} and {@link #multipliesInstead} allow, and those {@link #isWrittenItsOwnWay} does where the
+   * host accepts them; a division left as it is has another form ({@code ExactDecimalDivision}).
    */
   public static RexShuttle shuttle(RexBuilder rexBuilder, SqlDialect dialect) {
     boolean clamps = dialect instanceof MysqlSqlDialect;
@@ -243,7 +294,9 @@ public final class DecimalResults {
         }
 
         BigDecimal by = multipliesInstead(dialect, arithmetic) ? reciprocal(arithmetic) : null;
-        if (by == null && !(rounds(arithmetic) && isWritten(dialect, arithmetic))) {
+        if (by == null
+            && !(rounds(arithmetic) && isWritten(dialect, arithmetic))
+            && !isWrittenItsOwnWay(dialect, arithmetic)) {
           return visited;
         }
         List<RexNode> operands = arithmetic.getOperands();
@@ -264,19 +317,21 @@ public final class DecimalResults {
             clamps && mayNotFit(arithmetic, by)
                 ? rexBuilder.getTypeFactory().createSqlType(SqlTypeName.BIGINT)
                 : null;
+        RelDataType real = rexBuilder.getTypeFactory().createSqlType(SqlTypeName.DOUBLE);
         return rexBuilder.makeCall(
-            arithmetic.getType(), new Rounded(kind, arithmetic.getType(), bigint), operands);
+            arithmetic.getType(), new Rounded(kind, arithmetic.getType(), bigint, real), operands);
       }
     };
   }
 
-  /** {@code CAST(a * b AS DECIMAL(p, s))}, of a sum, a difference or a product. */
+  /** {@code CAST(a * b AS DECIMAL(p, s))}, of a sum, a difference, a product or a quotient. */
   private static final class Rounded extends SqlFunction {
     private final SqlKind arithmetic;
     private final RelDataType declared;
     private final @Nullable RelDataType raisingIn;
+    private final RelDataType real;
 
-    Rounded(SqlKind arithmetic, RelDataType declared, @Nullable RelDataType raisingIn) {
+    Rounded(SqlKind arithmetic, RelDataType declared, @Nullable RelDataType raisingIn, RelDataType real) {
       // The type in the name, as operators are equal by name: two calls over the same operands are then
       // one call only where they round into the same scale.
       super(
@@ -289,22 +344,44 @@ public final class DecimalResults {
       this.arithmetic = arithmetic;
       this.declared = declared;
       this.raisingIn = raisingIn;
+      this.real = real;
     }
 
     @Override
     public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
       SqlDialect dialect = writer.getDialect();
-      SqlNode exact =
-          switch (arithmetic) {
-            case PLUS -> SqlStdOperatorTable.PLUS.createCall(POS, call.getOperandList());
-            case MINUS -> SqlStdOperatorTable.MINUS.createCall(POS, call.getOperandList());
-            default -> SqlStdOperatorTable.MULTIPLY.createCall(POS, call.getOperandList());
-          };
+      if (dialect instanceof ChalkSqlDialects.Sqlite) {
+        inSqlite(call, dialect).unparse(writer, leftPrec, rightPrec);
+        return;
+      }
+      SqlNode exact = arithmetic(call.getOperandList());
       SqlNode cast = SqlStdOperatorTable.CAST.createCall(POS, exact, dialect.getCastSpec(declared));
       if (raisingIn != null) {
         cast = SqlStdOperatorTable.PLUS.createCall(POS, cast, raising(exact, dialect, raisingIn));
       }
       cast.unparse(writer, leftPrec, rightPrec);
+    }
+
+    private SqlNode arithmetic(List<SqlNode> operands) {
+      return switch (arithmetic) {
+        case PLUS -> SqlStdOperatorTable.PLUS.createCall(POS, operands);
+        case MINUS -> SqlStdOperatorTable.MINUS.createCall(POS, operands);
+        case DIVIDE -> SqlStdOperatorTable.DIVIDE.createCall(POS, operands);
+        default -> SqlStdOperatorTable.MULTIPLY.createCall(POS, operands);
+      };
+    }
+
+    /**
+     * {@code ROUND(CAST(a AS DOUBLE) / b, s)}: SQLite's cast into a DECIMAL rounds nothing. It keeps a
+     * DECIMAL with no fraction as an integer, and divides two integers as integers: 10.00 / 3 is 3 there,
+     * so the dividend is made a double first.
+     */
+    private SqlNode inSqlite(SqlCall call, SqlDialect dialect) {
+      SqlNode first = SqlStdOperatorTable.CAST.createCall(POS, call.operand(0), dialect.getCastSpec(real));
+      return SqlStdOperatorTable.ROUND.createCall(
+          POS,
+          arithmetic(List.of(first, call.operand(1))),
+          SqlLiteral.createExactNumeric(Integer.toString(declared.getScale()), POS));
     }
 
     /**

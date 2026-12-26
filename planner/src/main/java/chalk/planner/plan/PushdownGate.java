@@ -1,6 +1,7 @@
 package chalk.planner.plan;
 
 import chalk.ir.v1.AggregateFunctionId;
+import chalk.ir.v1.DecimalArithmetic;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.NullCollation;
@@ -66,6 +67,15 @@ public final class PushdownGate {
   /** Whether this profile's dialect writes an {@code OFFSET} (F121); measured on first use. */
   private @org.checkerframework.checker.nullness.qual.Nullable Boolean rendersOffset;
 
+  /** Whether the source's own DECIMAL arithmetic is accepted here, where its digits differ from Chalk's. */
+  private final boolean sourcesOwnDecimals;
+
+  /**
+   * The gate everything outside an aggregate is asked, when this one speaks for an aggregate's arguments;
+   * otherwise null.
+   */
+  private final @org.checkerframework.checker.nullness.qual.Nullable PushdownGate outside;
+
   /** This profile's dialect, built on first use: building one resolves a product reflectively. */
   private org.apache.calcite.sql.@org.checkerframework.checker.nullness.qual.Nullable SqlDialect dialect;
 
@@ -92,6 +102,38 @@ public final class PushdownGate {
     this.unsupportedFunctions = setOf(capabilities.getUnsupportedFunctionsList(), FunctionId.class);
     this.pushableAggregates =
         setOf(capabilities.getPushableAggregatesList(), AggregateFunctionId.class);
+    this.sourcesOwnDecimals = profile.getDecimalArithmetic() == DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE;
+    this.outside = null;
+  }
+
+  /** The gate for what an aggregate reads, over the one for everything else. */
+  private PushdownGate(PushdownGate outside) {
+    this.capabilities = outside.capabilities;
+    this.profile = outside.profile;
+    this.schemaName = outside.schemaName;
+    this.nativeFunctions = outside.nativeFunctions;
+    this.disabled = outside.disabled;
+    this.shapes = outside.shapes;
+    this.pushableFunctions = outside.pushableFunctions;
+    this.unsupportedFunctions = outside.unsupportedFunctions;
+    this.pushableAggregates = outside.pushableAggregates;
+    this.sourcesOwnDecimals = true;
+    this.outside = outside;
+  }
+
+  /**
+   * The gate an aggregate's arguments are asked, where the host accepts the source's own DECIMAL
+   * arithmetic in an aggregate and nowhere else, which is the default; otherwise null, and this gate
+   * answers for them too. It differs in one thing: arithmetic whose digits the source answers otherwise is
+   * pushable, wherever nothing but the digits of a number can come of it. A condition, an integer or a text
+   * made from such a number is asked of this gate, since there a digit decides more than a digit.
+   */
+  public @org.checkerframework.checker.nullness.qual.Nullable PushdownGate insideAggregates() {
+    return switch (profile.getDecimalArithmetic()) {
+      case DECIMAL_ARITHMETIC_UNSPECIFIED, DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES ->
+          capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL ? new PushdownGate(this) : null;
+      default -> null;
+    };
   }
 
   private static <E extends Enum<E>> Set<E> setOf(List<E> values, Class<E> type) {
@@ -712,6 +754,11 @@ public final class PushdownGate {
    * needs {@code supports_parameters}; a call needs its function declared and its operands pushable.
    */
   public boolean pushable(RexNode node) {
+    if (outside != null
+        && node.getType().getSqlTypeName() != SqlTypeName.DECIMAL
+        && !org.apache.calcite.sql.type.SqlTypeUtil.isApproximateNumeric(node.getType())) {
+      return outside.pushable(node);
+    }
     if (org.apache.calcite.sql.type.SqlTypeUtil.isInterval(node.getType())
         && !dialect().supportsDataType(node.getType())) {
       // F238: an interval the source's dialect has no type for stays in Chalk, and with it the
@@ -1022,12 +1069,25 @@ public final class PushdownGate {
    * does ({@link SourceDialects#answersDecimalArithmeticAsChalkDoes}); and any with more digits than the
    * source computes exactly, which for SQLite's doubles is fifteen. A source that interprets the pushed
    * plan evaluates it as the IR says, so it is not asked.
+   *
+   * <p>Where the host accepts the source's own digits, one it can be sent in a form that differs in them
+   * alone goes. More digits than the source holds go only where the host accepts its arithmetic anywhere.
    */
   private boolean answersADecimalOtherwise(RexCall call) {
-    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
-        && call.getType().getSqlTypeName() == SqlTypeName.DECIMAL
-        && (truncates(call.getType())
-            || !SourceDialects.answersDecimalArithmeticAsChalkDoes(dialect(), call));
+    if (capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
+        || call.getType().getSqlTypeName() != SqlTypeName.DECIMAL) {
+      return false;
+    }
+    if (truncates(call.getType()) && !takesAnyDecimalOfTheSources()) {
+      return true;
+    }
+    return !SourceDialects.answersDecimalArithmeticAsChalkDoes(dialect(), call)
+        && !(sourcesOwnDecimals && SourceDialects.answersDecimalArithmeticItsOwnWay(dialect(), call));
+  }
+
+  /** Whether the host accepts the source's own DECIMAL arithmetic anywhere, past the digits it holds too. */
+  private boolean takesAnyDecimalOfTheSources() {
+    return profile.getDecimalArithmetic() == DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE;
   }
 
   /**
@@ -1326,7 +1386,10 @@ public final class PushdownGate {
       if (call.isDistinct() && isCharacter(type) && !equalityIsChalks()) {
         return false;
       }
-      if (truncates(type)) {
+      if (truncates(type)
+          && !(type.getSqlTypeName() == SqlTypeName.DECIMAL
+              && isSummingAggregate(id)
+              && takesAnyDecimalOfTheSources())) {
         return false;
       }
       if (org.apache.calcite.sql.type.SqlTypeUtil.isBinary(type)
@@ -1335,13 +1398,6 @@ public final class PushdownGate {
           && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
           && !SourceDialects.hasAnExtremumOfBytes(dialect())
           && !claimedOverBytes()) {
-        return false;
-      }
-      if (type.getSqlTypeName() == SqlTypeName.DECIMAL
-          && !profile.getApproximateDecimal()
-          && isSummingAggregate(id)
-          && profile.getMaxNumericPrecision() > 0
-          && type.getPrecision() > profile.getMaxNumericPrecision()) {
         return false;
       }
     }

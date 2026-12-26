@@ -75,6 +75,10 @@ public final class PushdownRules {
     }
     if (policy.allowsFullRemotePushdown()) {
       rules.add(new AggregateRule(convention, gate, policy));
+      PushdownGate arguments = gate.insideAggregates();
+      if (arguments != null && policy.allowsProjectionIntoRemote()) {
+        rules.add(new AggregateArgumentsRule(convention, gate, arguments));
+      }
       rules.add(new SortRule(convention, gate, policy));
       rules.add(new JoinRule(convention, gate, policy));
     }
@@ -89,6 +93,7 @@ public final class PushdownRules {
         "PushProjectRule",
         "PushFilterRule",
         "PushAggregateRule",
+        "PushAggregateArgumentsRule",
         "PushSortRule",
         "PushJoinRule");
   }
@@ -216,7 +221,11 @@ public final class PushdownRules {
 
     @Override
     public @Nullable RelNode convert(RelNode rel) {
-      LogicalProject project = (LogicalProject) rel;
+      return push((LogicalProject) rel, convention, gate);
+    }
+
+    /** This projection in the source, where {@code gate} takes every expression; otherwise null. */
+    static @Nullable RelNode push(LogicalProject project, SourceConvention convention, PushdownGate gate) {
       if (!gate.supportsProject() || !gate.canPushProjection(project.getProjects())) {
         return null;
       }
@@ -369,40 +378,139 @@ public final class PushdownRules {
     @Override
     public @Nullable RelNode convert(RelNode rel) {
       LogicalAggregate aggregate = (LogicalAggregate) rel;
+      return takes(aggregate, convention, gate)
+          ? pushed(aggregate, ChalkInputs.intoSource(aggregate.getInput(), convention), convention)
+          : null;
+    }
+
+    /** Whether {@code gate} takes this aggregate, whatever is below it. */
+    static boolean takes(LogicalAggregate aggregate, SourceConvention convention, PushdownGate gate) {
       if (!gate.supportsGroupBy()) {
-        return null;
+        return false;
       }
       // Grouping sets are the executor's business and no source is asked for them (A13).
       if (aggregate.getGroupSets().size() != 1) {
-        return null;
+        return false;
       }
       List<RelDataType> inputTypes = typesOf(aggregate.getInput());
       if (!gate.canGroupBy(aggregate.getGroupSet().asList(), inputTypes)) {
-        return null;
+        return false;
       }
       for (AggregateCall call : aggregate.getAggCallList()) {
         if (!gate.canPushAggregate(call, inputTypes)) {
-          return null;
+          return false;
         }
       }
       // Design 88, F326: no grouping, aggregating or ordering by a column whose source treats its
       // strings otherwise; counting it is still sent.
       if (chalk.planner.plan.DifferingStrings.operatedOn(
           aggregate, aggregate.getCluster().getMetadataQuery(), gate.convertsUtf16())) {
-        return null;
+        return false;
       }
       if (!gate.withinRowCeiling(rowsOf(aggregate))) {
-        return null;
+        return false;
       }
-      RelNode input = ChalkInputs.intoSource(aggregate.getInput(), convention);
-      RelTraitSet traits = aggregate.getCluster().traitSetOf(convention);
+      return true;
+    }
+
+    static RelNode pushed(LogicalAggregate aggregate, RelNode input, SourceConvention convention) {
       return new SourceRels.SourceAggregate(
           aggregate.getCluster(),
-          traits,
+          aggregate.getCluster().traitSetOf(convention),
           input,
           aggregate.getGroupSet(),
           ImmutableList.of(aggregate.getGroupSet()),
           aggregate.getAggCallList());
+    }
+  }
+
+  /**
+   * An aggregate and the projection that computes its arguments, sent together where the host accepts the
+   * source's own DECIMAL arithmetic in an aggregate ({@code DecimalArithmetic}). {@code SUM(price / 3)}
+   * over a database that divides at a scale of its own is one row for each group with other last digits, or
+   * every row to be divided here.
+   *
+   * <p>{@link ProjectRule} can't send such a projection alone, since it does not see what reads it. This
+   * rule does: each expression the source answers with other digits is only ever summed, averaged, counted
+   * or compared for its least or greatest. Anywhere else a digit decides more than a digit: which rows a
+   * {@code FILTER} keeps, which values a {@code DISTINCT} or a grouping tells apart, the order of a list.
+   */
+  private static final class AggregateArgumentsRule
+      extends org.apache.calcite.plan.RelRule<ChalkRuleConfig> {
+    private final SourceConvention convention;
+    private final PushdownGate gate;
+    private final PushdownGate arguments;
+
+    AggregateArgumentsRule(SourceConvention convention, PushdownGate gate, PushdownGate arguments) {
+      this(
+          ChalkRuleConfig.of(
+              "PushAggregateArgumentsRule:" + convention.sourceId(),
+              b ->
+                  b.operand(LogicalAggregate.class)
+                      .oneInput(b1 -> b1.operand(LogicalProject.class).anyInputs()),
+              config -> new AggregateArgumentsRule(config, convention, gate, arguments)),
+          convention,
+          gate,
+          arguments);
+    }
+
+    private AggregateArgumentsRule(
+        ChalkRuleConfig config, SourceConvention convention, PushdownGate gate, PushdownGate arguments) {
+      super(config);
+      this.convention = convention;
+      this.gate = gate;
+      this.arguments = arguments;
+    }
+
+    @Override
+    public void onMatch(org.apache.calcite.plan.RelOptRuleCall call) {
+      LogicalAggregate aggregate = call.rel(0);
+      LogicalProject project = call.rel(1);
+      org.apache.calcite.util.ImmutableBitSet.Builder others =
+          org.apache.calcite.util.ImmutableBitSet.builder();
+      for (int i = 0; i < project.getProjects().size(); i++) {
+        if (!gate.pushable(project.getProjects().get(i))) {
+          others.set(i);
+        }
+      }
+      org.apache.calcite.util.ImmutableBitSet itsOwn = others.build();
+      // With none, the two ordinary rules send all there is to send.
+      if (itsOwn.isEmpty()
+          || !onlyAggregated(aggregate, itsOwn)
+          || !AggregateRule.takes(aggregate, convention, gate)) {
+        return;
+      }
+      RelNode input = ProjectRule.push(project, convention, arguments);
+      if (input != null) {
+        call.transformTo(AggregateRule.pushed(aggregate, input, convention));
+      }
+    }
+
+    /** Whether nothing but the digits of an aggregate's answer comes of these columns. */
+    private static boolean onlyAggregated(
+        LogicalAggregate aggregate, org.apache.calcite.util.ImmutableBitSet columns) {
+      if (aggregate.getGroupSet().intersects(columns)) {
+        return false;
+      }
+      for (AggregateCall measure : aggregate.getAggCallList()) {
+        if (measure.hasFilter() && columns.get(measure.filterArg)) {
+          return false;
+        }
+        if (measure.getArgList().stream().noneMatch(columns::get)
+            && measure.getCollation().getFieldCollations().stream()
+                .noneMatch(key -> columns.get(key.getFieldIndex()))) {
+          continue;
+        }
+        boolean digitsAlone =
+            switch (measure.getAggregation().getKind()) {
+              case SUM, SUM0, AVG, MIN, MAX, COUNT -> !measure.isDistinct();
+              default -> false;
+            };
+        if (!digitsAlone || measure.distinctKeys != null) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 

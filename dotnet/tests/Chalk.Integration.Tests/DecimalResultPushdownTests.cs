@@ -60,13 +60,16 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>Each statement answers what ChalkQL's reference executor answers over the same rows.</summary>
+    /// <summary>
+    /// Each statement answers what ChalkQL's reference executor answers over the same rows, to the digit,
+    /// where the host is strict.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Places))]
     public async Task A_rounded_decimal_result_answers_as_chalkql_answers_it(string place)
     {
         SkipUnless(place);
-        await using var engine = await EngineAsync(place);
+        await using var engine = await EngineAsync(place, DecimalArithmetic.Strict);
         await using var here = await EngineAsync("reference");
 
         var failures = new List<string>();
@@ -116,6 +119,137 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         "SELECT id, a + 1.5, e + 1.5, e * 2 FROM amounts",
         "SELECT id FROM amounts WHERE a + 12345.6789012345 = 24691.357802469",
     ];
+
+    /// <summary>
+    /// By default a database's own arithmetic may answer an aggregate, whose last digits can then differ, and
+    /// nothing else: every other statement still answers to the digit, on every path a host reads by.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task By_default_only_the_last_digits_of_an_aggregate_can_differ(string place)
+    {
+        SkipUnless(place);
+        await using var engine = await EngineAsync(place);
+        await using var here = await EngineAsync("reference");
+
+        var failures = new List<string>();
+        foreach (var sql in Statements.Concat(Boundaries).Concat(Aggregates))
+        {
+            var expected = await AnswerAsync(here, sql);
+            var got = await AnswerAsync(engine, sql);
+            if (Aggregates.Contains(sql) ? !Near(got, expected) : got != expected)
+            {
+                failures.Add($"{sql}\n   answered {got}\n   not      {expected}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// A host that accepts the source's arithmetic anywhere is still answered, near what ChalkQL answers: no
+    /// value is refused where it is read, and none is SQLite's quotient of two integers, 7 / 2 = 3.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task The_sources_arithmetic_accepted_anywhere_differs_in_its_last_digits(string place)
+    {
+        SkipUnless(place);
+        await using var engine = await EngineAsync(place, DecimalArithmetic.Source);
+        await using var here = await EngineAsync("reference");
+
+        var failures = new List<string>();
+        foreach (var sql in Aggregates.Append("SELECT id, a / 3, e / 7, e / 4, a * 2, a * b, a / NULLIF(i, 0) FROM amounts"))
+        {
+            var expected = await AnswerAsync(here, sql);
+            var got = await AnswerAsync(engine, sql);
+            if (!Near(got, expected))
+            {
+                failures.Add($"{sql}\n   answered {got}\n   not      {expected}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// What the setting is for: by default DuckDB groups and answers one row for each group, and only to a
+    /// strict host does it send every row. PostgreSQL divides as ChalkQL does, so it groups for both. SQLite's
+    /// doubles hold fewer digits than a quotient is declared with, so it groups only where its arithmetic is
+    /// accepted anywhere.
+    /// </summary>
+    [Theory]
+    [InlineData("postgresql", DecimalArithmetic.Strict, true)]
+    [InlineData("postgresql", DecimalArithmetic.SourceInAggregates, true)]
+    [InlineData("duckdb", DecimalArithmetic.Strict, false)]
+    [InlineData("duckdb", DecimalArithmetic.SourceInAggregates, true)]
+    [InlineData("duckdb-arrow", DecimalArithmetic.SourceInAggregates, true)]
+    [InlineData("duckdb", DecimalArithmetic.Source, true)]
+    [InlineData("sqlite", DecimalArithmetic.Strict, false)]
+    [InlineData("sqlite", DecimalArithmetic.SourceInAggregates, false)]
+    [InlineData("sqlite", DecimalArithmetic.Source, true)]
+    public async Task A_sum_of_quotients_is_grouped_where_the_host_accepts_the_arithmetic(
+        string place, DecimalArithmetic accepted, bool grouped)
+    {
+        SkipUnless(place);
+        await using var engine = await EngineAsync(place, accepted);
+
+        var sent = await SentAsync(engine, "SELECT i, SUM(a / 3) AS s FROM amounts GROUP BY i");
+
+        Assert.Equal(grouped, sent.Contains("GROUP BY", StringComparison.Ordinal));
+        Assert.Equal(grouped, sent.Contains("SUM(", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Why a filter stays ChalkQL's by default. DuckDB divides as doubles, so a third of 12345.6789012345 is
+    /// not 4115.2263004115 there, and the row a host asked for would not be answered.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_filter_over_a_quotient_answers_the_same_rows_everywhere_by_default(string place)
+    {
+        SkipUnless(place);
+        await using var engine = await EngineAsync(place);
+
+        Assert.Equal("5", await AnswerAsync(engine, Boundaries[0]));
+    }
+
+    /// <summary>Filters, groupings and joins a digit decides, in a database's own arithmetic.</summary>
+    private static readonly string[] Boundaries =
+    [
+        "SELECT id FROM amounts WHERE a / 3 = 4115.2263004115",
+        "SELECT id FROM amounts WHERE a / 3 >= 4115.2263004115",
+        "SELECT id, a / 3, a / 7, e / 7, a / NULLIF(i, 0) FROM amounts",
+        "SELECT a / 3, COUNT(*) FROM amounts GROUP BY a / 3",
+        "SELECT COUNT(DISTINCT a / 3) FROM amounts",
+        "SELECT i, SUM(CASE WHEN a / 3 = 4115.2263004115 THEN e END) FROM amounts GROUP BY i",
+        "SELECT i, SUM(e) FILTER (WHERE a / 3 = 4115.2263004115) FROM amounts GROUP BY i",
+        "SELECT x.id, y.id FROM amounts x JOIN amounts y ON x.a / 3 = y.a / 3",
+    ];
+
+    /// <summary>Aggregates over what a database may compute its own way.</summary>
+    private static readonly string[] Aggregates =
+    [
+        "SELECT i, SUM(a / 3), AVG(a / 3), MIN(a / 3), MAX(a / 3), COUNT(a / 3) FROM amounts GROUP BY i",
+        "SELECT SUM(a / 7), SUM(e / 7), AVG(e / 3) FROM amounts",
+        "SELECT SUM(a / NULLIF(i, 0)) FROM amounts",
+        "SELECT i, SUM(e / 3) FROM amounts WHERE a * 2 > 0.0000000001 GROUP BY i HAVING SUM(e / 3) > 0",
+        "SELECT STDDEV_POP(e), VAR_POP(e), STDDEV_SAMP(a) FROM amounts",
+    ];
+
+    /// <summary>Whether two answers have the same rows and columns, with numbers alike to nine places.</summary>
+    private static bool Near(string got, string expected)
+    {
+        string[][] left = Split(got), right = Split(expected);
+        return left.Length == right.Length && left.Zip(right).All(rows =>
+            rows.First.Length == rows.Second.Length && rows.First.Zip(rows.Second).All(values =>
+                values.First == values.Second
+                || (decimal.TryParse(values.First, NumberStyles.Float, CultureInfo.InvariantCulture, out var one)
+                    && decimal.TryParse(values.Second, NumberStyles.Float, CultureInfo.InvariantCulture, out var other)
+                    && Math.Abs(one - other) < 0.000000001m)));
+
+        static string[][] Split(string answer) => [.. answer.Split(' ').Select(row => row.Split(':'))];
+    }
 
     /// <summary>
     /// Written down once, so a change that moved every place at once is seen: five in the tenth place rounds
@@ -198,6 +332,61 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         Assert.DoesNotContain("/ 3", await SentAsync(engine, "SELECT id, a / 3 AS r FROM amounts"), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// MySQL, and a database ChalkQL has not measured, group a sum of quotients by default and not for a
+    /// strict host. Neither is ever sent a division by a column that may be zero. Planned only: MySQL's
+    /// answers were measured on 8.4.13 and 9.7.4.
+    /// </summary>
+    [Theory]
+    [InlineData("mysql")]
+    [InlineData("mssql")]
+    public async Task A_planned_dialect_groups_a_sum_of_quotients_unless_the_host_is_strict(string dialect)
+    {
+        SkipUnless("vectorised");
+        foreach (var accepted in new[] { DecimalArithmetic.Strict, DecimalArithmetic.SourceInAggregates, DecimalArithmetic.Source })
+        {
+            var profile = new DialectProfileDescriptor
+            {
+                Dialect = dialect,
+                Quoting = IdentifierQuoting.DoubleQuote,
+                QuotedCasing = IdentifierCasing.Unchanged,
+                UnquotedCasing = IdentifierCasing.Unchanged,
+                MaxNumericPrecision = dialect == "mysql" ? 65u : 38u,
+                MaxTimestampPrecision = 6,
+                DefaultNullCollation = NullCollation.Low,
+                ParameterPlaceholder = ParameterPlaceholder.NamedAt,
+                DecimalArithmetic = accepted,
+            };
+            await using var engine = await CreateAsync(
+                dialect + accepted,
+                new AdoSourceBuilder("db", () => throw new InvalidOperationException("planning only"), "db")
+                    .Dialect(profile)
+                    .Capabilities(AdoCapabilities.For(profile))
+                    .AddTable(
+                        "amounts",
+                        [
+                            new() { Name = "i", Type = ChalkType.Int32(nullable: true) },
+                            new() { Name = "a", Type = ChalkType.Decimal(15, 4, nullable: true) },
+                        ])
+                    .Build());
+
+            var sent = await SentAsync(engine, "SELECT i, SUM(a / 3) AS s FROM amounts GROUP BY i");
+            var filtered = await SentAsync(engine, "SELECT i FROM amounts WHERE a / 3 > 1");
+            var unguarded = await SentAsync(engine, "SELECT i, SUM(a / i) AS s FROM amounts GROUP BY i");
+
+            Assert.Equal(accepted != DecimalArithmetic.Strict, sent.Contains("GROUP BY", StringComparison.Ordinal));
+            Assert.Equal(accepted != DecimalArithmetic.Strict, sent.Contains(" / 3 AS DECIMAL(26, 15)))", StringComparison.Ordinal));
+            Assert.Equal(accepted == DecimalArithmetic.Source, filtered.Contains(" / 3", StringComparison.Ordinal));
+            Assert.DoesNotContain(" / ", unguarded, StringComparison.Ordinal);
+
+            // MySQL holds the square of a DECIMAL(15, 4) exactly, so a strict host has it grouped there too.
+            var deviation = await SentAsync(engine, "SELECT i, STDDEV_POP(a) AS s FROM amounts GROUP BY i");
+            Assert.Equal(
+                dialect == "mysql" || accepted != DecimalArithmetic.Strict,
+                deviation.Contains("GROUP BY", StringComparison.Ordinal));
+        }
+    }
+
     private static DialectProfileDescriptor MySql { get; } = new()
     {
         Dialect = "mysql",
@@ -254,12 +443,13 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         }
     }
 
-    private async Task<ChalkEngine> EngineAsync(string place) => await CreateAsync(place, place switch
+    /// <summary>An engine over one place; what it <paramref name="accepts"/> is left unsaid where null.</summary>
+    private async Task<ChalkEngine> EngineAsync(string place, DecimalArithmetic? accepts = null) => await CreateAsync(place + accepts, place switch
     {
-        "sqlite" => await SqliteAsync(),
-        "duckdb" => await DuckAsync(arrow: false),
-        "duckdb-arrow" => await DuckAsync(arrow: true),
-        "postgresql" => await PostgresAsync(),
+        "sqlite" => await SqliteAsync(DialectProfiles.Sqlite.With(decimalArithmetic: accepts)),
+        "duckdb" => await DuckAsync(arrow: false, DialectProfiles.DuckDb.With(decimalArithmetic: accepts)),
+        "duckdb-arrow" => await DuckAsync(arrow: true, DialectProfiles.DuckDb.With(decimalArithmetic: accepts)),
+        "postgresql" => await PostgresAsync(DialectProfiles.PostgreSql.With(decimalArithmetic: accepts)),
         _ => new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("amounts", Amounts).Build(),
     });
 
@@ -286,7 +476,7 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
 
     private static int _databases;
 
-    private async Task<ISourceRuntime> PostgresAsync()
+    private async Task<ISourceRuntime> PostgresAsync(DialectProfileDescriptor profile)
     {
         var connection = postgres.Fixture.CreateDatabase(
             "amounts_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
@@ -295,13 +485,13 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         await using var create = new NpgsqlCommand(Table, db);
         await create.ExecuteNonQueryAsync();
         return new AdoSourceBuilder("db", NpgsqlFactory.Instance, connection)
-            .Dialect(DialectProfiles.PostgreSql)
-            .Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql))
+            .Dialect(profile)
+            .Capabilities(AdoCapabilities.For(profile))
             .DiscoverTables("public")
             .Build();
     }
 
-    private async Task<ISourceRuntime> DuckAsync(bool arrow)
+    private async Task<ISourceRuntime> DuckAsync(bool arrow, DialectProfileDescriptor profile)
     {
         var path = NewFile("duckdb");
         await using (var connection = new DuckDBConnection("DataSource=" + path))
@@ -313,12 +503,13 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         }
 
         var builder = DuckDbSources.AddDuckDbSource("db", "DataSource=" + path)
-            .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+            .Dialect(profile)
+            .Capabilities(AdoCapabilities.For(profile))
             .DiscoverTables();
         return (arrow ? builder.UseArrowReader() : builder).Build();
     }
 
-    private async Task<ISourceRuntime> SqliteAsync()
+    private async Task<ISourceRuntime> SqliteAsync(DialectProfileDescriptor profile)
     {
         var path = NewFile("sqlite");
         await using (var connection = new SqliteConnection("Data Source=" + path))
@@ -330,8 +521,8 @@ public sealed class DecimalResultPushdownTests(SharedSidecar sidecar, SharedPost
         }
 
         return new AdoSourceBuilder("db", SqliteFactory.Instance, "Data Source=" + path, "main")
-            .Dialect(DialectProfiles.Sqlite)
-            .Capabilities(AdoCapabilities.For(DialectProfiles.Sqlite))
+            .Dialect(profile)
+            .Capabilities(AdoCapabilities.For(profile))
             .DiscoverTables()
             .Build();
     }

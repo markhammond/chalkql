@@ -355,12 +355,9 @@ public final class SourceSql {
       // F340, F377: a DECIMAL result cast into its declared scale, and a division by such a constant
       // multiplied by its reciprocal. Before the exact division, which writes every other.
       RelNode scaled =
-          SourceDialects.writesRoundedDecimals(dialect)
-              ? substitute(
-                  divided,
-                  rel ->
-                      chalk.planner.plan.DecimalResults.shuttle(rel.getCluster().getRexBuilder(), dialect))
-              : divided;
+          substitute(
+              divided,
+              rel -> chalk.planner.plan.DecimalResults.shuttle(rel.getCluster().getRexBuilder(), dialect));
       // F377: a DECIMAL quotient written to be computed exactly and rounded once into its scale.
       RelNode exact =
           SourceDialects.writesDecimalDivisionExactly(dialect)

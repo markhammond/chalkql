@@ -3,6 +3,7 @@ package chalk.planner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import chalk.ir.v1.DecimalArithmetic;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -1054,6 +1055,147 @@ class GeneratedSqlTest {
           .contains(" + 1.5 AS ")
           .doesNotContain("CAST(");
     }
+  }
+
+  private static DialectProfile accepting(DecimalArithmetic arithmetic, DialectProfile profile) {
+    return profile.toBuilder().setDecimalArithmetic(arithmetic).build();
+  }
+
+  /**
+   * An aggregate over arithmetic a database does its own way is one row for each group by default, in the
+   * database's digits, and every row to a host that is strict. Unset is the default. A database that
+   * answers as ChalkQL does is sent the same either way.
+   */
+  @Test
+  void an_aggregate_takes_the_databases_own_decimal_arithmetic_unless_the_host_is_strict() {
+    String sql = "SELECT symbol, SUM(vwap / 3) AS s, AVG(vwap / 3) AS a, MAX(vwap / 3) AS m FROM db.bars GROUP BY symbol";
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile(), ansiProfile())) {
+      for (DecimalArithmetic lenient :
+          List.of(
+              DecimalArithmetic.DECIMAL_ARITHMETIC_UNSPECIFIED,
+              DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
+              DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
+        assertThat(remoteQuery(accepting(lenient, profile), sql).getQueryText())
+            .as(profile.getDialect() + " " + lenient)
+            .containsPattern("(?i)SUM\\(CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)\\)")
+            .contains("GROUP BY");
+      }
+      assertThat(
+              remoteQuery(accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT, profile), sql).getQueryText())
+          .as(profile.getDialect())
+          .containsIgnoringCase("vwap")
+          .doesNotContain("/ 3")
+          .doesNotContain("GROUP BY");
+    }
+    for (DecimalArithmetic any :
+        List.of(
+            DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT,
+            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
+            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
+      assertThat(remoteQuery(accepting(any, TestCatalogs.postgresProfile()), sql).getQueryText())
+          .as(any.name())
+          .contains("SUM(CAST(DIV(")
+          .contains("GROUP BY");
+      assertThat(
+              remoteQuery(
+                      accepting(any, TestCatalogs.duckDbProfile()),
+                      "SELECT symbol, SUM(vwap / 4) AS s FROM db.bars GROUP BY symbol")
+                  .getQueryText())
+          .as(any.name())
+          .contains("SUM(CAST(\"vwap\" * 0.25 AS DECIMAL(38, 20)))");
+    }
+  }
+
+  /**
+   * By default nothing but an aggregate's answer comes of a database's own digits: a filter, a grouping, a
+   * select list, a DISTINCT, and a condition inside an aggregate all stay ChalkQL's. A host that accepts
+   * them anywhere has them sent.
+   */
+  @Test
+  void what_decides_a_row_or_a_group_stays_chalkqls_by_default() {
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile())) {
+      for (String sql :
+          List.of(
+              "SELECT vwap / 3 AS q FROM db.bars",
+              "SELECT symbol FROM db.bars WHERE vwap / 3 > 2",
+              "SELECT symbol, SUM(vwap / 7) AS s FROM db.bars WHERE vwap / 3 > 2 GROUP BY symbol",
+              "SELECT vwap / 3 AS k, SUM(vwap / 3) AS s FROM db.bars GROUP BY vwap / 3",
+              "SELECT symbol, SUM(vwap / 7) AS s, COUNT(DISTINCT vwap / 3) AS d FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(vwap) FILTER (WHERE vwap / 3 > 2) AS s FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(CASE WHEN vwap / 3 > 2 THEN vwap / 7 END) AS s FROM db.bars GROUP BY symbol",
+              "SELECT symbol, SUM(CAST(vwap / 3 AS BIGINT)) AS s FROM db.bars GROUP BY symbol")) {
+        assertThat(remoteQuery(profile, sql).getQueryText())
+            .as(profile.getDialect() + ": " + sql)
+            .containsIgnoringCase("vwap")
+            .doesNotContain("/ 3")
+            .doesNotContain("/ 7");
+      }
+      DialectProfile anywhere = accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE, profile);
+      assertThat(remoteQuery(anywhere, "SELECT vwap / 3 AS q FROM db.bars WHERE vwap / 3 > 2").getQueryText())
+          .as(profile.getDialect())
+          .containsPattern("SELECT CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\)")
+          .containsPattern("WHERE CAST\\(\\W?vwap\\W? / 3 AS DECIMAL\\(38, \\d+\\)\\) > 2");
+    }
+  }
+
+  /**
+   * A host that accepts other digits has accepted nothing else: a division whose divisor may be zero, and
+   * a product DuckDB refuses for any values, stay with ChalkQL at every setting.
+   */
+  @Test
+  void what_a_database_would_refuse_is_never_sent_whatever_the_host_accepts() {
+    String places =
+        "SELECT symbol, SUM(CAST(vwap AS DECIMAL(38, 20)) * CAST(vwap AS DECIMAL(38, 20))) AS p FROM db.bars GROUP BY symbol";
+    for (DecimalArithmetic any :
+        List.of(
+            DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT,
+            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE_IN_AGGREGATES,
+            DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE)) {
+      for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), mysqlProfile(), sqlServerProfile())) {
+        assertThat(
+                remoteQuery(
+                        accepting(any, profile),
+                        "SELECT symbol, SUM(vwap / trade_count) AS s FROM db.bars GROUP BY symbol")
+                    .getQueryText())
+            .as(profile.getDialect() + " " + any)
+            .doesNotContain(" / ");
+      }
+      assertThat(remoteQuery(accepting(any, TestCatalogs.duckDbProfile()), places).getQueryText())
+          .as(any.name())
+          .doesNotContain("SUM(");
+    }
+  }
+
+  /**
+   * The squares {@code VAR_POP} sums are of {@code CAST(vwap AS DECIMAL(38, s))}, which has no more whole
+   * digits than {@code vwap} has. So MySQL holds each exactly, and is sent them for a strict host too.
+   */
+  @Test
+  void a_cast_that_only_widens_adds_no_digits_to_what_mysql_must_hold() {
+    assertThat(
+            remoteQuery(
+                    accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_STRICT, mysqlProfile()),
+                    "SELECT symbol, VAR_POP(vwap) AS v FROM db.bars GROUP BY symbol")
+                .getQueryText())
+        .contains("SUM(CAST(CAST(\"vwap\" AS DECIMAL(38, ")
+        .contains("GROUP BY");
+  }
+
+  /**
+   * SQLite's doubles hold fifteen digits, and a quotient is declared with more, so it is sent one only to a
+   * host that accepts its arithmetic anywhere: rounded, as its cast rounds nothing, and of a double, as it
+   * divides 10.00 by 3 as integers.
+   */
+  @Test
+  void sqlite_is_sent_a_quotient_only_where_its_arithmetic_is_accepted_anywhere() {
+    String sql = "SELECT symbol, SUM(vwap / 3) AS s FROM db.bars GROUP BY symbol";
+    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText()).doesNotContain("SUM(");
+    assertThat(
+            remoteQuery(
+                    accepting(DecimalArithmetic.DECIMAL_ARITHMETIC_SOURCE, TestCatalogs.sqliteProfile()), sql)
+                .getQueryText())
+        .containsPattern("SUM\\(ROUND\\(CAST\\(\"vwap\" AS DOUBLE\\) / 3, \\d+\\)\\)")
+        .contains("GROUP BY");
   }
 
   /**
