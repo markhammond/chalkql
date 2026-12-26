@@ -209,6 +209,7 @@ internal sealed class ScalarValue
     /// </remarks>
     public object? ToHost() => IsNull ? null : Type.Kind switch
     {
+        TypeKind.Bool => Integer != 0,
         TypeKind.Date => DateOnly.FromDayNumber((int)Integer + 719_162),
         TypeKind.Time => new TimeOnly(Integer * TimeSpan.TicksPerMicrosecond),
         // In whole numbers: a nanosecond count of today is past 2^53, where a double cannot hold

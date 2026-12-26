@@ -71,6 +71,27 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
         Assert.Equal(3L, ordinal.ExecuteScalar());
     }
 
+    /// <summary>
+    /// An optional filter, <c>@id IS NULL OR Id = @id</c>, takes a number or <see cref="DBNull"/>,
+    /// which leaves it out (F447). The parameter states no type, and is one parameter written twice.
+    /// </summary>
+    [Fact]
+    public async Task An_optional_filter_is_left_out_by_a_null()
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var command = new ChalkCommand(
+            "SELECT COUNT(*) FROM trades WHERE (@id IS NULL OR Id = @id) AND (@symbol IS NULL OR Symbol = @symbol)",
+            connection);
+        var id = command.Parameters.AddWithValue("@id", 3);
+        var symbol = command.Parameters.AddWithValue("@symbol", DBNull.Value);
+
+        Assert.Equal(1L, command.ExecuteScalar());
+        id.Value = DBNull.Value;
+        symbol.Value = "EUR";
+        Assert.Equal(4L, command.ExecuteScalar());
+    }
+
     /// <summary>A list bound to a parameter after <c>IN</c> expands into the list, as ChalkQL expands it.</summary>
     [Fact]
     public async Task A_list_after_IN_expands()

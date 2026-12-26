@@ -124,6 +124,8 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
    * Set for each statement before it is validated.
    */
   private List<@Nullable RelDataType> declaredParameterTypes = List.of();
+  private List<Integer> parameterSameAs = List.of();
+  private ParameterUses parameterUses = new ParameterUses(List.of());
   private @Nullable SqlNode validatedSqlNode;
 
   /** Creates a driver over a framework config, as {@code Frameworks.getPlanner} creates Calcite's. */
@@ -365,9 +367,11 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   @Override
   public SqlNode validate(SqlNode sqlNode) throws ValidationException {
     ensure(State.STATE_3_PARSED);
+    this.parameterUses = new ParameterUses(parameterSameAs);
     this.validator = createSqlValidator(createCatalogReader());
     try {
       validatedSqlNode = validator.validate(sqlNode);
+      parameterUses.settle(validatedSqlNode, validator);
     } catch (RuntimeException e) {
       throw new ValidationException(e);
     }
@@ -389,6 +393,17 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     this.declaredParameterTypes = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(types));
   }
 
+  /**
+   * Says which parameters of the next statement are one parameter the statement wrote more than once,
+   * for a use that gives its parameter no type to take another's (F447).
+   *
+   * @param sameAs for each {@code ?}, the index of the first {@code ?} bound to the same value; empty
+   *     where nothing repeats
+   */
+  public void repeatParameters(List<Integer> sameAs) {
+    this.parameterSameAs = List.copyOf(sameAs);
+  }
+
   public @Nullable SqlValidator validator() {
     return validator;
   }
@@ -408,8 +423,10 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       throw new RuntimeException("Need to call #validate() first");
     }
 
-    return requireNonNull(validator, "validator")
-        .getParameterRowType(requireNonNull(validatedSqlNode, "validatedSqlNode"));
+    return ParameterUses.rowType(
+        requireNonNull(validatedSqlNode, "validatedSqlNode"),
+        requireNonNull(validator, "validator"),
+        getTypeFactory());
   }
 
   @SuppressWarnings("deprecation")
@@ -529,6 +546,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   private SqlValidator createSqlValidator(CalciteCatalogReader catalogReader) {
     final SqlOperatorTable opTab = SqlOperatorTables.chain(operatorTable, catalogReader);
     final List<@Nullable RelDataType> declared = declaredParameterTypes;
+    final ParameterUses parameterUses = this.parameterUses;
     return new CalciteSqlValidator(
         opTab,
         catalogReader,
@@ -562,13 +580,73 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
               operand -> typeOrNull(scope, operand),
               parameter -> declaredType(parameter) != null);
         }
+        if (node.getKind() == org.apache.calcite.sql.SqlKind.CAST_NOT_NULL) {
+          // COALESCE(?, id) is CASE WHEN ? IS NOT NULL THEN <this>(?) ELSE id END by now. Calcite's
+          // mark that a value is not NULL asks its operand for no type, and it is the branch's (F447).
+          inferUnknownTypes(
+              inferredType, scope, ((org.apache.calcite.sql.SqlCall) node).operand(0));
+          return;
+        }
         if (node instanceof org.apache.calcite.sql.fun.SqlCase branches) {
           inferWithinBranches(scope, branches);
         }
         if (node instanceof org.apache.calcite.sql.SqlCall comparison) {
           inferAcrossRows(scope, comparison);
+          inferFromList(scope, comparison);
+          parameterUses.tested(comparison, use -> typeOf(use) == null);
         }
         super.inferUnknownTypes(inferredType, scope, node);
+      }
+
+      /**
+       * A parameter on the left of {@code IN} takes the type of what it is looked for in (F447): the
+       * type a list's values share, or a query's one column. Calcite takes the first operand that has
+       * a type, and asked a list for its own, which it has not. A list of parameters alone says
+       * nothing, and the parameter is refused as any other without a type is.
+       */
+      private void inferFromList(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope,
+          org.apache.calcite.sql.SqlCall call) {
+        if ((call.getKind() != org.apache.calcite.sql.SqlKind.IN
+                && call.getKind() != org.apache.calcite.sql.SqlKind.NOT_IN)
+            || !(call.operand(0) instanceof org.apache.calcite.sql.SqlDynamicParam parameter)
+            || typeOf(parameter) != null) {
+          return;
+        }
+
+        SqlNode among = call.operand(1);
+        RelDataType type;
+        if (among instanceof org.apache.calcite.sql.SqlNodeList list) {
+          type = sharedType(scope, list.getList());
+        } else {
+          type = typeOrNull(scope, among);
+          if (type != null && type.isStruct()) {
+            type = type.getFieldCount() == 1 ? type.getFieldList().get(0).getType() : null;
+          }
+        }
+
+        if (type == null) {
+          throw newValidationError(
+              parameter, org.apache.calcite.util.Static.RESOURCE.dynamicParamIllegal());
+        }
+        inferUnknownTypes(type, scope, parameter);
+      }
+
+      /** The type these values share, the parameters among them aside; or null where they share none. */
+      private @Nullable RelDataType sharedType(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope, List<SqlNode> values) {
+        List<RelDataType> types = new ArrayList<>();
+        for (SqlNode value : values) {
+          if (holdsParameter(value) || org.apache.calcite.sql.SqlUtil.isNullLiteral(value, true)) {
+            continue;
+          }
+          RelDataType type = typeOrNull(scope, value);
+          if (type != null
+              && type.getSqlTypeName() != org.apache.calcite.sql.type.SqlTypeName.UNKNOWN) {
+            types.add(type);
+          }
+        }
+        return types.isEmpty() ? null : getTypeFactory().leastRestrictive(types);
       }
 
       /**

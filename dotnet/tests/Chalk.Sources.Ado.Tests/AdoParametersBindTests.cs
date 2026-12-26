@@ -71,6 +71,28 @@ public sealed class AdoParametersBindTests
     }
 
     /// <summary>
+    /// A NULL binds with its type, for a server that asks what <c>? IS NULL</c> tests (F447); with the
+    /// classic type that means the same where the provider refuses it, and without one where that is
+    /// refused too.
+    /// </summary>
+    [Theory]
+    [InlineData(TypeKind.I32, false, DbType.Int32)]
+    [InlineData(TypeKind.Timestamp, false, DbType.DateTime2)]
+    [InlineData(TypeKind.I32, true, DbType.Int32)]
+    [InlineData(TypeKind.Timestamp, true, DbType.DateTime)]
+    [InlineData(TypeKind.I8, true, DbType.Int16)]
+    [InlineData(TypeKind.Uuid, true, UntypedNull)]
+    public void A_null_value_binds_with_its_type(TypeKind kind, bool classic, DbType expected)
+    {
+        using var command = MakeCommand(classic);
+
+        AdoParameters.Bind(command, MakeRequest(["p0"], [null], [new ChalkType(kind, true)]));
+
+        Assert.Equal(DBNull.Value, command.Parameters[0].Value);
+        Assert.Equal(expected, command.Parameters[0].DbType);
+    }
+
+    /// <summary>
     /// The <see cref="DbType"/> each parameter gets, through either overload, is
     /// <see cref="AdoTypeMapping.ToDbType"/> of its Chalk type — a representative kind from each
     /// family the mapping names, rather than the whole table (<c>AdoTypeMatrixTests</c> already
@@ -135,7 +157,11 @@ public sealed class AdoParametersBindTests
         Assert.Equal("a", command.Parameters[0].Value);
     }
 
-    private static DbCommand MakeCommand() => new FakeProvider().Connect().CreateCommand();
+    /// <summary>What a parameter says its type is before anything sets one.</summary>
+    private const DbType UntypedNull = default;
+
+    private static DbCommand MakeCommand(bool classic = false) =>
+        new FakeProvider { RefusesModernParameters = classic }.Connect().CreateCommand();
 
     private static RemoteFetchRequest MakeRequest(
         IReadOnlyList<string> names, IReadOnlyList<object?> values, IReadOnlyList<ChalkType> types) =>

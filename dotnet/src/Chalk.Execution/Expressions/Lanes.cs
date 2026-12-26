@@ -90,8 +90,20 @@ internal readonly ref struct RawLanes
         ? !ScalarIsNull
         : _validity.IsEmpty || BitUtility.GetBit(_validity, _offset + row);
 
+    /// <summary>
+    /// The lane of a NULL constant: zeros, as a fixed-width NULL reads. A kernel computes every lane
+    /// and leaves validity to say which count, so a NULL has to have one.
+    /// </summary>
+    private static ReadOnlySpan<byte> NullLane => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
     public static RawLanes From(in Vector vector, int width) => vector.IsScalar
-        ? new RawLanes(vector.Scalar.ReadBytes(), default, 0, width, scalar: true, vector.Scalar.IsNull)
+        ? new RawLanes(
+            vector.Scalar.IsNull ? NullLane[..width] : vector.Scalar.ReadBytes(),
+            default,
+            0,
+            width,
+            scalar: true,
+            vector.Scalar.IsNull)
         : new RawLanes(
             vector.View.RawLanes(width),
             vector.View.ValidityBits(),

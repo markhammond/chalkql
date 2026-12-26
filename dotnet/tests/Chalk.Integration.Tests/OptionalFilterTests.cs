@@ -1,0 +1,327 @@
+using System.Globalization;
+using Chalk.Catalog;
+using Chalk.Client;
+using Chalk.Ir;
+using Chalk.Sources;
+using Chalk.Sources.Ado;
+using Chalk.Sources.DuckDb;
+using Chalk.Sources.Poco;
+using Chalk.TestKit;
+using DuckDB.NET.Data;
+using Microsoft.Data.Sqlite;
+using Npgsql;
+
+namespace Chalk.Integration.Tests;
+
+/// <summary>
+/// A parameter of every type, in every place that gives it none of its own (F447): tested by
+/// <c>IS NULL</c>, in <c>COALESCE</c>, and on the left of <c>IN</c>. The commonest is the optional
+/// filter, <c>@id IS NULL OR id = @id</c>, which took the test's parameter for text and refused a
+/// number or a date bound to it. Each statement runs with a value and with NULL, in process and over
+/// every database, against rows chosen by the rule written out here.
+/// </summary>
+[Collection(SidecarCollection.Name)]
+public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres postgres)
+{
+    private sealed record Deal(
+        int Id, long? Qty, decimal? Price, double? Score, string? Code, DateOnly? Day, DateTime? AtTime, bool? Flag);
+
+    // The last deal has nothing but its id.
+    private static readonly Deal[] Deals =
+    [
+        new(1, 5_000_000_000, 1.50m, 0.5, "a", new(2026, 1, 1), new(2026, 1, 1, 9, 0, 0), true),
+        new(2, 20, 2.50m, 1.5, "b", new(2026, 1, 2), new(2026, 1, 2, 9, 30, 0), false),
+        new(3, 20, 2.50m, 2.5, "b", new(2026, 1, 2), new(2026, 1, 3, 10, 0, 0), true),
+        new(4, null, null, null, null, null, null, null),
+    ];
+
+    /// <summary>Each column, its cell, and the value looked for in it.</summary>
+    private static readonly (string Column, Func<Deal, object?> Cell, object Value)[] Columns =
+    [
+        ("id", d => d.Id, 2),
+        ("qty", d => d.Qty, 5_000_000_000),
+        ("price", d => d.Price, 2.50m),
+        ("score", d => d.Score, 1.5),
+        ("code", d => d.Code, "b"),
+        ("day", d => d.Day, new DateOnly(2026, 1, 2)),
+        ("at_time", d => d.AtTime, new DateTime(2026, 1, 3, 10, 0, 0)),
+        ("flag", d => d.Flag, true),
+    ];
+
+    /// <summary>
+    /// Each place, with <c>{0}</c> for the column, and SQL's answer there for a cell and a value:
+    /// null where a NULL leaves it unknown, which keeps no row.
+    /// </summary>
+    private static readonly (string Where, Func<object?, object?, bool?> Keeps)[] Places =
+    [
+        ("@x IS NULL OR {0} = @x", (cell, x) => x is null ? true : Same(cell, x)),
+        ("{0} = @x OR @x IS NULL", (cell, x) => x is null ? true : Same(cell, x)),
+        ("@x IS NOT NULL AND {0} <> @x", (cell, x) => x is null ? false : !Same(cell, x)),
+        ("CASE WHEN @x IS NULL THEN {0} IS NULL ELSE {0} = @x END", (cell, x) => x is null ? cell is null : Same(cell, x)),
+        ("@x IS NULL OR id IN (SELECT id FROM db.deals WHERE {0} = @x)", (cell, x) => x is null ? true : Same(cell, x)),
+        ("{0} = COALESCE(@x, {0})", (cell, x) => Same(cell, x ?? cell)),
+        ("COALESCE(@x, {0}) = {0}", (cell, x) => Same(cell, x ?? cell)),
+        ("@x IN ({0}, NULL)", (cell, x) => Same(cell, x) is true ? true : null),
+        ("@x NOT IN ({0})", (cell, x) => !Same(cell, x)),
+        ("@x IN (SELECT {0} FROM db.deals) AND {0} = @x", (cell, x) => Same(cell, x)),
+    ];
+
+    private static bool? Same(object? cell, object? x) => cell is null || x is null ? null : cell.Equals(x);
+
+    [Theory]
+    [InlineData(ExecutionEngine.Vectorised)]
+    [InlineData(ExecutionEngine.Reference)]
+    public async Task A_parameter_takes_its_type_from_beside_it_in_process(ExecutionEngine executor)
+    {
+        await using var engine = await EngineAsync("poco", Poco(), executor);
+        await CheckAsync(engine);
+    }
+
+    [Fact]
+    public async Task A_parameter_takes_its_type_from_beside_it_in_sqlite()
+    {
+        await using var engine = await EngineAsync("sqlite", await SqliteAsync());
+        await CheckAsync(engine);
+        await SentAsync(engine);
+    }
+
+    [Fact]
+    public async Task A_parameter_takes_its_type_from_beside_it_in_duckdb()
+    {
+        await using var engine = await EngineAsync("duckdb", await DuckDbAsync());
+        await CheckAsync(engine);
+        await SentAsync(engine);
+    }
+
+    [Fact]
+    public async Task A_parameter_takes_its_type_from_beside_it_in_postgresql()
+    {
+        Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync("postgresql", await PostgresAsync());
+        await CheckAsync(engine);
+        await SentAsync(engine);
+    }
+
+    /// <summary>Two filters, each optional, in the four ways a host can leave them out.</summary>
+    [Fact]
+    public async Task Two_optional_filters_are_each_optional()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+        var page = await engine.PrepareAsync(
+            "SELECT id FROM db.deals WHERE (@from IS NULL OR day >= @from) AND (@max IS NULL OR price < @max) ORDER BY id");
+        var from = new DateOnly(2026, 1, 2);
+
+        Assert.Equal([1, 2, 3, 4], await IdsAsync(engine, page, new { from = (DateOnly?)null, max = (decimal?)null }));
+        Assert.Equal([2, 3], await IdsAsync(engine, page, new { from = (DateOnly?)from, max = (decimal?)null }));
+        Assert.Equal([1], await IdsAsync(engine, page, new { from = (DateOnly?)null, max = (decimal?)2m }));
+        Assert.Empty(await IdsAsync(engine, page, new { from = (DateOnly?)from, max = (decimal?)2m }));
+        Assert.Equal(["DATE?", "DATE?", "DECIMAL", "DECIMAL"], page.ParameterTypes.Select(t => t.ToString().Split('(')[0]));
+    }
+
+    /// <summary>
+    /// A use that does give the parameter a type keeps it, and the test takes the first of them, so a
+    /// value must still suit every use (D408).
+    /// </summary>
+    [Fact]
+    public async Task A_value_must_still_suit_every_use()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+        var either = await engine.PrepareAsync(
+            "SELECT id FROM db.deals WHERE @x IS NULL OR id = @x OR score = @x ORDER BY id");
+
+        Assert.Equal(["I32?", "I32?", "FP64?"], either.ParameterTypes.Select(t => t.ToString()));
+        Assert.Equal([2], await IdsAsync(engine, either, new { x = 2 }));
+        await Assert.ThrowsAsync<ParameterBindingException>(() => IdsAsync(engine, either, new { x = 1.5 }));
+    }
+
+    /// <summary>
+    /// Where parameters stand on both sides of <c>IN</c> nothing says what any is. The refusal says
+    /// how to tell it, and a <c>CAST</c> or a declared type is enough.
+    /// </summary>
+    [Fact]
+    public async Task A_parameter_among_parameters_is_told_its_type()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+
+        var refused = await Assert.ThrowsAsync<PlanningException>(
+            async () => await engine.PrepareAsync("SELECT id FROM db.deals WHERE @me IN (@one, @two)"));
+        Assert.Contains("@me has nothing beside it to give it a type. Write CAST(@me AS", refused.Message, StringComparison.Ordinal);
+
+        var cast = await engine.PrepareAsync(
+            "SELECT id FROM db.deals WHERE CAST(@me AS VARCHAR) IN (@one, @two) AND id < 3 ORDER BY id");
+        Assert.Equal([1, 2], await IdsAsync(engine, cast, new { me = "b", one = "a", two = "b" }));
+        Assert.Empty(await IdsAsync(engine, cast, new { me = "c", one = "a", two = "b" }));
+    }
+
+    /// <summary>A declared type reaches a parameter in <c>COALESCE</c>, which counts it once.</summary>
+    [Fact]
+    public async Task A_declared_type_holds_in_coalesce()
+    {
+        await using var engine = await EngineAsync("poco", Poco());
+        var declared = await engine.PrepareAsync(
+            "SELECT id FROM db.deals WHERE score = COALESCE(@least, 0) OR id = @id ORDER BY id",
+            new PrepareOptions { ParameterTypes = [ChalkType.Float64(nullable: true), ChalkType.Int32()] });
+
+        Assert.Equal(["FP64?", "I32"], declared.ParameterTypes.Select(t => t.ToString()));
+        Assert.Equal([1, 2], await IdsAsync(engine, declared, new { least = 1.5, id = 1 }));
+    }
+
+    /// <summary>
+    /// Every type in every place: one plan prepared without values serves a value and NULL, and a
+    /// plan prepared with either gives the same rows.
+    /// </summary>
+    private static async Task CheckAsync(ChalkEngine engine)
+    {
+        var wrong = new List<string>();
+        foreach (var (where, keeps) in Places)
+        {
+            foreach (var (column, cell, value) in Columns)
+            {
+                var sql = "SELECT id FROM db.deals WHERE "
+                    + string.Format(CultureInfo.InvariantCulture, where, column) + " ORDER BY id";
+                try
+                {
+                    var plain = await engine.PrepareAsync(sql);
+                    foreach (var x in new[] { value, null })
+                    {
+                        var parameters = new Dictionary<string, object?> { ["x"] = x };
+                        var expected = Deals.Where(d => keeps(cell(d), x) is true).Select(d => d.Id).ToList();
+                        var hinted = await engine.PrepareAsync(sql, parameters);
+                        foreach (var prepared in new[] { plain, hinted })
+                        {
+                            var actual = await IdsAsync(engine, prepared, parameters);
+                            if (!expected.SequenceEqual(actual))
+                            {
+                                wrong.Add($"{sql} with {x ?? "NULL"}: [{string.Join(",", actual)}] for [{string.Join(",", expected)}]");
+                            }
+                        }
+                    }
+                }
+                catch (Exception refused) when (refused is ChalkException or ParameterBindingException)
+                {
+                    wrong.Add($"{sql}: {refused.Message.ReplaceLineEndings(" ")}");
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, $"{wrong.Count} wrong:\n" + string.Join("\n", wrong));
+    }
+
+    /// <summary>The database is sent the optional filter, and answers it.</summary>
+    private static async Task SentAsync(ChalkEngine engine)
+    {
+        var prepared = await engine.PrepareAsync("SELECT code FROM db.deals WHERE @id IS NULL OR id = @id");
+
+        var sent = Assert.Single(
+            PlanWalker.Rels(prepared.Plan.Root), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText;
+        Assert.Contains("WHERE", sent, StringComparison.Ordinal);
+        Assert.Contains("IS NULL OR", sent, StringComparison.Ordinal);
+        Assert.Equal(["I32?", "I32?"], prepared.ParameterTypes.Select(t => t.ToString()));
+    }
+
+    private static async Task<List<int>> IdsAsync(ChalkEngine engine, PreparedQuery prepared, object parameters)
+    {
+        await using var run = await engine.ExecuteAsync(prepared, parameters);
+        var ids = new List<int>();
+        await foreach (var batch in run.Batches)
+        {
+            using (batch)
+            {
+                ids.AddRange(Chalk.Arrow.RecordBatchExtensions.ToRows(batch)
+                    .Select(row => Convert.ToInt32(row[0], CultureInfo.InvariantCulture)));
+            }
+        }
+
+        return ids;
+    }
+
+    private async Task<ChalkEngine> EngineAsync(
+        string id, ISourceRuntime source, ExecutionEngine executor = ExecutionEngine.Vectorised)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        return await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = "optional-filters-" + id,
+            Sources = [source],
+            Planner = sidecar.CreatePlanner(),
+            Execution = new ExecutionOptions { Engine = executor },
+        });
+    }
+
+    private static PocoSource Poco() =>
+        new PocoSourceBuilder("db", "db")
+            .NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("deals", Deals, t => t.UniqueKey(d => d.Id))
+            .Build();
+
+    /// <summary>The deals as a script every database here reads.</summary>
+    private static string Script(string score, string atTime)
+    {
+        static string Text(object? value) => value switch
+        {
+            null => "NULL",
+            string s => $"'{s}'",
+            bool b => b ? "TRUE" : "FALSE",
+            DateOnly d => $"'{d:yyyy-MM-dd}'",
+            DateTime t => $"'{t:yyyy-MM-dd HH:mm:ss}'",
+            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+            _ => throw new ArgumentOutOfRangeException(nameof(value)),
+        };
+
+        return "CREATE TABLE deals (id INTEGER NOT NULL PRIMARY KEY, qty BIGINT, price DECIMAL(10, 2), "
+            + $"score {score}, code VARCHAR(10), day DATE, at_time {atTime}, flag BOOLEAN);"
+            + string.Concat(Deals.Select(d =>
+                $"INSERT INTO deals VALUES ({string.Join(", ", Columns.Select(c => Text(c.Cell(d))))});"));
+    }
+
+    private static readonly List<SqliteConnection> Alive = [];
+
+    private static async Task<AdoSource> SqliteAsync()
+    {
+        var connection = $"Data Source=chalk-optional-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var keep = new SqliteConnection(connection);
+        await keep.OpenAsync();
+        lock (Alive)
+        {
+            Alive.Add(keep);
+        }
+
+        await using var create = keep.CreateCommand();
+        create.CommandText = Script("DOUBLE", "TIMESTAMP");
+        await create.ExecuteNonQueryAsync();
+        return new AdoSourceBuilder("db", () => new SqliteConnection(connection), "db")
+            .Dialect(DialectProfiles.Sqlite)
+            .Capabilities(AdoCapabilities.For(DialectProfiles.Sqlite))
+            .DiscoverTables()
+            .Build();
+    }
+
+    private static async Task<ISourceRuntime> DuckDbAsync()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"chalk-optional-{Environment.ProcessId}-{Guid.NewGuid():N}.duckdb");
+        await using var connection = new DuckDBConnection("DataSource=" + path);
+        await connection.OpenAsync();
+        await using var create = connection.CreateCommand();
+        create.CommandText = Script("DOUBLE", "TIMESTAMP");
+        await create.ExecuteNonQueryAsync();
+        return DuckDbSources.AddDuckDbSource("db", "DataSource=" + path, "db")
+            .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
+            .DiscoverTables()
+            .Build();
+    }
+
+    private async Task<AdoSource> PostgresAsync()
+    {
+        var connectionString = postgres.Fixture.CreateDatabase("optional_filters_" + Environment.ProcessId);
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var create = new NpgsqlCommand(
+            "DROP TABLE IF EXISTS deals; " + Script("DOUBLE PRECISION", "TIMESTAMP"), connection);
+        await create.ExecuteNonQueryAsync();
+        return new AdoSourceBuilder("db", NpgsqlFactory.Instance, connectionString, "db")
+            .Dialect(DialectProfiles.PostgreSql)
+            .Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql))
+            .DiscoverTables("public")
+            .Build();
+    }
+}
