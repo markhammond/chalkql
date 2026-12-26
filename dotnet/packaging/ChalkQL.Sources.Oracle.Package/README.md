@@ -33,7 +33,8 @@ At build it opens one connection:
 What Oracle answers differently, ChalkQL writes around:
 
 - **The empty string.** Oracle stores `''` as NULL. A comparison with `''`, or with a string
-  parameter that may be empty, is sent in a form that answers as ChalkQL does. `TRIM`, `SUBSTRING`
+  parameter that may be empty, is sent in a form that answers as ChalkQL does. In a filter or a
+  join, `=`, `IN`, `LIKE`, `<` and `<=` answer alike and are sent as written. `TRIM`, `SUBSTRING`
   and `REPLACE`, which can make an empty string, stay in ChalkQL.
 - **Division.** An integer division is sent as `TRUNC(a / b)`, and a decimal one as a cast to its
   scale.

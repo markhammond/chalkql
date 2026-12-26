@@ -110,6 +110,27 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("LIKE an empty-string parameter", "SELECT id FROM ora.probe WHERE s LIKE ?", [""]),
         ("distinct from an empty-string parameter", "SELECT id FROM ora.probe WHERE s IS DISTINCT FROM ?", [""]),
         ("not distinct from a string parameter", "SELECT id FROM ora.probe WHERE s IS NOT DISTINCT FROM ?", ["pad"]),
+        ("not distinct from an empty-string parameter", "SELECT id FROM ora.probe WHERE s IS NOT DISTINCT FROM ?", [""]),
+        ("a list of string parameters", "SELECT id FROM ora.probe WHERE s IN (?, ?, ?)", ["a", "café", "pad"]),
+        ("a list with an empty string and a NULL", "SELECT id FROM ora.probe WHERE s IN (?, ?, ?)", ["a", "", null]),
+        ("a list of empty strings", "SELECT id FROM ora.probe WHERE s IN (?, ?)", ["", ""]),
+        ("a list with an empty string, or id 11", "SELECT id FROM ora.probe WHERE s IN (?, ?) OR id = 11", ["", "a"]),
+        ("a list with an empty literal", "SELECT id FROM ora.probe WHERE s IN ('a', '', 'pad')", null),
+        ("not in a list of string parameters", "SELECT id FROM ora.probe WHERE s NOT IN (?, ?)", ["a", "pad"]),
+        ("not in a list with an empty string", "SELECT id FROM ora.probe WHERE s NOT IN (?, ?)", ["a", ""]),
+        ("not in a list with a NULL", "SELECT id FROM ora.probe WHERE s NOT IN (?, ?)", ["a", null]),
+        ("not in a list of literals", "SELECT id FROM ora.probe WHERE s NOT IN ('a', 'pad', 'café')", null),
+        ("not in a list with an empty literal", "SELECT id FROM ora.probe WHERE s NOT IN ('a', '')", null),
+        ("NOT over a list and another condition", "SELECT id FROM ora.probe WHERE NOT (s IN (?, ?) AND i > 0)", ["", "a"]),
+        ("a list as a value", "SELECT id, s IN (?, ?) AS listed FROM ora.probe", ["", "a"]),
+        ("a list in CASE", "SELECT id, CASE WHEN s IN (?, ?) THEN 'y' ELSE 'n' END AS listed FROM ora.probe", ["", "a"]),
+        ("a list that is not true", "SELECT id FROM ora.probe WHERE (s IN (?, ?)) IS NOT TRUE", ["", "a"]),
+        ("NOT LIKE an empty-string parameter", "SELECT id FROM ora.probe WHERE s NOT LIKE ?", [""]),
+        ("NOT less than an empty-string parameter", "SELECT id FROM ora.probe WHERE NOT (s < ?)", [""]),
+        ("at or below an empty-string parameter, or id 1", "SELECT id FROM ora.probe WHERE s <= ? OR id = 1", [""]),
+        ("an outer join on an empty-string parameter", "SELECT a.id, b.id AS bid FROM ora.probe a LEFT JOIN ora.probe b ON a.id = b.id AND b.s = ?", [""]),
+        ("an outer join on a string parameter", "SELECT a.id, b.id AS bid FROM ora.probe a LEFT JOIN ora.probe b ON a.id = b.id AND b.s = ?", ["a"]),
+        ("no match for an empty-string parameter", "SELECT a.id FROM ora.probe a WHERE NOT EXISTS (SELECT 1 FROM ora.probe b WHERE b.id = a.id AND b.s = ?)", [""]),
         ("a boolean parameter", "SELECT id FROM ora.probe WHERE flag = ?", [true]),
         ("NOT a boolean column", "SELECT id FROM ora.probe WHERE NOT flag", null),
         ("a boolean column in CASE", "SELECT id, CASE WHEN flag THEN 'y' ELSE 'n' END AS f FROM ora.probe", null),
@@ -378,6 +399,60 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         }
 
         Assert.True(disagreements.Count == 0, string.Join("\n", disagreements));
+    }
+
+    /// <summary>
+    /// F442: a list of strings is sent to Oracle as one <c>IN</c> list, as a list of numbers is, so a
+    /// hinted one is planned once for every length. An empty string or a NULL in it matches no row.
+    /// </summary>
+    [Fact]
+    public async Task A_list_of_strings_is_one_list_and_one_plan()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema("chalk_codes");
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"codes\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"code\" VARCHAR2(12))",
+            "INSERT INTO \"codes\" SELECT level, CASE WHEN MOD(level, 10) > 0 THEN 'c' || MOD(level, 700) END FROM dual CONNECT BY level <= 3000");
+        string? CodeOf(int id) => id % 10 > 0 ? "c" + id % 700 : null;
+
+        var planner = new ListParameterPlansTests.CountingPlanner(sidecar.CreatePlanner());
+        await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = "oracle-codes",
+            Sources = [OracleSources.Builder("ora", connectionString, "ora").DiscoverTables("chalk_codes").Build()],
+            Planner = planner,
+        });
+        var prepared = await engine.PrepareAsync(
+            "SELECT id FROM ora.codes WHERE code IN @codes", new { codes = new[] { "c1", "c2", "c3" } }, ct: ct);
+        var plans = planner.Plans;
+
+        foreach (var length in new[] { 1, 3, 40, 900 })
+        {
+            string?[] codes = [.. Enumerable.Range(0, length).Select(i => i switch { 1 => "", 2 => null, _ => "c" + i * 3 })];
+            await using var execution = await engine.ExecuteAsync(prepared, new { codes }, ct: ct);
+            var ids = new List<long>();
+            await foreach (var batch in execution.Batches)
+            {
+                ids.AddRange(BatchReader.ToRows(batch).Select(r => Convert.ToInt64(r[0], System.Globalization.CultureInfo.InvariantCulture)));
+                batch.Dispose();
+            }
+
+            var expected = Enumerable.Range(1, 3000)
+                .Where(id => CodeOf(id) is { } code && codes.Contains(code)).Select(id => (long)id);
+            Assert.Equal(expected, ids.Order());
+            var sent = Assert.Single(PlanWalker.Rels(execution.Plan), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery;
+            if (length > 1)
+            {
+                Assert.Contains($"\"code\" IN ({string.Join(", ", Enumerable.Repeat("?", length))})", sent.QueryText, StringComparison.Ordinal);
+            }
+
+            Assert.Equal(length, sent.Parameters.Count);
+        }
+
+        Assert.Equal(plans, planner.Plans);
     }
 
     /// <summary>

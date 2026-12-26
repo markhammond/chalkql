@@ -88,8 +88,8 @@ public final class DifferingStrings {
 
   /**
    * The comparisons a UTF-16 column answers as Chalk does as stored: equality, its negation and
-   * {@code IS [NOT] DISTINCT FROM}, an {@code IN} list, and {@code IS [NOT] NULL}, over bare columns,
-   * literals and parameters.
+   * {@code IS [NOT] DISTINCT FROM}, an {@code IN} or a {@code NOT IN} list, and {@code IS [NOT]
+   * NULL}, over bare columns, literals and parameters.
    */
   public static boolean equalityAsStored(RexNode expression) {
     if (!(expression instanceof RexCall call)) {
@@ -98,8 +98,11 @@ public final class DifferingStrings {
     switch (call.getKind()) {
       case EQUALS, NOT_EQUALS, IS_DISTINCT_FROM, IS_NOT_DISTINCT_FROM, IS_NULL, IS_NOT_NULL -> {}
       case SEARCH -> {
-        if (!(call.getOperands().get(1) instanceof RexLiteral sarg)
-            || !sarg.getValueAs(org.apache.calcite.util.Sarg.class).isPoints()) {
+        if (!(call.getOperands().get(1) instanceof RexLiteral literal)) {
+          return false;
+        }
+        org.apache.calcite.util.Sarg<?> sarg = literal.getValueAs(org.apache.calcite.util.Sarg.class);
+        if (!sarg.isPoints() && !sarg.isComplementedPoints()) {
           return false;
         }
       }

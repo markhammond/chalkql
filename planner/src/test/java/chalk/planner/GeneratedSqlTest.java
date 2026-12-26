@@ -381,9 +381,9 @@ class GeneratedSqlTest {
 
   /**
    * Design 93: a string parameter, which may be {@code ''}, is compared beside a flag Chalk binds, 1
-   * when it is: {@code x > ?} becomes {@code x > ? OR (f = 1 AND x IS NOT NULL)} and {@code x = ?}
-   * becomes {@code x = ? AND (f = 0 OR x IS NULL)}. The flag is listed among the parameters as the
-   * expression Chalk computes, over the parameter it reads.
+   * when it is: {@code x > ?} becomes {@code x > ? OR (f = 1 AND x IS NOT NULL)} and {@code NOT (x LIKE
+   * ?)} becomes {@code NOT (x LIKE ? AND (f = 0 OR x IS NULL))}. The flag is listed among the
+   * parameters as the expression Chalk computes, over the parameter it reads.
    */
   @Test
   void oracle_is_sent_a_string_parameter_beside_its_empty_string_flag() {
@@ -395,10 +395,48 @@ class GeneratedSqlTest {
     assertThat(greater.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
     assertThat(greater.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
 
-    RemoteQuery equal = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol = ?");
-    assertThat(equal.getQueryText())
-        .contains("\"symbol\" = ? AND (? = 0 OR \"symbol\" IS NULL)");
-    assertThat(equal.getParametersList()).hasSize(2);
+    RemoteQuery unlike = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE NOT (symbol LIKE ?)");
+    assertThat(unlike.getQueryText()).contains("? = 0 OR \"symbol\" IS NULL");
+    assertThat(unlike.getParametersList()).hasSize(2);
+
+    // As a value, false and unknown are two answers.
+    RemoteQuery selected = remoteQuery(oracle, "SELECT symbol = ? AS same FROM db.bars");
+    assertThat(selected.getQueryText()).contains("? = 0 OR \"symbol\" IS NULL");
+  }
+
+  /**
+   * F442: in a filter or a join, through {@code AND} and {@code OR}, a comparison that {@code ''} makes
+   * unknown in Oracle and false in Chalk drops the row either way, so it is sent with no flag.
+   */
+  @Test
+  void oracle_is_sent_no_flag_where_it_would_change_no_row() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    for (String condition :
+        List.of(
+            "symbol = ?", "? = symbol", "symbol < ?", "symbol <= ?", "symbol LIKE ?", "symbol = ? AND volume > 5",
+            "symbol = ? OR volume > 5", "volume > 5 AND (volume < 9 OR symbol = ?)", "UPPER(symbol) = ?")) {
+      RemoteQuery sent = remoteQuery(oracle, "SELECT ts FROM db.bars WHERE " + condition);
+      assertThat(sent.getQueryText()).as(condition).contains("?").doesNotContain("? = 0").doesNotContain("IS NULL");
+      assertThat(sent.getParametersList()).as(condition).hasSize(1);
+    }
+  }
+
+  /** F442: a list of strings is one list, as a list of numbers is, unless a literal in it is {@code ''}. */
+  @Test
+  void oracle_is_sent_a_list_of_strings_as_one() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    assertThat(remoteQuery(oracle, "SELECT ts FROM db.bars WHERE symbol IN (?, ?, ?)").getQueryText())
+        .contains("\"symbol\" IN (?, ?, ?)");
+    assertThat(remoteQuery(oracle, "SELECT ts FROM db.bars WHERE volume > 5 OR symbol IN (?, ?, ?)").getQueryText())
+        .contains("\"symbol\" IN (?, ?, ?)");
+    assertThat(inDialect(oracle, "SELECT ts FROM db.bars WHERE symbol IN ('A', 'B', 'C')"))
+        .contains("\"symbol\" IN ('A', 'B', 'C')");
+    assertThat(inDialect(oracle, "SELECT ts FROM db.bars WHERE symbol NOT IN ('A', 'B', 'C')"))
+        .contains("\"symbol\" NOT IN ('A', 'B', 'C')");
+    assertThat(inDialect(oracle, "SELECT ts FROM db.bars WHERE symbol NOT IN ('A', '', 'C')")).doesNotContain("''");
+
+    // An empty string is not in the list for any row, and Oracle would answer NOT IN with no row.
+    assertThat(remoteQuery(oracle, "SELECT ts FROM db.bars WHERE symbol NOT IN (?, ?)").getParametersList()).hasSize(4);
   }
 
   /**

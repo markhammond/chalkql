@@ -377,7 +377,9 @@ public final class SourceSql {
           SourceDialects.storesEmptyStringAsNull(dialect)
               ? substitute(
                   rounded,
-                  rel -> new EmptyStrings(rel.getCluster().getRexBuilder(), derived, topLevel(rel)))
+                  rel ->
+                      new EmptyStrings(
+                          rel.getCluster().getRexBuilder(), derived, topLevel(rel), keeping(rel)))
               : rounded;
 
       // Design 93: before 23, Oracle tests a column of booleans, a NUMBER(1), by comparing it.
@@ -641,18 +643,30 @@ public final class SourceSql {
      * ?} as {@code (x = ? AND (f = 0 OR x IS NULL))}, which a flag of 1 makes false for every value
      * {@code x} holds; {@code x > ?} as {@code (x > ? OR (f = 1 AND x IS NOT NULL))}, which a flag of
      * 1 makes true for every one. Both keep the comparison itself as one side, so an index on
-     * {@code x} still answers it, a keyset page's cursor included. An {@code IN} list over strings is
-     * written as the comparisons it stands for first.
+     * {@code x} still answers it, a keyset page's cursor included.
+     *
+     * <p>The flag is left out where it would change no row (F442). {@code x = ?}, {@code x < ?},
+     * {@code x <= ?} and {@code x LIKE ?} are unknown in the database for {@code ''} and false in
+     * Chalk, and a filter or a join drops a row for either, through any {@code AND} and {@code OR}.
+     * Under a {@code NOT} or as a value the two differ, and the flag stays. So a list of string
+     * parameters in a filter is one {@code IN} list, as a list of numbers is, and so is a list of
+     * literals anywhere, unless one of them is {@code ''}.
      */
     private static final class EmptyStrings extends RexShuttle {
       private final RexBuilder rexBuilder;
       private final Map<Integer, RexNode> derived;
       private final Set<RexNode> topLevel;
+      private final Set<RexNode> keeping;
 
-      EmptyStrings(RexBuilder rexBuilder, Map<Integer, RexNode> derived, Set<RexNode> topLevel) {
+      EmptyStrings(
+          RexBuilder rexBuilder,
+          Map<Integer, RexNode> derived,
+          Set<RexNode> topLevel,
+          Set<RexNode> keeping) {
         this.rexBuilder = rexBuilder;
         this.derived = derived;
         this.topLevel = topLevel;
+        this.keeping = keeping;
       }
 
       @Override
@@ -660,6 +674,9 @@ public final class SourceSql {
         boolean standsAlone = topLevel.contains(call);
         if (call.getKind() == SqlKind.SEARCH
             && org.apache.calcite.sql.type.SqlTypeUtil.inCharFamily(call.getOperands().get(0).getType())) {
+          if (listOfNonEmpty(call)) {
+            return super.visitCall(call);
+          }
           return org.apache.calcite.rex.RexUtil.expandSearch(rexBuilder, null, call).accept(this);
         }
         RexNode visited = super.visitCall(call);
@@ -694,6 +711,10 @@ public final class SourceSql {
             default -> rexBuilder.makeCall(
                 trueForEveryValue ? SqlStdOperatorTable.EQUALS : SqlStdOperatorTable.NOT_EQUALS, x, x);
           };
+        }
+
+        if (keeping.contains(call) && falseForEmpty(kind)) {
+          return comparison;
         }
 
         RexNode flag = flag((org.apache.calcite.rex.RexDynamicParam) value);
@@ -745,6 +766,35 @@ public final class SourceSql {
                       rexBuilder.makeCall(SqlStdOperatorTable.EQUALS, flag, zero),
                       rexBuilder.makeCall(SqlStdOperatorTable.IS_NULL, x)));
         };
+      }
+
+      /** Whether a comparison of this kind with {@code ''} is false for every value but NULL. */
+      private static boolean falseForEmpty(SqlKind kind) {
+        return switch (kind) {
+          case EQUALS, LESS_THAN, LESS_THAN_OR_EQUAL, LIKE -> true;
+          default -> false;
+        };
+      }
+
+      /** Whether {@code search} is an {@code IN} or a {@code NOT IN} list with no {@code ''} in it. */
+      private static boolean listOfNonEmpty(RexCall search) {
+        org.apache.calcite.util.Sarg<?> sarg =
+            ((org.apache.calcite.rex.RexLiteral) search.getOperands().get(1))
+                .getValueAs(org.apache.calcite.util.Sarg.class);
+        if (sarg == null || !(sarg.isPoints() || sarg.isComplementedPoints())) {
+          return false;
+        }
+        for (com.google.common.collect.Range<?> range : sarg.rangeSet.asRanges()) {
+          if (range.hasLowerBound() && emptyText(range.lowerEndpoint())
+              || range.hasUpperBound() && emptyText(range.upperEndpoint())) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      private static boolean emptyText(Comparable<?> endpoint) {
+        return !(endpoint instanceof org.apache.calcite.util.NlsString text) || text.getValue().isEmpty();
       }
 
       private static boolean special(RexNode node) {
@@ -909,6 +959,24 @@ public final class SourceSql {
         conjuncts.addAll(org.apache.calcite.plan.RelOptUtil.conjunctions(condition));
       }
       return conjuncts;
+    }
+
+    /**
+     * The conditions a filter's or a join's condition is made of through {@code AND} and {@code OR}, by
+     * identity; empty for any other node. A row is dropped alike where one is false and where it is
+     * unknown, since neither {@code AND} nor {@code OR} turns either into true.
+     */
+    private static Set<RexNode> keeping(RelNode rel) {
+      Set<RexNode> conditions = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+      java.util.ArrayDeque<RexNode> next = new java.util.ArrayDeque<>(topLevel(rel));
+      while (!next.isEmpty()) {
+        RexNode condition = next.pop();
+        conditions.add(condition);
+        if (condition.getKind() == SqlKind.AND || condition.getKind() == SqlKind.OR) {
+          next.addAll(((RexCall) condition).getOperands());
+        }
+      }
+      return conditions;
     }
 
     private static RelNode substitute(
