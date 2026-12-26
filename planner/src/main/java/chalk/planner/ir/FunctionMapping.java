@@ -88,6 +88,7 @@ public final class FunctionMapping {
     map.put("SUBSTRING", FunctionId.FUNCTION_ID_SUBSTRING);
     map.put("CHAR_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
     map.put("CHARACTER_LENGTH", FunctionId.FUNCTION_ID_CHAR_LENGTH);
+    map.put("OCTET_LENGTH", FunctionId.FUNCTION_ID_OCTET_LENGTH);
     map.put("LTRIM", FunctionId.FUNCTION_ID_LTRIM);
     map.put("RTRIM", FunctionId.FUNCTION_ID_RTRIM);
     map.put("REPLACE", FunctionId.FUNCTION_ID_REPLACE);
@@ -113,6 +114,8 @@ public final class FunctionMapping {
     map.put("PRESENT", FunctionId.FUNCTION_ID_PRESENT);
     // The pass's own guard round a rule's condition (F302), never a statement's.
     map.put("$CHALK$GUARDED", FunctionId.FUNCTION_ID_GUARDED);
+    // F465: a cast's cut to its length, the first characters of a text.
+    map.put("$CHALK$CUT", FunctionId.FUNCTION_ID_SUBSTRING);
     return Map.copyOf(map);
   }
 

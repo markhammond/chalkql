@@ -108,7 +108,8 @@ public final class SourceSql {
         new SourceRelToSqlConverter(dialect)
             .visitRoot(SourceRelToSqlConverter.forDialect(pushed, dialect, derived));
     // Never a star (F35): the source would answer with its physical columns in its own order.
-    SqlNode node = SelectStar.named(result.asStatement(), pushed);
+    SqlNode node =
+        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
 
     SqlString written =
         node.toSqlString(

@@ -225,6 +225,21 @@ public final class PlanErrors {
   /** Calcite's words for a parameter that nothing around it gives a type, as in {@code SELECT ?}. */
   static final String UNTYPED_PARAMETER = "Illegal use of dynamic parameter";
 
+  /**
+   * Whether Calcite refused a call for its operands' types, bytes where it wants text or beside text:
+   * {@code Cannot apply '=' to arguments of type '<VARBINARY> = <VARCHAR>'. Supported form(s): …}.
+   */
+  private static boolean mixesBytesAndText(String message) {
+    int from = message.indexOf("Cannot apply '");
+    int forms = message.indexOf("Supported form(s)");
+    if (from < 0 || forms < from) {
+      return false;
+    }
+    String given = message.substring(from, forms);
+    return given.contains("BINARY")
+        && (given.contains("CHAR(") || given.contains("CHAR>") || message.substring(forms).contains("<CHARACTER>"));
+  }
+
   private static StatusRuntimeException validation(CalciteContextException context) {
     String message = message(context);
     if (message.endsWith(UNTYPED_PARAMETER)) {
@@ -232,6 +247,9 @@ public final class PlanErrors {
       message +=
           ": nothing beside the parameter gives it a type. Write CAST(? AS DOUBLE), say, or declare its"
               + " type with the statement's parameter types.";
+    } else if (mixesBytesAndText(message)) {
+      message +=
+          ". " + chalk.planner.plan.ChalkTypeCoercion.KEPT_APART + ".";
     }
     return build(
         Status.INVALID_ARGUMENT,

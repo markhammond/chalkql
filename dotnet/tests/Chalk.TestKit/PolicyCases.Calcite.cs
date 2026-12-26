@@ -498,17 +498,6 @@ public static partial class PolicyCases
                 + "row. Eight rows: the same join as c03. A plan that cannot be found is "
                 + "the failure this case looks for; the rows are only there to say the join "
                 + "is the one c03 counted.",
-            Disputed = new PolicyAdjudication(
-                "the statement VALIDATION: SQL parse error at line 4, column 13 to "
-                    + "line 4, column 15: Encountered \"one\" at line 4, column 13. Was "
-                    + "expecting one of: \"MEASURE\" ... <QUOTED_STRING> ... "
-                    + "<BRACKET_QUOTED_IDENTIFIER> ... <QUOTED_IDENTIFIER> ... "
-                    + "<BACK_QUOTED_IDENTIFIER> ... <BIG_QUERY_BACK_QUOTED_IDENTIFIER> ... "
-                    + "<HYPHENATED_IDENTIFIER> ... <IDENTIFIER> ... "
-                    + "<UNICODE_QUOTED_IDENTIFIER> ...",
-                "the statement rows",
-                "Neither: the corpus's own SQL meeting this dialect, where AS one "
-                    + "does not parse."),
         },
         new PolicyBatteryCase
         {

@@ -971,6 +971,9 @@ public final class PlannerPipeline implements AutoCloseable {
       chalk.planner.entitlement.TaintCheck.logical(logical);
     }
 
+    // D415: ANY_VALUE as MIN, once the pass has read the name the statement wrote.
+    logical = AnyValues.rewrite(logical);
+
     // The statement's identity, before any rule (D342): the rules below read statistics in two
     // places, and this must not move with them.
     long logicalDigest = LogicalDigest.of(logical);

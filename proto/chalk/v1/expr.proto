@@ -256,6 +256,8 @@ enum FunctionId {
   FUNCTION_ID_SIGN = 35;
 
   // ---- string ----
+  // CONCAT, SUBSTRING and POSITION also take BINARY, in every operand that is not a number, and count
+  // bytes where they would count code points.
   // n-ary (>= 2).
   FUNCTION_ID_CONCAT = 40;
   // Unicode simple case mapping, culture-invariant.
@@ -279,6 +281,8 @@ enum FunctionId {
   // (value, affix) -> BOOL, code point for code point; an empty affix is true.
   FUNCTION_ID_STARTS_WITH = 51;
   FUNCTION_ID_ENDS_WITH = 52;
+  // (BINARY) -> I32: how many bytes it holds.
+  FUNCTION_ID_OCTET_LENGTH = 53;
 
   // ---- null handling ----
   // n-ary (>= 1): first non-NULL argument, else NULL.
