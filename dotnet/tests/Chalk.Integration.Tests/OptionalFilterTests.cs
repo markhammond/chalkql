@@ -86,6 +86,19 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         "{0} IS NOT DISTINCT FROM @x",
     ];
 
+    /// <summary>Uses in arithmetic, which only a number has. What stands around it says nothing of its type.</summary>
+    private static readonly string[] NumberValues = ["{0} * @x + 1", "MOD({0}, @x)"];
+
+    private static readonly string[] NumberConditions =
+    [
+        "{0} * @x > 4",
+        "{0} + @x BETWEEN 3 AND 5",
+        "ABS({0} - @x) IN (0, 1)",
+        "@x + {0} = {0} * @x",
+    ];
+
+    private static readonly string[] Numbers = ["id", "qty", "price", "score"];
+
     /// <summary>Every clause that takes an expression, with <c>{1}</c> for it.</summary>
     private static readonly string[] Clauses =
     [
@@ -303,8 +316,11 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         var forms =
             from place in Columns
             where columns.Contains(place.Column)
-            from form in Clauses.SelectMany(clause => Values.Concat(Conditions).Select(use => (Clause: clause, Use: use)))
-                .Concat(ConditionClauses.SelectMany(clause => Conditions.Select(use => (Clause: clause, Use: use))))
+            let number = Numbers.Contains(place.Column)
+            let values = number ? Values.Concat(NumberValues) : Values
+            let conditions = number ? Conditions.Concat(NumberConditions) : Conditions
+            from form in Clauses.SelectMany(clause => values.Concat(conditions).Select(use => (Clause: clause, Use: use)))
+                .Concat(ConditionClauses.SelectMany(clause => conditions.Select(use => (Clause: clause, Use: use))))
             select (place.Column, place.Value, form.Clause, form.Use);
         var wrong = new System.Collections.Concurrent.ConcurrentBag<string>();
         var ran = 0;
@@ -364,7 +380,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         {
             "id" => "INTEGER",
             "qty" => "BIGINT",
-            "price" => "DECIMAL(10, 2)",
+            "price" => "DECIMAL(38, 10)",
             "score" => "DOUBLE",
             "code" => "VARCHAR(10)",
             "day" => "DATE",
