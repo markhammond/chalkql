@@ -28,6 +28,12 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     private const int FirstRowsCostedFrom = 19;
 
     /// <summary>
+    /// The first release measured to answer <c>? = 1 OR x = ?</c> through an index on <c>x</c>. 21c reads
+    /// the table for it, and for <c>? IS NULL OR x = ?</c> written by hand.
+    /// </summary>
+    private const int OptionalFilterSeeksFrom = 23;
+
+    /// <summary>
     /// The statements, each named for the difference it looks for, with its parameters. Two of the
     /// MySQL probes are left out as not about Oracle's answers: <c>CONCAT</c> in a predicate, which
     /// ChalkQL doesn't plan, and a division by zero, which ChalkQL refuses as Oracle does.
@@ -519,7 +525,7 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
                 continue;
             }
 
-            var (plan, gets) = await ReadAgainAsync(
+            var (plan, gets, _) = await ReadAgainAsync(
                 server, $"chalk_seek{rows}", $"FETCH NEXT {rows} ROWS ONLY", () => IdsAsync(engine, prepared, parameters, at: 1));
 
             // A seek reads a handful of blocks; reading the index from its start, or a union sorted, reads
@@ -536,7 +542,8 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 
     /// <summary>
     /// F443: an optional filter over a string is Oracle's to answer. ChalkQL computes the half that
-    /// switches it off, so Oracle reads the rows asked for through the index and not the whole table.
+    /// switches it off, so Oracle sends the rows asked for and not the whole table, and from 23ai reads
+    /// them through the index.
     /// </summary>
     [Theory]
     [InlineData("SELECT id, qty FROM ora.pages WHERE @w IS NULL OR w = @w", "chalk_opt1")]
@@ -562,8 +569,9 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 
         Assert.Equal([37_500L], await With("k0037500"));
         Assert.Equal([], await With("none"));
-        var (plan, gets) = await ReadAgainAsync(server, schema, "OR \"w\" =", () => With("k0037500"));
-        Assert.True(gets < 50, $"plan: {plan}; buffer gets: {gets}");
+        var (plan, gets, sent) = await ReadAgainAsync(server, schema, "OR \"w\" =", () => With("k0037500"));
+        Assert.Equal(1, sent);
+        Assert.True(gets < 50 || server.Major < OptionalFilterSeeksFrom, $"plan: {plan}; buffer gets: {gets}");
 
         // Switched off, or left on by a value that is not the switch, as ChalkQL answers for each.
         Assert.Equal(sql.Contains("= '' OR", StringComparison.Ordinal) ? 50_000 : 0, (await With("")).Count);
@@ -640,20 +648,20 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     /// more run of it reads. The first run's count includes what Oracle reads to parse the statement,
     /// which depends on what ran before it, so only a later run is counted.
     /// </summary>
-    private static async Task<(string Plan, long Gets)> ReadAgainAsync(
+    private static async Task<(string Plan, long Gets, long Sent)> ReadAgainAsync(
         OracleFixture server, string schema, string text, Func<Task> run)
     {
         var statement =
             $"FROM v$sql s WHERE s.parsing_schema_name = '{schema}' "
             + $"AND s.sql_text LIKE '%\"pages\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
-        long Gets() => long.Parse(server.Query("SELECT SUM(s.buffer_gets) " + statement).Trim(), Invariant);
-        var first = Gets();
+        long Total(string count) => long.Parse(server.Query($"SELECT SUM(s.{count}) " + statement).Trim(), Invariant);
+        var (gets, sent) = (Total("buffer_gets"), Total("rows_processed"));
         await run();
-        var gets = Gets() - first;
+        (gets, sent) = (Total("buffer_gets") - gets, Total("rows_processed") - sent);
         var plan = server.Query(
             "SELECT LISTAGG(p.operation || ' ' || p.options, ', ') WITHIN GROUP (ORDER BY p.id) "
             + "FROM v$sql_plan p WHERE (p.sql_id, p.child_number) IN (SELECT s.sql_id, s.child_number " + statement + ")");
-        return (plan, gets);
+        return (plan, gets, sent);
     }
 
     /// <summary>
