@@ -569,6 +569,9 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           org.apache.calcite.sql.validate.SqlValidatorScope scope,
           org.apache.calcite.sql.SqlNode node) {
         RelDataType type = typeOf(node);
+        if (type == null) {
+          type = parameterUses.settled(node);
+        }
         if (type != null) {
           setValidatedNodeType(node, type);
           return;

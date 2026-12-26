@@ -17,6 +17,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.util.SqlBasicVisitor;
 import org.apache.calcite.sql.validate.SqlValidator;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * A parameter tested by {@code IS NULL} takes the type of its other uses (F447). In {@code @id IS
@@ -29,10 +30,14 @@ import org.apache.calcite.sql.validate.SqlValidator;
  * changes. A use that does give the parameter a type keeps it (D408), and where uses differ the test
  * takes the first's: the value must suit them all, and NULL suits any. A parameter that is only
  * tested stays a {@code VARCHAR}.
+ *
+ * <p>What is settled holds from then on. Calcite infers a select list's types a second time, when it
+ * converts the statement, and would give the test its {@code VARCHAR} back.
  */
 final class ParameterUses {
   private final List<Integer> sameAs;
   private final Set<SqlNode> tested = Collections.newSetFromMap(new IdentityHashMap<>());
+  private final Map<SqlNode, RelDataType> settled = new IdentityHashMap<>();
 
   /**
    * @param sameAs for each {@code ?}, the index of the first {@code ?} bound to the same value; empty
@@ -51,25 +56,39 @@ final class ParameterUses {
     }
   }
 
-  /** Gives each parameter noted the type of its first other use, now that the statement has them. */
+  /** The type {@link #settle} gave this parameter, or null for one it gave none, and before it ran. */
+  @Nullable RelDataType settled(SqlNode node) {
+    return settled.get(node);
+  }
+
+  /**
+   * Gives each parameter noted the type of its first other use, now that the statement has them. In
+   * {@code COALESCE(?, id)} that is the {@code ?} itself, which a rewrite writes twice: one {@code ?}
+   * has one type.
+   */
   void settle(SqlNode validated, SqlValidator validator) {
     if (tested.isEmpty()) {
       return;
     }
 
+    Map<Integer, SqlDynamicParam> itself = new TreeMap<>();
     Map<Integer, SqlDynamicParam> typed = new TreeMap<>();
     each(
         validated,
         use -> {
           if (!tested.contains(use)) {
+            itself.putIfAbsent(use.getIndex(), use);
             typed.merge(
                 parameter(use), use, (one, other) -> other.getIndex() < one.getIndex() ? other : one);
           }
         });
     for (SqlNode test : tested) {
-      SqlDynamicParam use = typed.get(parameter((SqlDynamicParam) test));
+      SqlDynamicParam parameter = (SqlDynamicParam) test;
+      SqlDynamicParam use = itself.getOrDefault(parameter.getIndex(), typed.get(parameter(parameter)));
       if (use != null) {
-        validator.setValidatedNodeType(test, validator.getValidatedNodeType(use));
+        RelDataType type = validator.getValidatedNodeType(use);
+        settled.put(test, type);
+        validator.setValidatedNodeType(test, type);
       }
     }
   }

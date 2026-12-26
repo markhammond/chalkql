@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.CatalogContext;
+import chalk.ir.v1.Expr;
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
 import chalk.ir.v1.RemoteQuery;
@@ -14,6 +15,7 @@ import chalk.planner.ir.IrVersionGate;
 import chalk.planner.ir.RelToIr;
 import chalk.planner.plan.PlannerPipeline;
 import chalk.planner.plan.PushdownPolicy;
+import com.google.protobuf.Message;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -89,6 +91,28 @@ class ParameterUsesTest {
         .containsExactly("FP64", "I32", "FP64");
   }
 
+  /**
+   * The test keeps that type in a select list, whose types Calcite infers again as it converts the
+   * statement (F493): every use in the plan reads the type the plan declares for it.
+   */
+  @Test
+  void a_test_in_a_select_list_keeps_the_type_it_took() {
+    for (String sql :
+        List.of(
+            "SELECT ? IS NULL AS o, trade_count + ? AS e FROM bars",
+            "SELECT ? IS NULL AS o FROM bars WHERE trade_count = ?",
+            "SELECT *, ? IS NOT NULL AS o FROM bars WHERE trade_count = ?",
+            "SELECT CASE WHEN ? IS NULL THEN trade_count ELSE ? END AS e FROM bars",
+            "SELECT SUM(CASE WHEN ? IS NULL THEN trade_count ELSE ? END) AS e FROM bars",
+            "SELECT o FROM (SELECT ? IS NULL AS o, trade_count = ? AS e FROM bars) AS q WHERE e",
+            "WITH q AS (SELECT ? IS NULL AS o, trade_count = ? AS e FROM bars) SELECT o FROM q WHERE e",
+            "SELECT ? IS NULL AS o FROM bars WHERE trade_count = ? UNION ALL SELECT TRUE FROM bars")) {
+      assertThat(types(sql, 0, 0)).as(sql).containsExactly("I32", "I32");
+    }
+    assertThat(types("SELECT ? IS NULL AS o, ts > ? AS e FROM bars", 0, 0))
+        .containsExactly("TIMESTAMP", "TIMESTAMP");
+  }
+
   /** Two positional parameters are two, and a parameter only tested has nothing to take. */
   @Test
   void a_parameter_nothing_else_types_is_text() {
@@ -150,14 +174,51 @@ class ParameterUsesTest {
         .containsExactly("STRING", "STRING", "TIMESTAMP");
   }
 
+  /**
+   * In a select list too, and one {@code ?} has one type though a rewrite writes it twice: beside a
+   * use of another type it keeps the one {@code COALESCE} gives it.
+   */
+  @Test
+  void a_parameter_in_coalesce_has_one_type_wherever_it_stands() {
+    assertThat(types("SELECT COALESCE(?, trade_count) AS e FROM bars")).containsExactly("I32");
+    assertThat(types("SELECT DISTINCT COALESCE(?, ts) AS e FROM bars")).containsExactly("TIMESTAMP");
+    assertThat(types("SELECT COALESCE(?, trade_count) AS e FROM bars WHERE \"close\" = ?", 0, 0))
+        .containsExactly("I32", "FP64");
+    assertThat(
+            types("SELECT symbol FROM bars WHERE \"close\" = ? OR COALESCE(?, trade_count) = 3", 0, 0))
+        .containsExactly("FP64", "I32");
+  }
+
   // ---- helpers ----
 
   private static List<String> types(String sql, Integer... sameAs) {
     List<String> types = new ArrayList<>();
-    for (Type type : plan(TestCatalogs.declared(), sql, List.of(sameAs)).getParameterTypesList()) {
+    Plan plan = plan(TestCatalogs.declared(), sql, List.of(sameAs));
+    for (Type type : plan.getParameterTypesList()) {
       types.add(type.getKind().name().substring("TYPE_KIND_".length()));
     }
+    for (Expr use : uses(plan)) {
+      assertThat(use.getType().getKind())
+          .as("parameter %s in: %s", use.getParam().getIndex(), sql)
+          .isEqualTo(plan.getParameterTypes(use.getParam().getIndex()).getKind());
+    }
     return types;
+  }
+
+  /** Every expression of the plan that reads a parameter, wherever it stands. */
+  private static List<Expr> uses(Message message) {
+    List<Expr> found = new ArrayList<>();
+    if (message instanceof Expr expr && expr.getKindCase() == Expr.KindCase.PARAM) {
+      found.add(expr);
+    }
+    for (Object value : message.getAllFields().values()) {
+      for (Object one : value instanceof List<?> list ? list : List.of(value)) {
+        if (one instanceof Message inner) {
+          found.addAll(uses(inner));
+        }
+      }
+    }
+    return found;
   }
 
   private static RemoteQuery remote(String sql, Integer... sameAs) {
