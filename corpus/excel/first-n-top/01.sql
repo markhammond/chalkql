@@ -1,0 +1,1 @@
+select top 5 "Id", "Symbol", "Qty", "Price", "Day", "Desk" from "main"."trades" order by "Id"

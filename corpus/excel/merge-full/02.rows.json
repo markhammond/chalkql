@@ -1,0 +1,20 @@
+{
+  "Columns": [
+    "Code",
+    "Name"
+  ],
+  "Rows": [
+    [
+      "EUR",
+      "Euro"
+    ],
+    [
+      "GBP",
+      "Pound sterling"
+    ],
+    [
+      "JPY",
+      "Yen"
+    ]
+  ]
+}

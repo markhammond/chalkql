@@ -1,0 +1,178 @@
+#nullable enable
+Chalk.FlightSql.ChalkFlightSqlExtensions
+Chalk.FlightSql.ChalkFlightSqlOptions
+Chalk.FlightSql.ChalkFlightSqlOptions.AllowInsecureTransport.get -> bool
+Chalk.FlightSql.ChalkFlightSqlOptions.AllowInsecureTransport.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.FlightSql.ChalkFlightSqlOptions.AuthenticationSchemes.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.ChalkFlightSqlOptions() -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.ContextFor.get -> System.Func<Chalk.FlightSql.FlightSqlCaller!, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<Chalk.Client.RequestContext?>>?
+Chalk.FlightSql.ChalkFlightSqlOptions.ContextFor.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.get -> Chalk.Data.ChalkDataSourceOptions?
+Chalk.FlightSql.ChalkFlightSqlOptions.DataSource.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.HandleLifetime.get -> System.TimeSpan
+Chalk.FlightSql.ChalkFlightSqlOptions.HandleLifetime.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxConcurrentResults.get -> int
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxConcurrentResults.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxPreparedStatements.get -> int
+Chalk.FlightSql.ChalkFlightSqlOptions.MaxPreparedStatements.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.get -> System.TimeSpan?
+Chalk.FlightSql.ChalkFlightSqlOptions.StatementTimeout.init -> void
+Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.get -> System.Func<System.Security.Claims.ClaimsPrincipal!, string?>?
+Chalk.FlightSql.ChalkFlightSqlOptions.SubjectOf.init -> void
+Chalk.FlightSql.FlightSqlCaller
+Chalk.FlightSql.FlightSqlCaller.Address.get -> System.Net.IPAddress?
+Chalk.FlightSql.FlightSqlCaller.Address.init -> void
+Chalk.FlightSql.FlightSqlCaller.FlightSqlCaller() -> void
+Chalk.FlightSql.FlightSqlCaller.Subject.get -> string!
+Chalk.FlightSql.FlightSqlCaller.Subject.init -> void
+Chalk.FlightSql.FlightSqlCaller.User.get -> System.Security.Claims.ClaimsPrincipal!
+Chalk.FlightSql.FlightSqlCaller.User.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionDefaults
+Chalk.FlightSql.Sessions.ChalkSessionExtensions
+Chalk.FlightSql.Sessions.ChalkSessionOptions
+Chalk.FlightSql.Sessions.ChalkSessionOptions.ChalkSessionOptions() -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.CheckAddress.get -> bool
+Chalk.FlightSql.Sessions.ChalkSessionOptions.CheckAddress.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.FailedHandshakeWindow.get -> System.TimeSpan
+Chalk.FlightSql.Sessions.ChalkSessionOptions.FailedHandshakeWindow.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.IPv4PrefixLength.get -> int
+Chalk.FlightSql.Sessions.ChalkSessionOptions.IPv4PrefixLength.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.IPv6PrefixLength.get -> int
+Chalk.FlightSql.Sessions.ChalkSessionOptions.IPv6PrefixLength.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.KeyLifetime.get -> System.TimeSpan
+Chalk.FlightSql.Sessions.ChalkSessionOptions.KeyLifetime.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxFailedHandshakes.get -> int
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxFailedHandshakes.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxKeysPerSubject.get -> int
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxKeysPerSubject.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxSignInAge.get -> System.TimeSpan?
+Chalk.FlightSql.Sessions.ChalkSessionOptions.MaxSignInAge.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.RequiredAcr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.FlightSql.Sessions.ChalkSessionOptions.RequiredAcr.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.RequiredAmr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.FlightSql.Sessions.ChalkSessionOptions.RequiredAmr.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.SessionLifetime.get -> System.TimeSpan
+Chalk.FlightSql.Sessions.ChalkSessionOptions.SessionLifetime.init -> void
+Chalk.FlightSql.Sessions.ChalkSessionOptions.SignInUrl.get -> System.Uri!
+Chalk.FlightSql.Sessions.ChalkSessionOptions.SignInUrl.init -> void
+Chalk.FlightSql.Sessions.ChalkSessions
+Chalk.FlightSql.Sessions.ChalkSessions.CreateKeyAsync(string! subject, string! userName, string! label, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.FlightSql.Sessions.CreatedConnectionKey!>!
+Chalk.FlightSql.Sessions.ChalkSessions.EndSignInAsync(string! subject, string! signInId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Chalk.FlightSql.Sessions.ChalkSessions.ListKeysAsync(string! subject, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.ConnectionKeyRecord!>!>!
+Chalk.FlightSql.Sessions.ChalkSessions.ListSignInsAsync(string! subject, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.SignInRecord!>!>!
+Chalk.FlightSql.Sessions.ChalkSessions.Options.get -> Chalk.FlightSql.Sessions.ChalkSessionOptions!
+Chalk.FlightSql.Sessions.ChalkSessions.RevokeKeyAsync(string! subject, string! keyId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Chalk.FlightSql.Sessions.ChalkSessions.SignInAsync(Chalk.FlightSql.Sessions.SignInGrant! grant, System.Net.IPAddress? address, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.FlightSql.Sessions.ChalkSignIn!>!
+Chalk.FlightSql.Sessions.ChalkSessions.SignOutAsync(string! subject, System.Net.IPAddress! address, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Chalk.FlightSql.Sessions.ChalkSignIn
+Chalk.FlightSql.Sessions.ChalkSignIn.Accepted.get -> bool
+Chalk.FlightSql.Sessions.ChalkSignIn.Accepted.init -> void
+Chalk.FlightSql.Sessions.ChalkSignIn.ChalkSignIn() -> void
+Chalk.FlightSql.Sessions.ChalkSignIn.Refusal.get -> string?
+Chalk.FlightSql.Sessions.ChalkSignIn.Refusal.init -> void
+Chalk.FlightSql.Sessions.ChalkSignIn.Session.get -> Chalk.FlightSql.Sessions.SignInRecord?
+Chalk.FlightSql.Sessions.ChalkSignIn.Session.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.<Clone>$() -> Chalk.FlightSql.Sessions.ConnectionKeyRecord!
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.ConnectionKeyRecord() -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Created.get -> System.DateTimeOffset
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Created.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Equals(Chalk.FlightSql.Sessions.ConnectionKeyRecord? other) -> bool
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Expires.get -> System.DateTimeOffset
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Expires.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Hash.get -> System.ReadOnlyMemory<byte>
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Hash.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Id.get -> string!
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Id.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Label.get -> string!
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Label.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.LastUsed.get -> System.DateTimeOffset?
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.LastUsed.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Revoked.get -> System.DateTimeOffset?
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Revoked.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Subject.get -> string!
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.Subject.init -> void
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.UserName.get -> string!
+Chalk.FlightSql.Sessions.ConnectionKeyRecord.UserName.init -> void
+Chalk.FlightSql.Sessions.CreatedConnectionKey
+Chalk.FlightSql.Sessions.CreatedConnectionKey.CreatedConnectionKey() -> void
+Chalk.FlightSql.Sessions.CreatedConnectionKey.Key.get -> string!
+Chalk.FlightSql.Sessions.CreatedConnectionKey.Key.init -> void
+Chalk.FlightSql.Sessions.CreatedConnectionKey.Record.get -> Chalk.FlightSql.Sessions.ConnectionKeyRecord!
+Chalk.FlightSql.Sessions.CreatedConnectionKey.Record.init -> void
+Chalk.FlightSql.Sessions.IConnectionKeyStore
+Chalk.FlightSql.Sessions.IConnectionKeyStore.AddAsync(Chalk.FlightSql.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.IConnectionKeyStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.ConnectionKeyRecord?>
+Chalk.FlightSql.Sessions.IConnectionKeyStore.FindByHashAsync(System.ReadOnlyMemory<byte> hash, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.ConnectionKeyRecord?>
+Chalk.FlightSql.Sessions.IConnectionKeyStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.ConnectionKeyRecord!>!>
+Chalk.FlightSql.Sessions.IConnectionKeyStore.UpdateAsync(Chalk.FlightSql.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.ISignInStore
+Chalk.FlightSql.Sessions.ISignInStore.AddAsync(Chalk.FlightSql.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.ISignInStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.SignInRecord?>
+Chalk.FlightSql.Sessions.ISignInStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.SignInRecord!>!>
+Chalk.FlightSql.Sessions.ISignInStore.UpdateAsync(Chalk.FlightSql.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.AddAsync(Chalk.FlightSql.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.ConnectionKeyRecord?>
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.FindByHashAsync(System.ReadOnlyMemory<byte> hash, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.ConnectionKeyRecord?>
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.InMemoryConnectionKeyStore() -> void
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.ConnectionKeyRecord!>!>
+Chalk.FlightSql.Sessions.InMemoryConnectionKeyStore.UpdateAsync(Chalk.FlightSql.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.InMemorySignInStore
+Chalk.FlightSql.Sessions.InMemorySignInStore.AddAsync(Chalk.FlightSql.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.InMemorySignInStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.FlightSql.Sessions.SignInRecord?>
+Chalk.FlightSql.Sessions.InMemorySignInStore.InMemorySignInStore() -> void
+Chalk.FlightSql.Sessions.InMemorySignInStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.FlightSql.Sessions.SignInRecord!>!>
+Chalk.FlightSql.Sessions.InMemorySignInStore.UpdateAsync(Chalk.FlightSql.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.FlightSql.Sessions.SignInGrant
+Chalk.FlightSql.Sessions.SignInGrant.Acr.get -> string?
+Chalk.FlightSql.Sessions.SignInGrant.Acr.init -> void
+Chalk.FlightSql.Sessions.SignInGrant.Amr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.FlightSql.Sessions.SignInGrant.Amr.init -> void
+Chalk.FlightSql.Sessions.SignInGrant.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Chalk.FlightSql.Sessions.SignInGrant.Attributes.init -> void
+Chalk.FlightSql.Sessions.SignInGrant.AuthTime.get -> System.DateTimeOffset?
+Chalk.FlightSql.Sessions.SignInGrant.AuthTime.init -> void
+Chalk.FlightSql.Sessions.SignInGrant.SignInGrant() -> void
+Chalk.FlightSql.Sessions.SignInGrant.Subject.get -> string!
+Chalk.FlightSql.Sessions.SignInGrant.Subject.init -> void
+Chalk.FlightSql.Sessions.SignInGrant.UserName.get -> string!
+Chalk.FlightSql.Sessions.SignInGrant.UserName.init -> void
+Chalk.FlightSql.Sessions.SignInRecord
+Chalk.FlightSql.Sessions.SignInRecord.<Clone>$() -> Chalk.FlightSql.Sessions.SignInRecord!
+Chalk.FlightSql.Sessions.SignInRecord.Address.get -> string!
+Chalk.FlightSql.Sessions.SignInRecord.Address.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Chalk.FlightSql.Sessions.SignInRecord.Attributes.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.Ended.get -> System.DateTimeOffset?
+Chalk.FlightSql.Sessions.SignInRecord.Ended.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.Equals(Chalk.FlightSql.Sessions.SignInRecord? other) -> bool
+Chalk.FlightSql.Sessions.SignInRecord.Expires.get -> System.DateTimeOffset
+Chalk.FlightSql.Sessions.SignInRecord.Expires.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.Id.get -> string!
+Chalk.FlightSql.Sessions.SignInRecord.Id.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.SignInRecord() -> void
+Chalk.FlightSql.Sessions.SignInRecord.SignedIn.get -> System.DateTimeOffset
+Chalk.FlightSql.Sessions.SignInRecord.SignedIn.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.Subject.get -> string!
+Chalk.FlightSql.Sessions.SignInRecord.Subject.init -> void
+Chalk.FlightSql.Sessions.SignInRecord.UserName.get -> string!
+Chalk.FlightSql.Sessions.SignInRecord.UserName.init -> void
+const Chalk.FlightSql.Sessions.ChalkSessionDefaults.AuthenticationScheme = "ChalkSession" -> string!
+override Chalk.FlightSql.Sessions.ConnectionKeyRecord.Equals(object? obj) -> bool
+override Chalk.FlightSql.Sessions.ConnectionKeyRecord.GetHashCode() -> int
+override Chalk.FlightSql.Sessions.ConnectionKeyRecord.ToString() -> string!
+override Chalk.FlightSql.Sessions.CreatedConnectionKey.ToString() -> string!
+override Chalk.FlightSql.Sessions.SignInRecord.Equals(object? obj) -> bool
+override Chalk.FlightSql.Sessions.SignInRecord.GetHashCode() -> int
+override Chalk.FlightSql.Sessions.SignInRecord.ToString() -> string!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Client.ChalkEngine! engine, Chalk.FlightSql.ChalkFlightSqlOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.AddChalkFlightSql(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Entitlements.EntitledEngine! entitled, Chalk.FlightSql.ChalkFlightSqlOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.FlightSql.ChalkFlightSqlExtensions.MapChalkFlightSql(this Microsoft.AspNetCore.Routing.IEndpointRouteBuilder! endpoints) -> Microsoft.AspNetCore.Builder.IEndpointConventionBuilder!
+static Chalk.FlightSql.Sessions.ChalkSessionExtensions.AddChalkSessions(this Microsoft.AspNetCore.Authentication.AuthenticationBuilder! builder, Chalk.FlightSql.Sessions.ChalkSessionOptions! options) -> Microsoft.AspNetCore.Authentication.AuthenticationBuilder!
+static Chalk.FlightSql.Sessions.ConnectionKeyRecord.operator !=(Chalk.FlightSql.Sessions.ConnectionKeyRecord? left, Chalk.FlightSql.Sessions.ConnectionKeyRecord? right) -> bool
+static Chalk.FlightSql.Sessions.ConnectionKeyRecord.operator ==(Chalk.FlightSql.Sessions.ConnectionKeyRecord? left, Chalk.FlightSql.Sessions.ConnectionKeyRecord? right) -> bool
+static Chalk.FlightSql.Sessions.SignInRecord.operator !=(Chalk.FlightSql.Sessions.SignInRecord? left, Chalk.FlightSql.Sessions.SignInRecord? right) -> bool
+static Chalk.FlightSql.Sessions.SignInRecord.operator ==(Chalk.FlightSql.Sessions.SignInRecord? left, Chalk.FlightSql.Sessions.SignInRecord? right) -> bool

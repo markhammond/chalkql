@@ -1,0 +1,1 @@
+select "Id", "Symbol", "Qty", "Price", "Day", "Desk" from "main"."trades" order by "Id" fetch first 5 rows only

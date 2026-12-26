@@ -1,0 +1,14 @@
+[
+  {
+    "Command": "select \"Id\", \"Symbol\", \"Qty\", \"Price\", \"Day\", \"Desk\" from \"main\".\"trades\"",
+    "IsRegex": false
+  },
+  {
+    "Command": "select \"Code\", \"Name\" from \"main\".\"currencies\"",
+    "IsRegex": false
+  },
+  {
+    "Command": "select \"Id\", \"Symbol\", \"Qty\", \"Price\", \"Day\", \"Desk\" from \"main\".\"trades\"",
+    "IsRegex": false
+  }
+]

@@ -47,6 +47,9 @@ if [[ "$integration" == "1" ]]; then
   run dotnet test "$root/dotnet/tests/Chalk.Integration.Tests" -c "$config" --no-build
   # The Akade source's tests plan through a sidecar, so they run here, after the jar is exported.
   run dotnet test "$root/dotnet/tests/Chalk.Sources.Akade.Tests" -c "$config" --no-build
+  # So do the Flight SQL endpoint's, on ASP.NET Core's in-memory server: they open no port.
+  run dotnet test "$root/dotnet/tests/Chalk.FlightSql.Tests" -c "$config" --no-build
+  run dotnet test "$root/dotnet/tests/Chalk.Sample.FlightSql.Tests" -c "$config" --no-build
 else
   echo
   echo "Skipped Chalk.Integration.Tests (--no-integration)."

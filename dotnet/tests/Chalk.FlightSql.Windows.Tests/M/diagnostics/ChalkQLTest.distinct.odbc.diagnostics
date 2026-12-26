@@ -1,0 +1,6 @@
+[
+  {
+    "Command": "select distinct \"Symbol\" from \"main\".\"trades\"",
+    "IsRegex": false
+  }
+]

@@ -1,0 +1,6 @@
+[
+  {
+    "Command": "select \"Id\", \"Symbol\", \"Qty\" from \"main\".\"trades\"",
+    "IsRegex": false
+  }
+]
