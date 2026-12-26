@@ -1053,7 +1053,8 @@ public final class ChalkSelectivity {
         case INTERVAL_DAY_VALUE -> literal.getIntervalDayValue();
         case INTERVAL_YEAR_VALUE -> (long) literal.getIntervalYearValue();
         case DECIMAL_VALUE ->
-            new java.math.BigInteger(literal.getDecimalValue().getUnscaled().toByteArray());
+            LiteralConverter.fromLittleEndian16(
+                literal.getDecimalValue().getUnscaled().toByteArray());
         default -> null;
       };
     }

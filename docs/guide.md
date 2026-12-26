@@ -1399,7 +1399,18 @@ There are three styles of parameter, and one statement uses only one of them:
 
 Say a parameter always comes after `IN` or `NOT IN`, and you bind a non-string
 enumerable to it. It then expands into an `IN (?, ?, …)` list, as in Dapper. An empty
-list gives no rows for `IN`, and all rows for `NOT IN`.
+list gives no rows for `IN`, and all rows for `NOT IN`. One value is a list of it.
+
+A list may also be tested by `IS NULL` or `IS NOT NULL`, to leave a filter out when there is
+no list:
+
+```sql
+WHERE @ids IS NULL OR id IN @ids
+```
+
+Bind NULL for no list. An empty list is still a list, and finds nothing. NULL has a plan of its
+own, so the test costs a list nothing: `id IN @ids` still seeks an index. The same parameter
+cannot be a list in one place and one value in another, as in `id IN @ids OR ref = @ids`.
 
 Hint a list at prepare to plan it once for every length:
 
@@ -1442,6 +1453,18 @@ the statement would give it. A declared type's nullability holds too, except for
 that stands for an empty list, so an empty list still gives no rows for `IN`. A row count
 in `LIMIT` or `OFFSET` keeps the type it has always had, and must be declared an integer
 type.
+
+`IS NULL` says nothing about what it tests, so there a parameter takes the type of its first
+use that does say. That is what an optional filter needs:
+
+```sql
+WHERE (@from IS NULL OR day >= @from) AND (@id IS NULL OR id = @id)
+```
+
+In `COALESCE`, a parameter takes the type the other values share, so `id = COALESCE(@id, id)`
+works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a parameter takes
+the type of the list, or of the subquery's column. Where the list is parameters alone, as in
+`@me IN @names`, nothing says what any of them is: write `CAST(@me AS VARCHAR) IN @names`.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
@@ -3640,8 +3663,9 @@ await view.RebindAsync(new { level = 5_520.0 });
   the list it is made with. Kept incrementally, a parameter a `LIMIT` reads is refused too: it is
   fixed when the maintained plan starts. A view that recomputes rebinds it.
 - **Refused at a rebind**, before anything moves: a name the view did not declare, a list where it
-  was bound to one value, a list of another length, or beyond its capacity. A rebind whose update
-  fails leaves the view with the values and the rows it held.
+  was bound to one value, a list of another length, or beyond its capacity. A list tested by
+  `IS NULL` stays a list, or stays NULL, since each has its own plan. A rebind whose update fails
+  leaves the view with the values and the rows it held.
 
 ### A view under an access policy
 

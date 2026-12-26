@@ -182,6 +182,39 @@ public sealed class ParameterRewriterTests
         Assert.False(rewriter.Parameters[0].AcceptsList);
     }
 
+    /// <summary>
+    /// Asking whether there is a list is not using it as one value (F452). The answer is part of the
+    /// shape, so the test is written as a constant and takes no placeholder.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "1", "(?, ?)")]
+    [InlineData(0, "1", "(?) IS FALSE")]
+    [InlineData(PlaceholderSlot.NoList, "CAST(NULL AS INTEGER)", "(?)")]
+    public void A_list_may_be_tested_for_null(int shape, string tested, string listed)
+    {
+        var rewriter = ParameterRewriter.Parse(
+            "SELECT * FROM bars WHERE @s IS NULL OR symbol IN @s OR @s /* x */ Is\n not NULL");
+
+        Assert.True(rewriter.Parameters[0].AcceptsList);
+        Assert.True(rewriter.Parameters[0].OptionalList);
+        Assert.Equal(
+            $"SELECT * FROM bars WHERE {tested} IS NULL OR symbol IN {listed} OR {tested} /* x */ Is\n not NULL",
+            rewriter.Render([shape]).Sql);
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM bars WHERE @s IS NULL OR symbol = @s")]
+    [InlineData("SELECT * FROM bars WHERE @s IS NULL")]
+    [InlineData("SELECT * FROM bars WHERE @s IS NOT DISTINCT FROM symbol OR symbol IN @s")]
+    [InlineData("SELECT * FROM bars WHERE @s IS NULLABLE OR symbol IN @s")]
+    public void A_parameter_tested_for_null_and_not_a_list_is_as_it_was(string sql)
+    {
+        var rewriter = ParameterRewriter.Parse(sql);
+
+        Assert.False(rewriter.Parameters[0].AcceptsList);
+        Assert.Equal(sql.Replace("@s", "?", StringComparison.Ordinal), rewriter.Render([PlaceholderSlot.Scalar]).Sql);
+    }
+
     [Theory]
     [InlineData(1, "SELECT * FROM bars WHERE symbol IN (?)")]
     [InlineData(2, "SELECT * FROM bars WHERE symbol IN (?, ?)")]

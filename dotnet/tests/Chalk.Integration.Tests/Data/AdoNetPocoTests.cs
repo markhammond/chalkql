@@ -71,6 +71,27 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
         Assert.Equal(3L, ordinal.ExecuteScalar());
     }
 
+    /// <summary>
+    /// An optional filter, <c>@id IS NULL OR Id = @id</c>, takes a number or <see cref="DBNull"/>,
+    /// which leaves it out (F447). The parameter states no type, and is one parameter written twice.
+    /// </summary>
+    [Fact]
+    public async Task An_optional_filter_is_left_out_by_a_null()
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var command = new ChalkCommand(
+            "SELECT COUNT(*) FROM trades WHERE (@id IS NULL OR Id = @id) AND (@symbol IS NULL OR Symbol = @symbol)",
+            connection);
+        var id = command.Parameters.AddWithValue("@id", 3);
+        var symbol = command.Parameters.AddWithValue("@symbol", DBNull.Value);
+
+        Assert.Equal(1L, command.ExecuteScalar());
+        id.Value = DBNull.Value;
+        symbol.Value = "EUR";
+        Assert.Equal(4L, command.ExecuteScalar());
+    }
+
     /// <summary>A list bound to a parameter after <c>IN</c> expands into the list, as ChalkQL expands it.</summary>
     [Fact]
     public async Task A_list_after_IN_expands()
@@ -327,6 +348,33 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
         repeated.Parameters["low"].Value = 5_000_000_000L;
         Assert.Equal(0L, repeated.ExecuteScalar());
         Assert.Equal([2, 9], await IntsAsync(listed));
+    }
+
+    /// <summary>
+    /// A list that may be left out: NULL keeps every row, an empty list none, and one value is a list of
+    /// it, with the parameter's type declared and without.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_optional_list_is_left_out_by_a_null(bool declared)
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = desk.DataSource.OpenConnection();
+        await using var all = new ChalkCommand("SELECT Id FROM trades ORDER BY Id", connection);
+        await using var command = new ChalkCommand(
+            "SELECT Id FROM trades WHERE @ids IS NULL OR Id IN @ids ORDER BY Id", connection);
+        var ids = declared ? new ChalkParameter("ids", ChalkType.Int64()) : new ChalkParameter { ParameterName = "ids" };
+        command.Parameters.Add(ids);
+
+        foreach (var (value, expected) in new (object, int[])[]
+        {
+            (new[] { 9L, 2L }, [2, 9]), (DBNull.Value, [.. await IntsAsync(all)]), (Array.Empty<long>(), []), (5L, [5]),
+        })
+        {
+            ids.Value = value;
+            Assert.Equal(expected, await IntsAsync(command));
+        }
     }
 
     /// <summary>
