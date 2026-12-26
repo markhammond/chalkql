@@ -46,7 +46,7 @@
               }
             ]
           },
-          "estRowCount": 856.807511737089,
+          "estRowCount": 804.5140955277832,
           "project": {
             "input": {
               "rowType": {
@@ -83,7 +83,7 @@
                   }
                 ]
               },
-              "estRowCount": 856.807511737089,
+              "estRowCount": 804.5140955277832,
               "collations": [
                 {
                   "fields": [

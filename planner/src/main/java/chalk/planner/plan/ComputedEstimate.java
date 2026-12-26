@@ -1,6 +1,7 @@
 package chalk.planner.plan;
 
 import chalk.ir.v1.Literal;
+import chalk.planner.ir.LiteralConverter;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -136,7 +137,8 @@ final class ComputedEstimate {
       case FP64_VALUE -> BigDecimal.valueOf(literal.getFp64Value());
       case DECIMAL_VALUE ->
           new BigDecimal(
-              new java.math.BigInteger(literal.getDecimalValue().getUnscaled().toByteArray()),
+              LiteralConverter.fromLittleEndian16(
+                  literal.getDecimalValue().getUnscaled().toByteArray()),
               type.getScale());
       default -> null;
     };

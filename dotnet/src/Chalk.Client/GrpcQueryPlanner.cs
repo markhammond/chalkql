@@ -398,6 +398,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
             if (hint.Value is { } value)
             {
                 wire.Literal = value.Literal;
+                wire.Type = value.Type;
             }
             else
             {

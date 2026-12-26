@@ -4,12 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import chalk.ir.v1.DecimalValue;
 import chalk.ir.v1.DynamicParam;
 import chalk.ir.v1.Literal;
 import chalk.ir.v1.Plan;
+import chalk.ir.v1.Type;
+import chalk.ir.v1.TypeKind;
 import chalk.planner.catalog.CatalogRegistry;
 import chalk.planner.diag.PlanText;
 import chalk.ir.IrVersion;
+import chalk.planner.ir.LiteralConverter;
 import chalk.planner.plan.ChalkRelMetadata;
 import chalk.planner.plan.ParameterHintCheck;
 import chalk.planner.plan.PlannerPipeline;
@@ -24,8 +28,10 @@ import chalk.planner.rpc.v1.PlanRequest;
 import chalk.planner.rpc.v1.PlanResponse;
 import chalk.planner.rpc.v1.PlannerOptions;
 import chalk.planner.rpc.v1.RequestContext;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.Message;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
@@ -283,6 +289,52 @@ class ParameterHintsTest {
         .hasMessageContaining("which is an exact number");
   }
 
+  /**
+   * A hint is converted as binding its value would be, whatever type the client held it in (F450):
+   * each of these says {@code volume >= 9000}, or the price, the day or the time the case names.
+   */
+  @Test
+  void a_hint_is_converted_to_the_parameters_type() {
+    Type i32 = type(TypeKind.TYPE_KIND_I32);
+    Type fp64 = type(TypeKind.TYPE_KIND_FP64);
+    Type price = decimalType(12, 2);
+    Type day = type(TypeKind.TYPE_KIND_DATE);
+    Type millis = type(TypeKind.TYPE_KIND_TIMESTAMP).toBuilder().setPrecision(3).build();
+    Type micros = type(TypeKind.TYPE_KIND_TIMESTAMP).toBuilder().setPrecision(6).build();
+
+    // Whole numbers and decimals of any scale, to each other and to a floating type.
+    Literal nine = Literal.newBuilder().setI32Value(9000).build();
+    assertThat(converted(nine, i32, type(TypeKind.TYPE_KIND_I64)).getI64Value()).isEqualTo(9000);
+    assertThat(converted(nine, i32, fp64).getFp64Value()).isEqualTo(9000.0);
+    assertThat(converted(nine, i32, price)).isEqualTo(decimal("9000", 2));
+    assertThat(converted(decimal("9000", 3), decimalType(28, 3), price))
+        .isEqualTo(decimal("9000", 2));
+    assertThat(converted(decimal("9000", 1), decimalType(28, 1), i32).getI32Value())
+        .isEqualTo(9000);
+    assertThat(converted(decimal("-0.5", 1), decimalType(28, 1), fp64).getFp64Value())
+        .isEqualTo(-0.5);
+
+    // A floating value to a decimal, and one past what the wire holds to the most it does.
+    Literal cents = Literal.newBuilder().setFp64Value(1.257).build();
+    Literal large = Literal.newBuilder().setFp64Value(1e300).build();
+    assertThat(converted(cents, fp64, price)).isEqualTo(decimal("1.26", 2));
+    assertThat(converted(large, fp64, price).hasDecimalValue()).isTrue();
+
+    // A date and its midnight, and a timestamp counted in other units.
+    Literal date = Literal.newBuilder().setDateValue(2).build();
+    Literal midnight = Literal.newBuilder().setTimestampValue(2 * 86_400_000L).build();
+    Literal noon = Literal.newBuilder().setTimestampValue(129_600_000L).build();
+    assertThat(converted(midnight, millis, day).getDateValue()).isEqualTo(2);
+    assertThat(converted(date, day, micros).getTimestampValue()).isEqualTo(172_800_000_000L);
+    assertThat(converted(noon, millis, micros).getTimestampValue()).isEqualTo(129_600_000_000L);
+
+    // What binding would refuse is refused, and never with the value.
+    refused(noon, millis, day, "is a timestamp and that parameter is DATE");
+    refused(decimal("9000.5", 1), decimalType(28, 1), i32, "is a fraction and that parameter is");
+    refused(large, fp64, i32, "is a floating-point number");
+    refused(nine, i32, type(TypeKind.TYPE_KIND_STRING), "is an exact number");
+  }
+
   /** And a hint for a parameter the statement does not have is a mistake rather than nothing said. */
   @Test
   void a_hint_for_a_parameter_the_statement_does_not_have_is_refused_by_name() {
@@ -408,6 +460,38 @@ class ParameterHintsTest {
 
   private static ParameterHint nul(int ordinal) {
     return ParameterHint.newBuilder().setOrdinal(ordinal).setIsNull(true).build();
+  }
+
+  private static Type type(TypeKind kind) {
+    return Type.newBuilder().setKind(kind).build();
+  }
+
+  private static Type decimalType(int precision, int scale) {
+    return Type.newBuilder()
+        .setKind(TypeKind.TYPE_KIND_DECIMAL)
+        .setPrecision(precision)
+        .setScale(scale)
+        .build();
+  }
+
+  private static Literal decimal(String value, int scale) {
+    ByteString unscaled = LiteralConverter.unscaled(new BigDecimal(value), scale);
+    return Literal.newBuilder()
+        .setDecimalValue(DecimalValue.newBuilder().setUnscaled(unscaled))
+        .build();
+  }
+
+  /** The hint {@code literal}, held as {@code from}, for one parameter of type {@code to}. */
+  private static Literal converted(Literal literal, Type from, Type to) {
+    ParameterHint hint = hint(0, literal).toBuilder().setType(from).build();
+    return ParameterHintCheck.resolve(List.of(hint), List.of(to)).get(0).literal();
+  }
+
+  private static void refused(Literal literal, Type from, Type to, String reason) {
+    assertThatThrownBy(() -> converted(literal, from, to))
+        .isInstanceOf(ParameterHintCheck.InvalidHintException.class)
+        .hasMessageContaining(reason)
+        .hasMessageNotContaining("9000");
   }
 
   private static ParameterHint hint(int ordinal, Literal literal) {

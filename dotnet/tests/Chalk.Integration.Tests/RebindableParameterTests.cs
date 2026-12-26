@@ -227,6 +227,45 @@ public sealed class RebindableParameterTests(SharedSidecar sidecar, ITestOutputH
     }
 
     /// <summary>
+    /// A view of an optional list keeps the plan it is made with, which is for a list or for none (F452):
+    /// a rebind from one to the other is refused, and so is a capacity for a list that is NULL.
+    /// </summary>
+    [Fact]
+    public async Task An_optional_list_stays_a_list_or_stays_out()
+    {
+        var desk = await DeskAsync();
+        await using var _ = desk.Engine;
+        const string sql = Groups + "COUNT(*) AS n FROM marks WHERE @picks IS NULL OR instrument IN @picks GROUP BY seq / 100";
+        var some = Values(("picks", new[] { 1, 2 }));
+        var none = Values(("picks", null!));
+
+        foreach (var maintenance in new[] { ViewMaintenance.Incremental, ViewMaintenance.Recompute })
+        {
+            await using var listed = await desk.Engine.MaterializeAsync(
+                sql, Options(maintenance, some, [new("picks", Capacity: 3)]), Ct);
+            var (replica, cursor) = Drained(listed);
+            Same(await StatementAsync(desk.Engine, sql, some), replica.Rows);
+
+            var refusal = await Assert.ThrowsAsync<ArgumentException>(() => listed.RebindAsync(none, Ct).AsTask());
+            Assert.Contains("was bound to a list, and the statement tests it with IS NULL", refusal.Message, StringComparison.Ordinal);
+
+            var then = Values(("picks", new[] { 3 }));
+            await listed.RebindAsync(then, Ct);
+            listed.Drain(ref cursor, replica);
+            Same(await StatementAsync(desk.Engine, sql, then), replica.Rows);
+
+            await using var open = await desk.Engine.MaterializeAsync(sql, Options(maintenance, none, [new("picks")]), Ct);
+            Same(await StatementAsync(desk.Engine, sql, none), Drained(open).Sink.Rows);
+            refusal = await Assert.ThrowsAsync<ArgumentException>(() => open.RebindAsync(some, Ct).AsTask());
+            Assert.Contains("was bound to NULL, and the statement tests it with IS NULL", refusal.Message, StringComparison.Ordinal);
+        }
+
+        var capacity = await Assert.ThrowsAsync<ArgumentException>(() => desk.Engine.MaterializeAsync(
+            sql, Options(ViewMaintenance.Incremental, none, [new("picks", Capacity: 3)]), Ct).AsTask());
+        Assert.Contains("a capacity, and the view is made with NULL", capacity.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A rebind whose update fails leaves the view with the values and the rows it held: a divisor of zero
     /// fails the update, and the next update is kept with the divisor before it.
     /// </summary>
