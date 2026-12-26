@@ -370,7 +370,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     this.parameterUses = new ParameterUses(parameterSameAs);
     this.validator = createSqlValidator(createCatalogReader());
     try {
-      validatedSqlNode = validator.validate(sqlNode);
+      validatedSqlNode = validator.validate(parameterUses.matchable(sqlNode));
       parameterUses.settle(validatedSqlNode, validator);
     } catch (RuntimeException e) {
       throw new ValidationException(e);
@@ -569,6 +569,9 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           org.apache.calcite.sql.validate.SqlValidatorScope scope,
           org.apache.calcite.sql.SqlNode node) {
         RelDataType type = typeOf(node);
+        if (type == null) {
+          type = parameterUses.settled(node);
+        }
         if (type != null) {
           setValidatedNodeType(node, type);
           return;
@@ -596,6 +599,28 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           parameterUses.tested(comparison, use -> typeOf(use) == null);
         }
         super.inferUnknownTypes(inferredType, scope, node);
+      }
+
+      /**
+       * A parameter in an expression to sort by takes its type from beside it, as it does elsewhere
+       * (F494). Calcite infers one only where it rewrites the expression, as it does an alias, so
+       * {@code ORDER BY COALESCE(?, id)} was validated with a parameter of no type.
+       */
+      @Override
+      protected void validateOrderList(org.apache.calcite.sql.SqlSelect select) {
+        org.apache.calcite.sql.SqlNodeList order = select.getOrderList();
+        if (order != null && holdsParameter(order)) {
+          org.apache.calcite.sql.validate.SqlValidatorScope scope = getOrderScope(select);
+          List<SqlNode> items = new ArrayList<>();
+          for (SqlNode item : order) {
+            SqlNode expanded = expand(item, scope);
+            inferUnknownTypes(getUnknownType(), scope, expanded);
+            items.add(expanded);
+          }
+          select.setOrderBy(
+              new org.apache.calcite.sql.SqlNodeList(items, order.getParserPosition()));
+        }
+        super.validateOrderList(select);
       }
 
       /**

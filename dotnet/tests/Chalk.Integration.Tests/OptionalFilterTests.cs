@@ -18,7 +18,8 @@ namespace Chalk.Integration.Tests;
 /// <c>IS NULL</c>, in <c>COALESCE</c>, and on the left of <c>IN</c>. The commonest is the optional
 /// filter, <c>@id IS NULL OR id = @id</c>, which took the test's parameter for text and refused a
 /// number or a date bound to it. Each statement runs with a value and with NULL, in process and over
-/// every database, against rows chosen by the rule written out here.
+/// every database, against rows chosen by the rule written out here. And in every clause a statement has,
+/// not its filter alone, a parameter answers as its value written out would (F493-F496).
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres postgres)
@@ -66,6 +67,60 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         ("@x IN (SELECT {0} FROM db.deals) AND {0} = @x", (cell, x) => Same(cell, x)),
     ];
 
+    /// <summary>What a parameter may be part of, with <c>{0}</c> for a column: a value, or a condition.</summary>
+    private static readonly string[] Values =
+    [
+        "COALESCE(@x, {0})",
+        "CASE WHEN @x IS NULL THEN {0} ELSE @x END",
+        "CASE WHEN {0} = @x THEN @x ELSE {0} END",
+        "CASE WHEN @x IS NOT NULL AND {0} <> @x THEN {0} END",
+        "NULLIF({0}, @x)",
+    ];
+
+    private static readonly string[] Conditions =
+    [
+        "(@x IS NULL) = ({0} = @x)",
+        "@x IS NOT NULL AND {0} <> @x",
+        "@x IS NULL OR {0} = @x",
+        ListWithNull,
+        "{0} IS NOT DISTINCT FROM @x",
+    ];
+
+    /// <summary>Every clause that takes an expression, with <c>{1}</c> for it.</summary>
+    private static readonly string[] Clauses =
+    [
+        "SELECT id, {1} AS e FROM db.deals",
+        "SELECT *, @x IS NULL AS o, {1} AS e FROM db.deals",
+        "SELECT DISTINCT {1} AS e FROM db.deals",
+        "SELECT DISTINCT {1} AS e FROM db.deals ORDER BY {1}",
+        "SELECT id FROM db.deals ORDER BY {1}, id",
+        "SELECT id FROM db.deals ORDER BY {1} DESC, id DESC",
+        "SELECT id, {1} AS e FROM db.deals ORDER BY e, id",
+        "SELECT {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY {1}",
+        "SELECT {1} AS e, COUNT({1}) AS n FROM db.deals GROUP BY {1} HAVING COUNT(*) > 0 ORDER BY {1}",
+        "SELECT flag, {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY ROLLUP(flag, {1})",
+        "SELECT COUNT({1}) AS e FROM db.deals",
+        "SELECT id, COUNT({1}) OVER (PARTITION BY flag) AS e FROM db.deals",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY {1}, id) AS e FROM db.deals",
+        "SELECT q.e FROM (SELECT {1} AS e FROM db.deals) AS q",
+        "WITH q AS (SELECT id, {1} AS e FROM db.deals) SELECT id, e FROM q",
+        "SELECT id, (SELECT COUNT({1}) FROM db.deals) AS e FROM db.deals",
+        "SELECT {1} AS e FROM db.deals UNION ALL SELECT {1} FROM db.deals",
+    ];
+
+    private const string ListWithNull = "@x IN ({0}, NULL)";
+
+    /// <summary>Every clause that takes a condition, with <c>{1}</c> for it.</summary>
+    private static readonly string[] ConditionClauses =
+    [
+        "SELECT id FROM db.deals WHERE {1}",
+        "SELECT id FROM db.deals WHERE NOT ({1})",
+        "SELECT a.id FROM db.deals a JOIN (SELECT id AS other FROM db.deals) b ON a.id = b.other AND ({1})",
+        "SELECT {0} AS k, COUNT(*) AS n FROM db.deals GROUP BY {0} HAVING {1}",
+        "SELECT COUNT(*) FILTER (WHERE {1}) AS n FROM db.deals",
+        "SELECT id FROM db.deals WHERE id IN (SELECT id FROM db.deals WHERE {1})",
+    ];
+
     private static bool? Same(object? cell, object? x) => cell is null || x is null ? null : cell.Equals(x);
 
     [Theory]
@@ -75,6 +130,37 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     {
         await using var engine = await EngineAsync("poco", Poco(), executor);
         await CheckAsync(engine);
+    }
+
+    [Theory]
+    [InlineData(ExecutionEngine.Vectorised)]
+    [InlineData(ExecutionEngine.Reference)]
+    public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_process(ExecutionEngine executor)
+    {
+        await using var engine = await EngineAsync("poco", Poco(), executor);
+        await CheckClausesAsync(engine, "id", "price", "code", "at_time");
+    }
+
+    [Fact]
+    public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_sqlite()
+    {
+        await using var engine = await EngineAsync("sqlite", await SqliteAsync());
+        await CheckClausesAsync(engine, "id", "code", "day");
+    }
+
+    [Fact]
+    public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_duckdb()
+    {
+        await using var engine = await EngineAsync("duckdb", await DuckDbAsync());
+        await CheckClausesAsync(engine, "id", "code", "day");
+    }
+
+    [Fact]
+    public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_postgresql()
+    {
+        Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync("postgresql", await PostgresAsync());
+        await CheckClausesAsync(engine, "id", "code", "day");
     }
 
     [Fact]
@@ -207,6 +293,122 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         Assert.True(wrong.Count == 0, $"{wrong.Count} wrong:\n" + string.Join("\n", wrong));
     }
 
+    /// <summary>
+    /// A parameter answers as its value written out would, in every clause: each use of it above, over
+    /// each of <paramref name="columns"/>, with a value and with NULL. The rows, and for <c>ORDER BY</c>
+    /// their order, are those of the statement with a literal in its place.
+    /// </summary>
+    private static async Task CheckClausesAsync(ChalkEngine engine, params string[] columns)
+    {
+        var forms =
+            from place in Columns
+            where columns.Contains(place.Column)
+            from form in Clauses.SelectMany(clause => Values.Concat(Conditions).Select(use => (Clause: clause, Use: use)))
+                .Concat(ConditionClauses.SelectMany(clause => Conditions.Select(use => (Clause: clause, Use: use))))
+            select (place.Column, place.Value, form.Clause, form.Use);
+        var wrong = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var ran = 0;
+
+        await Parallel.ForEachAsync(forms, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (form, _) =>
+        {
+            var use = string.Format(CultureInfo.InvariantCulture, form.Use, form.Column);
+            var sql = string.Format(CultureInfo.InvariantCulture, form.Clause, form.Column, use);
+            foreach (var x in new[] { form.Value, null })
+            {
+                List<string> expected;
+                try
+                {
+                    expected = await TextAsync(engine, await engine.PrepareAsync(WrittenOut(sql, form.Column, x)), null);
+                }
+                catch (ChalkException unsupported) when (unsupported.Message.Contains("window call", StringComparison.Ordinal))
+                {
+                    // A window over what a literal folds to, a constant, which has no plan of its own.
+                    continue;
+                }
+                catch (ChalkException) when (form.Use == ListWithNull && sql.Contains("ORDER BY", StringComparison.Ordinal))
+                {
+                    // Refused with a value in its place too, where it is both grouped and sorted by (F497).
+                    continue;
+                }
+                catch (ChalkException refusal)
+                {
+                    wrong.Add($"{WrittenOut(sql, form.Column, x)}: {refusal.Message.ReplaceLineEndings(" ")}");
+                    continue;
+                }
+
+                try
+                {
+                    var actual = await TextAsync(
+                        engine, await engine.PrepareAsync(sql), new Dictionary<string, object?> { ["x"] = x });
+                    Interlocked.Increment(ref ran);
+                    if (!expected.SequenceEqual(actual))
+                    {
+                        wrong.Add($"{sql} with {x ?? "NULL"}: [{string.Join(", ", actual)}] for [{string.Join(", ", expected)}]");
+                    }
+                }
+                catch (Exception refusal) when (refusal is ChalkException or ParameterBindingException)
+                {
+                    wrong.Add($"{sql} with {x ?? "NULL"}: {refusal.Message.ReplaceLineEndings(" ")}");
+                }
+            }
+        });
+
+        Assert.True(wrong.IsEmpty, $"{wrong.Count} wrong, {ran} ran:\n" + string.Join("\n", wrong.Order(StringComparer.Ordinal)));
+        Assert.True(ran > 200 * columns.Length, $"only {ran} ran");
+    }
+
+    /// <summary>The statement with its parameter written as a literal of the column's type.</summary>
+    private static string WrittenOut(string sql, string column, object? x)
+    {
+        var type = column switch
+        {
+            "id" => "INTEGER",
+            "qty" => "BIGINT",
+            "price" => "DECIMAL(10, 2)",
+            "score" => "DOUBLE",
+            "code" => "VARCHAR(10)",
+            "day" => "DATE",
+            "at_time" => "TIMESTAMP",
+            _ => "BOOLEAN",
+        };
+        var literal = x switch
+        {
+            null => "NULL",
+            string s => $"'{s}'",
+            bool b => b ? "TRUE" : "FALSE",
+            DateOnly d => $"DATE '{d:yyyy-MM-dd}'",
+            DateTime t => $"TIMESTAMP '{t:yyyy-MM-dd HH:mm:ss}'",
+            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+            _ => throw new ArgumentOutOfRangeException(nameof(x)),
+        };
+        return sql.Replace("@x", $"CAST({literal} AS {type})", StringComparison.Ordinal);
+    }
+
+    /// <summary>Every row as text, in the statement's order where it states one.</summary>
+    private static async Task<List<string>> TextAsync(
+        ChalkEngine engine, PreparedQuery prepared, IReadOnlyDictionary<string, object?>? parameters)
+    {
+        var rows = new List<string>();
+        await using var run = parameters is null
+            ? await engine.ExecuteAsync(prepared)
+            : await engine.ExecuteAsync(prepared, parameters);
+        await foreach (var batch in run.Batches)
+        {
+            using (batch)
+            {
+                rows.AddRange(Chalk.Arrow.RecordBatchExtensions.ToRows(batch)
+                    .Select(row => string.Join('|', row.Select(v => v is IFormattable f ? f.ToString(null, CultureInfo.InvariantCulture) : v ?? "NULL"))));
+            }
+        }
+
+        if (!prepared.Sql.Contains("ORDER BY", StringComparison.Ordinal))
+        {
+            rows.Sort(StringComparer.Ordinal);
+        }
+
+        return rows;
+    }
+
     /// <summary>The database is sent the optional filter, and answers it.</summary>
     private static async Task SentAsync(ChalkEngine engine)
     {
@@ -310,9 +512,12 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
             .Build();
     }
 
+    private static int databases;
+
     private async Task<AdoSource> PostgresAsync()
     {
-        var connectionString = postgres.Fixture.CreateDatabase("optional_filters_" + Environment.ProcessId);
+        var connectionString = postgres.Fixture.CreateDatabase(
+            $"optional_filters_{Environment.ProcessId}_{Interlocked.Increment(ref databases)}");
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync();
         await using var create = new NpgsqlCommand(

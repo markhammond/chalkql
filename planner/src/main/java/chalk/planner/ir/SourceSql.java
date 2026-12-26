@@ -221,6 +221,9 @@ public final class SourceSql {
     @Override
     public Result visit(org.apache.calcite.rel.core.Aggregate aggregate) {
       org.apache.calcite.rel.core.Aggregate e = spelled(aggregate);
+      if (groupsByParameter(e)) {
+        readAsTable = e.getInput();
+      }
       Result result = super.visit(e);
       if (!SourceDialects.widensIntegerSums(dialect)) {
         return result;
@@ -257,6 +260,45 @@ public final class SourceSql {
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /** The rows an aggregate being written reads by name, from a sub-query of their own. */
+    private @Nullable RelNode readAsTable;
+
+    /**
+     * Whether an aggregate groups by an expression with a parameter in it (F496). Written in one
+     * select, the expression stands in both {@code SELECT} and {@code GROUP BY}, each with a {@code
+     * ?} of its own, and a database that takes them for two values refuses the first as not grouped.
+     * So the expression is computed once, in a sub-query, and grouped by its name.
+     */
+    private static boolean groupsByParameter(org.apache.calcite.rel.core.Aggregate e) {
+      if (!(e.getInput() instanceof org.apache.calcite.rel.core.Project project)) {
+        return false;
+      }
+      for (int key : e.getGroupSet()) {
+        if (org.apache.calcite.rex.RexUtil.containsDynamicParam(project.getProjects().get(key))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    @Override
+    protected Result dispatch(RelNode e) {
+      if (e != readAsTable) {
+        return super.dispatch(e);
+      }
+      readAsTable = null;
+      Result rows = super.dispatch(e).resetAlias();
+      String name = qualifierOf(rows);
+      return name == null
+          ? rows
+          : result(
+              wrap(rows.asSelect(), name),
+              ImmutableList.of(SqlImplementor.Clause.FROM),
+              name,
+              e.getRowType(),
+              com.google.common.collect.ImmutableMap.of(name, e.getRowType()));
     }
 
     /** The aggregate with each least or greatest boolean under the name this dialect has for it (F265). */
