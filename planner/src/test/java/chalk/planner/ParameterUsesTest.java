@@ -189,6 +189,32 @@ class ParameterUsesTest {
         .containsExactly("FP64", "I32");
   }
 
+  // ---- ORDER BY ----
+
+  /** An expression to sort by types its parameters, as one in WHERE does (F494). */
+  @Test
+  void a_parameter_in_order_by_takes_its_type_from_beside_it() {
+    assertThat(types("SELECT symbol FROM bars ORDER BY trade_count + ?")).containsExactly("I32");
+    assertThat(types("SELECT symbol FROM bars ORDER BY COALESCE(?, ts) DESC, symbol"))
+        .containsExactly("TIMESTAMP");
+    assertThat(
+            types(
+                "SELECT symbol FROM bars ORDER BY CASE WHEN ? IS NULL THEN trade_count ELSE ? END", 0, 0))
+        .containsExactly("I32", "I32");
+    assertThat(types("SELECT symbol, trade_count AS n FROM bars ORDER BY n * ? NULLS LAST"))
+        .containsExactly("I32");
+    assertThat(
+            types("SELECT symbol FROM bars UNION ALL SELECT symbol FROM bars ORDER BY symbol = ?"))
+        .containsExactly("STRING");
+  }
+
+  /** Alone, it has nothing to take a type from, and the refusal says what to write. */
+  @Test
+  void a_parameter_that_is_all_there_is_to_sort_by_is_refused() {
+    assertThatThrownBy(() -> types("SELECT symbol FROM bars ORDER BY ?"))
+        .hasRootCauseMessage("Illegal use of dynamic parameter");
+  }
+
   // ---- helpers ----
 
   private static List<String> types(String sql, Integer... sameAs) {

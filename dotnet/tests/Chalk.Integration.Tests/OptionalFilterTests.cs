@@ -118,12 +118,11 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
 
     /// <summary>
     /// The clauses above that refuse a parameter and take its value, with a part of the refusal: an
-    /// expression to sort by (F494), and one grouped by and selected, whose two uses of a name are two
+    /// expression grouped by and selected, whose two uses of a name are two
     /// parameters (F495). One that is mended fails the test until it is taken out of here.
     /// </summary>
     private static readonly (string Clause, string Refusal)[] Refused =
     [
-        ("SELECT id FROM db.deals ORDER BY {1}, id", "SqlDynamicParam"),
         ("SELECT {1} AS e, COUNT(*) AS n FROM db.deals GROUP BY {1}", "is not being grouped"),
     ];
 

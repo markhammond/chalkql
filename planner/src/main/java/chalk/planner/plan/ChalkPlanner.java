@@ -602,6 +602,28 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       }
 
       /**
+       * A parameter in an expression to sort by takes its type from beside it, as it does elsewhere
+       * (F494). Calcite infers one only where it rewrites the expression, as it does an alias, so
+       * {@code ORDER BY COALESCE(?, id)} was validated with a parameter of no type.
+       */
+      @Override
+      protected void validateOrderList(org.apache.calcite.sql.SqlSelect select) {
+        org.apache.calcite.sql.SqlNodeList order = select.getOrderList();
+        if (order != null && holdsParameter(order)) {
+          org.apache.calcite.sql.validate.SqlValidatorScope scope = getOrderScope(select);
+          List<SqlNode> items = new ArrayList<>();
+          for (SqlNode item : order) {
+            SqlNode expanded = expand(item, scope);
+            inferUnknownTypes(getUnknownType(), scope, expanded);
+            items.add(expanded);
+          }
+          select.setOrderBy(
+              new org.apache.calcite.sql.SqlNodeList(items, order.getParserPosition()));
+        }
+        super.validateOrderList(select);
+      }
+
+      /**
        * A parameter on the left of {@code IN} takes the type of what it is looked for in (F447): the
        * type a list's values share, or a query's one column. Calcite takes the first operand that has
        * a type, and asked a list for its own, which it has not. A list of parameters alone says
