@@ -456,7 +456,10 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
                         result.physical().getCluster().getTypeFactory()),
                     result.physical().getCluster().getRexBuilder(),
                     RelMetadataQuery.instance(),
-                    new IrVersionGate(clientIrVersion));
+                    new IrVersionGate(clientIrVersion),
+                    !options
+                        .getDisabledCapabilitiesList()
+                        .contains(chalk.planner.rpc.v1.DisabledCapability.DISABLED_CAPABILITY_IN_LIST));
             Plan plan =
                 toIr.toPlan(result.physical(), parameterRowType, catalog.contextId(), catalog.epoch());
             long irMicros = (System.nanoTime() - convertStart) / 1_000L;

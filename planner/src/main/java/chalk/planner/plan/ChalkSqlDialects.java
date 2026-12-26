@@ -648,6 +648,17 @@ public final class ChalkSqlDialects {
     }
 
     /**
+     * The aggregate as it is. Calcite writes a {@code MAX} of a boolean as {@code BOOL_OR} here, and for
+     * one with a {@code FILTER} it writes {@code BOOL_AND(MAX(x))}, which PostgreSQL refuses. The
+     * aggregate already has PostgreSQL's name by the time it is written ({@link
+     * SourceDialects#booleanExtremum}), its {@code FILTER} with it.
+     */
+    @Override
+    public SqlNode rewriteMaxMinExpr(SqlNode aggregate, org.apache.calcite.rel.type.RelDataType type) {
+      return aggregate;
+    }
+
+    /**
      * A two-operand {@code LIKE} written with {@code ESCAPE ''} (D315, F150). PostgreSQL's LIKE
      * takes a backslash as its escape when no ESCAPE clause names one, and Chalk's — the SQL
      * standard's, and Calcite's — has no escape character at all, so {@code 'KB\_%'} would match

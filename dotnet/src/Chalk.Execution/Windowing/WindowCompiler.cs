@@ -470,6 +470,15 @@ internal static class WindowCompiler
             case AggregateFunctionId.BoolOr:
                 return new WindowExtremumEvaluator(result, Field(call, 0, inputTypes, path), max: true);
 
+            case AggregateFunctionId.MaxBy:
+            case AggregateFunctionId.MinBy:
+            {
+                var (value, key) = (Field(call, 0, inputTypes, path), Field(call, 1, inputTypes, path));
+                ColumnKinds.RequireComparable(inputTypes[value], "MAX_BY and MIN_BY's value");
+                ColumnKinds.RequireComparable(inputTypes[key], "MAX_BY and MIN_BY's key");
+                return new WindowExtremumEvaluator(result, value, call.Aggregate == AggregateFunctionId.MaxBy, key);
+            }
+
             case AggregateFunctionId.AnyValue:
                 return new WindowAnyValueEvaluator(result, Field(call, 0, inputTypes, path));
 

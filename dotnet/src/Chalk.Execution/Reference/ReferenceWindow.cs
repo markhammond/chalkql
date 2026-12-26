@@ -348,6 +348,29 @@ internal static class ReferenceWindow
             }
         }
 
+        if (call.UserFunction.Length == 0 && call.Aggregate is AggregateFunctionId.MaxBy or AggregateFunctionId.MinBy)
+        {
+            // The key beside each value, over the same rows of the frame (F255).
+            (object Key, object? Value)? held = null;
+            for (var p = frame.Lo; p <= frame.Hi; p++)
+            {
+                var candidate = input[partition[p]];
+                if (Excluded(window, peers, position, p) || interpreter.Evaluate(call.Args[1], candidate) is not { } key)
+                {
+                    continue;
+                }
+
+                var value = interpreter.Evaluate(call.Args[0], candidate);
+                if (held is not { } best
+                    || ReferenceAggregation.BetterBy(call.Aggregate == AggregateFunctionId.MaxBy, key, value, best.Key, best.Value))
+                {
+                    held = (key, value);
+                }
+            }
+
+            return held?.Value;
+        }
+
         var present = values.Where(v => v is not null).ToList();
 
         // D56: DISTINCT inside a window aggregate. The oracle does the obvious thing — drop the
@@ -440,7 +463,7 @@ internal static class ReferenceWindow
                     ChalkErrorCodes.UnsupportedOperator,
                     call.Aggregate.ToString(),
                     "The reference executor implements COUNT, SUM, SUM0, AVG, MIN, MAX, BOOL_AND, "
-                    + "BOOL_OR and ANY_VALUE over a window.");
+                    + "BOOL_OR, MAX_BY, MIN_BY and ANY_VALUE over a window.");
         }
     }
 

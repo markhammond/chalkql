@@ -85,8 +85,8 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
   }
 
   /**
-   * {@code refusal} of a {@code CASE}, as a {@code COALESCE} is written, or of an {@code IN} list, said
-   * as a mix of bytes and text where it is one: Calcite's own message names neither the types nor a
+   * {@code refusal} of a {@code CASE}, as a {@code COALESCE} is written, of an {@code IN} list or of a
+   * library's {@code CONCAT}, said as a mix of bytes and text where it is one: Calcite's own message names neither the types nor a
    * way across. The types are those the validator had when it refused.
    */
   static CalciteContextException explained(
@@ -102,6 +102,9 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
       what = "The values of an IN";
       values.add(((SqlCall) call).operand(0));
       values.addAll(list.getList());
+    } else if (call instanceof SqlCall concat && concat.getOperator().getName().equals("CONCAT")) {
+      what = "The arguments of CONCAT";
+      values.addAll(concat.getOperandList());
     } else {
       return refusal;
     }

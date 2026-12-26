@@ -700,10 +700,9 @@ public final class PlannerPipeline implements AutoCloseable {
     long t0 = System.nanoTime();
     SqlNode parsed = planner.parse(sql);
 
-    // Babel's grammar has productions the core parser does not — CREATE TABLE, BEGIN, COMMIT, SHOW,
-    // DISCARD — so under BABEL a statement that is not a query can reach code that assumed one.
-    // Refused here by name (D259, ADR 0039 §2); a no-op under every other conformance.
-    BabelStatementSupport.check(parsed, conformance);
+    // Everything below assumes a query, and both parsers read statements that are none: an INSERT, and
+    // under BABEL a CREATE TABLE or a BEGIN. Refused here by name (D259, F407, ADR 0039 §2).
+    QueriesOnly.check(parsed);
 
     long t1 = System.nanoTime();
     // The star policy and the star provenance, on the parse tree and before validation (§3.11,
@@ -1511,7 +1510,7 @@ public final class PlannerPipeline implements AutoCloseable {
 
     HepPlanner hepPlanner = new HepPlanner(program);
     chalk.planner.diag.HepTransformations.attach(hepPlanner);
-    hepPlanner.setRoot(rel);
+    hepPlanner.setRoot(LiteralLists.gather(rel));
     RelNode reduced = hepPlanner.findBestExp();
 
     RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(reduced.getCluster(), null);

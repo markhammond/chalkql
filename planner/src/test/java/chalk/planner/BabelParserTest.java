@@ -214,7 +214,7 @@ class BabelParserTest {
 
   /**
    * The statements Babel parses and Chalk is not a home for. Before the guard in
-   * {@code BabelStatementSupport} these were a raw {@code AssertionError} ({@code CREATE TABLE}:
+   * {@code QueriesOnly} these were a raw {@code AssertionError} ({@code CREATE TABLE}:
    * <i>"Was not expecting value 'CREATE_TABLE' for enumeration … SqlKind"</i>) and an
    * {@code UnsupportedOperationException} naming {@code SqlNodeList} ({@code BEGIN}) — an internal
    * error with a correlation id, which tells a host that Chalk is broken rather than that Chalk
@@ -238,7 +238,7 @@ class BabelParserTest {
     assertThatThrownBy(() -> babel(sql))
         .isInstanceOf(UnsupportedFeatureException.class)
         .hasMessageContaining("is not supported by this planner")
-        .hasMessageContaining("Chalk plans queries");
+        .hasMessageContaining("ChalkQL runs queries");
   }
 
   /**
@@ -269,15 +269,41 @@ class BabelParserTest {
   }
 
   /**
-   * And the guard does not reach a statement the <em>core</em> parser accepts and the validator
-   * then rejects. An {@code INSERT} is not a query either, but it parses at every conformance and
-   * has always failed in the validator; D259 may not change that, so the check is scoped to
-   * {@code BABEL} and this is what says so.
+   * The core parser reads some statements that are no query too, and each is refused the same way under
+   * either (F407), whether or not the table it names is there.
    */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "INSERT INTO mem.bars (symbol) VALUES ('x') | INSERT | never changes data",
+        "INSERT INTO nowhere VALUES (1) | INSERT | never changes data",
+        "UPDATE mem.bars SET volume = 1 WHERE symbol = 'x' | UPDATE | never changes data",
+        "DELETE FROM mem.bars | DELETE | never changes data",
+        "MERGE INTO mem.bars AS t USING mem.bars AS s ON t.symbol = s.symbol WHEN MATCHED THEN UPDATE SET volume = 1"
+            + " | MERGE | never changes data",
+        "CALL refresh_all() | CALL | ChalkQL runs queries",
+        "EXPLAIN PLAN FOR SELECT 1 | EXPLAIN | ChalkQL runs queries",
+        "DESCRIBE TABLE mem.bars | DESCRIBE | ChalkQL runs queries",
+        "ALTER SYSTEM SET x = 1 | SET | ChalkQL runs queries",
+      })
+  void a_statement_that_is_no_query_is_refused_by_name_under_either_parser(
+      String sql, String name, String why) {
+    for (SqlConformanceEnum conformance : List.of(SqlConformanceEnum.DEFAULT, SqlConformanceEnum.BABEL)) {
+      assertThatThrownBy(() -> plan(sql, conformance, List.of()))
+          .as("%s under %s", sql, conformance)
+          .isInstanceOf(UnsupportedFeatureException.class)
+          .hasMessageContaining("The " + name + " statement is not supported by this planner")
+          .hasMessageContaining(why);
+    }
+  }
+
+  /** {@code UPSERT} is the core parser's alone; to it an upsert is an {@code INSERT} with a flag. */
   @Test
-  void an_insert_still_fails_in_the_validator_under_default() {
+  void an_upsert_is_called_one() {
     assertThatThrownBy(
-            () -> plan("INSERT INTO orders VALUES (1)", SqlConformanceEnum.DEFAULT, List.of()))
-        .isNotInstanceOf(UnsupportedFeatureException.class);
+            () -> plan("UPSERT INTO mem.bars (symbol) VALUES ('x')", SqlConformanceEnum.DEFAULT, List.of()))
+        .isInstanceOf(UnsupportedFeatureException.class)
+        .hasMessageContaining("The UPSERT statement is not supported by this planner");
   }
 }

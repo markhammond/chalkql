@@ -487,6 +487,37 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.Oracle;
   }
 
+  /** Whether an aggregate is the least or the greatest of its booleans, however it is spelled (F265). */
+  public static boolean isBooleanExtremum(org.apache.calcite.rel.core.AggregateCall call) {
+    SqlKind kind = call.getAggregation().getKind();
+    return (kind == SqlKind.MIN || kind == SqlKind.MAX)
+        && call.getType().getSqlTypeName() == SqlTypeName.BOOLEAN;
+  }
+
+  /**
+   * How this dialect spells the least or the greatest of some booleans, or null where that is not known
+   * (F265). PostgreSQL has {@code bool_and} and {@code bool_or} and no {@code MIN} or {@code MAX} of a
+   * boolean. DuckDB has all four. SQLite and MySQL store a boolean as 0 or 1 and have {@code MIN} and
+   * {@code MAX} alone. A NULL is skipped, and no rows answer NULL, in all of them, as in ChalkQL.
+   */
+  public static org.apache.calcite.sql.SqlAggFunction booleanExtremum(
+      SqlDialect dialect, org.apache.calcite.rel.core.AggregateCall call) {
+    boolean max = call.getAggregation().getKind() == SqlKind.MAX;
+    if (dialect instanceof ChalkSqlDialects.Postgres) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_OR
+          : org.apache.calcite.sql.fun.SqlLibraryOperators.BOOL_AND;
+    }
+    if (dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Sqlite
+        || dialect instanceof org.apache.calcite.sql.dialect.MysqlSqlDialect) {
+      return max
+          ? org.apache.calcite.sql.fun.SqlStdOperatorTable.MAX
+          : org.apache.calcite.sql.fun.SqlStdOperatorTable.MIN;
+    }
+    return null;
+  }
+
   /**
    * Whether this dialect writes an interval's literal in the unit its text counts (F429): {@code INTERVAL
    * '9' MONTH} for three quarters, where Calcite writes {@code '9' QUARTER}. PostgreSQL's and DuckDB's

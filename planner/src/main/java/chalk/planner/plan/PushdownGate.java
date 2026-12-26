@@ -1281,6 +1281,16 @@ public final class PushdownGate {
     if (id == null || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_UNSPECIFIED) {
       return false;
     }
+    // BOOL_AND and BOOL_OR are MIN and MAX over booleans, so a source that declares those answers
+    // these, where its dialect is known to have a spelling for them (F265).
+    if (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_AND) {
+      id = AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN;
+    } else if (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_BOOL_OR) {
+      id = AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX;
+    }
+    if (SourceDialects.isBooleanExtremum(call) && SourceDialects.booleanExtremum(dialect(), call) == null) {
+      return false;
+    }
     if (!pushableAggregates.contains(id)) {
       return false;
     }

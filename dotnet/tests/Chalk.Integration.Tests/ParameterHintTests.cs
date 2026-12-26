@@ -103,19 +103,51 @@ public sealed class ParameterHintTests(SharedSidecar sidecar)
         Assert.Contains("3 parameter value hints were given", failure.Message, StringComparison.Ordinal);
     }
 
+    private const string InSymbols = "SELECT symbol FROM bars WHERE symbol IN @symbols";
+
     /// <summary>
-    /// A list parameter is planned per list length, so the plan's shape follows the length and not
-    /// any one value in it. There is nothing a hint could usefully say.
+    /// A typical list is hinted element by element, at no fewer than three: a plan for one or two says
+    /// more than holds for every length.
     /// </summary>
     [Fact]
-    public void A_list_valued_hint_is_refused_by_name()
+    public void A_list_hints_each_of_its_elements()
+    {
+        var hints = Resolve(InSymbols, new { symbols = new[] { "BTCUSDT", "ETHUSDT" } });
+
+        Assert.Equal([0, 1, 2], hints.Select(h => h.Ordinal));
+        Assert.Equal(["BTCUSDT", "ETHUSDT", "BTCUSDT"], hints.Select(h => h.Value!.Literal.StringValue));
+    }
+
+    /// <summary>The planner is told a hundred of a long list's values, and its length by the statement.</summary>
+    [Fact]
+    public void A_long_list_hints_its_first_hundred_elements()
+    {
+        var hints = Resolve(InSymbols, new { symbols = Enumerable.Range(0, 5_000).Select(i => $"S{i}") });
+
+        Assert.Equal(100, hints.Count);
+        Assert.Equal("S99", hints[^1].Value!.Literal.StringValue);
+    }
+
+    [Fact]
+    public void An_empty_list_is_refused_by_name()
     {
         var failure = Assert.Throws<ParameterBindingException>(
-            () => Resolve(
-                "SELECT symbol FROM bars WHERE symbol IN @symbols",
-                new Dictionary<string, object?> { ["symbols"] = new[] { "BTCUSDT", "ETHUSDT" } }));
+            () => Resolve(InSymbols, new { symbols = Array.Empty<string>() }));
 
-        Assert.Contains("@symbols", failure.Message, StringComparison.Ordinal);
+        Assert.StartsWith(
+            "an empty list was given as the value hint for parameter @symbols. Hint a typical list, or "
+            + "leave the parameter out to hint nothing about it.",
+            failure.Message,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_list_for_a_parameter_that_takes_none_is_refused_by_name()
+    {
+        var failure = Assert.Throws<ParameterBindingException>(
+            () => Resolve("SELECT symbol FROM bars WHERE symbol = @symbol", new { symbol = new[] { "BTCUSDT" } }));
+
+        Assert.Contains("@symbol", failure.Message, StringComparison.Ordinal);
         Assert.Contains("a list was given as the value hint", failure.Message, StringComparison.Ordinal);
     }
 
@@ -273,8 +305,9 @@ public sealed class ParameterHintTests(SharedSidecar sidecar)
     private static IReadOnlyList<ParameterValueHint> Resolve(string sql, object? container)
     {
         var rewriter = ParameterRewriter.Parse(sql);
-        var rendered = rewriter.Render(rewriter.PrepareShape());
-        return ParameterBinder.ResolveHints(rewriter.Parameters, rendered.Slots, container);
+        var expected = ParameterBinder.Expected(rewriter.Parameters, container);
+        var rendered = rewriter.Render(ParameterBinder.PrepareShape(rewriter, expected));
+        return ParameterBinder.ResolveHints(rewriter.Parameters, rendered.Slots, expected);
     }
 
     /// <summary>Every row of an execution, as storage values, which is what the assertions compare.</summary>

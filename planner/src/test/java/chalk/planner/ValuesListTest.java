@@ -29,14 +29,14 @@ class ValuesListTest {
   void equal_to_any_of_a_values_list_of_parameters_is_an_in_list() {
     Planned planned = plan("volume = ANY (VALUES (?), (?), (?))");
 
-    assertThat(planned.sent()).contains("WHERE \"volume\" = ? OR \"volume\" = ? OR \"volume\" = ?");
+    assertThat(planned.sent()).contains("WHERE \"volume\" IN (?, ?, ?)");
     assertThat(planned.parameterTypes()).containsExactly("BIGINT", "BIGINT", "BIGINT");
   }
 
   @Test
   void in_a_values_list_is_the_same_list() {
     assertThat(plan("volume IN (VALUES (?), (?))").sent())
-        .contains("WHERE \"volume\" = ? OR \"volume\" = ?");
+        .contains("WHERE \"volume\" IN (?, ?)");
   }
 
   @Test

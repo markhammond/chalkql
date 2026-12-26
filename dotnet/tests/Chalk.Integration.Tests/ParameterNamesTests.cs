@@ -52,6 +52,22 @@ public sealed class ParameterNamesTests
             ParameterNames.Substitute(served, ["@x"], indexed: false));
     }
 
+    /// <summary>A list planned at a length is still one parameter, and two lists beside each other are two.</summary>
+    [Fact]
+    public void A_list_is_named_once_however_long_it_is()
+    {
+        var rewriter = ParameterRewriter.Parse("SELECT * FROM t WHERE x IN @xs AND y = @y AND z NOT IN @xs");
+        var rendered = rewriter.Render([3, PlaceholderSlot.Scalar]);
+
+        Assert.Equal(
+            "WHERE x IN (@xs) AND y = @y AND z NOT IN (@xs)",
+            ParameterNames.Substitute(
+                "WHERE x IN (?, ?, ?) AND y = ? AND z NOT IN (?, ?, ?)",
+                rewriter.SlotNames(rendered)!,
+                indexed: false,
+                rendered.Slots));
+    }
+
     /// <summary>A <c>?</c> is honest and a wrong name is not: unless the count agrees, nothing moves.</summary>
     [Fact]
     public void A_count_that_does_not_agree_leaves_the_text_as_served()

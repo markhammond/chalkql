@@ -115,13 +115,24 @@ public final class RelToIr {
   private final RexBuilder rexBuilder;
   private final RelMetadataQuery mq;
   private final IrVersionGate gate;
+  private final boolean sendsLists;
 
   public RelToIr(TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate) {
+    this(types, rexBuilder, mq, gate, true);
+  }
+
+  /**
+   * The same, saying whether a list of parameters may be sent to a source as an {@code IN} list,
+   * which a request that turned that capability off says no to.
+   */
+  public RelToIr(
+      TypeMapper types, RexBuilder rexBuilder, RelMetadataQuery mq, IrVersionGate gate, boolean sendsLists) {
     this.types = types;
     this.rex = new RexToIr(types, rexBuilder);
     this.rexBuilder = rexBuilder;
     this.mq = mq;
     this.gate = gate;
+    this.sendsLists = sendsLists;
   }
 
   /**
@@ -848,7 +859,7 @@ public final class RelToIr {
     }
     List<RexNode> keySets = keySets(pushed);
     if (convention.isSql()) {
-      SourceSql.Generated generated = SourceSql.generate(pushed, convention);
+      SourceSql.Generated generated = SourceSql.generate(pushed, convention, sendsLists);
       ir.setQueryText(generated.sql());
       statementParameters(ir, generated, pushed, !keySets.isEmpty());
     } else {
@@ -1352,7 +1363,7 @@ public final class RelToIr {
     WindowCall.Builder ir =
         WindowCall.newBuilder()
             .setType(resultType)
-            .setDistinct(call.distinct)
+            .setDistinct(call.distinct && !isExtremumBy(function))
             .setIgnoreNulls(call.ignoreNulls);
 
     chalk.planner.catalog.UserFunction declared =
@@ -1367,6 +1378,13 @@ public final class RelToIr {
     }
 
     List<RexNode> operands = call.getOperands();
+    if (isExtremumBy(function)) {
+      for (RexNode operand : operands) {
+        if (operand instanceof RexInputRef ref && ref.getIndex() < inputRow.getFieldCount()) {
+          refuseIncomparableKey(inputRow, ref.getIndex(), function.getName());
+        }
+      }
+    }
     for (int i = 0; i < operands.size(); i++) {
       Type constantType = constantArgumentType(windowFunction, i, resultType);
       ir.addArgs(
@@ -1495,15 +1513,18 @@ public final class RelToIr {
       refuseIncomparableKey(inputRow, key, "GROUP BY or SELECT DISTINCT");
     }
     for (AggregateCall call : node.getAggCallList()) {
-      if (call.isDistinct()) {
+      if (call.isDistinct() || isExtremumBy(call.getAggregation())) {
         for (int argument : call.getArgList()) {
-          refuseIncomparableKey(inputRow, argument, call.getAggregation().getName() + "(DISTINCT)");
+          refuseIncomparableKey(
+              inputRow, argument, call.getAggregation().getName() + (call.isDistinct() ? "(DISTINCT)" : ""));
         }
       }
     }
     for (AggregateCall call : node.getAggCallList()) {
       Measure.Builder measure =
-          Measure.newBuilder().setDistinct(call.isDistinct()).setType(types.toIr(call.getType()));
+          Measure.newBuilder()
+              .setDistinct(call.isDistinct() && !isExtremumBy(call.getAggregation()))
+              .setType(types.toIr(call.getType()));
       chalk.planner.catalog.UserFunction declared =
           chalk.planner.plan.UserOperators.declarationOf(call.getAggregation());
       if (declared != null) {
@@ -1586,6 +1607,14 @@ public final class RelToIr {
               + "before validation; reaching the IR means the inliner missed it.");
     }
     return declared.qualifiedName();
+  }
+
+  /**
+   * {@code MAX_BY} or {@code MIN_BY} (F255). Rows tied on the key are told apart by the value, so both
+   * arguments are compared; and a row counted twice changes no answer, so {@code DISTINCT} is dropped.
+   */
+  private static boolean isExtremumBy(SqlAggFunction function) {
+    return function.getKind() == SqlKind.ARG_MAX || function.getKind() == SqlKind.ARG_MIN;
   }
 
   /**
