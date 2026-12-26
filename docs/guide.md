@@ -1462,10 +1462,12 @@ WHERE (@from IS NULL OR day >= @from) AND (@id IS NULL OR id = @id)
 ```
 
 A run with a value has a plan with the filter alone, `id = @id`, which an index can answer. A run
-with NULL has a plan without the filter. Each is planned the first time a run needs it, so two
-optional filters can come to four plans. A statement keeps up to 32 of them. Past that, or while
-the planner cannot be reached, it runs the plan it was prepared with, which tests the values as it
-runs and gives the same rows. That plan also serves:
+with NULL has a plan without the filter. Each is planned the first time a run needs it, and runs
+that need the same one at once wait for it together. So two optional filters can come to four
+plans, and ten to 1,024. A statement keeps up to 32 of them. When it has 32, a new one can replace
+one that is no longer used, at most once every two seconds. A run that has no plan of its own, or
+needs one while the planner cannot be reached, uses the plan the statement was prepared with. That
+one tests the values as it runs, and gives the same rows. It also serves:
 
 - a `?` parameter, since each `?` is a parameter of its own: write `@id` or `$1`
 - another test, such as `@code = ''`

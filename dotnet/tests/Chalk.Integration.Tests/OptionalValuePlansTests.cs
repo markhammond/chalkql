@@ -97,35 +97,240 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
 
     /// <summary>
     /// Every filter is optional apart from the others. A statement keeps a bounded number of these plans:
-    /// past it the statement's own plan serves, with the same rows.
+    /// past it the statement's own plan serves, with the same rows, and only one new plan takes another's
+    /// place until some time has passed.
     /// </summary>
     [Fact]
     public async Task Many_optional_filters_keep_a_bounded_number_of_plans()
     {
         await using var desk = await DeskAsync();
-        string[] filters = ["id > @a", "desk = @b", "qty < @c", "id < @d", "desk <> @e", "qty > @f"];
-        int?[] values = [100, 3, 400, 1_500, 5, 20];
-        var query = await desk.Engine.PrepareAsync(
-            "SELECT id FROM main.fills WHERE "
-            + string.Join(" AND ", filters.Select(f => $"({f[^2..]} IS NULL OR {f})")), ct: Ct);
+        var query = await desk.Engine.PrepareAsync(Six.Sql, ct: Ct);
         var asked = desk.Planner.Plans;
 
         for (var round = 0; round < 2; round++)
         {
-            for (var given = 0; given < 1 << filters.Length; given++)
+            for (var given = 0; given < Six.Combinations; given++)
             {
-                object?[] some = [.. values.Select((v, i) => (given >> i & 1) == 1 ? (object?)v : null)];
-                var expected = Fills()
-                    .Where(f => (some[0] is null || f.Id > 100) && (some[1] is null || f.Desk == 3) && (some[2] is null || f.Qty < 400)
-                        && (some[3] is null || f.Id < 1_500) && (some[4] is null || f.Desk != 5) && (some[5] is null || f.Qty > 20))
-                    .Select(f => f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                    .Order(StringComparer.Ordinal);
-
-                Assert.Equal(expected, (await RunAsync(desk.Engine, query, some)).Rows);
+                Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
             }
 
-            Assert.Equal(asked + PreparedQuery.PlanState.MostAnswered, desk.Planner.Plans);
+            Assert.Equal(asked + AnsweredPlans.Most + 1, desk.Planner.Plans);
         }
+
+        // A minute on, one more: how long it has waited gives no more of them.
+        desk.Clock.Advance(TimeSpan.FromMinutes(1));
+        for (var given = 0; given < Six.Combinations; given++)
+        {
+            Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
+        }
+
+        Assert.Equal(asked + AnsweredPlans.Most + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// A shape that comes after every place is taken takes the place of one that is no longer run, and
+    /// never of one that is.
+    /// </summary>
+    [Fact]
+    public async Task A_new_plan_takes_the_place_of_one_out_of_use()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(Six.Sql, ct: Ct);
+        int[] first = [.. Enumerable.Range(0, AnsweredPlans.Most)];
+        Assert.Equal(AnsweredPlans.Most, await AskedAsync(first));
+
+        // All but the sixth are run again, so its place is the one to give up, though five are older.
+        int[] others = [.. first.Where(given => given != 5)];
+        Assert.Equal(0, await AskedAsync(others));
+        Assert.Equal(1, await AskedAsync(40));
+        Assert.Equal(0, await AskedAsync([40, .. others]));
+
+        // The sixth is answered by the statement's own plan until another place may be given up.
+        Assert.Equal(0, await AskedAsync(5));
+        desk.Clock.Advance(AnsweredPlans.Between - TimeSpan.FromTicks(1));
+        Assert.Equal(0, await AskedAsync(5));
+        desk.Clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(1, await AskedAsync(5));
+        Assert.Equal(0, await AskedAsync(5));
+
+        // How many plans these shapes had made, run one after another.
+        async Task<int> AskedAsync(params int[] shapes)
+        {
+            var asked = desk.Planner.Plans;
+            foreach (var given in shapes)
+            {
+                Assert.Equal(Six.Rows(given), (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
+            }
+
+            return desk.Planner.Plans - asked;
+        }
+    }
+
+    /// <summary>Runs that need the same new plan together wait for one planning of it, and share the plan.</summary>
+    [Fact]
+    public async Task Runs_at_once_share_one_planning()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", ct: Ct);
+        var asked = desk.Planner.Plans;
+        var planner = desk.Planner.Hold(int.MaxValue);
+
+        var runs = Enumerable.Range(1, 24).Select(id => Task.Run(() => RunAsync(desk.Engine, query, [id]), Ct)).ToList();
+        var none = Task.Run(() => RunAsync(desk.Engine, query, [null]), Ct);
+        await desk.Planner.AskedAsync(asked + 2);
+        Assert.DoesNotContain(runs, r => r.IsCompleted);
+        planner.SetResult();
+
+        Assert.Equal(Enumerable.Range(1, 24).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            (await Task.WhenAll(runs)).Select(r => Assert.Single(r.Rows)));
+        Assert.Equal(2_000, (await none).Rows.Count);
+        Assert.Equal(asked + 2, desk.Planner.Plans);
+        Assert.Single((await Task.WhenAll(runs)).Select(r => r.Plan).Distinct(ReferenceEqualityComparer.Instance));
+    }
+
+    /// <summary>
+    /// A run that is cancelled stops waiting at once, even the one that asked first. The plan is made all
+    /// the same, for the runs still waiting and those to come.
+    /// </summary>
+    [Fact]
+    public async Task A_cancelled_run_leaves_the_plan_to_the_others()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", ct: Ct);
+        var asked = desk.Planner.Plans;
+        var planner = desk.Planner.Hold(int.MaxValue);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var first = desk.Engine.ExecuteAsync(query, new object?[] { 7 }, ct: stop.Token).AsTask();
+        await desk.Planner.AskedAsync(asked + 1);
+        var second = RunAsync(desk.Engine, query, [8]);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.False(second.IsCompleted);
+        planner.SetResult();
+
+        Assert.Equal(["8"], (await second).Rows);
+        Assert.Equal(["7"], (await RunAsync(desk.Engine, query, [7])).Rows);
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// When the planning they wait for fails, each run has the statement's own plan. The planner is asked
+    /// again once it has been left alone for a while.
+    /// </summary>
+    [Fact]
+    public async Task Runs_that_wait_for_a_planner_that_goes_away_run_without_it()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", ct: Ct);
+        var asked = desk.Planner.Plans;
+        var planner = desk.Planner.Hold(int.MaxValue);
+        var runs = Enumerable.Range(1, 8).Select(id => Task.Run(() => RunAsync(desk.Engine, query, [id]), Ct)).ToList();
+        await desk.Planner.AskedAsync(asked + 1);
+        desk.Planner.Away = true;
+        planner.SetResult();
+
+        Assert.All(await Task.WhenAll(runs), r => Assert.Single(r.Rows));
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+
+        desk.Planner.Away = false;
+        Assert.Equal(["7"], (await RunAsync(desk.Engine, query, [7])).Rows);
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+        desk.Clock.Advance(AnsweredPlans.Away);
+        Assert.Equal(["7"], (await RunAsync(desk.Engine, query, [7])).Rows);
+        Assert.Equal(["8"], (await RunAsync(desk.Engine, query, [8])).Rows);
+        Assert.Equal(asked + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// A plan asked for before a table grew, and made after, serves the run that waits for it and no
+    /// later one: it was made for the rows there were.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_made_while_the_rows_moved_is_not_kept()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR desk = @x", ct: Ct);
+        var asked = desk.Planner.Plans;
+        var planner = desk.Planner.Hold(1);
+        var waiting = RunAsync(desk.Engine, query, [3]);
+        await desk.Planner.AskedAsync(asked + 1);
+
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", Fills(12_000)).DeferPlanning(), Ct);
+        Assert.False(await desk.Engine.PlanAsync(Ct));
+        planner.SetResult();
+        await waiting;
+
+        asked = desk.Planner.Plans;
+        Assert.Equal(1_000, (await RunAsync(desk.Engine, query, [3])).Rows.Count);
+        Assert.Equal(1_000, (await RunAsync(desk.Engine, query, [4])).Rows.Count);
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// A list hinted at prepare has one plan for every length, with an optional filter beside it one for
+    /// NULL and one for a value. All its lengths go when its place is given up.
+    /// </summary>
+    [Fact]
+    public async Task A_list_s_lengths_share_the_plan_of_a_value()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(
+            Six.Sql + " AND desk IN @desks", new { desks = new[] { 1, 2, 3, 4 } }, ct: Ct);
+        Assert.Equal(1, await AskedAsync(0, 1, 2, 3, 6, 9));
+        Assert.Equal(1, await AskedAsync(1, 1, 2, 3, 6, 9));
+
+        for (var given = 2; given < AnsweredPlans.Most; given++)
+        {
+            Assert.Equal(1, await AskedAsync(given, 2));
+        }
+
+        Assert.Equal(0, await AskedAsync(0, 4));
+        Assert.Equal(1, await AskedAsync(40, 2));
+        Assert.Equal(0, await AskedAsync(0, 1, 2, 5));
+        desk.Clock.Advance(AnsweredPlans.Between);
+        Assert.Equal(1, await AskedAsync(2, 2));
+        Assert.Equal(0, await AskedAsync(2, 3));
+
+        async Task<int> AskedAsync(int given, params int[] lengths)
+        {
+            var asked = desk.Planner.Plans;
+            foreach (var length in lengths)
+            {
+                var desks = Enumerable.Range(1, length).ToArray();
+                var run = await RunAsync(desk.Engine, query, [.. Six.Values(given), desks]);
+                Assert.Equal(Six.Rows(given, desks), run.Rows);
+            }
+
+            return desk.Planner.Plans - asked;
+        }
+    }
+
+    /// <summary>
+    /// Runs of many shapes from many threads, while places are given up under them: the rows are right,
+    /// and no more plans are kept than may be.
+    /// </summary>
+    [Fact]
+    public async Task Plans_are_kept_and_given_up_under_many_threads()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(Six.Sql, ct: Ct);
+        var rows = Enumerable.Range(0, Six.Combinations).Select(Six.Rows).ToArray();
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(seed => Task.Run(async () =>
+        {
+            var random = new Random(seed);
+            for (var run = 0; run < 150; run++)
+            {
+                var given = random.Next(Six.Combinations);
+                Assert.Equal(rows[given], (await RunAsync(desk.Engine, query, Six.Values(given))).Rows);
+                desk.Clock.Advance(AnsweredPlans.Between / 4);
+            }
+        }, Ct)));
+
+        var plans = Assert.IsType<PreparedQuery.PlanState>(query.Plans).Answered;
+        Assert.Equal(AnsweredPlans.Most, plans.Count);
+        Assert.Equal(AnsweredPlans.Most, Enumerable.Range(0, Six.Combinations).Count(given => plans.Find(Six.Key(given)) is not null));
     }
 
     /// <summary>
@@ -312,7 +517,52 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
 
     public sealed record Desk(int Id, string Name);
 
-    private sealed record Trading(ChalkEngine Engine, PocoSource Source, WatchedPlanner Planner) : IAsyncDisposable
+    /// <summary>A statement of six optional filters, so of 64 shapes: bit n of one is whether filter n is given.</summary>
+    private static class Six
+    {
+        public const int Combinations = 1 << 6;
+
+        private static readonly string[] Filters = ["id > @a", "desk = @b", "qty < @c", "id < @d", "desk <> @e", "qty > @f"];
+        private static readonly int[] Given = [100, 3, 400, 1_500, 5, 20];
+
+        public static readonly string Sql =
+            "SELECT id FROM main.fills WHERE " + string.Join(" AND ", Filters.Select(f => $"({f[^2..]} IS NULL OR {f})"));
+
+        public static object?[] Values(int given) => [.. Given.Select((v, i) => (given >> i & 1) == 1 ? (object?)v : null)];
+
+        public static string Key(int given) =>
+            string.Join(',', Given.Select((_, i) => (given >> i & 1) == 1 ? PlaceholderSlot.SomeValue : PlaceholderSlot.NoValue));
+
+        public static List<string> Rows(int given) => Rows(given, null);
+
+        public static List<string> Rows(int given, int[]? desks)
+        {
+            var v = Values(given);
+            return
+            [
+                .. Fills()
+                    .Where(f => (v[0] is null || f.Id > 100) && (v[1] is null || f.Desk == 3) && (v[2] is null || f.Qty < 400)
+                        && (v[3] is null || f.Id < 1_500) && (v[4] is null || f.Desk != 5) && (v[5] is null || f.Qty > 20)
+                        && (desks is null || desks.Contains(f.Desk)))
+                    .Select(f => f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    .Order(StringComparer.Ordinal),
+            ];
+        }
+    }
+
+    /// <summary>Times the engine's upkeep by hand. What a statement reads as now is still the real time.</summary>
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks = 1;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
+    private sealed record Trading(ChalkEngine Engine, PocoSource Source, WatchedPlanner Planner, HandClock Clock) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() => Engine.DisposeAsync();
     }
@@ -328,14 +578,16 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
             .AddTable("desks", Enumerable.Range(0, 12).Select(i => new Desk(i, $"desk {i}")).ToList(), t => t.UniqueKey(d => d.Id))
             .Build();
         var planner = new WatchedPlanner(sidecar.CreatePlanner());
+        var clock = new HandClock();
         var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
         {
             ContextId = "optional-values",
+            Execution = new ExecutionOptions { TimeProvider = clock },
             Sources = [source, .. RemoteFixture.Shared.Sources.Where(s => s.SourceId is "duck" or "sqlite")],
             Planner = planner,
             BindingConverters = converters,
         });
-        return new Trading(engine, source, planner);
+        return new Trading(engine, source, planner, clock);
     }
 
     private static string Written(string select, string filter) =>
@@ -392,7 +644,7 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         return rows;
     }
 
-    /// <summary>Counts what the planner is asked, keeps the last of it, and can be away.</summary>
+    /// <summary>Counts what the planner is asked, keeps the last of it, and can be away, or slow to answer.</summary>
     private sealed class WatchedPlanner(IQueryPlanner inner) : IQueryPlanner
     {
         private int _plans;
@@ -402,6 +654,26 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         public PlanRequest? Last { get; private set; }
 
         public bool Away { get; set; }
+
+        private TaskCompletionSource? _held;
+        private int _toHold;
+
+        /// <summary>Keeps the next <paramref name="plans"/> asked for waiting until the source returned is set.</summary>
+        public TaskCompletionSource Hold(int plans)
+        {
+            _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _toHold, plans);
+            return _held;
+        }
+
+        /// <summary>Waits until the planner has been asked for this many plans.</summary>
+        public async Task AskedAsync(int plans)
+        {
+            while (Plans < plans)
+            {
+                await Task.Delay(5, Ct);
+            }
+        }
 
         public bool AcceptsCatalogDeltas => inner.AcceptsCatalogDeltas;
 
@@ -413,11 +685,17 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         public ValueTask RegisterStatisticsAsync(StatisticsRegistration statistics, CancellationToken ct = default) =>
             inner.RegisterStatisticsAsync(statistics, ct);
 
-        public ValueTask<PlanResult> PlanAsync(PlanRequest request, CancellationToken ct = default)
+        public async ValueTask<PlanResult> PlanAsync(PlanRequest request, CancellationToken ct = default)
         {
-            Interlocked.Increment(ref _plans);
+            var held = Interlocked.Decrement(ref _toHold) >= 0 ? _held : null;
             Last = request;
-            return Away ? throw new PlannerUnavailableException("nowhere", "it is away") : inner.PlanAsync(request, ct);
+            Interlocked.Increment(ref _plans);
+            if (held is not null)
+            {
+                await held.Task.WaitAsync(ct);
+            }
+
+            return Away ? throw new PlannerUnavailableException("nowhere", "it is away") : await inner.PlanAsync(request, ct);
         }
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();

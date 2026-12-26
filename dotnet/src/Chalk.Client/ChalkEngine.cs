@@ -2525,6 +2525,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// </summary>
     internal ILogger PlanningLog { get; }
 
+    /// <summary>What times this engine's own upkeep, as its idle arenas': never what a statement reads as now.</summary>
+    internal TimeProvider Clock => _options.Execution.TimeProvider;
+
     /// <summary>Plans one rendered statement against the version the engine currently holds.</summary>
     internal ValueTask<PlanResult> PlanAsync(string sql, PrepareOptions options, CancellationToken ct) =>
         PlanAsync(sql, options, context: null, ct);
