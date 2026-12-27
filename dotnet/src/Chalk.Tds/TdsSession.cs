@@ -651,7 +651,14 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     private sealed record PreparedStatement(string Text, IReadOnlyList<string> Names);
 
     /// <summary>Who asks what there is: this connection's caller, about the database it named.</summary>
-    private CatalogSession Asking => new(server.Catalog, server.Options, _database, _subject, _context);
+    private CatalogSession Asking => new(server.Catalog, server.Options, _database, _subject, _context) { ParametersOf = ParametersOfAsync };
+
+    private async Task<IReadOnlyList<Client.ParameterDescriptor>> ParametersOfAsync(string sql, CancellationToken ct)
+    {
+        await using var connection = Connect();
+        await using var command = new ChalkCommand(sql, connection) { CommandTimeout = StatementSeconds };
+        return await command.DescribeParametersAsync(ct).ConfigureAwait(false);
+    }
 
     /// <summary>A connection to the engine that runs statements as this connection's caller.</summary>
     private ChalkConnection Connect()
@@ -693,6 +700,13 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     /// <summary>Runs one statement and writes its result: its columns, its rows as they are produced, and how many there were.</summary>
     private async Task RunAsync(string sql, IReadOnlyList<TdsParameter> values, TdsWriter writer, bool inProcedure, CancellationToken ct)
     {
+        // What a statement gives, asked for without running it: its columns, and no rows.
+        if (JdbcDriver.Described(sql) is { } described)
+        {
+            await RunAsync(described, values, CommandBehavior.SchemaOnly, writer, inProcedure, ct).ConfigureAwait(false);
+            return;
+        }
+
         if (inProcedure)
         {
             server.Observe?.Invoke("statement", sql);
@@ -705,6 +719,12 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             return;
         }
 
+        await RunAsync(sql, values, CommandBehavior.Default, writer, inProcedure, ct).ConfigureAwait(false);
+    }
+
+    private async Task RunAsync(
+        string sql, IReadOnlyList<TdsParameter> values, CommandBehavior behavior, TdsWriter writer, bool inProcedure, CancellationToken ct)
+    {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         long rows = 0;
         string? redacted = null;
@@ -718,7 +738,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
                 command.Parameters.Add(new ChalkParameter(value.Name, value.Value));
             }
 
-            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.Default, ct).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);
             redacted = reader.RedactedSql;
             var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>().Select(c => TdsTypes.Column(c.ColumnName, c.ChalkType)).ToList();
             TdsTypes.WriteColumns(writer, columns);

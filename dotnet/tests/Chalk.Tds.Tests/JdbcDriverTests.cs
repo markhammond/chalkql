@@ -158,6 +158,39 @@ public sealed partial class JdbcDriverTests(SharedSidecar sidecar)
         await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, JdbcDriver.Recorded["schemas-like"], Given("r%")));
     }
 
+    /// <summary>
+    /// A prepared statement's columns are given without running it, with <c>?</c> or NULL where its parameters
+    /// go, which is how the driver asks; and its parameters as the statement uses them.
+    /// </summary>
+    [Fact]
+    public async Task A_statement_is_described_without_running_it()
+    {
+        await using var engine = await CatalogEngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        foreach (var value in new[] { "?", "null" })
+        {
+            await using var command = new SqlCommand($"set fmtonly on SELECT Id, Price AS cost FROM trades WHERE Id = {value}\nset fmtonly off", connection);
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+
+            Assert.Equal(["Id int", "cost decimal"], Enumerable.Range(0, reader.FieldCount).Select(i => $"{reader.GetName(i)} {reader.GetDataTypeName(i)}"));
+            Assert.False(await reader.ReadAsync(Ct));
+        }
+
+        var parameters = await TdsHost.QueryAsync(
+            connection, "exec sp_describe_undeclared_parameters @P0", ("@P0", "SELECT Id FROM trades WHERE Id = @P0 AND Symbol = @P1 AND Price < @P2 AND Day = @P1x"));
+
+        Assert.Equal(
+            ["1 @P0 int 10 0", "2 @P1 nvarchar(max) 0 0", "3 @P2 decimal(28,10) 28 10", "4 @P1x date 10 0"],
+            parameters.Select(r => $"{r[0]} {r[1]} {r[3]} {r[5]} {r[6]}"));
+        Assert.Equal(
+            ["@P1"],
+            (await TdsHost.QueryAsync(connection, "exec sp_describe_undeclared_parameters N'SELECT Id FROM trades WHERE Id = @P0 AND Symbol = @P1', N'@P0 int'")).Select(r => r[1]));
+        var refused = await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(connection, "set fmtonly on SELECT nothing FROM trades\nset fmtonly off"));
+        Assert.Contains("nothing", refused.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task The_caller_is_told_their_own_name()
     {

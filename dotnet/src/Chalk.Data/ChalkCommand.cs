@@ -160,6 +160,25 @@ public sealed class ChalkCommand : DbCommand
         }
     }
 
+    /// <summary>The statement's parameters, each as the statement uses it, without values for any.</summary>
+    internal async Task<IReadOnlyList<Client.ParameterDescriptor>> DescribeParametersAsync(CancellationToken cancellationToken)
+    {
+        using var run = Start(cancellationToken);
+        try
+        {
+            return (await StatementAsync(run).ConfigureAwait(false)).Statement.Parameters;
+        }
+        catch (OperationCanceledException e) when (run.TimedOut)
+        {
+            throw run.Timeout(e);
+        }
+        catch (ChalkException e)
+        {
+            DataLog.Refused(run.Source.Log, e.Code, e.SqlState);
+            throw;
+        }
+    }
+
     public new ChalkDataReader ExecuteReader() => (ChalkDataReader)base.ExecuteReader();
 
     public new ChalkDataReader ExecuteReader(CommandBehavior behavior) => (ChalkDataReader)base.ExecuteReader(behavior);

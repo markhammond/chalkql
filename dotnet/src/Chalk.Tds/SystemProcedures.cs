@@ -12,13 +12,16 @@ namespace Chalk.Tds;
 /// </summary>
 internal sealed record CatalogSession(CallerCatalog Catalog, ChalkTdsOptions Options, string Database, string User, RequestContext? Caller)
 {
+    /// <summary>The parameters of a statement of the caller's, each with the type it is used as.</summary>
+    public required Func<string, CancellationToken, Task<IReadOnlyList<Client.ParameterDescriptor>>> ParametersOf { get; init; }
+
     public Task<IReadOnlyList<CallerTable>> TablesAsync(TablesWanted wanted, CancellationToken ct) => Catalog.TablesAsync(Caller, wanted, ct);
 }
 
 /// <summary>
 /// SQL Server's catalog procedures, answered from what the caller may see: how a client that speaks its protocol
-/// lists tables, columns, keys and indexes, whichever client it is. Their parameters, columns and codes are as
-/// Microsoft documents them.
+/// lists tables, columns, keys and indexes, and asks what a statement's parameters are, whichever client it is.
+/// Their parameters, columns and codes are as Microsoft documents them.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -53,6 +56,7 @@ internal static class SystemProcedures
             (["@procedure_name", "@procedure_owner", "@procedure_qualifier", "@column_name", "@ODBCVer", "@fUsePattern"], NoProcedureColumns),
         ["sp_datatype_info_100"] = (["@data_type", "@ODBCVer"], Types),
         ["sp_spaceused"] = (["@objname"], SizeAsync),
+        ["sp_describe_undeclared_parameters"] = (["@tsql", "@params"], ParametersAsync),
     };
 
     /// <summary>What the procedure answers, or a refusal: of a procedure there is not, or of a call it does not take.</summary>
@@ -487,6 +491,54 @@ internal static class SystemProcedures
         (TypeKind.TimestampTz, "'", "'"),
         (TypeKind.Uuid, "'", "'"),
     ];
+
+    // ------------------------------------------------------------------ a statement's parameters
+
+    /// <summary>
+    /// The parameters of a statement that <c>@params</c> declares no type for, each with the type the statement
+    /// uses it as.
+    /// </summary>
+    private static async ValueTask<CatalogAnswer> ParametersAsync(Arguments given, CatalogSession session, CancellationToken ct)
+    {
+        var sql = given.Text("@tsql") ?? throw new TdsRefusal("sp_describe_undeclared_parameters is asked about a statement: give @tsql.");
+        var declared = TdsRequests.DeclaredNames(given.Text("@params"));
+        var parameters = (await session.ParametersOf(sql, ct).ConfigureAwait(false))
+            .Where(p => !declared.Contains("@" + p.Name, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        return new CatalogAnswer(
+            "sp_describe_undeclared_parameters",
+            [
+                ("parameter_ordinal", TypeKind.I32), ("name", TypeKind.String), ("suggested_system_type_id", TypeKind.I32),
+                ("suggested_system_type_name", TypeKind.String), ("suggested_max_length", TypeKind.I16), ("suggested_precision", TypeKind.I16),
+                ("suggested_scale", TypeKind.I16), ("suggested_user_type_id", TypeKind.I32), ("suggested_user_type_database", TypeKind.String),
+                ("suggested_user_type_schema", TypeKind.String), ("suggested_user_type_name", TypeKind.String),
+                ("suggested_assembly_qualified_type_name", TypeKind.String), ("suggested_xml_collection_id", TypeKind.I32),
+                ("suggested_xml_collection_database", TypeKind.String), ("suggested_xml_collection_schema", TypeKind.String),
+                ("suggested_xml_collection_name", TypeKind.String), ("suggested_is_xml_document", TypeKind.Bool),
+                ("suggested_is_case_sensitive", TypeKind.Bool), ("suggested_is_fixed_length_clr_type", TypeKind.Bool), ("suggested_is_input", TypeKind.Bool),
+                ("suggested_is_output", TypeKind.Bool), ("formal_parameter_name", TypeKind.String), ("suggested_tds_type_id", TypeKind.I32),
+                ("suggested_tds_length", TypeKind.I32),
+            ],
+            [
+                .. parameters.Select((p, i) =>
+                {
+                    var type = SqlServerType.Of(p.Type);
+                    var (id, length) = type.System;
+                    var token = type.Name switch
+                    {
+                        "smallint" or "int" or "bigint" => TdsTypes.IntN,
+                        "real" or "float" => TdsTypes.FloatN,
+                        _ => id,
+                    };
+                    return new object?[]
+                    {
+                        i + 1, "@" + (p.Name ?? string.Create(CultureInfo.InvariantCulture, $"P{i}")), id, type.Declaration, length,
+                        (short)type.Precision, (short)(type.Scale ?? 0), null, null, null, null, null, null, null, null, null, false,
+                        type.Name == "nvarchar", false, true, false, null, token, length < 0 ? 0xFFFF : length,
+                    };
+                }),
+            ]);
+    }
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 

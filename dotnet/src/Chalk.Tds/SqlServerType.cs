@@ -1,3 +1,4 @@
+using System.Globalization;
 using Chalk.Catalog;
 using TypeKind = Chalk.Ir.TypeKind;
 
@@ -12,6 +13,34 @@ internal readonly record struct SqlServerType(string Name, int? Radix, int Preci
 {
     /// <summary>As the catalog procedures describe it.</summary>
     public required OdbcType Odbc { get; init; }
+
+    /// <summary>The number <c>sys.types</c> has for it, and how many bytes a value takes there: -1 for a type with no limit.</summary>
+    public (int Id, short Length) System => Name switch
+    {
+        "bit" => (104, 1),
+        "smallint" => (52, 2),
+        "int" => (56, 4),
+        "bigint" => (127, 8),
+        "real" => (59, 4),
+        "float" => (62, 8),
+        "decimal" => (106, Precision switch { <= 9 => 5, <= 19 => 9, <= 28 => 13, _ => 17 }),
+        "varbinary" => (165, -1),
+        "date" => (40, 3),
+        "time" => (41, 5),
+        "datetime2" => (42, 8),
+        "datetimeoffset" => (43, 10),
+        "uniqueidentifier" => (36, 16),
+        _ => (231, -1),
+    };
+
+    /// <summary>The type as a statement declares it.</summary>
+    public string Declaration => Name switch
+    {
+        "decimal" => string.Create(CultureInfo.InvariantCulture, $"decimal({Precision},{Scale})"),
+        "nvarchar" or "varbinary" => Name + "(max)",
+        "time" or "datetime2" or "datetimeoffset" => Name + "(7)",
+        _ => Name,
+    };
 
     public static SqlServerType Of(ChalkType type) => type.Kind switch
     {

@@ -362,6 +362,28 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         Assert.NotEmpty(await TdsHost.QueryAsync(member, "EXEC sp_columns_100 'members'"));
     }
 
+    /// <summary>A statement's columns and parameters are described only to a caller who may run it.</summary>
+    [Fact]
+    public async Task A_statement_is_described_only_to_a_caller_who_may_run_it()
+    {
+        await using var engine = await EngineAsync();
+        await using var host = await HostAsync(engine.WithEntitlements(), bareHasContext: true);
+        await using var member = await host.OpenAsync("u1");
+        await using var bare = await host.OpenAsync(Bare);
+
+        foreach (var question in new[]
+        {
+            "set fmtonly on SELECT id FROM members WHERE id = ?\nset fmtonly off",
+            "exec sp_describe_undeclared_parameters N'SELECT id FROM members WHERE id = @P0'",
+        })
+        {
+            await TdsHost.QueryAsync(member, question);
+            await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(bare, question));
+        }
+
+        await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(bare, "SELECT id FROM members"));
+    }
+
     /// <summary>
     /// A table's size says nothing of rows that are not the caller's, and asking for the size of a table they
     /// may not see is answered as for one there is not.

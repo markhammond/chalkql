@@ -63,6 +63,15 @@ internal sealed partial class JdbcDriver : ICatalogAdapter
             : null;
     }
 
+    /// <summary>
+    /// The statement whose columns the driver asks for without running it, which it does for
+    /// <c>PreparedStatement.getMetaData</c>; null when that is not what <paramref name="sql"/> asks.
+    /// </summary>
+    public static string? Described(string sql) => ColumnsOnly().Match(sql) is { Success: true } match ? match.Groups["sql"].Value : null;
+
+    [GeneratedRegex(@"^set fmtonly on (?<sql>.+)\nset fmtonly off$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex ColumnsOnly();
+
     private static string Form(string name) => Recordings.Form(Recorded[name]);
 
     // ------------------------------------------------------------------ scripts around a procedure
