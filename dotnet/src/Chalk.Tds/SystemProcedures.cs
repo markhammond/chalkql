@@ -42,8 +42,9 @@ internal static class SystemProcedures
     private static readonly Dictionary<string, (string[] Parameters, Procedure Answer)> ByName = new(StringComparer.OrdinalIgnoreCase)
     {
         ["sp_tables"] = ([.. OfTables, "@table_type", "@fUsePattern"], TablesAsync),
-        ["sp_columns_100"] = ([.. OfTables, "@column_name", "@ODBCVer", "@fUsePattern"], ColumnsAsync),
-        ["sp_columns_170"] = ([.. OfTables, "@column_name", "@ODBCVer", "@fUsePattern"], ColumnsAsync),
+        // The name scope says which of a table's sparse columns are wanted. ChalkQL has none.
+        ["sp_columns_100"] = ([.. OfTables, "@column_name", "@NameScope", "@ODBCVer", "@fUsePattern"], ColumnsAsync),
+        ["sp_columns_170"] = ([.. OfTables, "@column_name", "@NameScope", "@ODBCVer", "@fUsePattern"], ColumnsAsync),
         ["sp_pkeys"] = (OfTables, PrimaryKeysAsync),
         ["sp_fkeys"] = (["@pktable_name", "@pktable_owner", "@pktable_qualifier", "@fktable_name", "@fktable_owner", "@fktable_qualifier"], ForeignKeysAsync),
         ["sp_statistics"] = ([.. OfTables, "@index_name", "@is_unique", "@accuracy"], IndexesAsync),

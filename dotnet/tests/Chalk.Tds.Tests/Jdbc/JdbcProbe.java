@@ -288,7 +288,7 @@ public final class JdbcProbe {
     });
     CASES.put("connect.options", c -> {
       for (String option : List.of(
-          "databaseName=", "applicationIntent=ReadOnly", "lockTimeout=1000", "applicationName=probe", "packetSize=8000",
+          "databaseName=", "applicationIntent=ReadOnly", "lockTimeout=-1", "applicationName=probe", "packetSize=8000",
           "multiSubnetFailover=true", "sendTimeAsDatetime=false", "responseBuffering=full", "selectMethod=cursor",
           "sendStringParametersAsUnicode=false", "queryTimeout=5", "socketTimeout=8000", "vectorTypeSupport=off",
           "quotedIdentifier=ON", "concatNullYieldsNull=ON", "encrypt=true", "useBulkCopyForBatchInsert=true",
@@ -299,6 +299,9 @@ public final class JdbcProbe {
           }
         });
       }
+      c.refused("lockTimeout=1000", "LOCK_TIMEOUT is not supported", () -> c.open("lockTimeout=1000").close());
+      c.refused("quotedIdentifier=OFF", "cannot be turned off", () -> c.open("quotedIdentifier=OFF").close());
+      c.refused("concatNullYieldsNull=OFF", "cannot be turned off", () -> c.open("concatNullYieldsNull=OFF").close());
     });
     CASES.put("connect.pooled", c -> {
       SQLServerConnectionPoolDataSource source = new SQLServerConnectionPoolDataSource();
@@ -321,6 +324,13 @@ public final class JdbcProbe {
           c.check("use " + i, () -> {
             try (Connection connection = pooled.getConnection()) {
               c.same("use " + id, List.of(id), query(connection, "SELECT Id FROM trades WHERE Id = " + id));
+              c.same("every row, use " + id, 200, query(connection, "SELECT Id FROM trades").size());
+              c.same("auto-commit, use " + id, true, connection.getAutoCommit());
+              // What this use leaves behind, and the next must not find.
+              connection.setAutoCommit(false);
+              Statement left = connection.createStatement();
+              left.setMaxRows(1);
+              c.same("one row, use " + id, 1, column(left.executeQuery("SELECT Id FROM trades")).size());
             }
           });
         }
@@ -368,12 +378,13 @@ public final class JdbcProbe {
     CASES.put("connection.settings", c -> {
       try (Connection connection = c.open()) {
         c.check("getCatalog", () -> c.same("getCatalog", "chalk", connection.getCatalog()));
-        c.check("getSchema", () -> c.add("ok", "getSchema", show(connection.getSchema())));
+        c.check("getSchema", () -> c.same("getSchema", "main", connection.getSchema()));
         c.check("setSchema", () -> connection.setSchema("main"));
         c.check("setCatalog", () -> {
           connection.setCatalog("chalk");
           c.add("ok", "setCatalog to the same", show(connection.getCatalog()));
         });
+        c.refused("setCatalog to another", "This server has one database, chalk", () -> connection.setCatalog("master"));
         c.check("setReadOnly", () -> {
           connection.setReadOnly(true);
           c.add("ok", "setReadOnly", show(connection.isReadOnly()));
@@ -388,6 +399,7 @@ public final class JdbcProbe {
         });
         c.check("setHoldability", () -> {
           connection.setHoldability(ResultSet.CLOSE_CURSORS_AT_COMMIT);
+          connection.setHoldability(ResultSet.HOLD_CURSORS_OVER_COMMIT);
           c.add("ok", "setHoldability", "accepted");
         });
         c.same("still usable", List.of(5), query(connection, "SELECT Id FROM trades WHERE Id = 5"));
@@ -414,20 +426,38 @@ public final class JdbcProbe {
           connection.rollback();
           c.add("ok", "rollback", "accepted");
         });
+        c.check("a prepared read, and a commit while its rows are read", () -> {
+          try (PreparedStatement statement = connection.prepareStatement("SELECT Id FROM trades WHERE Id <= ? ORDER BY Id")) {
+            statement.setInt(1, 3);
+            try (ResultSet rows = statement.executeQuery()) {
+              rows.next();
+              connection.commit();
+              c.same("a prepared read, and a commit while its rows are read", List.of(2, 3), column(rows));
+            }
+          }
+        });
+        c.refused("setSavepoint", "Savepoints are not supported", () -> connection.setSavepoint("here"));
+        c.same("a read after that refusal", List.of(5), query(connection, "SELECT Id FROM trades WHERE Id = 5"));
         c.check("setAutoCommit back to true", () -> {
           connection.setAutoCommit(true);
           c.add("ok", "setAutoCommit back to true", "accepted");
         });
-        for (int level : new int[] {1, 2, 4, 8, 4096}) {
+        for (int level : new int[] {Connection.TRANSACTION_READ_UNCOMMITTED, Connection.TRANSACTION_READ_COMMITTED}) {
           c.check("isolation " + level, () -> {
             connection.setTransactionIsolation(level);
-            c.add("ok", "isolation " + level, "accepted");
+            c.same("isolation " + level, level, connection.getTransactionIsolation());
           });
         }
-        c.check("setSavepoint", () -> {
-          connection.setAutoCommit(false);
-          connection.setSavepoint("here");
-          c.add("ok", "setSavepoint", "accepted");
+        // Each promises that two statements see the same rows. The last is SQL Server's own, SNAPSHOT.
+        for (int level : new int[] {Connection.TRANSACTION_REPEATABLE_READ, Connection.TRANSACTION_SERIALIZABLE, 4096}) {
+          c.refused("isolation " + level, "is not supported: each statement reads the tables", () -> connection.setTransactionIsolation(level));
+        }
+        c.check("closed with auto-commit off", () -> {
+          Connection left = c.open();
+          left.setAutoCommit(false);
+          query(left, "SELECT Id FROM trades WHERE Id = 5");
+          left.close();
+          c.add("ok", "closed with auto-commit off", "accepted");
         });
       }
     });
@@ -461,6 +491,8 @@ public final class JdbcProbe {
         c.check("TOP (n)", () -> c.same("TOP (n)", List.of(1), query(connection, "SELECT TOP (1) Id FROM trades ORDER BY Id")));
         c.check("OFFSET FETCH", () -> c.same("OFFSET FETCH", List.of(3, 4), query(connection, "SELECT Id FROM trades ORDER BY Id OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY")));
         c.check("trailing semicolon", () -> c.same("a trailing semicolon", List.of(5), query(connection, "SELECT Id FROM trades WHERE Id = 5;")));
+        c.check("double quotes", () -> c.same("a name in the quotes getIdentifierQuoteString gives", List.of(1), query(connection,
+            "SELECT TOP 1 'Id' FROM 'main'.'trades' ORDER BY 'Id'".replace("'", connection.getMetaData().getIdentifierQuoteString()))));
         c.check("SELECT 1", () -> c.same("SELECT 1, as pools send to test a connection", List.of(1), query(connection, "SELECT 1")));
         c.check("no FROM", () -> c.same("SELECT GETDATE() is not null", false, query(connection, "SELECT GETDATE()").contains(null)));
         c.check("NOLOCK", () -> c.same("WITH (NOLOCK)", List.of(5), query(connection, "SELECT Id FROM trades WITH (NOLOCK) WHERE Id = 5")));
@@ -488,14 +520,30 @@ public final class JdbcProbe {
             }
           }
         });
+        c.check("setMaxRows, prepared", () -> {
+          try (PreparedStatement statement = connection.prepareStatement("SELECT Id FROM trades WHERE Id > ? ORDER BY Id")) {
+            statement.setMaxRows(2);
+            for (int from : new int[] {10, 20, 30}) {
+              statement.setInt(1, from);
+              try (ResultSet rows = statement.executeQuery()) {
+                c.same("setMaxRows(2), prepared, from " + from, List.of(from + 1, from + 2), column(rows));
+              }
+            }
+          }
+        });
+        c.check("setMaxRows and a listing", () -> {
+          try (Statement statement = connection.createStatement()) {
+            statement.setMaxRows(1);
+            c.same("one row", 1, column(statement.executeQuery("SELECT Id FROM trades")).size());
+            c.same("a listing is not limited by it", 2, listing(connection.getMetaData().getTables(null, "main", "%", null), "TABLE_NAME").size());
+          }
+        });
         c.check("after setMaxRows", () ->
             c.same("the next statement is not limited", 200, query(connection, "SELECT Id FROM trades").size()));
-        c.check("setMaxFieldSize", () -> {
+        c.refused("setMaxFieldSize", "TEXTSIZE is not supported", () -> {
           try (Statement statement = connection.createStatement()) {
             statement.setMaxFieldSize(2);
-            try (ResultSet rows = statement.executeQuery("SELECT Note FROM trades WHERE Id = 5")) {
-              c.add("ok", "setMaxFieldSize", show(column(rows)));
-            }
+            statement.executeQuery("SELECT Note FROM trades WHERE Id = 5").close();
           }
         });
         c.check("setFetchSize", () -> {
@@ -820,7 +868,7 @@ public final class JdbcProbe {
         c.check("getSQLKeywords", () -> c.add("ok", "getSQLKeywords", meta.getSQLKeywords().length() + " characters"));
         c.check("getDefaultTransactionIsolation", () -> c.add("ok", "getDefaultTransactionIsolation", show(meta.getDefaultTransactionIsolation())));
         c.check("getTableTypes", () -> c.add("ok", "getTableTypes", show(listing(meta.getTableTypes(), "TABLE_TYPE"))));
-        c.check("supportsTransactions", () -> c.add("ok", "supportsTransactions", show(meta.supportsTransactions())));
+        c.check("supportsTransactions", () -> c.same("supportsTransactions, which asks how many are open", true, meta.supportsTransactions()));
         c.check("getClientInfoProperties", () -> meta.getClientInfoProperties().close());
       }
     });
@@ -844,7 +892,13 @@ public final class JdbcProbe {
         ResultSetMetaData shape = rows.getMetaData();
         List<String> sent = new ArrayList<>();
         for (int i = 1; i <= shape.getColumnCount(); i++) {
-          sent.add(shape.getColumnName(i) + "|" + shape.getColumnType(i) + "|" + shape.getColumnTypeName(i) + "|" + shape.getPrecision(i) + "|" + shape.getScale(i));
+          // The driver counts what a real and a float hold in decimal digits, and SQL Server lists them in bits.
+          int size = switch (shape.getColumnTypeName(i)) {
+            case "real" -> 24;
+            case "float" -> 53;
+            default -> shape.getPrecision(i);
+          };
+          sent.add(shape.getColumnName(i) + "|" + shape.getColumnType(i) + "|" + shape.getColumnTypeName(i) + "|" + size + "|" + shape.getScale(i));
         }
         List<String> listed = new ArrayList<>();
         try (ResultSet columns = connection.getMetaData().getColumns("chalk", "main", "trades", "%")) {

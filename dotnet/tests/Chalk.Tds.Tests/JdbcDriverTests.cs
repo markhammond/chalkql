@@ -15,8 +15,8 @@ public sealed partial class JdbcDriverTests(SharedSidecar sidecar)
     /// <summary>Values like those the driver gives each statement that takes any, about the table <c>main.trades</c>.</summary>
     private static readonly Dictionary<string, object?[]> Values = new(StringComparer.Ordinal)
     {
-        ["columns-100"] = ["trades", "main", "chalk", "%", "3", null],
-        ["columns-170"] = ["trades", "main", "chalk", "%", "3", null],
+        ["columns-100"] = ["trades", "main", "chalk", "%", 2, 3],
+        ["columns-170"] = ["trades", "main", "chalk", "%", 2, 3],
         ["index-info"] = ["trades", "main", "chalk", "%", "N", "Q", "trades", "main"],
         ["foreign-keys"] = [null, null, null, "trades", "main", "chalk"],
         ["schemas-like"] = ["ma%"],
@@ -37,7 +37,7 @@ public sealed partial class JdbcDriverTests(SharedSidecar sidecar)
             await TdsHost.QueryAsync(connection, sql, Given(Values.GetValueOrDefault(name) ?? []));
         }
 
-        Assert.Equal(16, JdbcDriver.Recorded.All.Count);
+        Assert.Equal(18, JdbcDriver.Recorded.All.Count);
         Assert.Equal(JdbcDriver.Recorded.All.Keys.Select(name => "jdbc/" + name), host.Requests.Where(r => r.Kind == "answered").Select(r => r.Text));
     }
 
@@ -108,7 +108,7 @@ public sealed partial class JdbcDriverTests(SharedSidecar sidecar)
         foreach (var name in new[] { "columns-100", "columns-170" })
         {
             // The driver takes a table's name as it is: _ in it is sent as [_].
-            var rows = await TdsHost.QueryAsync(connection, JdbcDriver.Recorded[name], Given("fil[l]s", "main", "chalk", "%", "3", null));
+            var rows = await TdsHost.QueryAsync(connection, JdbcDriver.Recorded[name], Given("fil[l]s", "main", "chalk", "%", 2, 3));
 
             Assert.Equal(
                 [
@@ -118,6 +118,27 @@ public sealed partial class JdbcDriverTests(SharedSidecar sidecar)
                     "chalk main fills Price 3 decimal 28 30 10 10 0 4 NO NO NO",
                 ],
                 rows.Select(r => string.Join(' ', new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 22, 23 }.Select(i => r[i] ?? "null"))));
+        }
+    }
+
+    /// <summary>
+    /// The driver gives the procedure six values by their places: the fifth asks for sparse columns too, and the
+    /// sixth says it speaks ODBC's version 3, whose numbers for a date and a time are JDBC's own.
+    /// </summary>
+    [Fact]
+    public async Task A_date_is_listed_with_jdbcs_own_number()
+    {
+        await using var engine = await CatalogEngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        foreach (var name in new[] { "columns-100", "columns-170" })
+        {
+            var rows = await TdsHost.QueryAsync(connection, JdbcDriver.Recorded[name], Given("trades", "main", "chalk", "%", 2, 3));
+
+            Assert.Equal(
+                ["At 93 datetime2", "Day 91 date"],
+                rows.Where(r => r[5] is "date" or "datetime2").Select(r => $"{r[3]} {r[4]} {r[5]}").Order(StringComparer.Ordinal));
         }
     }
 

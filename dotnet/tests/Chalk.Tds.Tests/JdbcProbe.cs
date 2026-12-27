@@ -53,6 +53,9 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
             var differences = both[1].Where(l => !l.StartsWith("unix.", StringComparison.Ordinal)).Except(both[0]).Select(l => "unix  " + l)
                 .Concat(both[0].Except(both[1]).Select(l => "tcp   " + l)).Order(StringComparer.Ordinal);
             await File.WriteAllLinesAsync(Path.Combine(folder!, "differences.txt"), differences, Ct);
+
+            // A call the endpoint refuses is there to be read in the report. An answer that is not the right one is a defect.
+            Assert.DoesNotContain(both.SelectMany(b => b), l => l.Contains(" wrong ", StringComparison.Ordinal));
         }
         finally
         {

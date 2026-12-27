@@ -22,6 +22,9 @@ internal sealed class CallerCatalog(ChalkDataSource dataSource, Action<string, s
 
     private CatalogContext Catalog => dataSource.Engine.Catalog;
 
+    /// <summary>The schema a table's name belongs to when a statement gives none: the catalog's first.</summary>
+    public string DefaultSchema => Catalog.Schemas[0].Name;
+
     /// <summary>The tables a caller may see among those <paramref name="wanted"/>, by schema and then by name.</summary>
     public async Task<IReadOnlyList<CallerTable>> TablesAsync(RequestContext? caller, TablesWanted wanted, CancellationToken ct)
     {

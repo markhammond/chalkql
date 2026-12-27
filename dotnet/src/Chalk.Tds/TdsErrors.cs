@@ -124,6 +124,11 @@ internal static partial class TdsErrors
             Message = "subject {Subject} on connection {Connection}: a question about what there is was answered: {Name}")]
         public static partial void CatalogAnswered(ILogger logger, string subject, string connection, string name);
 
+        /// <summary>A setting's name, and never the rest of the statement.</summary>
+        [LoggerMessage(EventId = 25, Level = LogLevel.Debug,
+            Message = "subject {Subject} on connection {Connection}: {Setting}")]
+        public static partial void SettingRead(ILogger logger, string subject, string connection, string setting);
+
         [LoggerMessage(EventId = 1, Level = LogLevel.Error,
             Message = "a statement failed with {Code}; the caller was given correlation id {Correlation}")]
         public static partial void Withheld(ILogger logger, string code, Guid correlation, Exception failure);

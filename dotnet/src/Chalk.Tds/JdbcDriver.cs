@@ -35,6 +35,9 @@ internal sealed partial class JdbcDriver : ICatalogAdapter
         [Form("foreign-keys")] = Script("foreign-keys", ForeignKeys),
         [Form("engine-edition")] = (_, _, _) => One("engine-edition", string.Empty, TypeKind.I32, OnItsOwnMachine),
         [Form("user-name")] = (_, session, _) => One("user-name", string.Empty, TypeKind.String, session.User),
+        [Form("schema-name")] = DefaultSchemaAsync,
+        // Nothing changes data, so there is never a transaction.
+        [Form("transaction-count")] = (_, _, _) => One("transaction-count", string.Empty, TypeKind.I32, 0),
         [Form("catalogs")] = (_, session, _) => One("catalogs", "TABLE_CAT", TypeKind.String, session.Database),
         // Everything ChalkQL lists is a table.
         [Form("table-types")] = (_, _, _) => One("table-types", "TABLE_TYPE", TypeKind.String, "TABLE"),
@@ -182,6 +185,17 @@ internal sealed partial class JdbcDriver : ICatalogAdapter
                 .Distinct(StringComparer.Ordinal)
                 .Select(schema => new object?[] { schema, session.Database }),
         ]);
+
+    /// <summary>
+    /// The schema a table's name belongs to when a statement gives none; NULL for a caller who may see no table
+    /// in it, to whom no listing names it either.
+    /// </summary>
+    private static async ValueTask<CatalogAnswer> DefaultSchemaAsync(CatalogQuestion question, CatalogSession session, CancellationToken ct)
+    {
+        var schema = session.Catalog.DefaultSchema;
+        var seen = await session.TablesAsync(new((s, _) => s == schema), ct).ConfigureAwait(false);
+        return CatalogAnswer.Of("jdbc/schema-name", [(string.Empty, TypeKind.String)], [seen.Count > 0 ? schema : null]);
+    }
 
     /// <summary>
     /// The question for the schemas of a pattern, which the driver writes the connection's database into. The

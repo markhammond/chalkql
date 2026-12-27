@@ -2150,8 +2150,8 @@ Microsoft's JDBC driver. Try your own steps in Excel on Windows before you rely 
 encrypt before it sends a login. TLS begins inside the protocol, so give the endpoint its certificate in
 `ChalkTdsOptions`, and do not call `UseHttps` on its port.
 
-**Nothing changes data.** Statements that would, transactions, bulk loads and batches of several statements
-are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
+**Nothing changes data.** Statements that would, transactions begun by name, bulk loads and batches of several
+statements are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
 
 ### Signing in
 
@@ -2286,6 +2286,31 @@ it with a policy's values in it, is replaced by the code and a correlation id, a
 **Statements are logged**, under `Chalk.Tds.Statements`, with the person, the time taken and the rows, and with
 their values replaced by pseudonyms (see [Logging a statement safely](#logging-a-statement-safely)). Set
 `IncludeRedactedSql = false` in the data source's prepare options to leave the text out.
+
+### From Java
+
+Microsoft's JDBC driver connects as it does to SQL Server, with a connection key as the password:
+
+```java
+String url = "jdbc:sqlserver://chalk.example:1433;databaseName=chalk;encrypt=true";
+try (Connection connection = DriverManager.getConnection(url, "alice", key)) { … }
+```
+
+| A program calls | What it gets |
+|---|---|
+| `setAutoCommit(false)`, `commit`, `rollback` | Accepted. Nothing changes data, so there is nothing to commit or undo |
+| `setTransactionIsolation` | `READ_COMMITTED` and `READ_UNCOMMITTED` are accepted. The others are refused: two statements may see different rows |
+| `setSavepoint` | Refused |
+| `setMaxRows` | That many rows at most. The rest are not read |
+| `setMaxFieldSize` | Refused: text and bytes are sent whole |
+| `getSchema`, `setCatalog` | The schema a bare table name belongs to; the database the connection named, and no other |
+| A scrollable or updatable result, `selectMethod=cursor` | Refused: there are no cursors |
+| `lockTimeout` in the URL | Refused, unless it is -1. Use `queryTimeout` |
+
+**Quote a name** as `"name"` or `[name]`. A statement may end in a semicolon, and holds one statement.
+
+Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. A setting this server does not keep to
+is refused by name, never ignored. A pooled connection starts again without any.
 
 ### Behind a load balancer
 

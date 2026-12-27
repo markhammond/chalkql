@@ -95,6 +95,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     private readonly TdsTransport _transport = new(Stream.Null);
     private readonly Dictionary<int, PreparedStatement> _prepared = [];
     private int _nextHandle = 1;
+    private SessionSettings _settings = new();
     private SslStream? _tls;
     private string _subject = string.Empty;
     private string _database = "chalk";
@@ -489,6 +490,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         if (request.ResetsConnection)
         {
             _prepared.Clear();
+            _settings = new SessionSettings();
             writer.ResetAcknowledged();
         }
 
@@ -681,18 +683,19 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         using (batch)
         {
             TdsTypes.WriteColumns(writer, columns);
-            for (var row = 0; row < batch.Length; row++)
+            var rows = Math.Min(batch.Length, _settings.RowLimit ?? int.MaxValue);
+            for (var row = 0; row < rows; row++)
             {
                 TdsTypes.WriteRow(writer, columns, batch, row);
             }
 
             if (inProcedure)
             {
-                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), batch.Length, token: 0xFF);
+                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), rows, token: 0xFF);
             }
             else
             {
-                writer.Done(TdsWriter.DoneCount, batch.Length);
+                writer.Done(TdsWriter.DoneCount, rows);
             }
         }
     }
@@ -712,6 +715,12 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             server.Observe?.Invoke("statement", sql);
         }
 
+        if (_settings.Read(sql, _database) is { } change)
+        {
+            Set(change, writer, inProcedure);
+            return;
+        }
+
         // What there is, the endpoint answers itself, whichever way the client asks.
         if (await CatalogAdapters.AnswerAsync(sql, values, Asking, ct).ConfigureAwait(false) is { } answer)
         {
@@ -720,6 +729,21 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         }
 
         await RunAsync(sql, values, CommandBehavior.Default, writer, inProcedure, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Goes on with the settings a statement leaves the connection with. It has no rows to give.</summary>
+    private void Set(SessionSettings.Change change, TdsWriter writer, bool inProcedure)
+    {
+        if (inProcedure)
+        {
+            // SQL Server puts such a setting back when the call ends, so it would limit nothing.
+            throw new TdsRefusal("A setting is a statement of its own here. Send it as text to run, and not as a prepared statement or one with parameters.");
+        }
+
+        server.Observe?.Invoke("setting", change.Name);
+        TdsErrors.Log.SettingRead(server.StatementLog, _subject, _connection!.Id, change.Name);
+        _settings = change.Settings;
+        writer.Done(TdsWriter.DoneFinal);
     }
 
     private async Task RunAsync(
@@ -742,11 +766,13 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             redacted = reader.RedactedSql;
             var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>().Select(c => TdsTypes.Column(c.ColumnName, c.ChalkType)).ToList();
             TdsTypes.WriteColumns(writer, columns);
-            while (await reader.ReadBatchAsync(ct).ConfigureAwait(false) is { } batch)
+            // Past the client's own limit nothing more is read, and what the statement still has to do is stopped.
+            var most = _settings.RowLimit ?? long.MaxValue;
+            while (rows < most && await reader.ReadBatchAsync(ct).ConfigureAwait(false) is { } batch)
             {
                 try
                 {
-                    for (var row = 0; row < batch.Length; row++)
+                    for (var row = 0; row < batch.Length && rows < most; row++)
                     {
                         try
                         {

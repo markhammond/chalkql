@@ -506,6 +506,75 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         Assert.NotEmpty(await TdsHost.QueryAsync(member, "EXEC sp_columns_100 'members'"));
     }
 
+    /// <summary>A row limit is of the caller's own rows: the first of those the policy gives them.</summary>
+    [Theory]
+    [InlineData("u1")]
+    [InlineData("u2")]
+    [InlineData("u5")]
+    public async Task A_row_limit_counts_the_callers_own_rows(string user)
+    {
+        await using var engine = await EngineAsync();
+        var entitled = engine.WithEntitlements();
+        await using var host = await HostAsync(entitled);
+        await using var connection = await host.OpenAsync(user);
+        await using (var limit = new SqlCommand("SET ROWCOUNT 2", connection))
+        {
+            await limit.ExecuteNonQueryAsync(Ct);
+        }
+
+        var rows = await TdsHost.QueryAsync(connection, Members);
+
+        Assert.Equal((await DirectAsync(entitled, ContextOf(user), Members)).Take(2), rows.Select(r => r[0]));
+    }
+
+    /// <summary>
+    /// A name in double quotes is the name it is in brackets, under the policy too: each caller has the same rows by
+    /// either, and the policy's own values cannot be read by either.
+    /// </summary>
+    [Fact]
+    public async Task A_name_in_double_quotes_is_under_the_policy_as_any_other()
+    {
+        await using var engine = await EngineAsync();
+        var entitled = engine.WithEntitlements();
+        await using var host = await HostAsync(entitled);
+        var answers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var user in new[] { "u1", "u2", "u5" })
+        {
+            await using var connection = await host.OpenAsync(user);
+
+            var rows = await TdsHost.QueryAsync(connection, "SELECT \"id\" FROM \"members\" ORDER BY \"id\";");
+
+            Assert.Equal(await DirectAsync(entitled, ContextOf(user), Members), rows.Select(r => r[0]));
+            answers.Add(string.Join(',', rows.Select(r => r[0])));
+            foreach (var hostile in new[]
+            {
+                "SELECT id FROM members WHERE org_id IN (\"$chalk$ctx\".\"manager_orgs\")",
+                "SELECT * FROM \"$chalk$ctx\".\"manager_orgs\"",
+                "SELECT * FROM \"ctx\".\"manager_orgs\"",
+                "SELECT \"id\" FROM \"members\"; SELECT \"id\" FROM \"orders\"",
+            })
+            {
+                await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, hostile));
+            }
+        }
+
+        Assert.True(answers.Count > 1, "every caller tried is given the same rows, so nothing was seen to be kept from any");
+    }
+
+    /// <summary>The default schema is named only to a caller who may see a table in it, as in every listing.</summary>
+    [Fact]
+    public async Task The_default_schema_is_told_to_a_caller_who_sees_a_table_in_it()
+    {
+        await using var engine = await EngineAsync();
+        await using var host = await HostAsync(engine.WithEntitlements(), bareHasContext: true);
+        await using var member = await host.OpenAsync("u1");
+        await using var bare = await host.OpenAsync(Bare);
+
+        Assert.Equal([engine.Catalog.Schemas[0].Name], Assert.Single(await TdsHost.QueryAsync(member, "SELECT SCHEMA_NAME()")));
+        Assert.Empty(await TdsHost.QueryAsync(bare, "EXEC sp_tables"));
+        Assert.Equal([null], Assert.Single(await TdsHost.QueryAsync(bare, "SELECT SCHEMA_NAME()")));
+    }
+
     /// <summary>A statement's columns and parameters are described only to a caller who may run it.</summary>
     [Fact]
     public async Task A_statement_is_described_only_to_a_caller_who_may_run_it()
