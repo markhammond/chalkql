@@ -18,6 +18,8 @@ import chalk.planner.plan.PushdownPolicy;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * F192: a parameter beside an interval in datetime arithmetic takes the datetime type the
@@ -66,6 +68,44 @@ class ParameterBesideIntervalTest {
             parameterTypes(
                 "SELECT symbol FROM bars WHERE CAST(ts AS DATE) >= ? - INTERVAL '7' DAY"))
         .containsExactly("DATE");
+  }
+
+  /**
+   * F499: a number of intervals is an interval too, though the number holds a parameter, wherever the
+   * arithmetic stands. The parameter it moves is the datetime.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "ts > ? - CAST(? AS INTEGER) * INTERVAL '1' DAY",
+        "ts > ? - INTERVAL '1' DAY * CAST(? AS INTEGER)",
+        "ts > ? + trade_count * ? * INTERVAL '1' DAY",
+        "? - CAST(? AS INTEGER) * INTERVAL '1' DAY < ts",
+        "? + trade_count * ? * INTERVAL '1' DAY < ts",
+        "ts BETWEEN ? - CAST(? AS INTEGER) * INTERVAL '1' DAY AND ts",
+        "ts > (? - CAST(? AS INTEGER) * INTERVAL '1' DAY) + INTERVAL '2' HOUR",
+        "ts = GREATEST(? - CAST(? AS INTEGER) * INTERVAL '1' DAY, ts)",
+      })
+  void a_parameter_moved_by_a_number_of_intervals_is_the_datetime(String condition) {
+    assertThat(parameterTypes("SELECT symbol FROM bars WHERE " + condition))
+        .containsExactly("TIMESTAMP(9)", "I32");
+    assertThat(parameterTypes("SELECT symbol, " + condition + " AS e FROM bars"))
+        .containsExactly("TIMESTAMP(9)", "I32");
+    assertThat(parameterTypes("SELECT symbol FROM bars ORDER BY " + condition))
+        .containsExactly("TIMESTAMP(9)", "I32");
+  }
+
+  /** The number may come first, and a DATE is moved as a TIMESTAMP is. */
+  @Test
+  void a_number_of_intervals_may_come_first_and_may_move_a_date() {
+    assertThat(
+            parameterTypes(
+                "SELECT symbol FROM bars WHERE ts > CAST(? AS INTEGER) * INTERVAL '1' DAY + ?"))
+        .containsExactly("I32", "TIMESTAMP(9)");
+    assertThat(
+            parameterTypes(
+                "SELECT symbol FROM bars WHERE CAST(ts AS DATE) > ? - CAST(? AS INTEGER) * INTERVAL '1' DAY"))
+        .containsExactly("DATE", "I32");
   }
 
   /**

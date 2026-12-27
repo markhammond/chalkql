@@ -165,7 +165,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     public async Task A_parameter_answers_as_its_value_would_in_every_clause_in_duckdb()
     {
         await using var engine = await EngineAsync("duckdb", await DuckDbAsync());
-        await CheckClausesAsync(engine, "id", "code", "day");
+        await CheckClausesAsync(engine, "id", "price", "code", "day", "at_time");
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
         await using var engine = await EngineAsync("postgresql", await PostgresAsync());
-        await CheckClausesAsync(engine, "id", "code", "day");
+        await CheckClausesAsync(engine, "id", "price", "code", "day", "at_time");
     }
 
     [Fact]
@@ -215,6 +215,50 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         Assert.Equal([1], await IdsAsync(engine, page, new { from = (DateOnly?)null, max = (decimal?)2m }));
         Assert.Empty(await IdsAsync(engine, page, new { from = (DateOnly?)from, max = (decimal?)2m }));
         Assert.Equal(["DATE?", "DATE?", "DECIMAL", "DECIMAL"], page.ParameterTypes.Select(t => t.ToString().Split('(')[0]));
+    }
+
+    /// <summary>
+    /// A date less a number of days, both of them parameters. The first is a date or a time as what it
+    /// is compared with is, and each source answers alike, wherever the days are taken away (F499).
+    /// </summary>
+    [Theory]
+    [InlineData("poco")]
+    [InlineData("sqlite")]
+    [InlineData("duckdb")]
+    [InlineData("postgresql")]
+    public async Task A_date_parameter_is_moved_by_a_number_of_days(string source)
+    {
+        Assert.SkipWhen(source == "postgresql" && postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(source, source switch
+        {
+            "sqlite" => await SqliteAsync(),
+            "duckdb" => await DuckDbAsync(),
+            "postgresql" => await PostgresAsync(),
+            _ => Poco(),
+        });
+        const string Days = "CAST(@n AS INTEGER) * INTERVAL '1' DAY";
+        foreach (var (column, to) in new (string, object)[] { ("day", new DateOnly(2026, 1, 4)), ("at_time", new DateTime(2026, 1, 4)) })
+        {
+            foreach (var where in new[]
+            {
+                $"{column} >= @to - {Days}",
+                $"@to - {Days} <= {column}",
+                $"@to IS NULL OR {column} >= @to - {Days}",
+                $"{column} BETWEEN @to - {Days} AND @to",
+            })
+            {
+                var query = await engine.PrepareAsync($"SELECT id FROM db.deals WHERE {where} ORDER BY id");
+                foreach (var n in new[] { 1, 2, 30 })
+                {
+                    var written = await engine.PrepareAsync(
+                        $"SELECT id FROM db.deals WHERE {column} >= {(to is DateOnly ? "DATE '2026-01-04'" : "TIMESTAMP '2026-01-04 00:00:00'")} - INTERVAL '{n}' DAY"
+                        + (where.Contains("BETWEEN", StringComparison.Ordinal) ? $" AND {column} <= DATE '2026-01-04'" : string.Empty) + " ORDER BY id");
+                    var expected = await IdsAsync(engine, written, new { });
+                    Assert.True(n < 30 || expected.Count > 1, $"{where} keeps {expected.Count}");
+                    Assert.Equal(expected, await IdsAsync(engine, query, new { to, n }));
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -325,6 +369,9 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         var wrong = new System.Collections.Concurrent.ConcurrentBag<string>();
         var ran = 0;
 
+        // A parameter beside price takes price's type, which a C# decimal and a column in a database differ in.
+        var price = (await engine.PrepareAsync("SELECT id FROM db.deals WHERE price = @x")).ParameterTypes[0];
+
         await Parallel.ForEachAsync(forms, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (form, _) =>
         {
             var use = string.Format(CultureInfo.InvariantCulture, form.Use, form.Column);
@@ -334,7 +381,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                 List<string> expected;
                 try
                 {
-                    expected = await TextAsync(engine, await engine.PrepareAsync(WrittenOut(sql, form.Column, x)), null);
+                    expected = await TextAsync(engine, await engine.PrepareAsync(WrittenOut(sql, form.Column, x, price)), null);
                 }
                 catch (ChalkException unsupported) when (unsupported.Message.Contains("window call", StringComparison.Ordinal))
                 {
@@ -348,7 +395,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                 }
                 catch (ChalkException refusal)
                 {
-                    wrong.Add($"{WrittenOut(sql, form.Column, x)}: {refusal.Message.ReplaceLineEndings(" ")}");
+                    wrong.Add($"{WrittenOut(sql, form.Column, x, price)}: {refusal.Message.ReplaceLineEndings(" ")}");
                     continue;
                 }
 
@@ -374,13 +421,13 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     }
 
     /// <summary>The statement with its parameter written as a literal of the column's type.</summary>
-    private static string WrittenOut(string sql, string column, object? x)
+    private static string WrittenOut(string sql, string column, object? x, ChalkType price)
     {
         var type = column switch
         {
             "id" => "INTEGER",
             "qty" => "BIGINT",
-            "price" => "DECIMAL(38, 10)",
+            "price" => $"DECIMAL({price.Precision}, {price.Scale})",
             "score" => "DOUBLE",
             "code" => "VARCHAR(10)",
             "day" => "DATE",

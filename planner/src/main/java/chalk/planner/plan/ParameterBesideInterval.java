@@ -30,7 +30,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * a datetime. Alone, as in {@code SELECT ? - INTERVAL '1' HOUR}, the parameter could as well be an
  * interval, and is typed as before; a declared parameter type (D337) or a {@code CAST} says which.
  * The arithmetic may be nested, as {@code (? - INTERVAL '1' DAY) + INTERVAL '2' HOUR}, and an
- * interval added may stand on either side of the {@code +}.
+ * interval added may stand on either side of the {@code +}. The interval may be a number of them, as
+ * {@code ? - CAST(? AS INTEGER) * INTERVAL '1' DAY} (F499): the first parameter is the datetime.
  *
  * <p>The plan is then the one {@code CAST(? AS TIMESTAMP(…))} gives, so where the arithmetic runs is
  * decided as it is for that: a source evaluates it only when its dialect can, and Chalk otherwise.
@@ -105,12 +106,17 @@ final class ParameterBesideInterval {
   }
 
   /**
-   * Whether {@code call} adds an interval or takes one away. A parameter there is a datetime or an
-   * interval, and the interval beside it does not say which.
+   * Whether {@code call} moves something that holds a parameter by an interval. The parameter there is
+   * a datetime or an interval, and the interval beside it does not say which.
    */
   static boolean movesByInterval(SqlCall call, Function<SqlNode, @Nullable RelDataType> derive) {
-    return isArithmetic(call)
-        && (isInterval(call.operand(0), derive) || isInterval(call.operand(1), derive));
+    if (!isArithmetic(call)) {
+      return false;
+    }
+    SqlNode left = call.operand(0);
+    SqlNode right = call.operand(1);
+    return (isInterval(right, derive) && holdsParameter(left))
+        || (isInterval(left, derive) && holdsParameter(right));
   }
 
   /** A scalar expression, which has a type of its own: not an {@code IN} list, not a subquery. */
@@ -153,8 +159,14 @@ final class ParameterBesideInterval {
     if (node instanceof SqlIntervalLiteral) {
       return true;
     }
-    if (!isExpression(node) || holdsParameter(node)) {
+    if (!isExpression(node)) {
       return false;
+    }
+    if (holdsParameter(node)) {
+      // No type can be derived for it yet, and a number of intervals is one whatever the number holds.
+      return node instanceof SqlCall call
+          && call.getKind() == SqlKind.TIMES
+          && (isInterval(call.operand(0), derive) || isInterval(call.operand(1), derive));
     }
     RelDataType type = derive.apply(node);
     return type != null && SqlTypeUtil.isInterval(type);
