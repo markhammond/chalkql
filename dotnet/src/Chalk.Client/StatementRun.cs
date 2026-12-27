@@ -7,8 +7,8 @@ namespace Chalk.Client;
 /// </summary>
 /// <param name="Context">
 /// The context the run binds: the one an execution binds, for a statement prepared with shapes, or
-/// the one it was prepared with, for a statement that folded its values (F166). Never the prepare's
-/// shape, which holds no values and belongs to no request.
+/// the one it was prepared with, for a statement that folded its values (F166), with the purpose and actor
+/// of the request it runs for. Never the prepare's shape, which holds no values and belongs to no request.
 /// </param>
 /// <param name="PlanDigest">
 /// The digest of the plan the run is heard under: for an execution the plan it runs, which is another
