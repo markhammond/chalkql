@@ -1855,3 +1855,5 @@ const Chalk.Client.Rpc.PlanRequest.ParameterSameAsFieldNumber = 20 -> int
 const Chalk.Client.Rpc.ParameterHint.TypeFieldNumber = 4 -> int
 ~Chalk.Client.Rpc.ParameterHint.Type.get -> Chalk.Ir.Type
 ~Chalk.Client.Rpc.ParameterHint.Type.set -> void
+Chalk.Client.PrepareOptions.PlanCacheSize.get -> int
+Chalk.Client.PrepareOptions.PlanCacheSize.init -> void

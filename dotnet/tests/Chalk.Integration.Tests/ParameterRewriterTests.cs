@@ -215,6 +215,50 @@ public sealed class ParameterRewriterTests
         Assert.Equal(sql.Replace("@s", "?", StringComparison.Ordinal), rewriter.Render([PlaceholderSlot.Scalar]).Sql);
     }
 
+    /// <summary>
+    /// One value that is tested and used has a shape for NULL and one for a value, in which the test is
+    /// answered (F492), wherever it is the whole of a condition. In <c>a || @s IS NULL</c> it is not, and
+    /// an <c>AND</c> that ends a range starts none.
+    /// </summary>
+    [Theory]
+    [InlineData("@s IS NULL OR symbol = @s", "# IS NULL OR symbol = ?")]
+    [InlineData("$1 is /* so */ not null AND symbol = $1", "# is /* so */ not null AND symbol = ?")]
+    [InlineData("symbol = @s OR (NOT @s IS NULL)", "symbol = ? OR (NOT # IS NULL)")]
+    [InlineData("base || @s IS NULL OR @s IS NULL OR symbol = @s", "base || ? IS NULL OR # IS NULL OR symbol = ?")]
+    [InlineData("n BETWEEN 1 AND @s IS NULL OR @s IS NULL OR n = @s", "n BETWEEN 1 AND ? IS NULL OR # IS NULL OR n = ?")]
+    [InlineData("n BETWEEN 1 AND @s AND @s IS NULL", "n BETWEEN 1 AND ? AND # IS NULL")]
+    [InlineData(
+        "n BETWEEN (SELECT 1 WHERE a AND b) AND @s IS NULL OR @s IS NULL",
+        "n BETWEEN (SELECT 1 WHERE a AND b) AND ? IS NULL OR # IS NULL", false)]
+    [InlineData(
+        "n BETWEEN CASE WHEN a AND @s IS NULL THEN 1 ELSE @s END AND @s IS NULL",
+        "n BETWEEN CASE WHEN a AND # IS NULL THEN 1 ELSE ? END AND ? IS NULL")]
+    [InlineData("n BETWEEN (a BETWEEN 1 AND 2) AND 3 AND @s IS NULL OR n = @s", "n BETWEEN (a BETWEEN 1 AND 2) AND 3 AND # IS NULL OR n = ?")]
+    public void One_value_may_be_tested_for_null(string where, string expected, bool optional = true)
+    {
+        var rewriter = ParameterRewriter.Parse("SELECT * FROM bars WHERE " + where);
+
+        Assert.False(rewriter.Parameters[0].AcceptsList);
+        Assert.Equal(optional, rewriter.Parameters[0].OptionalValue);
+        foreach (var (shape, tested) in new[]
+        {
+            (PlaceholderSlot.Scalar, "?"), (PlaceholderSlot.SomeValue, "1"), (PlaceholderSlot.NoValue, "CAST(NULL AS INTEGER)"),
+        })
+        {
+            Assert.Equal(
+                "SELECT * FROM bars WHERE " + expected.Replace("#", tested, StringComparison.Ordinal), rewriter.Render([shape]).Sql);
+        }
+    }
+
+    /// <summary>A parameter only tested, or one of the <c>?</c> style, whose every use is another, has one shape.</summary>
+    [Theory]
+    [InlineData("SELECT * FROM bars WHERE @s IS NULL")]
+    [InlineData("SELECT * FROM bars WHERE ? IS NULL OR symbol = ?")]
+    [InlineData("SELECT * FROM bars WHERE symbol = @s")]
+    [InlineData("SELECT * FROM bars WHERE @s IS NULL OR symbol IN @s")]
+    public void Any_other_value_is_not_optional(string sql) =>
+        Assert.All(ParameterRewriter.Parse(sql).Parameters, p => Assert.False(p.OptionalValue));
+
     [Theory]
     [InlineData(1, "SELECT * FROM bars WHERE symbol IN (?)")]
     [InlineData(2, "SELECT * FROM bars WHERE symbol IN (?, ?)")]

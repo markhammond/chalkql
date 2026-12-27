@@ -381,19 +381,19 @@ class GeneratedSqlTest {
 
   /**
    * Design 93: a string parameter, which may be {@code ''}, is compared beside a flag Chalk binds, 1
-   * when it is: {@code x > ?} becomes {@code x > ? OR (f = 1 AND x IS NOT NULL)} and {@code NOT (x LIKE
+   * when it is: {@code x <> ?} becomes {@code x <> ? OR (f = 1 AND x IS NOT NULL)} and {@code NOT (x LIKE
    * ?)} becomes {@code NOT (x LIKE ? AND (f = 0 OR x IS NULL))}. The flag is listed among the
    * parameters as the expression Chalk computes, over the parameter it reads.
    */
   @Test
   void oracle_is_sent_a_string_parameter_beside_its_empty_string_flag() {
     DialectProfile oracle = TestCatalogs.oracleProfile(23);
-    RemoteQuery greater = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?");
-    assertThat(greater.getQueryText())
-        .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL");
-    assertThat(greater.getParametersList()).hasSize(2);
-    assertThat(greater.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
-    assertThat(greater.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    RemoteQuery other = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol <> ?");
+    assertThat(other.getQueryText())
+        .contains("\"symbol\" <> ? OR ? = 1 AND \"symbol\" IS NOT NULL");
+    assertThat(other.getParametersList()).hasSize(2);
+    assertThat(other.getParameters(0).getKindCase()).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    assertThat(other.getParameters(1).getKindCase()).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
 
     RemoteQuery unlike = remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE NOT (symbol LIKE ?)");
     assertThat(unlike.getQueryText()).contains("? = 0 OR \"symbol\" IS NULL");
@@ -462,8 +462,8 @@ class GeneratedSqlTest {
   /**
    * Design 95 (F412): a top-level {@code x >= ?} over a string parameter is written {@code x >= NVL(?,
    * CASE WHEN f = 1 THEN CHR(0) END)}, which Oracle seeks with and which answers as Chalk does for a
-   * value, for {@code ''} and for NULL. Anywhere else, and for {@code >}, the comparison keeps its
-   * flag.
+   * value, for {@code ''} and for NULL. {@code x > ?} is that bound and {@code (x <> ? OR f = 1)}
+   * (F445). Anywhere else the comparison keeps its flag.
    */
   @Test
   void oracle_is_sent_a_top_level_string_bound_it_can_seek_with() {
@@ -483,8 +483,41 @@ class GeneratedSqlTest {
         .contains("\"symbol\" >= ? OR ? = 1 AND \"symbol\" IS NOT NULL")
         .doesNotContain("NVL");
     assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ?").getQueryText())
+        .contains(
+            "\"symbol\" >= NVL(?, CASE WHEN ? = 1 THEN CHR(0) ELSE NULL END) AND (\"symbol\" <> ? OR ? = 1)");
+    assertThat(remoteQuery(oracle, "SELECT symbol FROM db.bars WHERE symbol > ? OR symbol = 'X'").getQueryText())
         .contains("\"symbol\" > ? OR ? = 1 AND \"symbol\" IS NOT NULL")
         .doesNotContain("NVL");
+  }
+
+  /**
+   * F443: a condition over the parameters alone is computed as they are bound and sent as its answer, so
+   * an optional filter over a string is Oracle's to answer. Any other database is sent it as written.
+   */
+  @Test
+  void oracle_is_sent_an_optional_filter_with_its_switch_computed() {
+    DialectProfile oracle = TestCatalogs.oracleProfile(23);
+    for (String off :
+        List.of(
+            "? IS NULL", "? = ''", "COALESCE(CAST(? AS VARCHAR), '') = ''", "CHAR_LENGTH(CAST(? AS VARCHAR)) = 0", "TRIM(CAST(? AS VARCHAR)) = ''", "? = 'any'",
+            "CAST(? AS VARCHAR) IN ('', 'any')")) {
+      RemoteQuery sent = remoteQuery(oracle, "SELECT ts FROM db.bars WHERE " + off + " OR symbol = ?");
+      assertThat(sent.getQueryText()).as(off).contains("? = 1 OR \"symbol\" = ?");
+      assertThat(sent.getParametersList()).as(off).hasSize(2);
+      assertThat(sent.getParameters(0).getKindCase()).as(off).isNotEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+      assertThat(sent.getParameters(1).getKindCase()).as(off).isEqualTo(chalk.ir.v1.Expr.KindCase.PARAM);
+    }
+
+    RemoteQuery two =
+        remoteQuery(oracle, "SELECT ts FROM db.bars WHERE (? IS NULL OR symbol = ?) AND (? = '' OR symbol < ?)");
+    assertThat(two.getQueryText()).contains("(? = 1 OR \"symbol\" = ?) AND (? = 1 OR \"symbol\" < ?)");
+    assertThat(two.getParametersList()).hasSize(4);
+
+    // A cast that can fail is not computed ahead: beside the OR it might never have been evaluated.
+    assertThat(inDialect(oracle, "SELECT ts FROM db.bars WHERE CAST(CAST(? AS VARCHAR) AS INTEGER) = 1 OR symbol = 'X'"))
+        .doesNotContain("?");
+    assertThat(inDialect(TestCatalogs.postgresProfile(), "SELECT ts FROM db.bars WHERE ? IS NULL OR symbol = ?"))
+        .contains("IS NULL OR");
   }
 
   /**

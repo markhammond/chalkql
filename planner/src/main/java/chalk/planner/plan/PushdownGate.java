@@ -169,6 +169,10 @@ public final class PushdownGate {
           && shapes.contains(PredicateShape.PREDICATE_SHAPE_RANGE)
           && predicate(RowComparisons.expandForCheck((RexCall) node));
     }
+    if (emptyStringIsNull() && answeredByParameters(node)) {
+      // F443: SourceSql sends the answer, a placeholder ChalkQL computes, compared with 1.
+      return shapes.contains(PredicateShape.PREDICATE_SHAPE_EQ) && supportsParameters();
+    }
     return switch (node.getKind()) {
       case AND -> shapes.contains(PredicateShape.PREDICATE_SHAPE_AND) && allPredicates(node);
       case OR -> shapes.contains(PredicateShape.PREDICATE_SHAPE_OR) && allPredicates(node);
@@ -891,6 +895,53 @@ public final class PushdownGate {
         && literal.getValueAs(String.class) != null
         && literal.getValueAs(String.class).isEmpty();
   }
+
+  /**
+   * A condition over the statement's parameters alone, a string among them (F443): {@code ? IS NULL} or
+   * {@code ? = ''}, the half of an optional filter that switches it off. A database that stores {@code
+   * ''} as NULL can't tell the two apart in it, and it holds or doesn't for the whole statement, so
+   * ChalkQL computes it as it binds and {@code SourceSql} sends the answer. Only what can't raise is
+   * computed ahead: beside an {@code OR}, a database might never have evaluated it.
+   */
+  public static boolean answeredByParameters(RexNode node) {
+    return node instanceof RexCall
+        && node.getType().getSqlTypeName() == SqlTypeName.BOOLEAN
+        && computable(node)
+        && readsAStringParameter(node);
+  }
+
+  private static boolean computable(RexNode node) {
+    if (node instanceof RexDynamicParam) {
+      return !(node instanceof chalk.planner.entitlement.BoundParam);
+    }
+    if (!(node instanceof RexCall call)) {
+      return node instanceof RexLiteral;
+    }
+    FunctionId function = FunctionMapping.tryFunctionOf(call);
+    return (COMPUTED_KINDS.contains(call.getKind())
+            || (function != null && COMPUTED_FUNCTIONS.contains(function))
+            || (call.getKind() == SqlKind.CAST && org.apache.calcite.rex.RexUtil.isLosslessCast(call)))
+        && call.getOperands().stream().allMatch(PushdownGate::computable);
+  }
+
+  private static boolean readsAStringParameter(RexNode node) {
+    return isTextParameter(node)
+        || (node instanceof RexCall call
+            && call.getOperands().stream().anyMatch(PushdownGate::readsAStringParameter));
+  }
+
+  private static final java.util.Set<SqlKind> COMPUTED_KINDS =
+      java.util.EnumSet.of(
+          SqlKind.AND, SqlKind.OR, SqlKind.NOT, SqlKind.EQUALS, SqlKind.NOT_EQUALS, SqlKind.LESS_THAN,
+          SqlKind.LESS_THAN_OR_EQUAL, SqlKind.GREATER_THAN, SqlKind.GREATER_THAN_OR_EQUAL,
+          SqlKind.IS_NULL, SqlKind.IS_NOT_NULL, SqlKind.IS_TRUE, SqlKind.IS_NOT_TRUE, SqlKind.IS_FALSE,
+          SqlKind.IS_NOT_FALSE, SqlKind.IS_DISTINCT_FROM, SqlKind.IS_NOT_DISTINCT_FROM, SqlKind.SEARCH,
+          SqlKind.CASE, SqlKind.COALESCE);
+
+  private static final java.util.Set<FunctionId> COMPUTED_FUNCTIONS =
+      java.util.EnumSet.of(
+          FunctionId.FUNCTION_ID_TRIM, FunctionId.FUNCTION_ID_LTRIM, FunctionId.FUNCTION_ID_RTRIM,
+          FunctionId.FUNCTION_ID_UPPER, FunctionId.FUNCTION_ID_LOWER, FunctionId.FUNCTION_ID_CHAR_LENGTH);
 
   /** The literal {@code X''}, alone or in the list or range of a search. */
   private static boolean holdsNoBytes(RexNode node) {

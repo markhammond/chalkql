@@ -46,6 +46,10 @@ internal sealed class ValueBinding
         }
     }
 
+    /// <summary>Whether a converter takes <paramref name="value"/>, and so may make it NULL.</summary>
+    public bool Converts(object? value) =>
+        _converters.Count > 0 && value is not null && _converters.ContainsKey(value.GetType());
+
     /// <summary>
     /// What a context keeps for <paramref name="value"/>: what a converter made of it, or the value
     /// itself once the exact rule has passed it — so a context no converter touched keeps the values
