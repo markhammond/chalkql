@@ -177,8 +177,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     private static async Task ListingsAsync(
         EntitledEngine entitled, List<(string Schema, TableDescriptor Table)> tables, PlansFor plans, IReadOnlyList<Said> said, Report report)
     {
-        var planning = PolicyCorpus.Planning(plans);
-        await using var source = entitled.AsDataSource(planning with { CanonicalContext = planning.CanonicalContext ?? (context => context) });
+        await using var source = entitled.AsDataSource(PolicyCorpus.Planning(plans));
         var listings = said.Where(s => s.Kind == "listing").ToLookup(s => (s.Caller, s.What));
         foreach (var caller in PolicyCorpus.Callers)
         {

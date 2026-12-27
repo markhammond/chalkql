@@ -145,6 +145,64 @@ public sealed class EfCoreHostTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// Each principal is given all that the policy gives them: a desk's own people read a quantity that an auditor
+    /// of the desk may only sum, one after the other on one DbContext. Told to share one plan, the data source
+    /// refuses the quantity to both.
+    /// </summary>
+    [Fact]
+    public async Task Each_principal_is_given_all_the_policy_gives_them()
+    {
+        var (desk, entitled) = await EntitledAsync(new TableEntitlementDescriptor
+        {
+            RowPredicate = "Desk IN (@ctx.desks) OR Desk IN (@ctx.audited)",
+            Columns =
+            [
+                new ColumnEntitlementDescriptor
+                {
+                    // Qty.
+                    Column = 2,
+                    AggregateOnlyFunctions = ["SUM"],
+                    Rules =
+                    [
+                        new DisclosureRule { When = "Desk IN (@ctx.desks)", Then = Disclosure.Full },
+                        new DisclosureRule { When = "Desk IN (@ctx.audited)", Then = Disclosure.AggregateOnly },
+                    ],
+                    Otherwise = Disclosure.None,
+                },
+            ],
+        });
+        await using var _ = desk;
+        await using var __ = entitled;
+        var (own, auditor) = (Of([1], []), Of([], [1]));
+        var quantities = Rows.Where(t => t.Desk == 1).Select(t => t.Qty).Order().ToList();
+        await using var db = new TradesContext(new DbContextOptionsBuilder<TradesContext>().UseChalk(entitled).Options);
+
+        db.Database.SetChalkContext(own);
+        Assert.Equal(quantities, await db.Trades.Select(t => t.Qty).OrderBy(q => q).ToListAsync(Ct));
+        db.Database.SetChalkContext(auditor);
+        Assert.Equal(quantities.Sum(), await db.Trades.SumAsync(t => t.Qty, Ct));
+        await Assert.ThrowsAsync<EntitlementException>(() => db.Trades.Select(t => t.Qty).ToListAsync(Ct));
+
+        await using var shared = desk.Engine.WithEntitlements().AsDataSource(
+            new ChalkDataSourceOptions { CanonicalContext = context => context.Shape() });
+        await using var sharing = new TradesContext(new DbContextOptionsBuilder<TradesContext>().UseChalk(shared).Options);
+        sharing.Database.SetChalkContext(own);
+        await Assert.ThrowsAsync<EntitlementException>(() => sharing.Trades.Select(t => t.Qty).ToListAsync(Ct));
+
+        static RequestContext Of(int[] desks, int[] audited) => new()
+        {
+            Lists = new Dictionary<string, ContextRelation> { ["desks"] = List(desks), ["audited"] = List(audited) },
+        };
+
+        static ContextRelation List(int[] desks) => new()
+        {
+            Columns = ["desk"],
+            Rows = [.. desks.Select(d => (IReadOnlyList<object?>)[d])],
+            ColumnTypes = [ChalkType.Int32()],
+        };
+    }
+
+    /// <summary>
     /// A plan set for one principal with SetChalkPreparedFor is refused to the next, and does not give them the
     /// first's rows: a DbContext whose principal changes changes both, or sets the first back to null.
     /// </summary>
@@ -236,10 +294,10 @@ public sealed class EfCoreHostTests(SharedSidecar sidecar)
 
     private static IEnumerable<int> Ids(int desk) => Rows.Where(t => t.Desk == desk).Select(t => t.Id);
 
-    private async Task<(AdoNetDesk Desk, ChalkDataSource Entitled)> EntitledAsync()
+    private async Task<(AdoNetDesk Desk, ChalkDataSource Entitled)> EntitledAsync(TableEntitlementDescriptor? policy = null)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
-        var desk = await AdoNetDesk.CreateAsync(sidecar, Rows, entitlement: new TableEntitlementDescriptor { RowPredicate = "Desk = @ctx.desk" });
+        var desk = await AdoNetDesk.CreateAsync(sidecar, Rows, entitlement: policy ?? new TableEntitlementDescriptor { RowPredicate = "Desk = @ctx.desk" });
         return (desk, desk.Engine.WithEntitlements().AsDataSource());
     }
 

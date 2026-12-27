@@ -322,7 +322,7 @@ public sealed class ChalkCommand : DbCommand
     {
         var declared = DeclaredTypes.For(_text, Parameters, run.Source.Options.Prepare.Dialect);
         var preparedFor = run.PreparedFor;
-        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.CanonicalHash ?? string.Empty);
+        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.PlanKey ?? string.Empty);
         var options = run.Source.Options.Prepare;
         if (declared is not null)
         {

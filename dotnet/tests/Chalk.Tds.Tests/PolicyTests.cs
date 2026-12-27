@@ -567,7 +567,7 @@ public sealed class PolicyTests(SharedSidecar sidecar)
     /// <summary>Whether a statement is refused for a caller, or answered with a first column labelled as disclosing nothing.</summary>
     private static async Task<bool> RefusedOrRedactedAsync(EntitledEngine entitled, RequestContext context, string sql)
     {
-        await using var source = entitled.AsDataSource(AsTheEndpoint);
+        await using var source = entitled.AsDataSource();
         await using var connection = source.CreateConnection();
         connection.Open();
         connection.Context = context;
@@ -596,9 +596,6 @@ public sealed class PolicyTests(SharedSidecar sidecar)
             Ct);
     }
 
-    /// <summary>The provider planning as the endpoint does: for each caller's context as it is.</summary>
-    private static readonly ChalkDataSourceOptions AsTheEndpoint = new() { CanonicalContext = context => context };
-
     private static RequestContext ContextOf(string user) => TenancyFixture.Principals.First(p => p.Name == user).Context;
 
     /// <summary>The endpoint over <paramref name="entitled"/>: each fixture principal logs in by name, with the one key.</summary>
@@ -612,7 +609,7 @@ public sealed class PolicyTests(SharedSidecar sidecar)
     /// <summary>The statement's first column through the ADO.NET provider, under <paramref name="context"/>.</summary>
     private static async Task<List<object?>> DirectAsync(EntitledEngine entitled, RequestContext? context, string sql)
     {
-        await using var source = entitled.AsDataSource(AsTheEndpoint);
+        await using var source = entitled.AsDataSource();
         await using var connection = source.CreateConnection();
         connection.Open();
         connection.Context = context;

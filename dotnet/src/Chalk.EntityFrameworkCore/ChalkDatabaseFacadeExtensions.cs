@@ -19,8 +19,9 @@ public static class ChalkDatabaseFacadeExtensions
         Connection(database).SetContext(context);
 
     /// <summary>
-    /// Sets what this request's statements are prepared for: by default the context's shape, so principals
-    /// share a plan. A pooled context forgets it when it goes back to its pool.
+    /// Sets what this request's statements are prepared for: by default what the data source's
+    /// <see cref="ChalkDataSourceOptions.CanonicalContext"/> says, which is the principal's context itself. A
+    /// pooled context forgets it when it goes back to its pool.
     /// </summary>
     public static void SetChalkPreparedFor(this DatabaseFacade database, RequestContext? preparedFor) =>
         Connection(database).SetPreparedFor(preparedFor);

@@ -105,6 +105,6 @@ public sealed class AdoNetDapperTests(SharedSidecar sidecar)
 
         Assert.Equal([3, 9], odd);
         Assert.Equal([6, 12], even);
-        Assert.Equal(1, entitled.CachedStatements);
+        Assert.Equal(2, entitled.CachedStatements);
     }
 }

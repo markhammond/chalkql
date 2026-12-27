@@ -297,7 +297,7 @@ public sealed class AdoNetConnectionContractTests(SharedSidecar sidecar)
         connection.Close();
         connection.Open();
         Assert.Same(context, connection.Context);
-        Assert.True(connection.PreparedFor!.ShapeOnly);
+        Assert.Same(context, connection.PreparedFor);
     }
 
     [Fact]

@@ -119,7 +119,7 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
     {
         // Read off statements prepared for the canonical context, so callers who share those share this.
         var key = new MemoKey(
-            dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, dataSource.Canonical(context)?.CanonicalHash ?? string.Empty, schema.Name, table.Name);
+            dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, dataSource.Canonical(context)?.PlanKey ?? string.Empty, schema.Name, table.Name);
         if (_memo.TryGet(key, out var remembered))
         {
             return remembered;

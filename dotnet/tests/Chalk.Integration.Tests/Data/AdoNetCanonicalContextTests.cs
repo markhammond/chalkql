@@ -133,17 +133,51 @@ public sealed class AdoNetCanonicalContextTests(SharedSidecar sidecar)
     }
 
     /// <summary>
-    /// The identity function: a plan for each context, shared only by contexts that say the same of a caller.
+    /// The identity function, and a host that gives none: a plan for each context, shared only by contexts that
+    /// say the same of a caller, whatever their request's purpose and actor.
     /// </summary>
-    [Fact]
-    public async Task The_context_as_it_is_gives_each_caller_a_plan_of_their_own()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_context_as_it_is_gives_each_caller_a_plan_of_their_own(bool said)
     {
-        await using var host = await HostAsync(By(context => context));
+        await using var host = await HostAsync(said ? By(context => context) : new ChalkDataSourceOptions());
 
         Assert.Equal([1, 2, 3, 5, 7, 9, 11], await host.ReadAsync<int>(Ids, Caller(2, [1])));
         Assert.Equal([1, 3, 4, 5, 7, 9, 11], await host.ReadAsync<int>(Ids, Caller(4, [1])));
-        Assert.Equal([1, 3, 4, 5, 7, 9, 11], await host.ReadAsync<int>(Ids, Caller(4, [1])));
+        Assert.Equal([1, 3, 4, 5, 7, 9, 11], await host.ReadAsync<int>(Ids, Caller(4, [1], actor: "assistant", purpose: "billing")));
         Assert.Equal((1, 2), (host.Data.Statements.Hits, host.Data.Statements.Misses));
+    }
+
+    /// <summary>
+    /// The key a plan is found by is the same where two contexts bind the same, and no other: it is as apart as
+    /// <see cref="RequestContext.CanonicalHash"/>, which a host may keep, and takes less to make.
+    /// </summary>
+    [Fact]
+    public void A_plan_is_found_by_everything_a_context_binds()
+    {
+        var caller = Caller(2, [1, 0]);
+        RequestContext[] apart =
+        [
+            RequestContext.Empty,
+            caller,
+            Caller(2, [1]),
+            Caller(2, [0, 1]),
+            Caller(3, [1, 0]),
+            Caller(2, [], [1, 0]),
+            caller.With("user", 2L),
+            caller.With("user", "2"),
+            caller.With("extra", 2),
+            caller.Shape(),
+            caller.Shape(["user"]),
+            caller.Shape(["desks"]),
+            new RequestContext { Scalars = caller.Scalars, Lists = caller.Lists, FoldMaxRows = 1 },
+            new RequestContext { Scalars = caller.Scalars, Relations = caller.Lists },
+        ];
+
+        Assert.Equal(apart.Length, apart.Select(c => c.CanonicalHash).Distinct().Count());
+        Assert.Equal(apart.Length, apart.Select(c => c.PlanKey).Distinct().Count());
+        Assert.Equal(caller.PlanKey, Caller(2, [1, 0], actor: "assistant", purpose: "billing").PlanKey);
     }
 
     /// <summary>
@@ -156,12 +190,13 @@ public sealed class AdoNetCanonicalContextTests(SharedSidecar sidecar)
         const string Quantities = "SELECT Qty FROM trades WHERE Desk = 1 ORDER BY Id";
         var (reader, auditor) = (Caller(1, [1]), Caller(1, [], [1]));
 
-        await using (var everyone = await HostAsync(By(null)))
+        await using (var everyone = await HostAsync(By(context => context.Shape())))
         {
             await Assert.ThrowsAsync<EntitlementException>(() => everyone.ReadAsync<long>(Quantities, reader));
         }
 
-        foreach (var canonical in new Func<RequestContext, RequestContext>[] { context => context, ByDesks })
+        // Null is a host that says nothing.
+        foreach (var canonical in new Func<RequestContext, RequestContext>?[] { null, context => context, ByDesks })
         {
             await using var host = await HostAsync(By(canonical));
             Assert.Equal([100, 300, 500, 700, 900, 1100], await host.ReadAsync<long>(Quantities, reader));
@@ -327,7 +362,7 @@ public sealed class AdoNetCanonicalContextTests(SharedSidecar sidecar)
     [Fact]
     public async Task A_context_alone_has_the_whole_cache()
     {
-        await using var host = await HostAsync(By(null, keeps: 4));
+        await using var host = await HostAsync(By(context => context.Shape(), keeps: 4));
         for (var n = 0; n < 5; n++)
         {
             await host.ReadAsync<int>($"SELECT Id FROM trades WHERE Id > {n}", Caller(n, [n % 2]));

@@ -1784,9 +1784,9 @@ await using var connection = await dataSource.OpenConnectionAsync();
 connection.Context = principalContext;
 ```
 
-Each command is prepared for the context's shape unless you say otherwise, so every principal of one
-shape shares one plan and runs it with its own values. [Who shares a plan](#who-shares-a-plan) says
-how to choose, and what sharing with everyone costs. The policy's
+Each command is planned for the principal's context as it is, so each is given all that the policy gives
+them, and two principals share a plan only when their contexts hold the same values.
+[Who shares a plan](#who-shares-a-plan) says how to have fewer plans. The policy's
 rules hold unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes`
 schema collections are refused under a policy, since nothing yet says which tables and columns a
 context may read across the whole catalog: a statement's shape says what it may read.
@@ -1810,13 +1810,16 @@ new ChalkDataSourceOptions
 | `context => context.Shape(["user", "mask_key"])` | One for each distinct set of entitlements | All that the policy gives them |
 | `context => context.Shape()` | One | Less, for some: see below |
 
-The default is the last over ADO.NET, and the first for the
-[SQL Server endpoint](#what-a-caller-sees).
+The first is the default: over ADO.NET, for EF Core, and for the
+[SQL Server endpoint](#what-a-caller-sees). Until 0.10 the default was the last. A host that wants it back
+sets `CanonicalContext = context => context.Shape()`.
 
 - **Leave open what says who a caller is**, and keep what says what they may see: their roles, their
   organisations, their flags. A role or a flag left open is planned for the most restricted of its
   values. The names above are those the tenancy package binds. Where a name is
   NULL, such as the `user` of a caller who owns nothing, keep it: it is then the same for all of them.
+- **Leave open what changes from one request to the next**, such as a time or a request's number. Kept, it
+  makes every request plan its statements again, and no plan is ever found.
 - **Put a list in one order** if yours does not come in one. `[1, 2]` and `[2, 1]` are the same
   entitlements, and two plans.
 - **It cannot change what a caller sees.** Each run is given the caller's own values. A form that has
@@ -1831,8 +1834,16 @@ The default is the last over ADO.NET, and the first for the
   who may read it included, and so is `SELECT *` over its table. Name the other columns.
 - An aggregate over such a column, withheld from one caller when a group is small, is withheld from all.
 
-**More plans take more memory.** In a test of 109 statements under a policy, a plan took about 0.1 MB.
-Allow for the statements in use times the sets of entitlements when you set `StatementCacheSize`.
+**More plans take more memory and more planning.** In a test of 109 statements under a policy, a plan took
+about 0.1 MB. Each statement is planned at its first use by each context. In another test, on a busy machine,
+that took some 70 ms for a small statement, against 1 or 2 ms where the plan was there. So a host with many callers does one of two things, or both:
+
+- It leaves open who the caller is, as above, so that people with the same entitlements share.
+- It sets `StatementCacheSize` for the statements in use times the contexts that then differ. It is 256 by
+  default. Watch `chalkql.statement_cache.evictions`: a count that keeps rising says that it is too small.
+
+**Keep a caller's context between requests** where you can. ChalkQL reads its values once for each object, to
+find the plan. For lists of a thousand values that does not show; for one of 10,000 it is some milliseconds.
 
 **A change in what a caller may see takes effect at their next command.** You have nothing to invalidate:
 
@@ -1993,7 +2004,8 @@ var live = await db.Trades
 database's own provider.
 
 **Under an access policy,** make the data source from the entitled engine, and give each context its
-principal. A context made per request takes it in `UseChalk`; a pooled one, whose options are fixed, takes
+principal. Its queries are planned for that principal; [Who shares a plan](#who-shares-a-plan) says how
+principals share. A context made per request takes it in `UseChalk`; a pooled one, whose options are fixed, takes
 it per request:
 
 ```csharp
@@ -2232,8 +2244,8 @@ Excel alone is not told of relations: it would add a column of related rows to e
 `ContextFor` is asked again before every request, so a change in what a caller may see takes effect at their next
 statement, on a connection already open and for a statement already prepared.
 
-**Each statement is planned for the caller's context as it is**, so each caller is given all that the policy
-gives them. If your contexts also say who a caller is, two people with the same entitlements then have a plan
+**Each statement is planned for the caller's context as it is**, as over ADO.NET, so each caller is given all
+that the policy gives them. If your contexts also say who a caller is, two people with the same entitlements then have a plan
 each. Give the endpoint a `CanonicalContext` that leaves those names open, and they share one:
 
 ```csharp

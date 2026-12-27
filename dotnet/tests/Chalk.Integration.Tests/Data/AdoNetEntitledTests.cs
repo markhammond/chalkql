@@ -30,15 +30,20 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
     }
 
     /// <summary>
-    /// Two principals on one data source read their own rows, through one plan prepared for their
-    /// shared shape.
+    /// Two principals on one data source read their own rows, each through a plan made for their context; told to
+    /// share, through one plan made for their shared shape.
     /// </summary>
-    [Fact]
-    public async Task Each_principal_reads_its_own_rows_through_one_plan()
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public async Task Each_principal_reads_its_own_rows(bool share, int plans)
     {
-        var (desk, entitled) = await DeskAsync();
+        var (desk, asItIs) = await DeskAsync();
         await using var _ = desk;
-        await using var __ = entitled;
+        await using var __ = asItIs;
+        await using var shared = desk.Engine.WithEntitlements().AsDataSource(
+            new ChalkDataSourceOptions { CanonicalContext = context => context.Shape() });
+        var entitled = share ? shared : asItIs;
         Assert.True(entitled.IsEntitled);
 
         var odd = await IdsAsync(entitled, DeskOf(1));
@@ -46,23 +51,23 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
 
         Assert.Equal([1, 7], odd);
         Assert.Equal([4, 10], even);
-        Assert.Equal(1, entitled.CachedStatements);
+        Assert.Equal(plans, entitled.CachedStatements);
     }
 
     /// <summary>
-    /// A connection that prepares for the context itself folds its values into the plan: one plan per
-    /// principal, with the same rows.
+    /// A connection may choose for itself: one that prepares for its context's shape shares a plan with others
+    /// that do, on a data source that plans for each context.
     /// </summary>
     [Fact]
-    public async Task Preparing_for_the_values_gives_each_principal_a_plan_of_its_own()
+    public async Task A_connection_may_share_a_plan_for_the_shape()
     {
         var (desk, entitled) = await DeskAsync();
         await using var _ = desk;
         await using var __ = entitled;
 
-        Assert.Equal([1, 7], await IdsAsync(entitled, DeskOf(1), foldValues: true));
-        Assert.Equal([4, 10], await IdsAsync(entitled, DeskOf(0), foldValues: true));
-        Assert.Equal(2, entitled.CachedStatements);
+        Assert.Equal([1, 7], await IdsAsync(entitled, DeskOf(1), shape: true));
+        Assert.Equal([4, 10], await IdsAsync(entitled, DeskOf(0), shape: true));
+        Assert.Equal(1, entitled.CachedStatements);
     }
 
     /// <summary>
@@ -130,13 +135,13 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
         Assert.Equal(["Id", "Symbol"], reader.GetColumnSchema().Select(c => c.ColumnName));
     }
 
-    private static async Task<List<int>> IdsAsync(ChalkDataSource source, RequestContext context, bool foldValues = false)
+    private static async Task<List<int>> IdsAsync(ChalkDataSource source, RequestContext context, bool shape = false)
     {
         await using var connection = await source.OpenConnectionAsync(Ct);
         connection.Context = context;
-        if (foldValues)
+        if (shape)
         {
-            connection.PreparedFor = context;
+            connection.PreparedFor = context.Shape();
         }
 
         await using var command = new ChalkCommand(BySymbol, connection);

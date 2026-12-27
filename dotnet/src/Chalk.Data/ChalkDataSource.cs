@@ -100,7 +100,7 @@ public sealed class ChalkDataSource : DbDataSource
     /// <summary>What a statement is prepared for, to be run with <paramref name="context"/>.</summary>
     internal RequestContext? Canonical(RequestContext? context) =>
         context is null ? null
-        : Options.CanonicalContext is not { } canonical ? context.Shape()
+        : Options.CanonicalContext is not { } canonical ? context
         : canonical(context) ?? throw new InvalidOperationException(
             $"{CanonicalContextName} gave no context. Nothing was run.");
 

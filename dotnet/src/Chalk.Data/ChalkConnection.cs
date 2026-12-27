@@ -16,8 +16,9 @@ namespace Chalk.Data;
 /// </para>
 /// <para>
 /// Under an access policy, <see cref="Context"/> is the principal's: each command is prepared for
-/// <see cref="PreparedFor"/>, which is the context's shape unless the data source or the connection says
-/// otherwise, so every principal of one shape shares one plan, and runs with the context's values.
+/// <see cref="PreparedFor"/>, which is that context itself unless the data source or the connection says
+/// otherwise, so the principal is given all that the policy gives them. However plans are shared, a command
+/// runs with the context's own values.
 /// </para>
 /// <para>
 /// There are no transactions: ChalkQL cannot yet hold one version of the tables across commands, and
@@ -102,10 +103,10 @@ public sealed class ChalkConnection : DbConnection
 
     /// <summary>
     /// The context each command's plan is prepared for: by default what
-    /// <see cref="ChalkDataSourceOptions.CanonicalContext"/> makes of <see cref="Context"/>, which is its
-    /// shape unless the host says otherwise, so one plan serves every context of that shape. Set the context
-    /// itself to fold its values into the plan, or <c>Context.Shape(names)</c> to leave only the named entries
-    /// open.
+    /// <see cref="ChalkDataSourceOptions.CanonicalContext"/> makes of <see cref="Context"/>, which is the
+    /// context itself unless the host says otherwise, so its values are folded into the plan. Set
+    /// <c>Context.Shape()</c> for a plan that serves every context of that shape, or
+    /// <c>Context.Shape(names)</c> to leave only the named entries open.
     /// </summary>
     /// <remarks>
     /// The values of <see cref="Context"/> are the ones a command runs with. When this holds others, as when
@@ -113,7 +114,7 @@ public sealed class ChalkConnection : DbConnection
     /// </remarks>
     public RequestContext? PreparedFor
     {
-        get => _preparedFor ?? (_source is { } source ? source.Canonical(Context) : Context?.Shape());
+        get => _preparedFor ?? (_source is { } source ? source.Canonical(Context) : Context);
         set => _preparedFor = value;
     }
 
