@@ -97,6 +97,33 @@ public sealed class DialectTests(SharedSidecar sidecar)
         Assert.Equal(7, reader.GetInt32(0));
     }
 
+    /// <summary>Names in double quotes, which is how the JDBC driver tells a program to write them, and a semicolon at the end.</summary>
+    [Theory]
+    [InlineData("SELECT \"Id\" FROM \"main\".\"trades\" WHERE \"Id\" = 7", "Id")]
+    [InlineData("SELECT \"Id\" AS \"an \"\"id\"\", @p ? -- '\" FROM trades AS \"_\" WHERE \"_\".[Id] = 7;", "an \"id\", @p ? -- '")]
+    [InlineData("SELECT TOP 1 \"Id\" FROM trades WHERE \"Id\" >= 7 ORDER BY \"Id\" ; ;\r\n", "Id")]
+    public async Task A_name_in_double_quotes_and_a_last_semicolon_are_read(string sql, string named)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        foreach (var asked in new[] { sql, sql.Replace("7", "@id", StringComparison.Ordinal) })
+        {
+            await using var command = new SqlCommand(asked, connection);
+            if (asked != sql)
+            {
+                command.Parameters.AddWithValue("@id", 7);
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+
+            Assert.Equal(named, reader.GetName(0));
+            Assert.True(await reader.ReadAsync(Ct));
+            Assert.Equal(7, reader.GetInt32(0));
+            Assert.False(await reader.ReadAsync(Ct));
+        }
+    }
+
     /// <summary>One statement to a batch, and a row limit that is not a plain count is refused by name.</summary>
     [Theory]
     [InlineData("select [Id] from [main].[trades]; select [Id] from [main].[trades]", "Encountered \";\"")]

@@ -195,13 +195,14 @@ class SqlServerStatementTest {
 
   /** ChalkQL's own statements are read as they always were: a bracket is not a quote there. */
   @Test
-  void a_statement_that_names_no_dialect_is_chalkqls() {
+  void a_statement_that_names_no_dialect_is_chalkqls() throws Exception {
     assertThatThrownBy(
             () -> plan(CORPUS.catalog(), "select [o_orderkey] from [orders]", StatementDialect.CHALKQL, null))
         .isInstanceOf(Exception.class);
-    assertThatThrownBy(
-            () -> plan(CORPUS.catalog(), "select \"o_orderkey\" from orders", StatementDialect.SQL_SERVER, null))
-        .isInstanceOf(Exception.class);
+    // A double quote is one in both, as it is in SQL Server.
+    for (StatementDialect dialect : StatementDialect.values()) {
+      assertThat(plan(CORPUS.catalog(), "select \"o_orderkey\" from orders", dialect, null)).contains("ChalkTableScan");
+    }
     assertThatThrownBy(() -> StatementDialect.named("sql_server")).hasMessageContaining("SQL_SERVER");
     assertThat(StatementDialect.named("")).isEqualTo(StatementDialect.CHALKQL);
   }
@@ -223,6 +224,43 @@ class SqlServerStatementTest {
     assertThat(sqlServer)
         .isEqualTo(
             plan(catalog, "SELECT id FROM remote.members", StatementDialect.CHALKQL, TenancyCatalogs.manager(1, 2)));
+  }
+
+  /**
+   * So is the SQL a function's author wrote. There {@code tags[2]} is the second of a list; in SQL
+   * Server's SQL it would be the whole list, under the name 2.
+   */
+  @Test
+  void a_table_functions_body_is_read_as_chalkqls_whatever_calls_it() throws Exception {
+    CatalogContext corpus = TestCatalogs.corpus();
+    chalk.ir.v1.Type text = TestCatalogs.nullable(chalk.ir.v1.TypeKind.TYPE_KIND_STRING);
+    chalk.ir.v1.FunctionDescriptor second =
+        chalk.ir.v1.FunctionDescriptor.newBuilder()
+            .setName("second_tags")
+            .setKind(chalk.ir.v1.FunctionKind.FUNCTION_KIND_TABLE)
+            .setVolatility(chalk.ir.v1.Volatility.VOLATILITY_IMMUTABLE)
+            .setReturnsTable(
+                chalk.ir.v1.RowType.newBuilder()
+                    .addFields(chalk.ir.v1.Field.newBuilder().setName("tag").setType(text)))
+            .addParameters(chalk.ir.v1.Parameter.newBuilder().setName("of").setType(text))
+            .setSql(
+                chalk.ir.v1.SqlBody.newBuilder()
+                    .setText("SELECT tags[2] AS tag FROM symbols WHERE base = \"of\""))
+            .build();
+    RegisteredCatalog catalog =
+        new CatalogRegistry()
+            .register(
+                corpus.toBuilder()
+                    .setSchemas(0, corpus.getSchemas(0).toBuilder().addFunctions(second))
+                    .build());
+
+    String sqlServer =
+        plan(catalog, "select [tag] from table([second_tags]('BTC'))", StatementDialect.SQL_SERVER, null);
+
+    assertThat(sqlServer).contains("ITEM").contains("BTC");
+    assertThat(sqlServer)
+        .isEqualTo(
+            plan(catalog, "SELECT tag FROM TABLE(second_tags('BTC'))", StatementDialect.CHALKQL, null));
   }
 
   private static CatalogContext withRowPredicate(String predicate) {

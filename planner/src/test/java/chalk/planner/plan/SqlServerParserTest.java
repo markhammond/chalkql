@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDialect;
 import org.apache.calcite.sql.SqlNode;
+import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.dialect.AnsiSqlDialect;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.parser.SqlParser;
@@ -69,6 +70,49 @@ class SqlServerParserTest {
     // A nought with a name after it is a nought and its name, and what is not hexadecimal is neither.
     assertThat(read("select 0 x1 from [t]")).isEqualTo("SELECT 0 AS `x1` FROM `t`");
     assertThatThrownBy(() -> parse("select 0 from [t] where 0x1g = 1")).isInstanceOf(SqlParseException.class);
+  }
+
+  /** Microsoft's JDBC driver tells a program to quote names in double quotes, and Excel writes brackets. */
+  @Test
+  void a_name_is_quoted_either_way() throws Exception {
+    assertThat(read("select \"a\", [b] as \"it's \"\"b\"\" ] ;\" from \"s\".\"t\" where \"a\" = '\"' order by \"b\""))
+        .isEqualTo(read("select [a], [b] as [it's \"b\" ]] ;] from [s].[t] where [a] = '\"' order by [b]"));
+    // A word SQL Server reserves is a name in quotes of either kind.
+    assertThat(read("select \"top\" from \"t\"")).isEqualTo("SELECT `top` FROM `t`");
+    assertThat(read("select datepart(\"yyyy\", \"day\") from \"t\""))
+        .isEqualTo(read("select datepart(yyyy, [day]) from [t]"));
+  }
+
+  /** Every position is the statement's own, after a name in double quotes as before one. */
+  @Test
+  void a_quoted_name_leaves_every_position_where_it_was() throws Exception {
+    SqlSelect select = (SqlSelect) parse("select \"a b\",\n\t\"c\" from [t]");
+    assertThat(select.getSelectList().get(0).getParserPosition().toString()).isEqualTo("line 1, column 8");
+    assertThat(select.getSelectList().get(1).getParserPosition().toString()).isEqualTo("line 2, column 2");
+    assertThat(select.getFrom().getParserPosition().toString()).isEqualTo("line 2, column 11");
+  }
+
+  @Test
+  void a_double_quote_that_begins_no_name_is_refused() {
+    for (String sql : new String[] {"select \"\" from [t]", "select \"a from [t]", "select \"a\nb\" from [t]", "select \""}) {
+      assertThatThrownBy(() -> parse(sql)).as(sql).isInstanceOf(SqlParseException.class);
+    }
+  }
+
+  @Test
+  void a_semicolon_ends_a_statement() throws Exception {
+    assertThat(read("select top 5 [a] from [t] order by [b];")).isEqualTo(read("select top 5 [a] from [t] order by [b]"));
+    assertThat(read("select [a] from [t] ; ; -- over\n")).isEqualTo("SELECT `a` FROM `t`");
+  }
+
+  /** One statement to a request: what follows a semicolon is refused, and is never dropped. */
+  @Test
+  void a_statement_after_a_semicolon_is_refused() {
+    for (String sql : new String[] {
+      "select [a] from [t]; select [b] from [t]", "select [a] from [t];; drop table [t];", "select [a] from (select [b] from [t];) as [x]", ";", "select [a] from [t] where [b] = 1; or 1 = 1"
+    }) {
+      assertThatThrownBy(() -> parse(sql)).as(sql).isInstanceOf(SqlParseException.class);
+    }
   }
 
   /** NCHAR of a number is the character, and NCHAR in a type is the type. */

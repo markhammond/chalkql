@@ -43,6 +43,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *       NCHAR(32)}, {@code DATEPART("yyyy", x)}, the types {@code datetime2} and {@code
  *       nvarchar(max)} in a {@code CONVERT}, and the name before a {@code PIVOT};
  *   <li>{@code %}, which is SQL Server's whatever level the request asked for;
+ *   <li>a name in double quotes, beside one in brackets: Microsoft's JDBC driver tells a program to
+ *       quote names so;
+ *   <li>a semicolon at a statement's end. Another statement after it is refused, as before;
  *   <li>SQL Server's functions, which {@link SqlServerForms} writes as ChalkQL's.
  * </ul>
  *
@@ -66,14 +69,24 @@ final class SqlServerParser extends SqlParserImpl {
         }
       };
 
+  private final Characters characters;
   private final Tokens tokens;
 
   private SqlServerParser(Reader reader) {
-    super(reader);
+    this(new Characters(reader));
+  }
+
+  private SqlServerParser(Characters characters) {
+    super(new Lexer(characters));
+    this.characters = characters;
     tokens = new Tokens(token_source);
-    // Replaces the source of tokens and nothing else: the character stream stays the one the parser
-    // was made with, which it still sets the tab size of.
     ReInit(tokens);
+  }
+
+  /** The class above sets it on a character stream of its own, which it has only when it made one. */
+  @Override
+  public void setTabSize(int tabSize) {
+    characters.countTabsAs(tabSize);
   }
 
   /** The level the request asked for, with {@code %}. */
@@ -90,6 +103,7 @@ final class SqlServerParser extends SqlParserImpl {
 
   @Override
   public SqlNode parseSqlStmtEof() throws Exception {
+    tokens.endsWithSemicolon = true;
     return read(super.parseSqlStmtEof());
   }
 
@@ -136,6 +150,52 @@ final class SqlServerParser extends SqlParserImpl {
 
   private record At(int line, int column) {}
 
+  /** The statement's characters, with their positions. */
+  private static final class Characters extends SimpleCharStream {
+    Characters(Reader reader) {
+      super(reader, 1, 1);
+    }
+
+    void countTabsAs(int columns) {
+      setTabSize(columns);
+    }
+  }
+
+  /**
+   * Calcite's lexer, which quotes names one way at a time: here in brackets. At a double quote it is
+   * put back a character and has that one token read the other way.
+   */
+  private static final class Lexer extends SqlParserImplTokenManager {
+    private int state;
+
+    Lexer(SimpleCharStream characters) {
+      super(characters);
+    }
+
+    @Override
+    public void SwitchTo(int state) {
+      super.SwitchTo(state);
+      this.state = state;
+    }
+
+    @Override
+    public Token getNextToken() {
+      Token next = super.getNextToken();
+      if (next.kind != DOUBLE_QUOTE) {
+        return next;
+      }
+
+      input_stream.backup(1);
+      super.SwitchTo(DQID);
+      try {
+        // Still a double quote alone where no name follows it, which the grammar then refuses.
+        return super.getNextToken();
+      } finally {
+        super.SwitchTo(state);
+      }
+    }
+  }
+
   /** Calcite's own tokens, with SQL Server's spellings put in the grammar's. */
   private static final class Tokens extends SqlParserImplTokenManager {
     final Map<At, SqlNumericLiteral> limits = new HashMap<>();
@@ -148,6 +208,9 @@ final class SqlServerParser extends SqlParserImpl {
     private final Deque<Token> ready = new ArrayDeque<>();
 
     private int last = EOF;
+
+    /** Whether what is read is a statement, which a semicolon may end, and not a part of one. */
+    private boolean endsWithSemicolon;
 
     Tokens(SqlParserImplTokenManager lexer) {
       super(new SimpleCharStream(new StringReader("")));
@@ -199,9 +262,27 @@ final class SqlServerParser extends SqlParserImpl {
           return peek(0).kind == LPAREN ? token(IDENTIFIER, next.image, next, next) : next;
         }
         case RPAREN -> dropNameBeforePivot();
+        case SEMICOLON -> {
+          return end(next);
+        }
         default -> {}
       }
       return next;
+    }
+
+    /** The end of the statement in place of the semicolons before it, or the first of them where more follows. */
+    private Token end(Token semicolon) {
+      int after = 0;
+      while (peek(after).kind == SEMICOLON) {
+        after++;
+      }
+
+      if (!endsWithSemicolon || peek(after).kind != EOF) {
+        return semicolon;
+      }
+
+      ahead.subList(0, after).clear();
+      return take();
     }
 
     /** {@code SELECT [DISTINCT | ALL] TOP n}: the number is kept, and the two tokens are not handed on. */
@@ -288,10 +369,10 @@ final class SqlServerParser extends SqlParserImpl {
         return;
       }
 
-      int quotes = peek(1).kind == DOUBLE_QUOTE && peek(3).kind == DOUBLE_QUOTE ? 1 : 0;
-      Token name = peek(1 + quotes);
-      if (peek(2 + 2 * quotes).kind == COMMA && name.image.matches("[A-Za-z]+")) {
-        replace(1, 1 + 2 * quotes, token(QUOTED_STRING, "'" + name.image + "'", peek(1), peek(1 + 2 * quotes)));
+      Token name = peek(1);
+      String part = name.kind == QUOTED_IDENTIFIER ? name.image.substring(1, name.image.length() - 1) : name.image;
+      if (peek(2).kind == COMMA && part.matches("[A-Za-z]+")) {
+        replace(1, 1, token(QUOTED_STRING, "'" + part + "'", name, name));
       }
     }
 
@@ -301,7 +382,9 @@ final class SqlServerParser extends SqlParserImpl {
      */
     private void dropNameBeforePivot() {
       int name = peek(0).kind == AS ? 1 : 0;
-      if ((peek(name).kind == IDENTIFIER || peek(name).kind == BRACKET_QUOTED_IDENTIFIER)
+      if ((peek(name).kind == IDENTIFIER
+              || peek(name).kind == BRACKET_QUOTED_IDENTIFIER
+              || peek(name).kind == QUOTED_IDENTIFIER)
           && (peek(name + 1).kind == PIVOT || peek(name + 1).kind == UNPIVOT)
           && peek(name + 2).kind == LPAREN) {
         ahead.subList(0, name + 1).clear();

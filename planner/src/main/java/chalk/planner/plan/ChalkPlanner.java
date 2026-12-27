@@ -100,6 +100,10 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   private final @Nullable ImmutableList<RelTraitDef> traitDefs;
 
   private final SqlParser.Config parserConfig;
+
+  /** What {@link #expandView} reads a function's SQL body with. */
+  private final SqlParser.Config bodyParserConfig;
+
   private final SqlValidator.Config sqlValidatorConfig;
   private final SqlToRelConverter.Config sqlToRelConverterConfig;
   private final SqlRexConvertletTable convertletTable;
@@ -128,8 +132,14 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   private ParameterUses parameterUses = new ParameterUses(List.of());
   private @Nullable SqlNode validatedSqlNode;
 
-  /** Creates a driver over a framework config, as {@code Frameworks.getPlanner} creates Calcite's. */
-  public ChalkPlanner(FrameworkConfig config) {
+  /**
+   * Creates a driver over a framework config, as {@code Frameworks.getPlanner} creates Calcite's.
+   *
+   * @param bodyParserConfig what a function's SQL body is read with. A body is the host's own text, in
+   *     ChalkQL's SQL, whatever the statement that calls it is written in.
+   */
+  public ChalkPlanner(FrameworkConfig config, SqlParser.Config bodyParserConfig) {
+    this.bodyParserConfig = bodyParserConfig;
     this.costFactory = config.getCostFactory();
     this.defaultSchema = config.getDefaultSchema();
     this.operatorTable = config.getOperatorTable();
@@ -485,7 +495,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       ready();
       planner = requireNonNull(this.planner, "planner");
     }
-    SqlParser parser = SqlParser.create(queryString, parserConfig);
+    SqlParser parser = SqlParser.create(queryString, bodyParserConfig);
     SqlNode sqlNode;
     try {
       sqlNode = parser.parseQuery();

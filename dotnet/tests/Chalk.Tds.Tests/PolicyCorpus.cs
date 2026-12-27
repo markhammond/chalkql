@@ -60,9 +60,6 @@ internal sealed class PolicyCorpus
     {
         "14_probe_string_agg", "16_probe_window_rank", "24_correlated_exists_on_a_shared_value", "25_not_exists_over_an_invisible_child",
         "27_messages_through_an_invisible_thread", "31_intersect_with_a_probe_list",
-
-        // Read as SQL Server's SQL, the body of a function written in ChalkQL's is not.
-        "38_sql_bodied_function_reading_the_entitled_table",
     };
 
     private readonly TenancyFixture _fixture;
