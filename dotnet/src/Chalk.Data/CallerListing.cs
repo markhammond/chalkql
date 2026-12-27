@@ -2,6 +2,7 @@ using System.Data;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Entitlements;
+using Chalk.Ir;
 
 namespace Chalk.Data;
 
@@ -15,8 +16,45 @@ internal sealed record CallerColumn(string Name, ChalkType Type, string? Disclos
 /// <summary>A unique key every column of which is listed as a value, and whether it is the first the table declares.</summary>
 internal sealed record CallerKey(bool First, IReadOnlyList<string> Columns);
 
+/// <summary>
+/// A declared index every column of which is listed as a value, with the direction of each. An index on
+/// columns that are a unique key's is that key's, and is not told of again.
+/// </summary>
+internal sealed record CallerIndex(string Name, IndexKind Kind, bool Unique, IReadOnlyList<string> Columns, IReadOnlyList<bool> Descending);
+
 /// <summary>A table as a caller may see it.</summary>
-internal sealed record CallerTable(string Schema, string Name, IReadOnlyList<CallerColumn> Columns, IReadOnlyList<CallerKey> Keys);
+internal sealed record CallerTable(
+    string Schema, string Name, IReadOnlyList<CallerColumn> Columns, IReadOnlyList<CallerKey> Keys, IReadOnlyList<CallerIndex> Indexes)
+{
+    /// <summary>
+    /// The table with these columns of it, and those of its keys and indexes that name no other: a key or an
+    /// index is told of only where the caller may use each of its columns as a value.
+    /// </summary>
+    public static CallerTable Of(SchemaDescriptor schema, TableDescriptor table, IReadOnlyList<CallerColumn> columns)
+    {
+        var values = columns.Where(c => c.Aggregates is null).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<string> Names(IReadOnlyList<int> at) => [.. at.Select(c => table.Columns[c].Name)];
+        return new CallerTable(
+            schema.Name,
+            table.Name,
+            columns,
+            [.. table.UniqueKeys.Select((key, i) => new CallerKey(i == 0, Names(key.Columns))).Where(key => key.Columns.All(values.Contains))],
+            [
+                .. table.Indexes
+                    .Where(index => !table.UniqueKeys.Any(key => key.Columns.Order().SequenceEqual(index.Columns.Order())))
+                    .Select(index => new CallerIndex(
+                        index.Name,
+                        index.Kind,
+                        index.Unique,
+                        Names(index.Columns),
+                        [.. index.Columns.Select((_, i) => index.DirectionAt(i) is SortDirection.DescNullsFirst or SortDirection.DescNullsLast)]))
+                    .Where(index => index.Columns.All(values.Contains)),
+            ]);
+    }
+
+    /// <summary>Whether the caller may use the column as a value, and not only in an aggregate.</summary>
+    public bool HasValue(string column) => Columns.Any(c => c.Aggregates is null && c.Name == column);
+}
 
 /// <summary>
 /// The catalog a caller sees under an access policy, for an endpoint that lists one: a table is listed when
@@ -153,12 +191,7 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
             return null;
         }
 
-        // A key is listed only where every column of it is listed as a value: a key names its columns.
-        var keys = table.UniqueKeys
-            .Select((key, i) => new CallerKey(i == 0, [.. key.Columns.Select(c => table.Columns[c].Name)]))
-            .Where(key => key.Columns.All(values.ContainsKey))
-            .ToList();
-        return new CallerTable(schema.Name, table.Name, columns, keys);
+        return CallerTable.Of(schema, table, columns);
     }
 
     /// <summary>Whether a column labelled <paramref name="disclosure"/> discloses its value, whole, masked or per row.</summary>

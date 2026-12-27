@@ -13,8 +13,8 @@ into Excel once; Excel remembers them.
 **The connector's own**, sent before any a person writes: what the server is, and what tables, columns,
 keys and routines it has. They are written against SQL Server's system tables, which ChalkQL does not
 have. The endpoint answers each from ChalkQL's catalog, recognising it by its whole text. Those are kept
-where the endpoint reads them, in `dotnet/src/Chalk.Tds/Recorded`, and replayed by
-`dotnet/tests/Chalk.Tds.Tests/ConnectorStatementTests.cs` in every run. A statement of that kind that is
+where the endpoint reads them, in `dotnet/src/Chalk.Tds/Recorded/excel`, and replayed by
+`dotnet/tests/Chalk.Tds.Tests/ExcelConnectorTests.cs` in every run. A statement of that kind that is
 not recorded is refused.
 
 **Data statements**, written by Power Query for a person's steps, in SQL Server's SQL: `top`, names in

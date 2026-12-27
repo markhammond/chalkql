@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Data;
@@ -101,8 +102,8 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         foreach (var (name, context) in TenancyFixture.Principals)
         {
             await using var connection = await host.OpenAsync(name);
-            var tables = (await TdsHost.QueryAsync(connection, ConnectorStatements.Tables)).Select(r => ((string)r[1]!, (string)r[2]!)).ToList();
-            var columns = (await TdsHost.QueryAsync(connection, ConnectorStatements.Columns)).ToLookup(r => ((string)r[0]!, (string)r[1]!));
+            var tables = (await TdsHost.QueryAsync(connection, ExcelConnector.Tables)).Select(r => ((string)r[1]!, (string)r[2]!)).ToList();
+            var columns = (await TdsHost.QueryAsync(connection, ExcelConnector.Columns)).ToLookup(r => ((string)r[0]!, (string)r[1]!));
             Assert.Equal(tables, columns.Select(c => c.Key));
 
             foreach (var (schema, table) in tables)
@@ -190,7 +191,7 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         await using var host = await HostAsync(engine.WithEntitlements());
         await using var connection = await host.OpenAsync("u1");
 
-        var listed = (await TdsHost.QueryAsync(connection, ConnectorStatements.Columns)).Select(r => $"{r[2]}: {r[11] ?? "as a value"}");
+        var listed = (await TdsHost.QueryAsync(connection, ExcelConnector.Columns)).Select(r => $"{r[2]}: {r[11] ?? "as a value"}");
         Assert.Equal(["id: as a value", "desk: as a value", "amount: Aggregates only: COUNT, SUM."], listed);
 
         // As the connector groups it, and as it opens the table with every column listed.
@@ -264,8 +265,8 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         foreach (var (name, _) in TenancyFixture.Principals)
         {
             await using var connection = await host.OpenAsync(name);
-            var columns = (await TdsHost.QueryAsync(connection, ConnectorStatements.Columns)).Select(r => (r[0], r[1], r[2])).ToHashSet();
-            foreach (var key in await TdsHost.QueryAsync(connection, ConnectorStatements.UniqueKeys))
+            var columns = (await TdsHost.QueryAsync(connection, ExcelConnector.Columns)).Select(r => (r[0], r[1], r[2])).ToHashSet();
+            foreach (var key in await TdsHost.QueryAsync(connection, ExcelConnector.UniqueKeys))
             {
                 Assert.Contains((key[0], key[1], key[3]), columns);
                 seen++;
@@ -273,6 +274,92 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         }
 
         Assert.True(seen > 0, "no principal was listed a key");
+    }
+
+    /// <summary>
+    /// What a caller is told does not depend on how they ask: for every principal of the fixture, SQL Server's
+    /// procedures and the JDBC driver's scripts list the tables and columns that Excel's connector is given, and
+    /// no key, relation, index or privilege names a column that is not listed as a value.
+    /// </summary>
+    [Fact]
+    public async Task Every_client_is_told_the_same_and_no_more()
+    {
+        await using var engine = await EngineAsync();
+        await using var host = await HostAsync(engine.WithEntitlements());
+        var (relations, keys, indexes) = (0, 0, 0);
+
+        foreach (var (name, _) in TenancyFixture.Principals)
+        {
+            await using var connection = await host.OpenAsync(name);
+            var told = await TdsHost.QueryAsync(connection, ExcelConnector.Columns);
+            var columns = told.Select(r => (r[0], r[1], r[2], r[5], r[11])).ToList();
+            var values = told.Where(r => r[11] is null).Select(r => (r[0], r[1], r[2])).ToHashSet();
+            var tables = told.Select(r => (r[0], r[1])).Distinct().ToList();
+
+            Assert.Equal(tables, (await TdsHost.QueryAsync(connection, "EXEC sp_tables")).Select(r => (r[1], r[2])));
+            Assert.Equal(columns, (await TdsHost.QueryAsync(connection, "EXEC sp_columns_100 '%'")).Select(r => (r[1], r[2], r[3], r[5], r[11])));
+            Assert.Equal(
+                columns,
+                (await TdsHost.QueryAsync(connection, JdbcDriver.Recorded["columns-100"], ("@P0", "%"), ("@P1", null), ("@P2", null), ("@P3", "%"), ("@P4", "3"), ("@P5", null)))
+                    .Select(r => (r[1], r[2], r[3], r[5], r[11])));
+            Assert.Equal(tables, (await TdsHost.QueryAsync(connection, "EXEC sp_table_privileges '%'")).Select(r => (r[1], r[2])));
+
+            foreach (var (schema, table) in tables)
+            {
+                var about = $"'{table}', '{schema}'";
+                foreach (var row in await TdsHost.QueryAsync(connection, "EXEC sp_fkeys " + $"@fktable_name = '{table}', @fktable_owner = '{schema}'"))
+                {
+                    Assert.Contains((row[1], row[2], row[3]), values);
+                    Assert.Contains((row[5], row[6], row[7]), values);
+                    relations++;
+                }
+
+                foreach (var row in await TdsHost.QueryAsync(connection, "EXEC sp_pkeys " + about))
+                {
+                    Assert.Contains((row[1], row[2], row[3]), values);
+                    keys++;
+                }
+
+                foreach (var row in await TdsHost.QueryAsync(connection, "EXEC sp_statistics_100 " + about))
+                {
+                    // The table's own row, which says no count: the number is of every caller's rows.
+                    Assert.Null(row[10]);
+                    if ((short)row[6]! != 0)
+                    {
+                        Assert.Contains((row[1], row[2], row[8]), values);
+                        indexes++;
+                    }
+                }
+
+                Assert.Equal(
+                    values.Where(v => (v.Item1, v.Item2).Equals((schema, table))).Select(v => v.Item3).Order(),
+                    (await TdsHost.QueryAsync(connection, "EXEC sp_column_privileges " + about)).Select(r => r[3]).Order());
+            }
+        }
+
+        Assert.True(relations > 0 && keys > 0 && indexes > 0, $"{relations} relations, {keys} keys and {indexes} indexes were listed");
+    }
+
+    /// <summary>A table that is not the caller's is answered as one there is not, whatever is asked about it.</summary>
+    [Fact]
+    public async Task A_table_that_is_not_the_callers_is_answered_as_one_there_is_not()
+    {
+        await using var engine = await EngineAsync();
+        await using var host = await HostAsync(engine.WithEntitlements(), bareHasContext: true);
+        await using var member = await host.OpenAsync("u1");
+        await using var bare = await host.OpenAsync(Bare);
+
+        foreach (var question in new[]
+        {
+            "EXEC sp_tables '{0}'", "EXEC sp_columns_100 '{0}'", "EXEC sp_pkeys '{0}'", "EXEC sp_fkeys @fktable_name = '{0}'", "EXEC sp_fkeys '{0}'",
+            "EXEC sp_statistics_100 '{0}'", "EXEC sp_special_columns_100 '{0}'", "EXEC sp_table_privileges '{0}'", "EXEC sp_column_privileges '{0}'",
+        })
+        {
+            Assert.Empty(await TdsHost.QueryAsync(bare, string.Format(CultureInfo.InvariantCulture, question, "members")));
+            Assert.Empty(await TdsHost.QueryAsync(bare, string.Format(CultureInfo.InvariantCulture, question, "no_such_table")));
+        }
+
+        Assert.NotEmpty(await TdsHost.QueryAsync(member, "EXEC sp_columns_100 'members'"));
     }
 
     /// <summary>
@@ -294,11 +381,11 @@ public sealed class PolicyTests(SharedSidecar sidecar)
 
         Assert.Equal(["members", "0"], Assert.Single(size)[..2]);
         Assert.Equal(missing.Message, hidden.Message);
-        Assert.DoesNotContain(await TdsHost.QueryAsync(bare, ConnectorStatements.Tables), r => (string)r[2]! == "members");
+        Assert.DoesNotContain(await TdsHost.QueryAsync(bare, ExcelConnector.Tables), r => (string)r[2]! == "members");
     }
 
     private static string SizeOf(string schema, string table) =>
-        ConnectorStatements.TableSize.Replace("[main].[trades]", $"{Quote(schema)}.{Quote(table)}", StringComparison.Ordinal);
+        ExcelConnector.TableSize.Replace("[main].[trades]", $"{Quote(schema)}.{Quote(table)}", StringComparison.Ordinal);
 
     private static string Quote(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
 

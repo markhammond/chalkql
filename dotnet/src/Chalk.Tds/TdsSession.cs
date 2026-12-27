@@ -20,50 +20,14 @@ internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions opti
 
     public ILogger Log { get; } = loggers.CreateLogger(TdsErrors.Log.Category);
 
-    private readonly CallerListing? _listing = dataSource.IsEntitled
-        ? new CallerListing(dataSource, (schema, table, reason) => TdsErrors.Log.TableNotListed(loggers.CreateLogger(TdsErrors.Log.Category), schema, table, reason))
-        : null;
+    /// <summary>What each caller may be told there is.</summary>
+    public CallerCatalog Catalog { get; } = new(
+        dataSource, (schema, table, reason) => TdsErrors.Log.TableNotListed(loggers.CreateLogger(TdsErrors.Log.Category), schema, table, reason));
 
     /// <summary>Where statements are logged, redacted.</summary>
     public ILogger StatementLog { get; } = loggers.CreateLogger(TdsErrors.Log.Statements);
 
     public IServiceProvider Services { get; } = services;
-
-    /// <summary>
-    /// The tables a caller may see, by schema then name, or the one named: the catalog's, and under an access
-    /// policy only the tables and columns they may use, as a value or in an aggregate.
-    /// </summary>
-    public async Task<IReadOnlyList<CallerTable>> TablesAsync(RequestContext? caller, (string Schema, string Table)? named, CancellationToken ct)
-    {
-        var tables = DataSource.Engine.Catalog.Schemas
-            .SelectMany(schema => schema.Tables.Select(table => (Schema: schema, Table: table)))
-            .Where(t => named is not { } one || (t.Schema.Name == one.Schema && t.Table.Name == one.Table))
-            .OrderBy(t => t.Schema.Name, StringComparer.Ordinal)
-            .ThenBy(t => t.Table.Name, StringComparer.Ordinal)
-            .ToList();
-        if (_listing is null)
-        {
-            return
-            [
-                .. tables.Select(t => new CallerTable(
-                    t.Schema.Name,
-                    t.Table.Name,
-                    [.. t.Table.Columns.Select(c => new CallerColumn(c.Name, c.Type, Disclosure: null))],
-                    [.. t.Table.UniqueKeys.Select((key, i) => new CallerKey(i == 0, [.. key.Columns.Select(c => t.Table.Columns[c].Name)]))])),
-            ];
-        }
-
-        return await _listing.ListAsync(caller, tables, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// How many rows the catalog says a table has. Zero, which also says that nobody counted, under an access
-    /// policy: the number is of every caller's rows, and not this one's.
-    /// </summary>
-    public long RowCountFor(string schema, string table) =>
-        _listing is not null
-            ? 0
-            : DataSource.Engine.Catalog.Schemas.First(s => s.Name == schema).Tables.First(t => t.Name == table).RowCount;
 
     /// <summary>
     /// A statement's text as it may be logged, for one that never was prepared: most often one that does not
@@ -622,9 +586,13 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
                 break;
 
             default:
-                throw new TdsRefusal(
-                    $"The procedure {call.Name ?? "number " + call.Number} is not one this server has: it runs statements, "
-                    + "and has no stored procedures.");
+            {
+                var asked = new ProcedureCall(
+                    call.Name is { } name ? ProcedureCall.NameOf(name) : $"number {call.Number}",
+                    [.. parameters.Select(p => new ProcedureArgument(p.Name, p.Value))]);
+                WriteAnswer(await SystemProcedures.CallAsync(asked, Asking, ct).ConfigureAwait(false), writer, inProcedure: true);
+                break;
+            }
         }
 
         writer.ReturnStatus(0);
@@ -682,6 +650,46 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     /// <summary>A statement a client prepared: its text, and its parameters' names in the order they were declared.</summary>
     private sealed record PreparedStatement(string Text, IReadOnlyList<string> Names);
 
+    /// <summary>Who asks what there is: this connection's caller, about the database it named.</summary>
+    private CatalogSession Asking => new(server.Catalog, server.Options, _database, _subject, _context);
+
+    /// <summary>A connection to the engine that runs statements as this connection's caller.</summary>
+    private ChalkConnection Connect()
+    {
+        var connection = server.DataSource.CreateConnection();
+        connection.Open();
+        connection.Context = _context;
+        return connection;
+    }
+
+    /// <summary>How long a statement may take, as a command counts it; 0 for no limit.</summary>
+    private int StatementSeconds => server.Options.StatementTimeout is { } limit ? (int)Math.Max(1, Math.Ceiling(limit.TotalSeconds)) : 0;
+
+    /// <summary>Writes a result the endpoint made itself.</summary>
+    private void WriteAnswer(CatalogAnswer answer, TdsWriter writer, bool inProcedure)
+    {
+        server.Observe?.Invoke("answered", answer.Name);
+        TdsErrors.Log.CatalogAnswered(server.StatementLog, _subject, _connection!.Id, answer.Name);
+        var (columns, batch) = answer.Build();
+        using (batch)
+        {
+            TdsTypes.WriteColumns(writer, columns);
+            for (var row = 0; row < batch.Length; row++)
+            {
+                TdsTypes.WriteRow(writer, columns, batch, row);
+            }
+
+            if (inProcedure)
+            {
+                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), batch.Length, token: 0xFF);
+            }
+            else
+            {
+                writer.Done(TdsWriter.DoneCount, batch.Length);
+            }
+        }
+    }
+
     /// <summary>Runs one statement and writes its result: its columns, its rows as they are produced, and how many there were.</summary>
     private async Task RunAsync(string sql, IReadOnlyList<TdsParameter> values, TdsWriter writer, bool inProcedure, CancellationToken ct)
     {
@@ -690,31 +698,10 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             server.Observe?.Invoke("statement", sql);
         }
 
-        // A statement a client's connector sends by itself is answered as it was recorded, by the endpoint.
-        if (values.Count == 0 && await ConnectorStatements.AnswerAsync(sql, new ConnectorContext(server, _database, _context), ct).ConfigureAwait(false) is { } answer)
+        // What there is, the endpoint answers itself, whichever way the client asks.
+        if (await CatalogAdapters.AnswerAsync(sql, values, Asking, ct).ConfigureAwait(false) is { } answer)
         {
-            server.Observe?.Invoke("answered", "as recorded");
-            if (server.StatementLog.IsEnabled(LogLevel.Debug))
-            {
-                TdsErrors.Log.ConnectorAnswered(server.StatementLog, _subject, _connection!.Id, ConnectorStatements.NameOf(sql));
-            }
-
-            using var recorded = answer.Rows;
-            TdsTypes.WriteColumns(writer, answer.Columns);
-            for (var row = 0; row < recorded.Length; row++)
-            {
-                TdsTypes.WriteRow(writer, answer.Columns, recorded, row);
-            }
-
-            if (inProcedure)
-            {
-                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), recorded.Length, token: 0xFF);
-            }
-            else
-            {
-                writer.Done(TdsWriter.DoneCount, recorded.Length);
-            }
-
+            WriteAnswer(answer, writer, inProcedure);
             return;
         }
 
@@ -724,13 +711,8 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         long Elapsed() => (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         try
         {
-            await using var connection = server.DataSource.CreateConnection();
-            connection.Open();
-            connection.Context = _context;
-            await using var command = new ChalkCommand(sql, connection)
-            {
-                CommandTimeout = server.Options.StatementTimeout is { } limit ? (int)Math.Max(1, Math.Ceiling(limit.TotalSeconds)) : 0,
-            };
+            await using var connection = Connect();
+            await using var command = new ChalkCommand(sql, connection) { CommandTimeout = StatementSeconds };
             foreach (var value in values)
             {
                 command.Parameters.Add(new ChalkParameter(value.Name, value.Value));

@@ -1,0 +1,1 @@
+SELECT CAST(SERVERPROPERTY('EngineEdition') as INT)

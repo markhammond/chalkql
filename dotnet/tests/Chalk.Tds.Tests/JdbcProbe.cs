@@ -21,10 +21,6 @@ namespace Chalk.Tds.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed partial class JdbcProbe(SharedSidecar sidecar)
 {
-    public sealed record Currency(string Code, string Name);
-
-    private static readonly Currency[] Currencies = [new("EUR", "Euro"), new("GBP", "Pound sterling"), new("JPY", "Yen")];
-
     [Fact]
     public async Task Make_the_calls_a_java_program_makes()
     {
@@ -43,7 +39,7 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
             var names = await CasesAsync(classes);
             Assert.NotEmpty(names);
             var source = new PocoSourceBuilder("desk")
-                .AddTable("trades", Trades(200), t => t.UniqueKey(x => x.Id))
+                .AddTable("trades", Trades(200), t => t.UniqueKey(x => x.Id).ForeignKey(x => x.Symbol, to: "currencies", "Code", verify: true).Index(x => x.Day))
                 .AddTable("currencies", Currencies, t => t.UniqueKey(x => x.Code))
                 .Build();
             await using var engine = await ChalkEngine.CreateAsync(

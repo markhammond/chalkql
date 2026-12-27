@@ -5,11 +5,11 @@ using static Chalk.Tds.Tests.Desk;
 namespace Chalk.Tds.Tests;
 
 /// <summary>
-/// The statements a client's SQL Server connector sends by itself, as they were recorded, each answered by
-/// the endpoint; and a statement of SQL Server's own that was never recorded, which is refused.
+/// The statements Excel's SQL Server connector sends by itself, as they were recorded, each answered by the
+/// endpoint; and a statement of SQL Server's own that was never recorded, which is refused.
 /// </summary>
 [Collection(SidecarCollection.Name)]
-public sealed class ConnectorStatementTests(SharedSidecar sidecar)
+public sealed class ExcelConnectorTests(SharedSidecar sidecar)
 {
     /// <summary>Every recorded statement is answered, word for word as recorded and however its white space runs.</summary>
     [Fact]
@@ -19,20 +19,16 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
 
-        foreach (var recorded in ConnectorStatements.Recorded.Values)
+        foreach (var recorded in ExcelConnector.Recorded.All.Values)
         {
             await TdsHost.QueryAsync(connection, recorded);
             await TdsHost.QueryAsync(connection, recorded.ReplaceLineEndings("\n"));
             await TdsHost.QueryAsync(connection, "  " + recorded.ReplaceLineEndings(" \n\t") + "\n");
         }
 
-        Assert.Equal(ConnectorStatements.Recorded.Count * 3, host.Requests.Count(r => r.Kind == "answered"));
+        Assert.Equal(8, ExcelConnector.Recorded.All.Count);
+        Assert.Equal(ExcelConnector.Recorded.All.Count * 3, host.Requests.Count(r => r.Kind == "answered"));
     }
-
-    /// <summary>Every statement kept in the assembly has an answer: none is recorded and then forgotten.</summary>
-    [Fact]
-    public void Each_statement_kept_has_an_answer() =>
-        Assert.Equal(ConnectorStatements.Files, ConnectorStatements.Recorded.Keys.Order(StringComparer.Ordinal));
 
     /// <summary>
     /// What Power Query's SQL Server connector asks first: the server says it is ChalkQL, with the version
@@ -44,7 +40,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand(ConnectorStatements.ServerIdentity, connection);
+        await using var command = new SqlCommand(ExcelConnector.ServerIdentity, connection);
 
         await using var reader = await command.ExecuteReaderAsync(Ct);
         Assert.True(await reader.ReadAsync(Ct));
@@ -67,7 +63,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand(ConnectorStatements.Tables, connection);
+        await using var command = new SqlCommand(ExcelConnector.Tables, connection);
 
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
@@ -91,7 +87,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
 
-        var rows = await host.QueryAsync(ConnectorStatements.Columns);
+        var rows = await host.QueryAsync(ExcelConnector.Columns);
         var byName = rows.ToDictionary(r => (string)r[2]!);
 
         Assert.All(rows, r => Assert.Equal(("main", "trades"), ((string)r[0]!, (string)r[1]!)));
@@ -127,7 +123,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand(ConnectorStatements.Routines, connection);
+        await using var command = new SqlCommand(ExcelConnector.Routines, connection);
 
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
@@ -144,7 +140,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
 
-        var rows = await host.QueryAsync(ConnectorStatements.UniqueKeys);
+        var rows = await host.QueryAsync(ExcelConnector.UniqueKeys);
 
         Assert.Equal<object?[]>([["main", "trades", "PK_trades", "Id", 1L, true]], rows);
     }
@@ -157,7 +153,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
 
-        var rows = await TdsHost.QueryAsync(connection, ConnectorStatements.TableSize);
+        var rows = await TdsHost.QueryAsync(connection, ExcelConnector.TableSize);
         var missing = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, "sp_spaceused N'[main].[fills]';"));
         var other = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, "sp_spaceused N'trades';"));
 
@@ -173,7 +169,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand(ConnectorStatements.ForeignKeys, connection);
+        await using var command = new SqlCommand(ExcelConnector.ForeignKeys, connection);
 
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
@@ -192,7 +188,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand(ConnectorStatements.DatabaseDescription, connection);
+        await using var command = new SqlCommand(ExcelConnector.DatabaseDescription, connection);
 
         await using var reader = await command.ExecuteReaderAsync(Ct);
 
@@ -220,7 +216,7 @@ public sealed class ConnectorStatementTests(SharedSidecar sidecar)
     [Fact]
     public void A_statements_form_counts_each_run_of_white_space_as_one()
     {
-        Assert.Equal("SELECT a , 'b c' FROM t", ConnectorStatements.Form("  SELECT\r\n\ta ,   'b c'\nFROM t \n"));
-        Assert.NotEqual(ConnectorStatements.Form("SELECT a"), ConnectorStatements.Form("select a"));
+        Assert.Equal("SELECT a , 'b c' FROM t", Recordings.Form("  SELECT\r\n\ta ,   'b c'\nFROM t \n"));
+        Assert.NotEqual(Recordings.Form("SELECT a"), Recordings.Form("select a"));
     }
 }

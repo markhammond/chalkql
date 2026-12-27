@@ -122,12 +122,12 @@ public sealed class RequestTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();
-        await using var command = new SqlCommand("sp_tables", connection) { CommandType = System.Data.CommandType.StoredProcedure };
+        await using var command = new SqlCommand("settle_trades", connection) { CommandType = System.Data.CommandType.StoredProcedure };
 
         var failure = await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync(Ct));
 
-        Assert.Contains("sp_tables", failure.Message, StringComparison.Ordinal);
-        Assert.Contains("no stored procedures", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("settle_trades", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("is not one this server has", failure.Message, StringComparison.Ordinal);
         Assert.Equal([1], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Id = 1")));
     }
 

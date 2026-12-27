@@ -1,0 +1,1 @@
+SELECT name AS TABLE_CAT FROM sys.databases order by name

@@ -27,7 +27,8 @@
 
   <ItemGroup>
     <!-- The statements a client's connector was recorded sending, each as it arrived. -->
-    <EmbeddedResource Include="Recorded/*.sql" LogicalName="Chalk.Tds.Recorded.%(Filename).sql" />
+    <EmbeddedResource Include="Recorded/excel/*.sql" LogicalName="Chalk.Tds.Recorded.excel.%(Filename).sql" />
+    <EmbeddedResource Include="Recorded/jdbc/*.sql" LogicalName="Chalk.Tds.Recorded.jdbc.%(Filename).sql" />
   </ItemGroup>
 
   <ItemGroup>

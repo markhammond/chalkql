@@ -1,0 +1,1 @@
+select [chalk].sys.schemas.name 'TABLE_SCHEM','chalk' 'TABLE_CATALOG'    from [chalk].sys.schemas where [chalk].sys.schemas.name like @P0   order by 2, 1

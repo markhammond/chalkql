@@ -2067,11 +2067,11 @@ builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(1433, listen => 
 
 `dotnet/samples/Chalk.Sample.Excel` is a whole host: the endpoint, a sign-in page, sessions and a key store.
 
-**It is not SQL Server.** It answers what Excel's connector has been recorded asking, and refuses the rest by
+**It is not SQL Server.** It answers what its clients have been recorded asking, and refuses the rest by
 name. Statements are SQL Server's as Power Query writes them, and run in ChalkQL, through the
 [ADO.NET data source](#adonet-chalkql-as-a-data-source): one statement cache, and the same rules for
-parameters, stale plans and refusals. What was recorded came from Excel for Mac. Try your own steps in Excel
-on Windows before you rely on them.
+parameters, stale plans and refusals. What was recorded came from Excel for Mac, and from version 13.6.3 of
+Microsoft's JDBC driver. Try your own steps in Excel on Windows before you rely on them.
 
 **Every connection is encrypted.** The endpoint speaks TDS 7.4 and 8.0, and refuses a client that will not
 encrypt before it sends a login. TLS begins inside the protocol, so give the endpoint its certificate in
@@ -2161,6 +2161,12 @@ it gives no context is refused at login. The Navigator then lists what the calle
   in its description: `Aggregates only: COUNT, SUM.` Opening its table is refused, naming the column, until it
   is removed or grouped.
 - **No row counts**: a count would be of every caller's rows.
+
+**Every client is told the same**, however it asks: Excel's connector, SQL Server's catalog procedures
+(`sp_tables`, `sp_columns_100`, `sp_pkeys`, `sp_fkeys`, `sp_statistics` and the rest that Microsoft's drivers
+call), and `DatabaseMetaData` in Microsoft's JDBC driver. A key, an index or a relation is listed when the
+caller may use each of its columns as a value. A table that is not theirs is answered as one there is not.
+Excel alone is not told of relations: it would add a column of related rows to every table it opens.
 
 ChalkQL's types arrive as SQL Server's nearest:
 

@@ -833,19 +833,68 @@ public final class JdbcProbe {
     catalog("getTables.views", m -> listing(m.getTables("chalk", "main", "%", new String[] {"VIEW"}), "TABLE_NAME"), List.of());
     catalog("getColumns", m -> listing(m.getColumns("chalk", "main", "currencies", "%"), "COLUMN_NAME", "DATA_TYPE", "TYPE_NAME", "NULLABLE", "ORDINAL_POSITION"),
         List.of("Code|-9|nvarchar|0|1", "Name|-9|nvarchar|0|2"));
-    catalog("getPrimaryKeys", m -> listing(m.getPrimaryKeys("chalk", "main", "trades"), "COLUMN_NAME", "KEY_SEQ"), null);
-    catalog("getIndexInfo", m -> listing(m.getIndexInfo("chalk", "main", "trades", true, true), "COLUMN_NAME", "NON_UNIQUE"), null);
-    catalog("getImportedKeys", m -> listing(m.getImportedKeys("chalk", "main", "trades"), "FKCOLUMN_NAME"), List.of());
-    catalog("getExportedKeys", m -> listing(m.getExportedKeys("chalk", "main", "trades"), "FKCOLUMN_NAME"), List.of());
-    catalog("getCrossReference", m -> listing(m.getCrossReference("chalk", "main", "trades", "chalk", "main", "currencies"), "FKCOLUMN_NAME"), List.of());
-    catalog("getTypeInfo", m -> listing(m.getTypeInfo(), "TYPE_NAME", "DATA_TYPE"), null);
+    catalog("getTables.escaped", m -> List.of(
+        listing(m.getTables("chalk", "main", "tr_des", null), "TABLE_NAME").toString(),
+        listing(m.getTables("chalk", "main", "tr" + m.getSearchStringEscape() + "_des", null), "TABLE_NAME").toString()), List.of("[trades]", "[]"));
+    catalog("getColumns.any", m -> listing(m.getColumns(null, null, "%", "%e"), "TABLE_NAME", "COLUMN_NAME"),
+        List.of("currencies|Code", "currencies|Name", "trades|Price", "trades|Score", "trades|Live", "trades|Note"));
+    CASES.put("catalog.getColumns.types", c -> {
+      try (Connection connection = c.open(); Statement statement = connection.createStatement();
+          ResultSet rows = statement.executeQuery("SELECT * FROM trades WHERE Id = 1")) {
+        ResultSetMetaData shape = rows.getMetaData();
+        List<String> sent = new ArrayList<>();
+        for (int i = 1; i <= shape.getColumnCount(); i++) {
+          sent.add(shape.getColumnName(i) + "|" + shape.getColumnType(i) + "|" + shape.getColumnTypeName(i) + "|" + shape.getPrecision(i) + "|" + shape.getScale(i));
+        }
+        List<String> listed = new ArrayList<>();
+        try (ResultSet columns = connection.getMetaData().getColumns("chalk", "main", "trades", "%")) {
+          while (columns.next()) {
+            listed.add(columns.getString("COLUMN_NAME") + "|" + columns.getInt("DATA_TYPE") + "|" + columns.getString("TYPE_NAME") + "|"
+                + columns.getInt("COLUMN_SIZE") + "|" + columns.getInt("DECIMAL_DIGITS"));
+          }
+        }
+        for (int i = 0; i < sent.size(); i++) {
+          c.same("listed as it is sent: " + sent.get(i).split("\\|")[0], sent.get(i), listed.get(i));
+        }
+      }
+    });
+    catalog("getPrimaryKeys", m -> listing(m.getPrimaryKeys("chalk", "main", "trades"), "COLUMN_NAME", "KEY_SEQ", "PK_NAME"), List.of("Id|1|PK_trades"));
+    catalog("getIndexInfo", m -> listing(m.getIndexInfo("chalk", "main", "trades", true, true), "COLUMN_NAME", "NON_UNIQUE", "TYPE", "CARDINALITY"),
+        List.of("null|null|0|200", "Id|0|3|null"));
+    catalog("getIndexInfo.all", m -> listing(m.getIndexInfo("chalk", "main", "trades", false, true), "COLUMN_NAME", "NON_UNIQUE", "ASC_OR_DESC"),
+        List.of("null|null|null", "Id|0|A", "Day|1|A"));
+    catalog("getImportedKeys", m -> listing(m.getImportedKeys("chalk", "main", "trades"), "FKCOLUMN_NAME", "PKTABLE_NAME", "PKCOLUMN_NAME", "KEY_SEQ", "UPDATE_RULE"),
+        List.of("Symbol|currencies|Code|1|" + DatabaseMetaData.importedKeyNoAction));
+    catalog("getExportedKeys", m -> listing(m.getExportedKeys("chalk", "main", "currencies"), "FKTABLE_NAME", "FKCOLUMN_NAME", "PK_NAME"),
+        List.of("trades|Symbol|PK_currencies"));
+    catalog("getExportedKeys.none", m -> listing(m.getExportedKeys("chalk", "main", "trades"), "FKCOLUMN_NAME"), List.of());
+    catalog("getCrossReference", m -> listing(m.getCrossReference("chalk", "main", "currencies", "chalk", "main", "trades"), "FKCOLUMN_NAME"), List.of("Symbol"));
+    catalog("getTypeInfo", m -> {
+      List<String> searched = new ArrayList<>();
+      try (ResultSet types = m.getTypeInfo()) {
+        while (types.next()) {
+          boolean text = types.getString("TYPE_NAME").equals("nvarchar");
+          if (types.getShort("SEARCHABLE") != (text ? DatabaseMetaData.typeSearchable : DatabaseMetaData.typePredBasic)) {
+            searched.add(types.getString("TYPE_NAME") + " is searched otherwise");
+          }
+          searched.add(types.getString("TYPE_NAME"));
+        }
+      }
+      searched.sort(null);
+      return searched;
+    }, List.of("bigint", "bit", "date", "datetime2", "datetimeoffset", "decimal", "float", "int", "nvarchar", "real", "smallint", "time", "uniqueidentifier", "varbinary"));
     catalog("getProcedures", m -> listing(m.getProcedures("chalk", null, "%"), "PROCEDURE_NAME"), List.of());
     catalog("getProcedureColumns", m -> listing(m.getProcedureColumns("chalk", null, "%", "%"), "PROCEDURE_NAME"), List.of());
     catalog("getFunctions", m -> listing(m.getFunctions("chalk", null, "%"), "FUNCTION_NAME"), List.of());
-    catalog("getBestRowIdentifier", m -> listing(m.getBestRowIdentifier("chalk", "main", "trades", DatabaseMetaData.bestRowSession, true), "COLUMN_NAME"), null);
+    catalog("getBestRowIdentifier", m -> listing(m.getBestRowIdentifier("chalk", "main", "trades", DatabaseMetaData.bestRowSession, true), "COLUMN_NAME"), List.of("Id"));
     catalog("getVersionColumns", m -> listing(m.getVersionColumns("chalk", "main", "trades"), "COLUMN_NAME"), List.of());
-    catalog("getTablePrivileges", m -> listing(m.getTablePrivileges("chalk", "main", "trades"), "PRIVILEGE"), null);
-    catalog("getColumnPrivileges", m -> listing(m.getColumnPrivileges("chalk", "main", "trades", "%"), "PRIVILEGE"), null);
+    catalog("getTablePrivileges", m -> listing(m.getTablePrivileges("chalk", "main", "trades"), "GRANTEE", "PRIVILEGE"), List.of("alice|SELECT"));
+    catalog("getColumnPrivileges", m -> listing(m.getColumnPrivileges("chalk", "main", "currencies", "%"), "COLUMN_NAME", "PRIVILEGE"), List.of("Code|SELECT", "Name|SELECT"));
+    catalog("getUDTs", m -> listing(m.getUDTs("chalk", "main", "%", null), "TYPE_NAME"), List.of());
+    catalog("getAttributes", m -> listing(m.getAttributes("chalk", "main", "%", "%"), "ATTR_NAME"), List.of());
+    catalog("getSuperTypes", m -> listing(m.getSuperTypes("chalk", "main", "%"), "SUPERTYPE_NAME"), List.of());
+    catalog("getSuperTables", m -> listing(m.getSuperTables("chalk", "main", "%"), "SUPERTABLE_NAME"), List.of());
+    catalog("getPseudoColumns", m -> listing(m.getPseudoColumns("chalk", "main", "%", "%"), "COLUMN_NAME"), List.of());
   }
 
   interface Listing {

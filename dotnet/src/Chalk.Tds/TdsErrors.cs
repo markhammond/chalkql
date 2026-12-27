@@ -121,8 +121,8 @@ internal static partial class TdsErrors
         public static partial void TableNotListed(ILogger logger, string schema, string table, string reason);
 
         [LoggerMessage(EventId = 23, Level = LogLevel.Debug,
-            Message = "subject {Subject} on connection {Connection}: the client's own statement '{Name}' was answered")]
-        public static partial void ConnectorAnswered(ILogger logger, string subject, string connection, string name);
+            Message = "subject {Subject} on connection {Connection}: a question about what there is was answered: {Name}")]
+        public static partial void CatalogAnswered(ILogger logger, string subject, string connection, string name);
 
         [LoggerMessage(EventId = 1, Level = LogLevel.Error,
             Message = "a statement failed with {Code}; the caller was given correlation id {Correlation}")]
