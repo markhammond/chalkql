@@ -74,8 +74,8 @@ internal sealed record CallerTable(
 /// does.
 /// </para>
 /// <para>
-/// A table's answer is remembered per catalog version, context and table, in a bounded memo, and the first
-/// listing of a large catalog prepares a few tables at a time.
+/// A table's answer is remembered per catalog version, canonical context and table, in a bounded memo, and the
+/// first listing of a large catalog prepares a few tables at a time. The statements themselves are not kept.
 /// </para>
 /// </remarks>
 /// <param name="dataSource">What the caller's statements run through.</param>
@@ -117,7 +117,9 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
 
     private async Task<CallerTable?> ListAsync(RequestContext? context, SchemaDescriptor schema, TableDescriptor table, CancellationToken ct)
     {
-        var key = new MemoKey(dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, context?.CanonicalHash ?? string.Empty, schema.Name, table.Name);
+        // Read off statements prepared for the canonical context, so callers who share those share this.
+        var key = new MemoKey(
+            dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, dataSource.Canonical(context)?.CanonicalHash ?? string.Empty, schema.Name, table.Name);
         if (_memo.TryGet(key, out var remembered))
         {
             return remembered;
@@ -142,7 +144,7 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
                 await using var connection = dataSource.CreateConnection();
                 connection.Open();
                 connection.Context = context;
-                await using var command = new ChalkCommand(sql, connection) { CommandTimeout = 0 };
+                await using var command = new ChalkCommand(sql, connection) { CommandTimeout = 0, KeepsStatement = false };
                 await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SchemaOnly, ct).ConfigureAwait(false);
                 foreach (var column in reader.GetColumnSchema().Cast<ChalkDbColumn>())
                 {

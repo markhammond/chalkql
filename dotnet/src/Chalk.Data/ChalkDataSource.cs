@@ -97,6 +97,16 @@ public sealed class ChalkDataSource : DbDataSource
 
     internal ChalkDataSourceOptions Options { get; }
 
+    /// <summary>What a statement is prepared for, to be run with <paramref name="context"/>.</summary>
+    internal RequestContext? Canonical(RequestContext? context) =>
+        context is null ? null
+        : Options.CanonicalContext is not { } canonical ? context.Shape()
+        : canonical(context) ?? throw new InvalidOperationException(
+            $"{CanonicalContextName} gave no context. Nothing was run.");
+
+    internal const string CanonicalContextName =
+        nameof(ChalkDataSourceOptions) + "." + nameof(ChalkDataSourceOptions.CanonicalContext);
+
     internal StatementCache Statements { get; }
 
     /// <summary>The provider's logger, from the engine's factory, under <c>Chalk.Data</c>.</summary>

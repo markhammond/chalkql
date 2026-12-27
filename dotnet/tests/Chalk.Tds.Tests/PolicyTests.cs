@@ -58,6 +58,50 @@ public sealed class PolicyTests(SharedSidecar sidecar)
             (await TdsHost.QueryAsync(second, Members)).Select(r => r[0]));
     }
 
+    /// <summary>
+    /// A caller's grants change, and then go, while their connection is open: a statement it has prepared and the
+    /// tables it lists follow at the next request, however the host shares plans, and the host tells the endpoint
+    /// nothing but the context it gives when asked.
+    /// </summary>
+    [Theory]
+    [InlineData(PlansFor.Everyone)]
+    [InlineData(PlansFor.EachContext)]
+    [InlineData(PlansFor.EachSetOfEntitlements)]
+    public async Task A_change_of_grants_takes_effect_on_an_open_connection(PlansFor plans)
+    {
+        await using var engine = await EngineAsync();
+        var entitled = engine.WithEntitlements();
+        RequestContext? now = ContextOf("u1");
+        await using var host = await TdsHost.StartAsync(entitled, PolicyCorpus.Login, PolicyCorpus.Planning(plans), contextNow: () => now);
+        await using var connection = await host.OpenAsync("u1");
+        await using var command = new SqlCommand("SELECT id FROM members WHERE id > @least ORDER BY id", connection);
+        command.Parameters.Add("@least", System.Data.SqlDbType.Int).Value = 0;
+        await command.PrepareAsync(Ct);
+        var answers = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var grants in new[] { "u1", "u2", "u4", "u5", "u1" })
+        {
+            now = ContextOf(grants);
+            var rows = new List<object?>();
+            await using (var reader = await command.ExecuteReaderAsync(Ct))
+            {
+                while (await reader.ReadAsync(Ct))
+                {
+                    rows.Add(reader.GetValue(0));
+                }
+            }
+
+            Assert.Equal(await DirectAsync(entitled, now, "SELECT id FROM members WHERE id > 0 ORDER BY id"), rows);
+            answers.Add(string.Join(',', rows));
+            await using var fresh = await host.OpenAsync("u1");
+            Assert.Equal(await TdsHost.QueryAsync(fresh, ExcelConnector.Columns), await TdsHost.QueryAsync(connection, ExcelConnector.Columns));
+        }
+
+        Assert.True(answers.Count > 1, "the grants tried all give the same rows, so nothing was seen to change");
+        now = null;
+        await Assert.ThrowsAsync<SqlException>(() => command.ExecuteReaderAsync(Ct));
+    }
+
     /// <summary>A parameter is typed through the policy, under the caller's context, as a literal would be.</summary>
     [Fact]
     public async Task A_statement_with_parameters_runs_under_the_policy()
@@ -254,6 +298,54 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         Assert.True(answered > 20 && refused > 0, $"{answered} columns were read and {refused} were refused");
     }
 
+    /// <summary>
+    /// What a caller is listed is asked of the planner once for everyone entitled to the same, and the
+    /// statements it is read from take no place in the cache.
+    /// </summary>
+    [Fact]
+    public async Task A_listing_is_shared_by_callers_entitled_to_the_same()
+    {
+        await using var engine = await EngineAsync();
+        await using var data = engine.WithEntitlements().AsDataSource(PolicyCorpus.Planning(PlansFor.EachSetOfEntitlements));
+        var listing = new CallerListing(data, (_, _, _) => { });
+        var tables = engine.Catalog.Schemas.SelectMany(s => s.Tables.Select(t => (s, t))).ToList();
+        async Task<List<string>> ListedAsync(string caller) =>
+            [.. (await listing.ListAsync(PolicyCorpus.ContextOf(caller), tables, Ct)).SelectMany(t => t.Columns.Select(c => $"{t.Schema}.{t.Name}.{c.Name} {c.Disclosure}"))];
+
+        foreach (var (caller, colleague) in PolicyCorpus.Callers.Zip(PolicyCorpus.Colleagues))
+        {
+            var before = listing.Probes;
+            var own = await ListedAsync(caller);
+            var asked = listing.Probes;
+            Assert.True(asked >= before + tables.Count, $"{caller} was not asked about");
+            Assert.Equal(own, await ListedAsync(colleague));
+            Assert.Equal(asked, listing.Probes);
+        }
+
+        Assert.Equal(0, data.CachedStatements);
+    }
+
+    /// <summary>
+    /// A host whose canonical form gives every caller one person's entitlements gives nobody that person's rows:
+    /// everyone else's statements are refused, told only where the detail is, and the log names what differs.
+    /// </summary>
+    [Fact]
+    public async Task A_canonical_form_with_anothers_entitlements_is_refused()
+    {
+        await using var engine = await EngineAsync();
+        await using var host = await TdsHost.StartAsync(
+            engine.WithEntitlements(), PolicyCorpus.Login, new ChalkDataSourceOptions { CanonicalContext = _ => ContextOf("u1") });
+        await using var one = await host.OpenAsync("u1");
+        await using var other = await host.OpenAsync("u2");
+
+        Assert.NotEmpty(await TdsHost.QueryAsync(one, "SELECT id FROM members"));
+        var refused = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(other, "SELECT id FROM members"));
+
+        Assert.Contains("its detail is in the server's log under correlation id", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("CanonicalContext", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("ChalkDataSourceOptions.CanonicalContext gives 'user' values that are not the caller's", host.Log.All, StringComparison.Ordinal);
+    }
+
     /// <summary>A key is listed only where each of its columns is: it names them.</summary>
     [Fact]
     public async Task The_keys_listed_name_only_columns_listed()
@@ -423,7 +515,7 @@ public sealed class PolicyTests(SharedSidecar sidecar)
     /// <summary>Whether a statement is refused for a caller, or answered with a first column labelled as disclosing nothing.</summary>
     private static async Task<bool> RefusedOrRedactedAsync(EntitledEngine entitled, RequestContext context, string sql)
     {
-        await using var source = entitled.AsDataSource();
+        await using var source = entitled.AsDataSource(AsTheEndpoint);
         await using var connection = source.CreateConnection();
         connection.Open();
         connection.Context = context;
@@ -452,6 +544,9 @@ public sealed class PolicyTests(SharedSidecar sidecar)
             Ct);
     }
 
+    /// <summary>The provider planning as the endpoint does: for each caller's context as it is.</summary>
+    private static readonly ChalkDataSourceOptions AsTheEndpoint = new() { CanonicalContext = context => context };
+
     private static RequestContext ContextOf(string user) => TenancyFixture.Principals.First(p => p.Name == user).Context;
 
     /// <summary>The endpoint over <paramref name="entitled"/>: each fixture principal logs in by name, with the one key.</summary>
@@ -465,7 +560,7 @@ public sealed class PolicyTests(SharedSidecar sidecar)
     /// <summary>The statement's first column through the ADO.NET provider, under <paramref name="context"/>.</summary>
     private static async Task<List<object?>> DirectAsync(EntitledEngine entitled, RequestContext? context, string sql)
     {
-        await using var source = entitled.AsDataSource();
+        await using var source = entitled.AsDataSource(AsTheEndpoint);
         await using var connection = source.CreateConnection();
         connection.Open();
         connection.Context = context;

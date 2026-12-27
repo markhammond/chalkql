@@ -47,11 +47,13 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     ];
 
     [Theory]
-    [InlineData(PolicyCorpus.Policy, false)]
-    [InlineData(PolicyCorpus.Policy, true)]
-    [InlineData(PolicyCorpus.Hostile, false)]
-    [InlineData(PolicyCorpus.Hostile, true)]
-    public async Task Every_caller_is_given_what_the_policy_says_and_no_more(string family, bool forEachCaller)
+    [InlineData(PolicyCorpus.Policy, PlansFor.Everyone)]
+    [InlineData(PolicyCorpus.Policy, PlansFor.EachContext)]
+    [InlineData(PolicyCorpus.Policy, PlansFor.EachSetOfEntitlements)]
+    [InlineData(PolicyCorpus.Hostile, PlansFor.Everyone)]
+    [InlineData(PolicyCorpus.Hostile, PlansFor.EachContext)]
+    [InlineData(PolicyCorpus.Hostile, PlansFor.EachSetOfEntitlements)]
+    public async Task Every_caller_is_given_what_the_policy_says_and_no_more(string family, PlansFor plans)
     {
         var (jar, folder) = Asked();
         var corpus = PolicyCorpus.Of(family);
@@ -63,22 +65,22 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
             .Concat(tables.Select(t => Line("table", t.Schema, t.Table.Name)))
             .Concat(Tricks.Select(t => Line("trick", t)));
 
-        var (said, log) = await RunAsync(jar, entitled, forEachCaller, null, async java =>
+        var (said, log) = await RunAsync(jar, entitled, plans, null, async java =>
         {
             await java.StandardInput.WriteAsync(string.Join('\n', work) + "\ngo\n");
             return await SaidAsync(java, "end");
         });
 
-        var report = new Report($"{family}, {(forEachCaller ? "a plan for each caller" : "plans shared between callers")}");
+        var report = new Report($"{family}, plans for {plans}");
         report.Add("driver", said.Where(s => s.Kind == "driver").Select(s => $"{s.What} {s.Text}").Distinct().Single());
-        await StatementsAsync(corpus, forEachCaller, said, report);
-        await ListingsAsync(entitled, tables, forEachCaller, said, report);
+        await StatementsAsync(corpus, plans, said, report);
+        await ListingsAsync(entitled, tables, plans, said, report);
         SameCaller(said, report);
 
         // Neither the key nor a protected value is in what the host logged.
         Assert.DoesNotContain(TdsHost.Key, log, StringComparison.Ordinal);
         Assert.DoesNotContain(TenancyCanaries.Marker, log, StringComparison.Ordinal);
-        await report.WriteAsync(Path.Combine(folder, $"policy-{family}-{(forEachCaller ? "each" : "shared")}.txt"), said);
+        await report.WriteAsync(Path.Combine(folder, $"policy-{family}-{plans}.txt"), said);
     }
 
     /// <summary>
@@ -86,9 +88,10 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     /// prepared, give the caller's new rows once the host says so, and nothing once it gives them no context.
     /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_change_of_what_a_caller_may_see_takes_effect_on_an_open_connection(bool forEachCaller)
+    [InlineData(PlansFor.Everyone)]
+    [InlineData(PlansFor.EachContext)]
+    [InlineData(PlansFor.EachSetOfEntitlements)]
+    public async Task A_change_of_what_a_caller_may_see_takes_effect_on_an_open_connection(PlansFor plans)
     {
         var (jar, folder) = Asked();
         var corpus = PolicyCorpus.Of(PolicyCorpus.Policy);
@@ -96,7 +99,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
         await using var engine = await corpus.EngineAsync(sidecar);
         RequestContext? now = PolicyCorpus.ContextOf("u1");
 
-        var (said, _) = await RunAsync(jar, engine.WithEntitlements(), forEachCaller, () => now, async java =>
+        var (said, _) = await RunAsync(jar, engine.WithEntitlements(), plans, () => now, async java =>
         {
             await java.StandardInput.WriteAsync($"{Line("caller", "u1")}\n{Line("changing", statement.Sql(_ => "?"))}\ngo\n");
             var all = await SaidAsync(java, "next");
@@ -112,7 +115,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
             return all;
         });
 
-        var report = new Report($"a change on an open connection, {(forEachCaller ? "a plan for each caller" : "plans shared between callers")}");
+        var report = new Report($"a change on an open connection, plans for {plans}");
         foreach (var one in said.Where(s => s.Kind == "changed"))
         {
             var asCaller = one.What == "first" ? "u1" : one.What;
@@ -123,18 +126,18 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
                 continue;
             }
 
-            var verdict = await PolicyCorpus.JudgeAsync(statement, asCaller, forEachCaller, one.Rows, one.Refusal, () => throw new InvalidOperationException());
+            var verdict = await PolicyCorpus.JudgeAsync(statement, asCaller, plans, one.Rows, one.Refusal, () => throw new InvalidOperationException());
             Assert.Equal(Verdict.AsThePolicySays, verdict);
             report.Count($"{one.What}: {verdict}");
         }
 
         Assert.Equal(18, said.Count(s => s.Kind == "changed"));
-        await report.WriteAsync(Path.Combine(folder, $"policy-change-{(forEachCaller ? "each" : "shared")}.txt"), said);
+        await report.WriteAsync(Path.Combine(folder, $"policy-change-{plans}.txt"), said);
     }
 
     // ---------------------------------------------------------------- what was said, held to the policy
 
-    private async Task StatementsAsync(PolicyCorpus corpus, bool forEachCaller, IReadOnlyList<Said> said, Report report)
+    private async Task StatementsAsync(PolicyCorpus corpus, PlansFor plans, IReadOnlyList<Said> said, Report report)
     {
         var answers = said.Where(s => s.Kind == "answer").ToLookup(s => (s.What, s.Caller));
         foreach (var statement in corpus.Statements)
@@ -148,7 +151,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
                 foreach (var one in ways.Values)
                 {
                     var verdict = await PolicyCorpus.JudgeAsync(
-                        statement, caller, forEachCaller, one.Rows, one.Refusal, () => corpus.OracleAsync(sidecar, statement, caller));
+                        statement, caller, plans, one.Rows, one.Refusal, () => corpus.OracleAsync(sidecar, statement, caller));
                     report.Count($"{one.Way}: {verdict}");
 
                     // A statement is described exactly when it may be run, and by the columns it then gives. Refused
@@ -172,9 +175,10 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     /// time; every other listing keeps to them; and each table listed opens with every column listed as a value.
     /// </summary>
     private static async Task ListingsAsync(
-        EntitledEngine entitled, List<(string Schema, TableDescriptor Table)> tables, bool forEachCaller, IReadOnlyList<Said> said, Report report)
+        EntitledEngine entitled, List<(string Schema, TableDescriptor Table)> tables, PlansFor plans, IReadOnlyList<Said> said, Report report)
     {
-        await using var source = entitled.AsDataSource(PolicyCorpus.Planning(forEachCaller));
+        var planning = PolicyCorpus.Planning(plans);
+        await using var source = entitled.AsDataSource(planning with { CanonicalContext = planning.CanonicalContext ?? (context => context) });
         var listings = said.Where(s => s.Kind == "listing").ToLookup(s => (s.Caller, s.What));
         foreach (var caller in PolicyCorpus.Callers)
         {
@@ -300,7 +304,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     }
 
     private static async Task<(List<Said> Said, string Log)> RunAsync(
-        string jar, EntitledEngine entitled, bool forEachCaller, Func<RequestContext?>? contextNow, Func<Process, Task<List<Said>>> talk)
+        string jar, EntitledEngine entitled, PlansFor plans, Func<RequestContext?>? contextNow, Func<Process, Task<List<Said>>> talk)
     {
         // Made for its user alone, as a folder that holds a socket must be.
         var made = Directory.CreateTempSubdirectory("chalk-jdbc-").FullName;
@@ -308,7 +312,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
         {
             var classes = await JdbcProbe.CompileAsync(jar, Path.Combine(made, "classes"));
             var socket = Path.Combine(made, "s");
-            await using var host = await TdsHost.StartAsync(entitled, PolicyCorpus.Login, PolicyCorpus.Planning(forEachCaller), socket, contextNow);
+            await using var host = await TdsHost.StartAsync(entitled, PolicyCorpus.Login, PolicyCorpus.Planning(plans), socket, contextNow);
             using var java = JdbcProbe.Start(classes, "PolicyProbe");
             try
             {

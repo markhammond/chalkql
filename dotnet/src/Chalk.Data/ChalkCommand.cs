@@ -125,6 +125,12 @@ public sealed class ChalkCommand : DbCommand
     internal bool OwnsConnection { get; init; }
 
     /// <summary>
+    /// Whether the data source keeps the statement prepared for the next command with its text. Off for one
+    /// whose answer is kept instead, so that it takes no place a caller's own statement would have.
+    /// </summary>
+    internal bool KeepsStatement { get; init; } = true;
+
+    /// <summary>
     /// Whether the statement this command last prepared or ran is totally ordered, and what leaves its order
     /// open (design 86, D385), when the data source prepares with
     /// <see cref="PrepareOptions.TotalOrdering"/> at <see cref="TotalOrderingPolicy.Report"/> or
@@ -316,9 +322,11 @@ public sealed class ChalkCommand : DbCommand
         }
 
         var text = _text;
-        var (statement, outcome) = await run.Source.Statements
-            .GetAsync(key, token => run.Source.Host.PrepareAsync(text, preparedFor, options, token), run.Token)
-            .ConfigureAwait(false);
+        var (statement, outcome) = KeepsStatement
+            ? await run.Source.Statements
+                .GetAsync(key, token => run.Source.Host.PrepareAsync(text, preparedFor, options, token), run.Token)
+                .ConfigureAwait(false)
+            : (await run.Source.Host.PrepareAsync(text, preparedFor, options, run.Token).ConfigureAwait(false), StatementOutcome.Prepared);
         if (stale && outcome == StatementOutcome.Prepared)
         {
             outcome = StatementOutcome.PreparedAgain;
@@ -350,13 +358,10 @@ public sealed class ChalkCommand : DbCommand
     private ValueTask<QueryExecution> RunAsync(PreparedQuery statement, CommandRun run)
     {
         var engine = run.Source.Host.Engine;
-        var context = run.Context;
         switch (statement.ParameterStyle)
         {
             case ParameterStyle.None:
-                return context is null
-                    ? engine.ExecuteAsync(statement, (IReadOnlyList<object?>?)null, arena: null, run.Token)
-                    : engine.ExecuteAsync(statement, context, (IReadOnlyList<object?>?)null, arena: null, run.Token);
+                return engine.ExecutePositionalAsync(statement, run.Context, null, run.Token, run.Request);
             case ParameterStyle.Named:
                 var named = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
                 foreach (ChalkParameter parameter in Parameters)
@@ -364,7 +369,7 @@ public sealed class ChalkCommand : DbCommand
                     named[ChalkParameterCollection.Bare(parameter.ParameterName)] = parameter.Bound;
                 }
 
-                return engine.ExecuteNamedAsync(statement, context, named, run.Token);
+                return engine.ExecuteNamedAsync(statement, run.Context, named, run.Token, run.Request);
             default:
                 var values = new object?[Parameters.Count];
                 for (var i = 0; i < values.Length; i++)
@@ -372,9 +377,7 @@ public sealed class ChalkCommand : DbCommand
                     values[i] = Parameters[i].Bound;
                 }
 
-                return context is null
-                    ? engine.ExecuteAsync(statement, values, arena: null, run.Token)
-                    : engine.ExecuteAsync(statement, context, values, arena: null, run.Token);
+                return engine.ExecutePositionalAsync(statement, run.Context, values, run.Token, run.Request);
         }
     }
 
@@ -400,13 +403,10 @@ internal sealed class CommandRun : IDisposable
         _command = command;
         Connection = connection;
         Source = source;
-        PreparedFor = connection.PreparedFor;
 
-        // A plan prepared for the values carries them, and is run with no context; one prepared for a
-        // shape, all of it or the names left open, is run with the values the connection holds.
-        Context = PreparedFor is { } shape && (shape.ShapeOnly || shape.ShapeNames.Count > 0)
-            ? connection.Context
-            : null;
+        // A plan prepared for the values carries them, and is run with no context but for whom it runs; one
+        // prepared for a shape, all of it or the names left open, is run with the values the connection holds.
+        (PreparedFor, Context, Request) = connection.Contexts();
         _timeout = timeout;
         _cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Caller = ct;
@@ -425,6 +425,9 @@ internal sealed class CommandRun : IDisposable
 
     /// <summary>The context the run binds, or null when the plan carries its values.</summary>
     public RequestContext? Context { get; }
+
+    /// <summary>Whose run it is, when the plan carries its values and may have been made for another's request; null otherwise.</summary>
+    public RequestContext? Request { get; }
 
     public CancellationToken Token => _cancel.Token;
 

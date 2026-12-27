@@ -66,6 +66,9 @@ internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions opti
         var prepare = options.Prepare;
         return options with
         {
+            // Planned for each caller's context as it is unless the host has a canonical form for it, so that
+            // each is given all that the access policy gives them.
+            CanonicalContext = options.CanonicalContext ?? (static context => context),
             Prepare = prepare with
             {
                 Dialect = StatementDialect.SqlServer,

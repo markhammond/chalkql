@@ -338,6 +338,125 @@ public sealed class RequestContext
         };
     }
 
+    /// <summary>These values under <paramref name="request"/>'s purpose and actor.</summary>
+    internal RequestContext RequestedBy(RequestContext request) => new()
+    {
+        ShapeOnly = ShapeOnly,
+        Scalars = Scalars,
+        ScalarTypes = ScalarTypes,
+        Lists = Lists,
+        Relations = Relations,
+        FoldMaxRows = FoldMaxRows,
+        Purpose = request.Purpose,
+        Actor = request.Actor,
+    };
+
+    /// <summary>
+    /// What a statement prepared for <paramref name="canonical"/> is run with for this context: this one's
+    /// values where <paramref name="canonical"/> leaves a name open, and otherwise the ones it was prepared
+    /// with, which are the same values, perhaps in another order.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="canonical"/> is not this context in another form: it holds another value, or binds a
+    /// name this one does not, or lacks one. Naming the name and never a value.
+    /// </exception>
+    internal RequestContext BoundFor(RequestContext canonical, string what)
+    {
+        if (ReferenceEquals(this, canonical))
+        {
+            return this;
+        }
+
+        foreach (var name in Names().Union(canonical.Names(), StringComparer.Ordinal))
+        {
+            if (KindOf(name) is not { } kind)
+            {
+                throw Changed($"gives '{name}', which the caller's context does not bind");
+            }
+
+            if (canonical.KindOf(name) is not { } given)
+            {
+                throw Changed($"leaves out '{name}'");
+            }
+
+            if (kind != given)
+            {
+                throw Changed($"gives '{name}' as a {given}, and the caller's context has it as a {kind}");
+            }
+
+            if (canonical.IsShape(name))
+            {
+                continue;
+            }
+
+            if (IsShape(name) || !SameValues(name, kind, canonical))
+            {
+                throw Changed($"gives '{name}' values that are not the caller's");
+            }
+        }
+
+        // The names left open are all this context's to fill, and the rest is what the plan was made with.
+        return new RequestContext
+        {
+            Scalars = Scalars,
+            ScalarTypes = ScalarTypes,
+            Lists = Filled(Lists, canonical.Lists),
+            Relations = Filled(Relations, canonical.Relations),
+            FoldMaxRows = FoldMaxRows,
+            Purpose = Purpose,
+            Actor = Actor,
+        };
+
+        InvalidOperationException Changed(string how) => new(
+            $"{what} {how}. It may leave a name open, or put a list's rows in another order: "
+            + "it says which callers share a plan, and not what a caller may see, which is for the caller's "
+            + "own context to say. Nothing was run.");
+
+        static IReadOnlyDictionary<string, ContextRelation> Filled(
+            IReadOnlyDictionary<string, ContextRelation> own, IReadOnlyDictionary<string, ContextRelation> prepared) =>
+            own.All(o => prepared[o.Key].IsShape || ReferenceEquals(prepared[o.Key], o.Value))
+                ? own
+                : own.ToDictionary(o => o.Key, o => prepared[o.Key].IsShape ? o.Value : prepared[o.Key], StringComparer.Ordinal);
+    }
+
+    private string? KindOf(string name) =>
+        Scalars.ContainsKey(name) || ScalarTypes.ContainsKey(name) ? "scalar"
+        : Lists.ContainsKey(name) ? "list"
+        : Relations.ContainsKey(name) ? "relation"
+        : null;
+
+    /// <summary>
+    /// Whether <paramref name="other"/> binds <paramref name="name"/> to the same: one value of one type, a list
+    /// of the same members, or a relation of the same rows, each as often, in any order.
+    /// </summary>
+    private bool SameValues(string name, string kind, RequestContext other)
+    {
+        switch (kind)
+        {
+            case "scalar":
+                return ScalarProto(name).Equals(other.ScalarProto(name));
+            case "list":
+                return ReferenceEquals(Lists[name], other.Lists[name])
+                    || Same(Lists[name], other.Lists[name], ContextRelationKind.List, rows => rows.Distinct(StringComparer.Ordinal));
+            default:
+                return ReferenceEquals(Relations[name], other.Relations[name])
+                    || Same(Relations[name], other.Relations[name], ContextRelationKind.Relation, rows => rows);
+        }
+
+        bool Same(ContextRelation one, ContextRelation two, ContextRelationKind kindOf, Func<IEnumerable<string>, IEnumerable<string>> counted)
+        {
+            var (first, second) = (one.ToProto(name, kindOf), two.ToProto(name, kindOf));
+            return first.RowType.Equals(second.RowType)
+                && counted(first.Rows.Select(r => r.ToString())).Order(StringComparer.Ordinal)
+                    .SequenceEqual(counted(second.Rows.Select(r => r.ToString())).Order(StringComparer.Ordinal), StringComparer.Ordinal);
+        }
+    }
+
+    private Chalk.Ir.Expr ScalarProto(string name) =>
+        ScalarTypes.TryGetValue(name, out var declared)
+            ? Literal(Scalars[name], declared, $"Context scalar '{name}'")
+            : ContextValues.ToLiteral(Scalars[name], $"context scalar '{name}'");
+
     private void RefuseShapeOnly(string name)
     {
         if (ShapeOnly)

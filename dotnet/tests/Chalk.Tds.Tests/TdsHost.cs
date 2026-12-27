@@ -59,6 +59,9 @@ public sealed class TdsHost : IAsyncDisposable
     /// <summary>Every request the endpoint read, as its kind and its text, in order.</summary>
     public ConcurrentQueue<(string Kind, string Text)> Requests { get; } = new();
 
+    /// <summary>The statements the endpoint's data source holds, by the context each is prepared for.</summary>
+    internal StatementCache Statements => _app.Services.GetRequiredService<TdsServer>().DataSource.Statements;
+
     public static Task<TdsHost> StartAsync(
         ChalkEngine engine, Func<TdsLoginAttempt, TdsLoginResult>? login = null, TimeSpan? loginTimeout = null, int port = 0) =>
         StartAsync((services, options) => services.AddChalkTds(engine, options), login, loginTimeout, port, contexts: false);

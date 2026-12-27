@@ -16,8 +16,8 @@ namespace Chalk.Data;
 /// </para>
 /// <para>
 /// Under an access policy, <see cref="Context"/> is the principal's: each command is prepared for
-/// <see cref="PreparedFor"/>, which is the context's shape unless set otherwise, so every principal of
-/// one shape shares one plan, and runs with the context's values.
+/// <see cref="PreparedFor"/>, which is the context's shape unless the data source or the connection says
+/// otherwise, so every principal of one shape shares one plan, and runs with the context's values.
 /// </para>
 /// <para>
 /// There are no transactions: ChalkQL cannot yet hold one version of the tables across commands, and
@@ -101,14 +101,37 @@ public sealed class ChalkConnection : DbConnection
     public RequestContext? Context { get; set; }
 
     /// <summary>
-    /// The context each command's plan is prepared for: by default <see cref="Context"/>'s shape, so
-    /// one plan serves every context of that shape. Set the context itself to fold its values into the
-    /// plan, or <c>Context.Shape(names)</c> to leave only the named entries open.
+    /// The context each command's plan is prepared for: by default what
+    /// <see cref="ChalkDataSourceOptions.CanonicalContext"/> makes of <see cref="Context"/>, which is its
+    /// shape unless the host says otherwise, so one plan serves every context of that shape. Set the context
+    /// itself to fold its values into the plan, or <c>Context.Shape(names)</c> to leave only the named entries
+    /// open.
     /// </summary>
+    /// <remarks>
+    /// The values of <see cref="Context"/> are the ones a command runs with. When this holds others, as when
+    /// it was set for a caller and <see cref="Context"/> has changed since or been cleared, the command is refused.
+    /// </remarks>
     public RequestContext? PreparedFor
     {
-        get => _preparedFor ?? (_source is { Options.PlansForEachContext: true } ? Context : Context?.Shape());
+        get => _preparedFor ?? (_source is { } source ? source.Canonical(Context) : Context?.Shape());
         set => _preparedFor = value;
+    }
+
+    /// <summary>
+    /// What a command is prepared for and what it is run with, each held to <see cref="Context"/>: the values
+    /// a run binds, for a plan that leaves some open, and the request it is, for one that carries them.
+    /// </summary>
+    internal (RequestContext? PreparedFor, RequestContext? Run, RequestContext? Request) Contexts()
+    {
+        var preparedFor = PreparedFor;
+        var open = preparedFor is not null && (preparedFor.ShapeOnly || preparedFor.ShapeNames.Count > 0);
+
+        // With no context, a plan that leaves names open is refused by the engine, which has nothing to bind them
+        // to. One that carries its values asks for nothing, so it is held here to a context that binds none.
+        var run = preparedFor is null || (Context is null && open)
+            ? Context
+            : (Context ?? RequestContext.Empty).BoundFor(preparedFor, _preparedFor is null ? ChalkDataSource.CanonicalContextName : nameof(ChalkConnection) + "." + nameof(PreparedFor));
+        return (preparedFor, open ? run : null, open ? null : Context);
     }
 
     /// <summary>The data source the open connection runs on.</summary>

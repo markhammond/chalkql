@@ -1689,9 +1689,11 @@ using var connection = new ChalkConnection("Data Source=rates");
 source keeps what it prepares, keyed by the text, the parameter types the command declares and
 the context it was prepared for. The same text runs again without planning, until the statement
 goes stale (see [Preparing again](#preparing-again)), when it is prepared again.
-`ChalkDataSourceOptions.StatementCacheSize` bounds how many are kept, 256 by default, and
-`ChalkDataSourceOptions.Prepare` is the `PrepareOptions` every statement is prepared with, its
-conformance among them.
+`ChalkDataSourceOptions.StatementCacheSize` bounds how many are kept over every context, 256 by
+default, and `ChalkDataSourceOptions.Prepare` is the `PrepareOptions` every statement is prepared
+with, its conformance among them. When the cache is full, a context that has more than a quarter of
+it makes room out of its own statements, so a caller who never asks the same thing twice does not
+empty the others'. Otherwise the context used longest ago gives up its oldest.
 
 **Parameters.** The text chooses the style: `@name` binds by name, regardless of case or a leading
 `@`, and `?` and `$1` bind by position in `Parameters`. A value binds exactly, as every ChalkQL
@@ -1782,13 +1784,59 @@ await using var connection = await dataSource.OpenConnectionAsync();
 connection.Context = principalContext;
 ```
 
-Each command is prepared for `connection.PreparedFor`, which is the context's shape unless you
-set it, so every principal of one shape shares one plan and runs it with its own values. Set
-`PreparedFor` to the context itself to fold its values into the plan, or to `Context.Shape(names)`
-to leave only those names open (see [Binding the context](#binding-the-context)). The policy's
+Each command is prepared for the context's shape unless you say otherwise, so every principal of one
+shape shares one plan and runs it with its own values. [Who shares a plan](#who-shares-a-plan) says
+how to choose, and what sharing with everyone costs. The policy's
 rules hold unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes`
 schema collections are refused under a policy, since nothing yet says which tables and columns a
 context may read across the whole catalog: a statement's shape says what it may read.
+
+#### Who shares a plan
+
+`ChalkDataSourceOptions.CanonicalContext` is your function from a caller's context to its canonical
+form. A statement is planned for the canonical form, so callers whose forms are equal share its plan:
+
+```csharp
+new ChalkDataSourceOptions
+{
+    // Who the caller is stays open. What is left is what they may see.
+    CanonicalContext = context => context.Shape(["user", "mask_key"]),
+}
+```
+
+| The function | Plans for each statement | What a caller is given |
+|---|---|---|
+| `context => context` | One for each context. Two people share only when every value is the same. | All that the policy gives them |
+| `context => context.Shape(["user", "mask_key"])` | One for each distinct set of entitlements | All that the policy gives them |
+| `context => context.Shape()` | One | Less, for some: see below |
+
+The default is the last over ADO.NET, and the first for the
+[SQL Server endpoint](#what-a-caller-sees).
+
+- **Leave open what says who a caller is**, and keep what says what they may see: their roles, their
+  organisations, their flags. A role or a flag left open is planned for the most restricted of its
+  values. The names above are those the tenancy package binds. Where a name is
+  NULL, such as the `user` of a caller who owns nothing, keep it: it is then the same for all of them.
+- **Put a list in one order** if yours does not come in one. `[1, 2]` and `[2, 1]` are the same
+  entitlements, and two plans.
+- **It cannot change what a caller sees.** Each run is given the caller's own values. A form that has
+  another value, or a name more or fewer, is refused before anything runs, naming the name. What a
+  caller may see is for `connection.Context` to say.
+- **It is called at each run**, so keep it quick.
+- **Every run is audited as itself**, with its own purpose and actor, whoever the plan was made for.
+
+**One plan for everyone cannot know who will run it**, so it is made for the most restricted:
+
+- A column that the policy lets *any* caller only aggregate is refused as a value to all of them, those
+  who may read it included, and so is `SELECT *` over its table. Name the other columns.
+- An aggregate over such a column, withheld from one caller when a group is small, is withheld from all.
+
+**More plans take more memory.** In a test of 109 statements under a policy, a plan took about 0.1 MB.
+Allow for the statements in use times the sets of entitlements when you set `StatementCacheSize`.
+
+One connection can choose for itself: set `connection.PreparedFor` to a form of its context (see
+[Binding the context](#binding-the-context)). It is held to the same check, so a form left from another
+caller is refused, and so is one left after `connection.Context` is cleared.
 
 **What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes
 data; transactions, since ChalkQL cannot yet hold one version of the tables across commands, and
@@ -2171,14 +2219,24 @@ Excel alone is not told of relations: it would add a column of related rows to e
 `ContextFor` is asked again before every request, so a change in what a caller may see takes effect at their next
 statement, on a connection already open and for a statement already prepared.
 
-**One plan serves every caller** whose context has the same shape, as it does through ADO.NET. It cannot know who
-will run it, so it is made for the most restricted:
+**Each statement is planned for the caller's context as it is**, so each caller is given all that the policy
+gives them. If your contexts also say who a caller is, two people with the same entitlements then have a plan
+each. Give the endpoint a `CanonicalContext` that leaves those names open, and they share one:
 
-- A column that the policy lets *any* caller only aggregate is refused as a value to all of them, those who may
-  read it included, and so is `SELECT *` over its table. Name the other columns.
-- An aggregate over such a column, withheld from one caller when a group is small, is withheld from all.
+```csharp
+new ChalkTdsOptions
+{
+    // …
+    ContextFor = (caller, ct) => directory.ContextOf(caller.Subject, ct),
+    DataSource = new ChalkDataSourceOptions
+    {
+        CanonicalContext = context => context.Shape(["user", "mask_key"]),
+        StatementCacheSize = 1024,
+    },
+}
+```
 
-No caller is given more than the policy gives them, and some are given less.
+What a caller is listed is shared in the same way. See [Who shares a plan](#who-shares-a-plan).
 
 ChalkQL's types arrive as SQL Server's nearest:
 

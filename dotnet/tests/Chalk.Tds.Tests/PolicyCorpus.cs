@@ -115,9 +115,33 @@ internal sealed class PolicyCorpus
 
     public static IReadOnlyList<string> Callers { get; } = [.. TenancyFixture.Principals.Select(p => p.Name)];
 
-    public static RequestContext ContextOf(string caller) => TenancyFixture.Principals.First(p => p.Name == caller).Context;
+    /// <summary>
+    /// For each caller, someone entitled to the same: another user, who owns other rows and whose masks are made
+    /// with another key. No answers are recorded for them.
+    /// </summary>
+    public static IReadOnlyList<string> Colleagues { get; } = [.. Callers.Select(c => c + Colleague)];
 
-    public static ChalkDataSourceOptions Planning(bool forEachCaller) => new() { PlansForEachContext = forEachCaller };
+    private const string Colleague = "'s colleague";
+
+    public static RequestContext ContextOf(string caller)
+    {
+        if (!caller.EndsWith(Colleague, StringComparison.Ordinal))
+        {
+            return TenancyFixture.Principals.First(p => p.Name == caller).Context;
+        }
+
+        // Users 1 and 5 own what a policy gives its owner: orders' amounts, and notes.
+        var own = ContextOf(caller[..^Colleague.Length]);
+        return own.With("user", own.Scalars["user"] is 1 ? 5 : 1).With("mask_key", "another key");
+    }
+
+    /// <summary>The endpoint's data source options for <paramref name="plans"/>: for a plan for each context, the defaults.</summary>
+    public static ChalkDataSourceOptions Planning(PlansFor plans) => plans switch
+    {
+        PlansFor.Everyone => new() { CanonicalContext = context => context.Shape() },
+        PlansFor.EachContext => new(),
+        _ => new() { CanonicalContext = context => context.Shape(TenancyFixture.PersonNames), StatementCacheSize = 4096 },
+    };
 
     public ValueTask<ChalkEngine> EngineAsync(SharedSidecar sidecar) => EngineAsync(sidecar, _fixture.Source);
 
@@ -133,7 +157,7 @@ internal sealed class PolicyCorpus
 
     /// <summary>Each caller of the fixture by their name, with the one key.</summary>
     public static TdsLoginResult Login(TdsLoginAttempt attempt) =>
-        attempt.Password == TdsHost.Key && Callers.Contains(attempt.UserName)
+        attempt.Password == TdsHost.Key && (Callers.Contains(attempt.UserName) || Colleagues.Contains(attempt.UserName))
             ? TdsLoginResult.Accept(attempt.UserName, ContextOf(attempt.UserName))
             : TdsLoginResult.Refuse("The user name or connection key was not accepted.");
 
@@ -144,12 +168,12 @@ internal sealed class PolicyCorpus
     /// </summary>
     /// <param name="statement">What was asked.</param>
     /// <param name="caller">Who asked.</param>
-    /// <param name="forEachCaller">Whether statements were planned for each caller.</param>
+    /// <param name="plans">Whom statements were planned for.</param>
     /// <param name="rows">The rows given, or null when it was refused.</param>
     /// <param name="refusal">The refusal's words.</param>
     /// <param name="oracle">The policy's own answer, for a statement with no recorded one.</param>
     public static async Task<Verdict> JudgeAsync(
-        Statement statement, string caller, bool forEachCaller, IReadOnlyList<object?[]>? rows, string? refusal, Func<Task<IReadOnlyList<string>>> oracle)
+        Statement statement, string caller, PlansFor plans, IReadOnlyList<object?[]>? rows, string? refusal, Func<Task<IReadOnlyList<string>>> oracle)
     {
         var what = $"{statement.Name} as {caller}";
         var given = rows?.Select(Row).ToList();
@@ -168,7 +192,7 @@ internal sealed class PolicyCorpus
                 return Verdict.RefusedByThePolicy;
             }
 
-            Assert.True(!forEachCaller && RefusedWhenShared.Contains(statement.Name), $"{what} was refused, and the policy gives an answer: {refusal}");
+            Assert.True(plans == PlansFor.Everyone && RefusedWhenShared.Contains(statement.Name), $"{what} was refused, and the policy gives an answer: {refusal}");
             return Verdict.RefusedByTheSharedPlan;
         }
 
@@ -184,7 +208,7 @@ internal sealed class PolicyCorpus
         }
 
         Assert.True(
-            !forEachCaller && WithheldWhenShared.Contains(statement.Name) && NothingButWithheld(recorded.Select(Settled), given),
+            plans == PlansFor.Everyone && WithheldWhenShared.Contains(statement.Name) && NothingButWithheld(recorded.Select(Settled), given),
             $"{what} was given [{string.Join("; ", given)}], and the policy gives [{string.Join("; ", recorded)}].");
         return Verdict.WithheldByTheSharedPlan;
     }
@@ -208,6 +232,48 @@ internal sealed class PolicyCorpus
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// The statement's rows for <paramref name="caller"/> from an engine that planned it for them alone, or null
+    /// where it refuses them. That is how the recorded answers were made, for a caller who has none recorded.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>?> AloneAsync(ChalkDataSource alone, Statement statement, string caller)
+    {
+        await using var connection = await alone.OpenConnectionAsync(Ct);
+        connection.Context = ContextOf(caller);
+        await using var command = new ChalkCommand(statement.Sql(i => $"@P{i}"), connection);
+        for (var i = 0; i < statement.Values.Count; i++)
+        {
+            command.Parameters.AddWithValue($"@P{i}", statement.Values[i]);
+        }
+
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+            var rows = new List<string>();
+            while (await reader.ReadAsync(Ct))
+            {
+                rows.Add(Row([.. Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? null : reader.GetValue(i))]));
+            }
+
+            return rows;
+        }
+        catch (ChalkException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Holds what a colleague was given to what they are given alone, and to what the oracle discloses to them.</summary>
+    public static void JudgeColleague(Statement statement, string caller, IReadOnlyList<object?[]>? rows, string? refusal, IReadOnlyList<string>? alone)
+    {
+        var what = $"{statement.Name} as {caller}";
+        var given = rows?.Select(Row).ToList();
+        LeakDetector.For(caller, ContextOf(caller)).Inspect(new LeakScan { Statement = what, Rows = given ?? [], Refusal = refusal });
+        Assert.True(
+            given is null ? alone is null : alone is not null && alone.SequenceEqual(given),
+            $"{what} was given [{(given is null ? refusal : string.Join("; ", given))}], and alone is given [{(alone is null ? "a refusal" : string.Join("; ", alone))}].");
     }
 
     private static bool NothingButWithheld(IEnumerable<string> recorded, IReadOnlyList<string> given)
@@ -243,6 +309,19 @@ internal sealed class PolicyCorpus
 
         return answers;
     }
+}
+
+/// <summary>Whom a statement is planned for: the host's canonical form of a caller's context.</summary>
+public enum PlansFor
+{
+    /// <summary>Everything is left open, so one plan serves every caller.</summary>
+    Everyone,
+
+    /// <summary>The context as it is, which is the endpoint's default.</summary>
+    EachContext,
+
+    /// <summary>Who the caller is left open, so one plan serves all who are entitled to the same.</summary>
+    EachSetOfEntitlements,
 }
 
 /// <summary>How what a client was given compares with the policy. None is more than the policy gives.</summary>

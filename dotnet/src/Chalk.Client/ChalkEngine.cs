@@ -1928,11 +1928,27 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PreparedQuery query,
         RequestContext? context,
         IReadOnlyDictionary<string, object?> parameters,
-        CancellationToken ct)
+        CancellationToken ct,
+        RequestContext? request = null)
     {
         RequireNamed(query);
         var (values, clock) = Named(query, parameters);
-        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock);
+        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock, request: request);
+    }
+
+    /// <summary>
+    /// The same for <c>?</c> and <c>$n</c> parameters: <paramref name="context"/> for a statement that binds
+    /// its values at each run, or <paramref name="request"/>, whose run it is, for one that carries them.
+    /// </summary>
+    internal ValueTask<QueryExecution> ExecutePositionalAsync(
+        PreparedQuery query,
+        RequestContext? context,
+        IReadOnlyList<object?>? parameters,
+        CancellationToken ct,
+        RequestContext? request)
+    {
+        var (values, clock) = Positional(query, parameters);
+        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock, request: request);
     }
 
     /// <summary>
