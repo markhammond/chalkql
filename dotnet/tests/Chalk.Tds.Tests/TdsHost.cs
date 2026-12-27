@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Chalk.Client;
@@ -16,8 +17,8 @@ using Microsoft.Extensions.Logging;
 namespace Chalk.Tds.Tests;
 
 /// <summary>
-/// The endpoint in an ASP.NET Core host, listening on 127.0.0.1 at a port the system picks, with a
-/// certificate made for the run. Microsoft's SQL Server client connects to it as it would to SQL Server.
+/// The endpoint in an ASP.NET Core host, listening on 127.0.0.1 at a port the system picks, or on a Unix
+/// socket and no port at all, with a certificate made for the run. Microsoft's SQL Server client connects to it as it would to SQL Server.
 /// </summary>
 public sealed class TdsHost : IAsyncDisposable
 {
@@ -61,6 +62,24 @@ public sealed class TdsHost : IAsyncDisposable
         ChalkEngine engine, Func<TdsLoginAttempt, TdsLoginResult>? login = null, TimeSpan? loginTimeout = null, int port = 0) =>
         StartAsync((services, options) => services.AddChalkTds(engine, options), login, loginTimeout, port, contexts: false);
 
+    /// <summary>A host on a Unix socket at <paramref name="path"/>, whose folder the caller made for its user alone. No port is opened.</summary>
+    public static Task<TdsHost> StartOnSocketAsync(ChalkEngine engine, string path)
+    {
+        var logins = new ConcurrentQueue<TdsLoginAttempt>();
+        return StartOnSocketAsync(engine, path, new HostLogin(Default, logins).Alone, _ => { }, logins);
+    }
+
+    /// <summary>The same, with the modules a deployment has.</summary>
+    public static Task<TdsHost> StartOnSocketAsync(
+        ChalkEngine engine, string path, ConnectionAuthentication authentication, Action<IServiceCollection> services, ConcurrentQueue<TdsLoginAttempt>? logins = null) =>
+        StartAsync(
+            (all, options) =>
+            {
+                services(all);
+                all.AddChalkTds(engine, options);
+            },
+            authentication, null, logins ?? new ConcurrentQueue<TdsLoginAttempt>(), null, path);
+
     public static Task<TdsHost> StartAsync(EntitledEngine entitled, Func<TdsLoginAttempt, TdsLoginResult> login) =>
         StartAsync((services, options) => services.AddChalkTds(entitled, options), login, null, 0, contexts: true);
 
@@ -87,14 +106,33 @@ public sealed class TdsHost : IAsyncDisposable
         return StartAsync(add, module.Alone, contexts ? module.ContextFor : null, logins, loginTimeout, port);
     }
 
-    private static async Task<TdsHost> StartAsync(
+    private static Task<TdsHost> StartAsync(
         Action<IServiceCollection, ChalkTdsOptions> add,
         ConnectionAuthentication authentication,
         Func<TdsCaller, CancellationToken, ValueTask<RequestContext?>>? contextFor,
         ConcurrentQueue<TdsLoginAttempt> logins,
         TimeSpan? loginTimeout,
         int port,
-        params IPNetwork[] balancers)
+        params IPNetwork[] balancers) =>
+        StartAsync(add, authentication, contextFor, logins, loginTimeout, new IPEndPoint(IPAddress.Loopback, port), balancers);
+
+    private static Task<TdsHost> StartAsync(
+        Action<IServiceCollection, ChalkTdsOptions> add,
+        ConnectionAuthentication authentication,
+        Func<TdsCaller, CancellationToken, ValueTask<RequestContext?>>? contextFor,
+        ConcurrentQueue<TdsLoginAttempt> logins,
+        TimeSpan? loginTimeout,
+        string socket) =>
+        StartAsync(add, authentication, contextFor, logins, loginTimeout, new UnixDomainSocketEndPoint(socket), []);
+
+    private static async Task<TdsHost> StartAsync(
+        Action<IServiceCollection, ChalkTdsOptions> add,
+        ConnectionAuthentication authentication,
+        Func<TdsCaller, CancellationToken, ValueTask<RequestContext?>>? contextFor,
+        ConcurrentQueue<TdsLoginAttempt> logins,
+        TimeSpan? loginTimeout,
+        EndPoint listenOn,
+        IPNetwork[] balancers)
     {
         var certificate = Certificate();
         var log = new CapturedLog();
@@ -103,7 +141,7 @@ public sealed class TdsHost : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
         builder.Logging.AddProvider(log);
-        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, port, listen =>
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(listenOn, listen =>
         {
             if (balancers.Length > 0)
             {
@@ -123,7 +161,7 @@ public sealed class TdsHost : IAsyncDisposable
         var app = builder.Build();
         await app.StartAsync(TestContext.Current.CancellationToken);
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
-        host = new TdsHost(app, certificate, new Uri(address).Port, log) { Logins = logins };
+        host = new TdsHost(app, certificate, listenOn is IPEndPoint ? new Uri(address).Port : 0, log) { Logins = logins };
         app.Services.GetRequiredService<TdsServer>().Observe = (kind, text) => host.Requests.Enqueue((kind, text));
         return host;
     }
