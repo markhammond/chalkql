@@ -1095,8 +1095,10 @@ DuckDB.NET also throws for a `TimeSpan` below zero, so that one goes as text, wh
         }
         else if (parameter.Value is TimeSpan span && span < TimeSpan.Zero)
         {
+            // A span can be negative: end - start, or two hours back. DuckDB.NET cannot send one.
             parameter.DbType = DbType.String;
-            parameter.Value = $"{span.Ticks / TimeSpan.TicksPerMicrosecond} microseconds";
+            parameter.Value = string.Create(
+                CultureInfo.InvariantCulture, $"{span.Ticks / TimeSpan.TicksPerMicrosecond} microseconds");
         }
     },
 })
