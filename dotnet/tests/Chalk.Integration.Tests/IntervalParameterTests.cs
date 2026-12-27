@@ -82,9 +82,7 @@ public sealed class IntervalParameterTests(SharedSidecar sidecar, SharedPostgres
 
     /// <summary>A month is as long as the one it starts from, and ends where a shorter one does.</summary>
     [Theory]
-    [InlineData("duckdb")]
-    [InlineData("duckdb-arrow")]
-    [InlineData("postgresql")]
+    [MemberData(nameof(Places))]
     public async Task A_count_of_months_moves_a_date_by_months(string place)
     {
         await using var engine = await EngineAsync(place);
@@ -104,19 +102,6 @@ public sealed class IntervalParameterTests(SharedSidecar sidecar, SharedPostgres
             Deals.Select(d => $"{Text(d.Day?.AddMonths(2))}"),
             await RowsAsync(engine, "SELECT day + CAST(@x AS INTERVAL MONTH) FROM deals ORDER BY id", null, 2));
         Assert.Empty(await RowsAsync(engine, "SELECT id FROM deals WHERE day > day - @x", types, [null]));
-    }
-
-    /// <summary>ChalkQL adds no months itself, and says so rather than add another length.</summary>
-    [Theory]
-    [InlineData("vectorised")]
-    [InlineData("reference")]
-    [InlineData("sqlite")]
-    public async Task A_count_of_months_is_refused_where_no_database_adds_it(string place)
-    {
-        await using var engine = await EngineAsync(place);
-        var refusal = await Assert.ThrowsAnyAsync<ChalkException>(() => RowsAsync(
-            engine, "SELECT id FROM deals WHERE day > DATE '2026-02-28' - @x", [ChalkType.IntervalYear(nullable: true)], 1));
-        Assert.Contains("month arithmetic is not implemented", refusal.Message, StringComparison.Ordinal);
     }
 
     private static async Task<List<string>> RowsAsync(ChalkEngine engine, string sql, ChalkType[]? types, params object?[] values)

@@ -1648,9 +1648,8 @@ is: `EXTRACT(HOUR FROM CAST(@x AS TIMESTAMP)) = 9`.
 
 A parameter can be the interval itself. Declare its type, `ChalkType.IntervalDay()` for a `TimeSpan`
 or `ChalkType.IntervalYear()` for an `int` of months, or write it: `day + CAST(@n AS INTERVAL MONTH)`.
-A `TimeSpan` works over every source. Months are added by PostgreSQL, DuckDB and Oracle, and refused
-elsewhere. Oracle raises ORA-01839 for a day the month has not, such as 31 March less a month, where
-the other two give the month's last day.
+Both work over every source. Oracle raises ORA-01839 for a day the month has not, such as 31 March
+less a month, where every other source gives the month's last day.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
