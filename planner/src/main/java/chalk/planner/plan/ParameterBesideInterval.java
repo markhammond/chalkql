@@ -104,6 +104,15 @@ final class ParameterBesideInterval {
     }
   }
 
+  /**
+   * Whether {@code call} adds an interval or takes one away. A parameter there is a datetime or an
+   * interval, and the interval beside it does not say which.
+   */
+  static boolean movesByInterval(SqlCall call, Function<SqlNode, @Nullable RelDataType> derive) {
+    return isArithmetic(call)
+        && (isInterval(call.operand(0), derive) || isInterval(call.operand(1), derive));
+  }
+
   /** A scalar expression, which has a type of its own: not an {@code IN} list, not a subquery. */
   private static boolean isExpression(@Nullable SqlNode node) {
     return node != null

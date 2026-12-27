@@ -19,6 +19,9 @@ import com.google.protobuf.Message;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * F447: a use that gives a parameter no type takes one from beside it. {@code ? IS NULL} takes the
@@ -232,6 +235,100 @@ class ParameterUsesTest {
                     + " GROUP BY ROLLUP(symbol, trade_count + ?) HAVING 3 < trade_count + ?",
                 0, 0, 0))
         .containsExactly("I32", "I32", "I32");
+  }
+
+  // ---- arithmetic ----
+
+  /**
+   * A parameter in arithmetic takes the type of the number beside it, whatever stands around the
+   * arithmetic (F436). Each of these was refused, though {@code 100 < trade_count * ?} was not.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "trade_count * ? > 100",
+        "? + trade_count > 1",
+        "trade_count / ? <> 2",
+        "MOD(trade_count, ?) = 1",
+        "trade_count + ? BETWEEN 1 AND 3",
+        "trade_count + ? IN (1, 3)",
+        "trade_count + ? IN (SELECT trade_count FROM bars)",
+        "trade_count * ? = ANY (SELECT trade_count FROM bars)",
+        "trade_count * ? > (SELECT MAX(trade_count) FROM bars)",
+        "ABS(trade_count - ?) < 3",
+        "(trade_count - ?) * 2 > 5",
+        "-(trade_count * ?) < 5",
+        "CAST(trade_count * ? AS BIGINT) > 100",
+        "COALESCE(trade_count * ?, 0) > 5",
+        "GREATEST(trade_count * ?, 5) > 5",
+        "CASE WHEN trade_count * ? > 5 THEN 1 ELSE 0 END = 1",
+        "CASE WHEN ? < 0 THEN \"close\" END >= 1",
+        "(trade_count * ?, trade_count) > (3, 4)",
+        "NOT (trade_count * ? > 1)",
+      })
+  void a_parameter_in_arithmetic_takes_the_type_beside_it(String condition) {
+    assertThat(types("SELECT symbol FROM bars WHERE " + condition)).containsExactly("I32");
+    assertThat(types("SELECT " + condition + " AS e FROM bars")).containsExactly("I32");
+    assertThat(types("SELECT symbol FROM bars ORDER BY " + condition)).containsExactly("I32");
+  }
+
+  /** Around an aggregate, within one, in a join, and in a window. */
+  @Test
+  void a_parameter_in_arithmetic_is_typed_in_every_clause() {
+    assertThat(types("SELECT symbol FROM bars GROUP BY symbol HAVING SUM(trade_count) * ? > ?"))
+        .containsExactly("I32", "I32");
+    assertThat(types("SELECT SUM(trade_count * ? + 1) AS e FROM bars")).containsExactly("I32");
+    assertThat(types("SELECT COUNT(*) FILTER (WHERE trade_count * ? > 3) AS e FROM bars"))
+        .containsExactly("I32");
+    assertThat(types("SELECT SUM(trade_count * ? + 1) OVER (PARTITION BY symbol) AS e FROM bars"))
+        .containsExactly("I32");
+    assertThat(
+            types("SELECT a.symbol FROM bars a JOIN bars b ON a.trade_count * ? = b.trade_count"))
+        .containsExactly("I32");
+  }
+
+  /** Each parameter's type is from beside it, not from the far side of the comparison. */
+  @Test
+  void a_parameter_in_arithmetic_takes_no_type_from_across_the_comparison() {
+    assertThat(types("SELECT symbol FROM bars WHERE trade_count * ? > \"close\" + ?"))
+        .containsExactly("I32", "FP64");
+    assertThat(types("SELECT symbol FROM bars WHERE \"close\" * ? > trade_count"))
+        .containsExactly("FP64");
+    assertThat(types("SELECT symbol FROM bars WHERE trade_count * CAST(? AS DOUBLE) > 100"))
+        .containsExactly("FP64");
+    assertThat(types("SELECT symbol FROM bars WHERE CAST(? AS DOUBLE) * ? > 100"))
+        .containsExactly("FP64", "FP64");
+    assertThat(types("SELECT symbol FROM bars WHERE ? - INTERVAL '6' HOUR <= ts"))
+        .containsExactly("TIMESTAMP");
+    assertThat(
+            types("SELECT symbol FROM bars WHERE ts + trade_count * ? * INTERVAL '1' DAY > ts"))
+        .containsExactly("I32");
+  }
+
+  /** Where a sign or an interval stands beside the parameter, a CAST says what it is. */
+  @Test
+  void a_cast_types_a_parameter_beside_a_sign_or_an_interval() {
+    assertThat(types("SELECT symbol FROM bars WHERE -CAST(? AS INTEGER) + trade_count > 1"))
+        .containsExactly("I32");
+    assertThat(
+            types("SELECT symbol FROM bars WHERE ts + CAST(? AS INTEGER) * INTERVAL '1' DAY > ts"))
+        .containsExactly("I32");
+  }
+
+  /** Nothing beside either says what it is, and the comparison may be of another type. */
+  @ParameterizedTest
+  @ValueSource(strings = {"? * ? > trade_count", "trade_count < ? + ?", "ABS(?) > 3"})
+  void parameters_alone_in_arithmetic_are_refused(String condition) {
+    assertThatThrownBy(() -> types("SELECT symbol FROM bars WHERE " + condition))
+        .hasMessageContaining("planning failed");
+  }
+
+  /** Each level of a long sum is looked into once. Twice would be 2^40 times at the innermost. */
+  @Test
+  @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void a_long_sum_is_typed_in_a_step_for_each_term() {
+    assertThat(types("SELECT symbol FROM bars WHERE trade_count + ?" + " + 1".repeat(40) + " > 3"))
+        .containsExactly("I32");
   }
 
   /** Two positional parameters may be given two values, so they are not. */
