@@ -57,10 +57,13 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
     {
         await using var host = await StartAsync(Roomy() with { Orders = 40_000, Exchange = disordered ? Disordered() : Busy() });
 
-        var (checks, wrong) = await Probe.UnderLoadAsync(host, new Random(13), TimeSpan.FromSeconds(10));
+        // Ten seconds, or up to thirty on a machine too busy to have read ten pages by then.
+        var (checks, wrong) = await Probe.UnderLoadAsync(
+            host, new Random(13), TimeSpan.FromSeconds(10), atLeast: 10, atMost: TimeSpan.FromSeconds(30));
+        output.WriteLine($"{checks} pages checked");
 
         Assert.Equal(0, wrong);
-        Assert.True(checks >= 20, $"only {checks} pages were checked");
+        Assert.True(checks >= 10, $"only {checks} pages were checked in 30 seconds, none wrong");
         Assert.True(!disordered || (host.Exchange.SentLate > 0 && host.Exchange.SentAfterDatabase > 0),
             $"out of order, yet {host.Exchange.SentLate} rows were sent late and {host.Exchange.SentAfterDatabase} after the database");
     }

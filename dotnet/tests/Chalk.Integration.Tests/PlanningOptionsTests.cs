@@ -7,8 +7,9 @@ namespace Chalk.Integration.Tests;
 
 /// <summary>
 /// Planning options end to end against a real sidecar (D234–D238,
-/// <c>docs/design/30-planning-options.md</c>): the state on a prepared query, a cooperative stop, a
-/// cancelled prepare, the cache key, and a narrowing governed exactly as a prepare is.
+/// <c>docs/design/30-planning-options.md</c>): the state on a prepared query, a stop asked for before the
+/// search, the cache key, and a narrowing governed exactly as a prepare is. A search interrupted while it
+/// runs is in <see cref="PlanningStopTests"/>.
 /// </summary>
 /// <remarks>
 /// <para><b>No test here asserts a duration.</b> What is asserted is the termination reason, the
@@ -16,14 +17,13 @@ namespace Chalk.Integration.Tests;
 /// <para>
 /// The statement is a four-join federation query — the most joins Volcano enumerates before the
 /// heuristic pass takes over, across two sources so every side has a remote alternative as well as a
-/// local one. It is the longest search this repository has, which is what makes a stop landing
-/// mid-search something a test can rely on.
+/// local one. It is the longest search this repository has.
 /// </para>
 /// </remarks>
 [Collection(SidecarCollection.Name)]
 public sealed class PlanningOptionsTests(SharedSidecar sidecar)
 {
-    private const string LongStatement =
+    internal const string LongStatement =
         "SELECT n.n_name, o.o_orderdate, SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue"
         + " FROM customer c, duck.orders o, lineitem l, sqlite.supplier s, nation n"
         + " WHERE c.c_custkey = o.o_custkey AND l.l_orderkey = o.o_orderkey"
@@ -236,117 +236,6 @@ public sealed class PlanningOptionsTests(SharedSidecar sidecar)
             + $"{full.PlanningState.EvaluationCount}");
     }
 
-    /// <summary>
-    /// A stop delivered while a search is in flight ends it with the best complete plan it has
-    /// (D236). The stop is polled until the sidecar says it found the planning, so the test never
-    /// races the call it means to shorten.
-    /// </summary>
-    [Fact]
-    public async Task A_stop_delivered_mid_search_returns_a_plan()
-    {
-        await using var engine = await CreateEngineAsync();
-        await using var stopper = sidecar.CreatePlanner();
-
-        var requestId = Guid.NewGuid().ToString("n");
-        var request = new PlanRequest
-        {
-            Sql = LongStatement,
-            ContextId = engine.Catalog.ContextId,
-            CatalogEpoch = engine.Catalog.Epoch,
-            PlanningRequestId = requestId,
-            Planning = new PlanningOptions { ConvergenceEvaluationInterval = 1 },
-        };
-
-        await using var planner = sidecar.CreatePlanner();
-        await planner.RegisterCatalogAsync(engine.Catalog, TestContext.Current.CancellationToken);
-
-        var planning = Task.Run(
-            async () => await planner.PlanAsync(request, TestContext.Current.CancellationToken),
-            TestContext.Current.CancellationToken);
-
-        var found = false;
-        while (!found && !planning.IsCompleted)
-        {
-            found = await stopper.StopPlanningAsync(requestId, TestContext.Current.CancellationToken);
-        }
-
-        var result = await planning;
-        Assert.True(found, "the planning finished before any stop could reach it");
-        Assert.Equal(
-            PlanningTerminationReason.StoppedByHost, result.PlanningState.TerminationReason);
-        Assert.NotEqual(0UL, result.PlanDigest);
-
-        // And an id nothing is in flight under is not found, which a client reads as "already
-        // finished" rather than as an error.
-        Assert.False(
-            await stopper.StopPlanningAsync(requestId, TestContext.Current.CancellationToken));
-    }
-
-    /// <summary>
-    /// A cancelled prepare throws <see cref="OperationCanceledException"/> carrying
-    /// <c>CancelledByHost</c> and no plan, and the sidecar stops planning for that id: it is no
-    /// longer in flight, and the evaluation count it ended on does not move again.
-    /// </summary>
-    [Fact]
-    public async Task A_cancelled_prepare_throws_and_the_sidecar_stops_counting()
-    {
-        await using var engine = await CreateEngineAsync();
-        await using var observer = sidecar.CreatePlanner();
-
-        var requestId = Guid.NewGuid().ToString("n");
-        var request = new PlanRequest
-        {
-            Sql = LongStatement,
-            ContextId = engine.Catalog.ContextId,
-            CatalogEpoch = engine.Catalog.Epoch,
-            PlanningRequestId = requestId,
-            Planning = new PlanningOptions { ConvergenceEvaluationInterval = 1 },
-        };
-
-        await using var planner = sidecar.CreatePlanner();
-        await planner.RegisterCatalogAsync(engine.Catalog, TestContext.Current.CancellationToken);
-
-        using var cancel = new CancellationTokenSource();
-        var planning = Task.Run(
-            async () => await planner.PlanAsync(request, cancel.Token),
-            TestContext.Current.CancellationToken);
-
-        // Cancel only once the sidecar has the planning, so the call is cancelled in flight rather
-        // than before it was sent.
-        while (!await observer.StopPlanningAsync(requestId, TestContext.Current.CancellationToken)
-            && !planning.IsCompleted)
-        {
-            // Poll. The stop this issues is harmless: the cancel below is what the test is about,
-            // and a stopped planning is still a planning that has to stop when its call goes away.
-        }
-
-        await cancel.CancelAsync();
-
-        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await planning);
-        var cancelled = Assert.IsType<PlanningCancelledException>(thrown);
-        Assert.Equal(
-            PlanningTerminationReason.CancelledByHost, cancelled.PlanningState.TerminationReason);
-        Assert.Equal(ChalkErrorCodes.PlanningCancelled, cancelled.Code);
-        Assert.EndsWith(" [PlanningCancelled]", cancelled.Message, StringComparison.Ordinal);
-
-        // The diagnostic: the sidecar unwinds the cancelled planning and takes it out of flight.
-        // Polled rather than timed — the deadline is a backstop that fails the test, not an
-        // assertion about how long anything took.
-        using var backstop = CancellationTokenSource.CreateLinkedTokenSource(
-            TestContext.Current.CancellationToken);
-        backstop.CancelAfter(TimeSpan.FromSeconds(30));
-        while (await observer.StopPlanningAsync(requestId, backstop.Token))
-        {
-            // Still in flight; the cancellation has not reached the next rule boundary yet.
-        }
-
-        // And the count it ended on is settled: two reads of the same number.
-        var grpc = Assert.IsType<GrpcQueryPlanner>(observer);
-        var first = await ReadEvaluationsAsync(grpc, requestId);
-        var second = await ReadEvaluationsAsync(grpc, requestId);
-        Assert.Equal(first, second);
-    }
-
     /// <summary>Two prepares that differ only in their planning options are two cache entries.</summary>
     [Fact]
     public void The_plan_cache_key_distinguishes_planning_options()
@@ -422,7 +311,4 @@ public sealed class PlanningOptionsTests(SharedSidecar sidecar)
         Assert.Equal(
             PlanningTerminationReason.Converged, narrowed.Query.PlanningState.TerminationReason);
     }
-
-    private static async Task<ulong> ReadEvaluationsAsync(GrpcQueryPlanner planner, string requestId) =>
-        await planner.PlanningEvaluationsAsync(requestId, TestContext.Current.CancellationToken);
 }
