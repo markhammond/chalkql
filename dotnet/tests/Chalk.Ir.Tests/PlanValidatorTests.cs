@@ -164,6 +164,26 @@ public sealed class PlanValidatorTests
         PlanValidator.Validate(plan);
     }
 
+    /// <summary>
+    /// DECIMAL arithmetic reads each operand at its own scale, so its operands need not share one. A
+    /// comparison's do, as the next test says, and an integer is still cast to a DECIMAL.
+    /// </summary>
+    [Theory]
+    [InlineData(FunctionId.Add)]
+    [InlineData(FunctionId.Subtract)]
+    [InlineData(FunctionId.Multiply)]
+    [InlineData(FunctionId.Divide)]
+    [InlineData(FunctionId.Modulus)]
+    public void Decimal_arithmetic_takes_operands_of_different_scales(FunctionId function)
+    {
+        Plan Over(Expr right) =>
+            Restamp(IrBuilder.Plan(Project(
+                BarsRead(), [("v", Call(function, Dec(38, 6, nullable: true), Ref(Bars, 4), right))])));
+
+        PlanValidator.Validate(Over(LitDecimal(1m, 5, 4)));
+        Assert.Equal("I-IR-2", AssertInvalid(Over(Lit(7L))).Invariant);
+    }
+
     [Fact]
     public void Decimals_of_different_scales_are_not_operand_compatible()
     {

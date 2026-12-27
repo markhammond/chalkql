@@ -126,6 +126,12 @@ scale is reduced to preserve the integer digits, keeping at least six fractional
 possible. For example, `qty * usd_price / usd_rate` over three `DECIMAL(28,8)` columns is a
 `DECIMAL(38,6)`.
 
+An integer beside a DECIMAL counts as the DECIMAL that holds every value of its type: a
+`TINYINT` as a `DECIMAL(3,0)`, a `SMALLINT` as a `DECIMAL(5,0)`, an `INTEGER` as a
+`DECIMAL(10,0)` and a `BIGINT` as a `DECIMAL(19,0)`. So `qty * 1.5` over an `INTEGER` column is
+a `DECIMAL(13,1)`. A remainder, `MOD(a, b)` or `a % b`, has the larger scale of the two and the
+sign of `a`: `MOD(-7, 2.5)` is `-2.0`.
+
 Arithmetic is performed exactly and rounded half away from zero to the result's scale. A
 result whose integer part still does not fit is refused.
 
@@ -192,6 +198,7 @@ Measured against PostgreSQL 16.13, DuckDB 1.5 and SQLite:
 | A cast to `REAL`, or a comparison of one | sent | sent | kept: a double there | sent, unless its profile says its floats are doubles |
 | Integer division | sent, as `/` | sent, as `//` | sent, as `/` | sent: as `DIV` to MySQL, as `/` elsewhere |
 | A division or `MOD` whose divisor may be zero | sent for an integer or a DECIMAL; kept for a double | sent for a double; kept for an integer or a DECIMAL | kept | kept |
+| `MOD` of a DECIMAL, by a constant other than zero or by `NULLIF(x, 0)` | sent | sent | kept: cuts both to whole numbers | sent |
 | A division of integers or doubles by a constant other than zero, or by `NULLIF(x, 0)` | sent | sent | sent | sent |
 | A DECIMAL sum, difference or product that is rounded | sent, rounded there | a product: sent, rounded there; a sum: kept | kept | kept*; sent to MySQL, rounded there |
 | A DECIMAL division by a constant such as `4` or `0.8` | sent, as a product | sent, as a product | kept | kept*; sent to MySQL, as a product |
@@ -218,6 +225,8 @@ Why each is sent or kept:
   zero cannot be zero, nor can `NULLIF(x, 0)`, so a division of integers or doubles by either is
   sent anywhere. See
   [Division by zero](#division-by-zero).
+- **`MOD` of a DECIMAL.** SQLite's `%` cuts both of its operands to whole numbers first, so
+  `7 % 2.5` is `1` there, where ChalkQL's answer is `2.0`. It is sent a `MOD` of integers only.
 - **`TRUNCATE` of a double to some digits.** PostgreSQL has no `trunc` for a double with a
   digit count, and DuckDB multiplies by a power of ten first. So `trunc(0.3, 1)` is `0.3` in
   DuckDB, where ChalkQL truncates the exact value to `0.2`.

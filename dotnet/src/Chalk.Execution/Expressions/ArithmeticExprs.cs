@@ -93,10 +93,9 @@ internal sealed class UnaryNumericExpr<T, TOp> : VectorExprBase
 }
 
 /// <summary>
-/// DECIMAL arithmetic. A sum, difference, product or quotient is computed exactly on the unscaled
-/// integers and rounded half away from zero to the IR's result scale, which may be up to 38 digits
-/// (D338, design 63 §5); a remainder is computed in <see cref="decimal"/>. A result wider than its
-/// precision raises.
+/// DECIMAL arithmetic. Each operand is read at its own scale, the answer is computed exactly on the
+/// unscaled integers, and it is rounded half away from zero to the IR's result scale, which may be up to
+/// 38 digits (D338, design 63 §5). A result wider than its precision raises.
 /// </summary>
 internal sealed class DecimalArithmeticExpr : VectorExprBase
 {
@@ -133,14 +132,6 @@ internal sealed class DecimalArithmeticExpr : VectorExprBase
             if (!valid.IsEmpty && !BitUtility.GetBit(valid, i))
             {
                 lane.Clear();
-                continue;
-            }
-
-            if (_function == FunctionId.Modulus)
-            {
-                var x = Decimals.Read(a[i], _leftScale);
-                var y = Decimals.Read(b[i], _rightScale);
-                Decimals.Write(lane, x % y, Type.Precision, Type.Scale);
                 continue;
             }
 

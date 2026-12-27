@@ -2391,7 +2391,8 @@ public static class PlanValidator
 
         /// <summary>
         /// I-IR-2: value operands of comparisons, arithmetic, NULLIF and COALESCE share a TypeKind
-        /// (and, for DECIMAL, a scale; for temporal kinds, a precision). Temporal arithmetic against an
+        /// (and, for temporal kinds, a precision; for DECIMAL, a scale, except in arithmetic, whose
+        /// kernels read each operand's own). Temporal arithmetic against an
         /// interval is exempt: <c>(TIMESTAMP, INTERVAL_DAY) -&gt; TIMESTAMP</c> is heterogeneous by
         /// definition (02-ir.md §6). For arithmetic the rule reaches the call's own result as well;
         /// see <see cref="CheckArithmeticResult"/>.
@@ -2416,8 +2417,14 @@ public static class PlanValidator
             }
 
             var first = call.Args[0].Type!;
+            var arithmetic = Array.IndexOf(ArithmeticFunctions, call.Function) >= 0;
             for (var i = 1; i < call.Args.Count; i++)
             {
+                if (arithmetic && kinds[0] == TypeKind.Decimal && kinds[i] == TypeKind.Decimal)
+                {
+                    continue;
+                }
+
                 RequireSameKind(first, call.Args[i].Type, $"{path}.args[{i}]", $"args[0]'s type {IrTypes.Describe(first)}");
             }
 
