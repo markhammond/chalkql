@@ -421,6 +421,70 @@ class ParameterUsesTest {
         .doesNotContain("(SELECT");
   }
 
+  /** A function over a date takes the date's type from what it stands beside (F500). */
+  @Test
+  void a_parameter_in_a_date_function_takes_the_type_it_is_compared_with() {
+    for (String call :
+        List.of(
+            "DATE_TRUNC('month', ?)",
+            "FLOOR(? TO DAY)",
+            "CEIL(? TO DAY)",
+            "TIMESTAMPADD(DAY, 1, ?)",
+            "DATE_TRUNC('month', ?) - INTERVAL '1' MONTH",
+            "TIMESTAMPADD(DAY, 1, FLOOR(? TO DAY))")) {
+      assertThat(types("SELECT symbol FROM bars WHERE ts >= " + call)).as(call).containsExactly("TIMESTAMP");
+      assertThat(types("SELECT symbol FROM bars WHERE " + call + " <= ts")).as(call).containsExactly("TIMESTAMP");
+      assertThat(types("SELECT symbol FROM bars WHERE CAST(ts AS DATE) >= " + call)).as(call).containsExactly("DATE");
+    }
+    assertThat(types("SELECT symbol FROM bars WHERE ts >= TIMESTAMPADD(DAY, ?, ?)")).containsExactly("I32", "TIMESTAMP");
+  }
+
+  /** TIMESTAMPDIFF counts between two of a kind, whatever its count is compared with. */
+  @Test
+  void a_parameter_counted_from_takes_the_type_it_is_counted_to() {
+    assertThat(types("SELECT TIMESTAMPDIFF(HOUR, ?, ts) AS h FROM bars")).containsExactly("TIMESTAMP");
+    assertThat(types("SELECT symbol FROM bars WHERE TIMESTAMPDIFF(HOUR, ts, ?) > 1")).containsExactly("TIMESTAMP");
+    assertThat(types("SELECT symbol FROM bars WHERE 1 < TIMESTAMPDIFF(DAY, CAST(ts AS DATE), ?)")).containsExactly("DATE");
+    assertThat(types("SELECT symbol FROM bars WHERE TIMESTAMPDIFF(HOUR, ? - INTERVAL '1' DAY, ts) > 1"))
+        .containsExactly("TIMESTAMP");
+  }
+
+  /** How many digits to keep is a count. */
+  @Test
+  void a_number_of_digits_is_a_whole_number() {
+    assertThat(types("SELECT ROUND(\"close\", ?) AS r, TRUNCATE(\"close\", ?) AS t FROM bars"))
+        .containsExactly("I32", "I32");
+  }
+
+  /** Nothing beside these says whether the parameter is a date, a timestamp or a time. */
+  @Test
+  void a_date_function_beside_no_date_needs_a_cast() {
+    for (String condition :
+        List.of("EXTRACT(HOUR FROM ?) = 1", "YEAR(?) = 2026", "TIMESTAMPDIFF(HOUR, ?, ?) > 1", "FLOOR(? TO DAY) = ?")) {
+      assertThatThrownBy(() -> types("SELECT symbol FROM bars WHERE " + condition)).as(condition).isInstanceOf(AssertionError.class);
+    }
+  }
+
+  /**
+   * An expression is the one grouped by wherever it is written again, though Calcite converts a value
+   * within it: a NULL to the type of the others, or an integer to a DECIMAL (F497).
+   */
+  @Test
+  void a_converted_expression_is_the_one_grouped_by() {
+    for (String e :
+        List.of("trade_count IN (3, NULL)", "5 IN (trade_count, NULL)", "trade_count NOT IN (3, NULL)", "trade_count IN (3, 4.5)")) {
+      types("SELECT " + e + " AS e, COUNT(*) AS n FROM bars GROUP BY " + e + " ORDER BY " + e + " DESC NULLS LAST");
+      types("SELECT COUNT(*) AS n FROM bars GROUP BY " + e + " HAVING " + e + " IS NULL");
+      types("SELECT DISTINCT " + e + " AS e FROM bars ORDER BY " + e);
+      types("SELECT " + e + " AS e FROM bars GROUP BY ROLLUP(symbol, " + e + ") HAVING " + e + " ORDER BY symbol, " + e);
+    }
+    assertThatThrownBy(
+            () -> types("SELECT COUNT(*) FROM bars GROUP BY trade_count IN (3, NULL) ORDER BY trade_count IN (4, NULL)"))
+        .hasRootCauseMessage("Expression 'trade_count' is not being grouped");
+    assertThatThrownBy(() -> types("SELECT COUNT(*) FROM bars GROUP BY symbol HAVING trade_count IN (3, NULL)"))
+        .hasRootCauseMessage("Expression 'trade_count' is not being grouped");
+  }
+
   // ---- helpers ----
 
   private static List<String> types(String sql, Integer... sameAs) {

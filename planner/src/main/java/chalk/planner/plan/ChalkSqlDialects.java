@@ -155,6 +155,28 @@ public final class ChalkSqlDialects {
         }
       };
 
+  /**
+   * A day-time interval parameter as {@code CAST(? AS INTERVAL)}, for PostgreSQL and DuckDB (F501). The
+   * type is written without its fields, which PostgreSQL would cut the value to and DuckDB does not read.
+   */
+  public static final SqlFunction INTERVAL_PARAMETER =
+      new SqlFunction(
+          "$chalk$interval_parameter",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0,
+          null,
+          OperandTypes.ANY,
+          SqlFunctionCategory.TIMEDATE) {
+        @Override
+        public void unparse(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+          SqlWriter.Frame frame = writer.startFunCall("CAST");
+          call.operand(0).unparse(writer, 0, 0);
+          writer.keyword("AS");
+          writer.keyword("INTERVAL");
+          writer.endFunCall(frame);
+        }
+      };
+
   public static final SqlFunction ORACLE_ROUND_HALF_EVEN =
       new SqlFunction(
           "$chalk$oracle_round_half_even",

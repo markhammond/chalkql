@@ -111,7 +111,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         "(@x IS NULL) = ({0} = @x)",
         "@x IS NOT NULL AND {0} <> @x",
         "@x IS NULL OR {0} = @x",
-        ListWithNull,
+        "@x IN ({0}, NULL)",
         "{0} IS NOT DISTINCT FROM @x",
     ];
 
@@ -135,6 +135,21 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     private static readonly string[] TextConditions =
         ["{0} LIKE @x || '%'", "@x IS NULL OR UPPER({0}) = UPPER(@x)", "CHAR_LENGTH(@x) = CHAR_LENGTH({0})"];
 
+    private static readonly string[] Dates = ["day", "at_time"];
+
+    /// <summary>Uses in a function over dates, which only a date or a timestamp has (F500).</summary>
+    private static readonly string[] DateValues = ["TIMESTAMPDIFF(DAY, @x, {0})", "TIMESTAMPDIFF(HOUR, {0}, @x)"];
+
+    private static readonly string[] DateConditions =
+    [
+        "{0} >= DATE_TRUNC('month', @x)",
+        "DATE_TRUNC('month', @x) = DATE_TRUNC('month', \"{0}\")", // unquoted, day is the unit, not the column
+        "{0} < TIMESTAMPADD(DAY, 1, @x)",
+        "FLOOR(@x TO MONTH) <= {0}",
+        "{0} >= DATE_TRUNC('month', @x) - INTERVAL '2' DAY",
+        "TIMESTAMPDIFF(HOUR, @x - INTERVAL '1' DAY, {0}) BETWEEN 0 AND 30",
+    ];
+
     /// <summary>Every clause that takes an expression, with <c>{1}</c> for it.</summary>
     private static readonly string[] Clauses =
     [
@@ -156,8 +171,6 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
         "SELECT id, (SELECT COUNT({1}) FROM db.deals) AS e FROM db.deals",
         "SELECT {1} AS e FROM db.deals UNION ALL SELECT {1} FROM db.deals",
     ];
-
-    private const string ListWithNull = "@x IN ({0}, NULL)";
 
     /// <summary>Every clause that takes a condition, with <c>{1}</c> for it.</summary>
     private static readonly string[] ConditionClauses =
@@ -447,8 +460,9 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
             where columns.Contains(place.Column)
             let number = Numbers.Contains(place.Column)
             let text = place.Column == "code"
-            let values = number ? Values.Concat(NumberValues) : text ? Values.Concat(TextValues) : Values
-            let conditions = number ? Conditions.Concat(NumberConditions) : text ? Conditions.Concat(TextConditions) : Conditions
+            let date = Dates.Contains(place.Column)
+            let values = Values.Concat(number ? NumberValues : text ? TextValues : date ? DateValues : [])
+            let conditions = Conditions.Concat(number ? NumberConditions : text ? TextConditions : date ? DateConditions : [])
             from form in Clauses.SelectMany(clause => values.Concat(conditions).Select(use => (Clause: clause, Use: use)))
                 .Concat(ConditionClauses.SelectMany(clause => conditions.Select(use => (Clause: clause, Use: use))))
             select (place.Column, place.Value, form.Clause, form.Use);
@@ -472,11 +486,6 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
                 catch (ChalkException unsupported) when (unsupported.Message.Contains("window call", StringComparison.Ordinal))
                 {
                     // A window over what a literal folds to, a constant, which has no plan of its own.
-                    continue;
-                }
-                catch (ChalkException) when (form.Use == ListWithNull && sql.Contains("ORDER BY", StringComparison.Ordinal))
-                {
-                    // Refused with a value in its place too, where it is both grouped and sorted by (F497).
                     continue;
                 }
                 catch (ChalkException refusal)

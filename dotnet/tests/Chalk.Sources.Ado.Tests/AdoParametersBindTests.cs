@@ -107,6 +107,7 @@ public sealed class AdoParametersBindTests
     [InlineData(TypeKind.String)]
     [InlineData(TypeKind.Date)]
     [InlineData(TypeKind.Uuid)]
+    [InlineData(TypeKind.IntervalYear)]
     public void The_dbtype_is_the_one_the_four_argument_overload_sets(TypeKind kind)
     {
         var type = new ChalkType(kind, false);
