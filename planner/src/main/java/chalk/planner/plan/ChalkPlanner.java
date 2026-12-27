@@ -808,6 +808,8 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           }
 
           if (ParameterBesideInterval.movesByInterval(within, node -> typeOrNull(scope, node))) {
+            // The number of intervals may still be arithmetic with a parameter of its own.
+            inferWithin(scope, within.getOperandList());
             continue;
           }
 
