@@ -256,6 +256,13 @@ public sealed class OrdinaryFunctionTests(SharedSidecar sidecar, SharedPostgres 
 
         var refused = await Assert.ThrowsAsync<PlanningException>(async () => await engine.PrepareAsync(Sql, ct: Ct));
         Assert.Equal(PlanErrorKinds.Validation, refused.Kind);
+
+        // With the library named, a unit that comes last is a unit, and one that comes first is still the unit.
+        statement = await engine.PrepareAsync(
+            "SELECT DATE_TRUNC(DATE '2024-02-10', MONTH), DATE_TRUNC('month', day) FROM (SELECT joined AS day FROM db.people WHERE id = 1) AS p",
+            new PrepareOptions { Libraries = [SqlLibrary.BigQuery] },
+            Ct);
+        Assert.Equal(["2024-02-01", "2024-02-01"], Assert.Single(await PeopleSources.RowsAsync(engine, statement)).Select(Shown));
     }
 
     /// <summary>Bytes written in the statement are overlaid as before.</summary>

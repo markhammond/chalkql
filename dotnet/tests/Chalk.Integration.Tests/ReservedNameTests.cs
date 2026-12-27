@@ -33,12 +33,12 @@ namespace Chalk.Integration.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class ReservedNameTests(SharedSidecar sidecar)
 {
-    private sealed record Datum(string DatumId, string Mission, bool Open, DateTime At, double Lat, string Value, string User);
+    private sealed record Datum(string DatumId, string Mission, bool Open, DateTime At, double Lat, string Value, string User, DateTime Day);
 
     private static readonly Datum[] Data =
     [
-        new("D1", "KESTREL", true, new DateTime(2026, 11, 10, 9, 0, 0), -7.4, "first", "ann"),
-        new("D2", "SENTINEL", false, new DateTime(2026, 11, 10, 10, 0, 0), 51.5, "second", "bob"),
+        new("D1", "KESTREL", true, new DateTime(2026, 11, 10, 9, 0, 0), -7.4, "first", "ann", new DateTime(2026, 11, 10, 9, 0, 0)),
+        new("D2", "SENTINEL", false, new DateTime(2026, 11, 10, 10, 0, 0), 51.5, "second", "bob", new DateTime(2026, 11, 30, 10, 0, 0)),
     ];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -60,6 +60,79 @@ public sealed class ReservedNameTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync(entitlements: null);
 
         Assert.Equal([expected], await IdsAsync(engine, await engine.PrepareAsync(sql, ct: Ct)));
+    }
+
+    /// <summary>
+    /// A column named for a unit of time is that column in <c>DATE_TRUNC</c>, whose unit is the text
+    /// before it, quoted or not (F506).
+    /// </summary>
+    [Theory]
+    [InlineData("DATE_TRUNC('month', Day)", "2026-11-01,2026-11-01")]
+    [InlineData("DATE_TRUNC('month', day)", "2026-11-01,2026-11-01")]
+    [InlineData("DATE_TRUNC('month', \"Day\")", "2026-11-01,2026-11-01")]
+    [InlineData("DATE_TRUNC('month', d.Day)", "2026-11-01,2026-11-01")]
+    [InlineData("DATE_TRUNC('day', day)", "2026-11-10,2026-11-30")]
+    [InlineData("DATE_TRUNC('month', day + INTERVAL '1' DAY)", "2026-11-01,2026-12-01")]
+    public async Task A_column_named_for_a_unit_of_time_is_truncated(string expression, string expected)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(entitlements: null);
+        var days = expected.Split(',').Select(day => DateTime.Parse(day, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+
+        foreach (var sql in (string[])
+        [
+            $"SELECT {expression} AS m FROM national.datums AS d ORDER BY DatumId",
+            $"SELECT m FROM (SELECT DatumId, {expression} AS m FROM national.datums AS d WHERE {expression} IS NOT NULL) AS e ORDER BY DatumId",
+        ])
+        {
+            Assert.Equal(days, (await RowsAsync(engine, await engine.PrepareAsync(sql, ct: Ct))).Select(r => (DateTime)r[0]!));
+        }
+
+        var counted = await engine.PrepareAsync(
+            $"SELECT COUNT(*) AS n FROM national.datums AS d GROUP BY {expression} HAVING {expression} IS NOT NULL ORDER BY {expression}", ct: Ct);
+        Assert.Equal(days.GroupBy(day => day).Select(g => (long)g.Count()), (await RowsAsync(engine, counted)).Select(r => (long)r[0]!));
+    }
+
+    /// <summary>And in the body of a function written in SQL, whose parameter has the name.</summary>
+    [Fact]
+    public async Task A_function_may_truncate_a_parameter_named_for_a_unit()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            ContextId = "reserved-names-functions",
+            Sources =
+            [
+                new PocoSourceBuilder("probe", "national")
+                    .AddTable("datums", Data)
+                    .AddFunction("month_of", f => f.Scalar<DateTime, DateTime>("day").Strict().Sql("DATE_TRUNC('month', day)"))
+                    .Build(),
+            ],
+            Planner = sidecar.CreatePlanner(),
+        }, Ct);
+
+        var prepared = await engine.PrepareAsync("SELECT national.month_of(Day + INTERVAL '1' DAY) AS m FROM national.datums ORDER BY DatumId", ct: Ct);
+        Assert.Equal([new DateTime(2026, 11, 1), new DateTime(2026, 12, 1)], (await RowsAsync(engine, prepared)).Select(r => (DateTime)r[0]!));
+    }
+
+    /// <summary>So it is in a rule's condition, where the host's text is a policy's.</summary>
+    [Fact]
+    public async Task A_rules_condition_may_truncate_a_column_named_for_a_unit()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var (entitlements, bind) = Policy(
+            tenancyColumn: "Mission",
+            configure: (table, reader) => table.Access(new AccessRule
+            {
+                Roles = [reader], Column = table.Column("Lat"), Grants = Verdict.Full,
+                When = Sql.Of("DATE_TRUNC('day', Day) = TIMESTAMP '2026-11-10 00:00:00'"),
+            }));
+        await using var engine = await EngineAsync(entitlements);
+
+        var rows = await RowsAsync(engine, (await engine.WithEntitlements()
+            .PrepareAsync("SELECT DatumId, Lat FROM national.datums ORDER BY DatumId", bind(["KESTREL", "SENTINEL"]), ct: Ct)).Query);
+        Assert.Equal(-7.4, rows[0][1]);
+        Assert.NotEqual(51.5, rows[1][1]);
     }
 
     /// <summary>A reserved word in a projection reads the column, and is named as it.</summary>

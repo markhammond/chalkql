@@ -2163,6 +2163,8 @@ rename anything to suit it:
   the statement uses it. `SELECT YEAR(ts) AS year, SUM(qty) AS value FROM trades GROUP BY
   YEAR(ts) ORDER BY year` needs no quotes, and its columns are called `year` and `value`.
 - **A reserved word that names nothing** is refused, saying so and how to quote it.
+- **A column named for a unit of time**, such as `day` or `month`, is that column in
+  `DATE_TRUNC('month', day)`: the unit is the text before it.
 - **A word SQL reads as a function without parentheses** (`USER`, `CURRENT_USER`,
   `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME` and their kin) is the function wherever
   it is written unquoted, so it never reaches a column of the same name. Where such a

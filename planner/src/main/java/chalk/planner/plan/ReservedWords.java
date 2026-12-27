@@ -8,8 +8,11 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.apache.calcite.sql.SqlBasicCall;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlIdentifier;
+import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.SqlJoin;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
@@ -17,6 +20,7 @@ import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.SqlSyntax;
 import org.apache.calcite.sql.SqlWith;
+import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.parser.SqlAbstractParserImpl;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.parser.SqlParser;
@@ -43,6 +47,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *       CURRENT_DATE}, parses wherever it is written, so it never reaches a column of that name.
  *       Where such a column is in scope, or a name given after {@code AS} could be meant, the text
  *       is refused as ambiguous rather than read either way.
+ *   <li>A unit of time, such as {@code DAY} or {@code MONTH}, is a name in {@code DATE_TRUNC('month',
+ *       day)}, whose unit is the text before it (F506). The parser takes the word for the unit of
+ *       BigQuery's {@code DATE_TRUNC(x, DAY)}, and Calcite does the same to one in quotes.
  * </ul>
  */
 public final class ReservedWords {
@@ -89,13 +96,18 @@ public final class ReservedWords {
   private static final Pattern AFTER_AS =
       Pattern.compile("(?<![A-Za-z0-9_$])AS\\s+$", Pattern.CASE_INSENSITIVE);
 
+  /** Text that ends in the word after {@code DATE_TRUNC('month', }, which the parser takes for a unit. */
+  private static final Pattern AFTER_UNIT =
+      Pattern.compile(
+          "(?<![A-Za-z0-9_$])DATE_TRUNC\\s*\\(\\s*'[^']*'\\s*,\\s*([A-Za-z_]+)\\s*$", Pattern.CASE_INSENSITIVE);
+
   private static final Pattern NEAR_KEYWORD = Pattern.compile("near the keyword '[A-Za-z_]+'");
 
   private ReservedWords() {}
 
   /** One parse of a text. */
   @FunctionalInterface
-  public interface Parse<T> {
+  public interface Parse<T extends SqlNode> {
     T parse(String text) throws SqlParseException;
   }
 
@@ -104,7 +116,7 @@ public final class ReservedWords {
    *
    * @param labels the reserved words the text gives as names after {@code AS}, as it writes them
    */
-  public record Parsed<T>(T node, String text, Set<String> labels) {}
+  public record Parsed<T extends SqlNode>(T node, String text, Set<String> labels) {}
 
   /** A word of the text, at {@code [start, end)}. */
   private record Word(String text, int start, int end) {}
@@ -117,16 +129,21 @@ public final class ReservedWords {
    * @throws SqlParseException where the text does not parse for any other reason: with the reserved
    *     word it stopped at named, if any, and the expected tokens cut short
    */
-  public static <T> Parsed<T> parse(
+  public static <T extends SqlNode> Parsed<T> parse(
       String text, SqlParser.Config config, Function<String, @Nullable String> names, Parse<T> parse)
       throws SqlParseException {
     String current = text;
     Set<String> labels = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     for (int quoted = 0; ; quoted++) {
       try {
-        return new Parsed<>(parse.parse(current), current, labels);
+        T node = parse.parse(current);
+        readUnitsFirst(node, current);
+        return new Parsed<>(node, current, labels);
       } catch (SqlParseException e) {
         List<Word> reserved = reservedNear(current, e, config);
+        if (reserved.isEmpty()) {
+          reserved = afterUnit(current, e);
+        }
         String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels) : null;
         if (next == null) {
           throw explained(e, reserved.isEmpty() ? null : reserved.get(0).text());
@@ -134,6 +151,48 @@ public final class ReservedWords {
         current = next;
       }
     }
+  }
+
+  /**
+   * Makes each {@code DATE_TRUNC} whose unit comes first, as a text, ChalkQL's own rather than
+   * BigQuery's, and what follows the unit a name where the parser took it for a unit.
+   */
+  private static void readUnitsFirst(SqlNode node, String text) {
+    node.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public Void visit(SqlCall call) {
+            if (call.getOperator() == SqlLibraryOperators.DATE_TRUNC
+                && call.operandCount() == 2
+                && call.operand(0) instanceof SqlCharStringLiteral) {
+              if (call.operand(1) instanceof SqlIntervalQualifier unit && unit.timeFrameName == null) {
+                SqlParserPos pos = unit.getParserPosition();
+                String name = unit.timeUnitRange.name();
+                int at = offset(text, pos.getLineNum(), pos.getColumnNum());
+                if (text.regionMatches(true, at, name, 0, name.length())) {
+                  name = text.substring(at, at + name.length()); // as the host spells it
+                }
+                call.setOperand(1, new SqlIdentifier(name, pos));
+              }
+              ((SqlBasicCall) call).setOperator(ChalkOperatorTable.DATE_TRUNC);
+            }
+            return super.visit(call);
+          }
+        });
+  }
+
+  /**
+   * The word the parser took for a unit, where the parse stopped straight after it: {@code day} in
+   * {@code DATE_TRUNC('month', day + INTERVAL '1' DAY)}, which stops at the {@code +}.
+   */
+  private static List<Word> afterUnit(String text, SqlParseException e) {
+    SqlParserPos pos = e.getPos();
+    int at = pos == null ? -1 : offset(text, pos.getLineNum(), pos.getColumnNum());
+    if (at < 0 || at > text.length()) {
+      return List.of();
+    }
+    Matcher unit = AFTER_UNIT.matcher(text).region(0, at);
+    return unit.find() ? List.of(new Word(unit.group(1), unit.start(1), unit.end(1))) : List.of();
   }
 
   /**

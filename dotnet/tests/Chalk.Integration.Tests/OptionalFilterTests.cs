@@ -143,7 +143,7 @@ public sealed class OptionalFilterTests(SharedSidecar sidecar, SharedPostgres po
     private static readonly string[] DateConditions =
     [
         "{0} >= DATE_TRUNC('month', @x)",
-        "DATE_TRUNC('month', @x) = DATE_TRUNC('month', \"{0}\")", // unquoted, day is the unit, not the column
+        "DATE_TRUNC('month', @x) = DATE_TRUNC('month', {0})",
         "{0} < TIMESTAMPADD(DAY, 1, @x)",
         "FLOOR(@x TO MONTH) <= {0}",
         "{0} >= DATE_TRUNC('month', @x) - INTERVAL '2' DAY",
