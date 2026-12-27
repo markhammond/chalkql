@@ -29,7 +29,7 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 
     /// <summary>
     /// The first release measured to answer <c>? = 1 OR x = ?</c> through an index on <c>x</c>. 21c reads
-    /// the table for it, and for <c>? IS NULL OR x = ?</c> written by hand.
+    /// the table for it, and for <c>? IS NULL OR x = ?</c> written by hand, which ChalkQL sends no longer.
     /// </summary>
     private const int OptionalFilterSeeksFrom = 23;
 
@@ -557,15 +557,16 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     }
 
     /// <summary>
-    /// F443: an optional filter over a string is Oracle's to answer. ChalkQL computes the half that
-    /// switches it off, so Oracle sends the rows asked for and not the whole table, and from 23ai reads
-    /// them through the index.
+    /// F443: an optional filter over a string is Oracle's to answer. One left out by NULL is sent alone
+    /// or not at all (F492), and an index answers it on every release. For any other switch ChalkQL
+    /// computes the half that switches it off, so Oracle sends the rows asked for and not the whole
+    /// table, and from 23ai reads them through the index.
     /// </summary>
     [Theory]
-    [InlineData("SELECT id, qty FROM ora.pages WHERE @w IS NULL OR w = @w", "chalk_opt1")]
-    [InlineData("SELECT id, qty FROM ora.pages WHERE @w = '' OR w = @w", "chalk_opt2")]
-    [InlineData("SELECT id, qty FROM ora.pages WHERE COALESCE(CAST(@w AS VARCHAR), '') = '' OR w = @w", "chalk_opt3")]
-    public async Task An_optional_filter_reads_only_its_rows(string sql, string schema)
+    [InlineData("SELECT id, qty FROM ora.pages WHERE @w IS NULL OR w = @w", "chalk_opt1", true)]
+    [InlineData("SELECT id, qty FROM ora.pages WHERE @w = '' OR w = @w", "chalk_opt2", false)]
+    [InlineData("SELECT id, qty FROM ora.pages WHERE COALESCE(CAST(@w AS VARCHAR), '') = '' OR w = @w", "chalk_opt3", false)]
+    public async Task An_optional_filter_reads_only_its_rows(string sql, string schema, bool alone)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var (server, connectionString) = await PagesAsync(schema);
@@ -576,18 +577,17 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         async Task<List<long>> With(string? w)
         {
             await using var execution = await engine.ExecuteAsync(prepared, new { w }, ct: ct);
-            Assert.Contains(
-                "? = 1 OR",
-                Assert.Single(PlanWalker.Rels(execution.Plan), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText,
-                StringComparison.Ordinal);
+            var text = Assert.Single(PlanWalker.Rels(execution.Plan), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText;
+            Assert.Equal(!alone, text.Contains("? = 1 OR", StringComparison.Ordinal));
+            Assert.Equal(!alone || w is not null, text.Contains("WHERE", StringComparison.Ordinal));
             return await IdsOfAsync(execution, at: 0);
         }
 
         Assert.Equal([37_500L], await With("k0037500"));
         Assert.Equal([], await With("none"));
-        var (plan, gets, sent) = await ReadAgainAsync(server, schema, "OR \"w\" =", () => With("k0037500"));
+        var (plan, gets, sent) = await ReadAgainAsync(server, schema, "\"w\" =", () => With("k0037500"));
         Assert.Equal(1, sent);
-        Assert.True(gets < 50 || server.Major < OptionalFilterSeeksFrom, $"plan: {plan}; buffer gets: {gets}");
+        Assert.True(gets < 50 || (!alone && server.Major < OptionalFilterSeeksFrom), $"plan: {plan}; buffer gets: {gets}");
 
         // Switched off, or left on by a value that is not the switch, as ChalkQL answers for each.
         Assert.Equal(sql.Contains("= '' OR", StringComparison.Ordinal) ? 50_000 : 0, (await With("")).Count);

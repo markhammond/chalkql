@@ -266,6 +266,40 @@ public sealed class RebindableParameterTests(SharedSidecar sidecar, ITestOutputH
     }
 
     /// <summary>
+    /// A view of an optional filter over one value moves between NULL and a value. Its updates run the
+    /// statement's own plan, which tests the value, so neither move asks the planner for another (F492).
+    /// </summary>
+    [Theory]
+    [InlineData(ViewMaintenance.Incremental)]
+    [InlineData(ViewMaintenance.Recompute)]
+    public async Task An_optional_value_is_bound_and_left_out_by_turns(ViewMaintenance maintenance)
+    {
+        var desk = await DeskAsync();
+        await using var _ = desk.Engine;
+        const string sql = Groups + "COUNT(*) AS n FROM marks WHERE @pick IS NULL OR instrument = @pick GROUP BY seq / 100";
+        object?[] picks = [1, null, 2, null];
+
+        foreach (var first in picks[..2])
+        {
+            var values = Values(("pick", first));
+            await using var view = await desk.Engine.MaterializeAsync(sql, Options(maintenance, values, [new("pick")]), Ct);
+            var (replica, cursor) = Drained(view);
+            Same(await StatementAsync(desk.Engine, sql, values), replica.Rows);
+
+            foreach (var pick in picks)
+            {
+                var then = Values(("pick", pick));
+                var expected = await StatementAsync(desk.Engine, sql, then);
+                var asked = desk.Planner.Plans;
+                await view.RebindAsync(then, Ct);
+                Assert.Equal(asked, desk.Planner.Plans);
+                view.Drain(ref cursor, replica);
+                Same(expected, replica.Rows);
+            }
+        }
+    }
+
+    /// <summary>
     /// A rebind whose update fails leaves the view with the values and the rows it held: a divisor of zero
     /// fails the update, and the next update is kept with the divisor before it.
     /// </summary>

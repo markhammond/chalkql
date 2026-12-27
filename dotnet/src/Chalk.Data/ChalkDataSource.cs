@@ -39,6 +39,7 @@ public sealed class ChalkDataSource : DbDataSource
         ArgumentNullException.ThrowIfNull(options);
         ArgumentOutOfRangeException.ThrowIfNegative(options.StatementCacheSize);
         ArgumentNullException.ThrowIfNull(options.Prepare);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.Prepare.PlanCacheSize);
         if (options.Prepare.ParameterTypes is not null)
         {
             throw new ArgumentException(

@@ -48,6 +48,12 @@ public sealed class ParameterDescriptor
     internal bool OptionalList { get; init; }
 
     /// <summary>
+    /// True for one value the statement asks whether it was given, and also uses, as in <c>@id IS NULL OR
+    /// id = @id</c>: a run with NULL and a run with a value each have a plan with the test answered (F492).
+    /// </summary>
+    internal bool OptionalValue { get; init; }
+
+    /// <summary>
     /// The type the planner inferred for this parameter — the element type when
     /// <see cref="AcceptsList"/>. Set once the statement has been planned.
     /// </summary>
@@ -79,10 +85,19 @@ internal readonly record struct PlaceholderSlot(int ParameterIndex, int ElementI
 
     /// <summary>The shape of an optional list that is NULL: no list at all, where an empty one has no elements.</summary>
     public const int NoList = -3;
+
+    /// <summary>The shape of an optional value that is NULL, with every test for it answered (F492).</summary>
+    public const int NoValue = -4;
+
+    /// <summary>The shape of an optional value that is not NULL, with every test for it answered (F492).</summary>
+    public const int SomeValue = -5;
 }
 
 /// <summary>The SQL to send, and what each of its <c>?</c> placeholders takes.</summary>
-internal sealed record RenderedStatement(string Sql, IReadOnlyList<PlaceholderSlot> Slots);
+/// <param name="Sql">The SQL.</param>
+/// <param name="Slots">The parameter, and the element of it, each <c>?</c> takes.</param>
+/// <param name="Answered">Whether a test of an optional value is answered in it (F492).</param>
+internal sealed record RenderedStatement(string Sql, IReadOnlyList<PlaceholderSlot> Slots, bool Answered = false);
 
 /// <summary>
 /// Calcite's parser knows only positional <c>?</c> (V13), so the three syntaxes a host may write are
@@ -250,12 +265,15 @@ internal sealed class ParameterRewriter
             var parameter = occurrence.ParameterIndex;
             var length = shape[parameter];
 
-            if (occurrence.TestedForNull && Parameters[parameter].AcceptsList)
+            var none = length is PlaceholderSlot.NoList or PlaceholderSlot.NoValue;
+            if (occurrence.TestedForNull
+                && (Parameters[parameter].AcceptsList
+                    || (occurrence.StandsAlone && length is PlaceholderSlot.NoValue or PlaceholderSlot.SomeValue)))
             {
-                // The shape says whether there is a list, and each shape has its own plan. So the test is
-                // written as a constant, which the planner folds away: the filter goes, or is all there is
-                // and can use an index.
-                sql.Append(length == PlaceholderSlot.NoList ? "CAST(NULL AS INTEGER)" : "1");
+                // The shape says whether there is a list, or a value, and each shape has its own plan. So
+                // the test is written as a constant, which the planner folds away: the filter goes, or is
+                // all there is and can use an index.
+                sql.Append(none ? "CAST(NULL AS INTEGER)" : "1");
                 continue;
             }
 
@@ -267,7 +285,7 @@ internal sealed class ParameterRewriter
                 continue;
             }
 
-            if (length == PlaceholderSlot.Scalar)
+            if (length is PlaceholderSlot.Scalar or PlaceholderSlot.NoValue or PlaceholderSlot.SomeValue)
             {
                 sql.Append('?');
                 slots.Add(new PlaceholderSlot(parameter, PlaceholderSlot.Scalar));
@@ -300,7 +318,8 @@ internal sealed class ParameterRewriter
             sql.Append(')');
         }
 
-        return new RenderedStatement(sql.ToString(), slots);
+        return new RenderedStatement(
+            sql.ToString(), slots, shape.Any(length => length is PlaceholderSlot.NoValue or PlaceholderSlot.SomeValue));
     }
 
     /// <summary>
@@ -328,8 +347,12 @@ internal sealed class ParameterRewriter
     /// <summary>A literal run of SQL, or a parameter occurrence to render.</summary>
     private readonly record struct Segment(string Text, int Occurrence);
 
-    /// <summary>One <c>?</c>, <c>$n</c> or <c>@name</c> in the source text.</summary>
-    private readonly record struct Occurrence(int ParameterIndex, bool FollowsIn, bool NegatedIn, bool TestedForNull);
+    /// <summary>
+    /// One <c>?</c>, <c>$n</c> or <c>@name</c> in the source text. <paramref name="StandsAlone"/> is
+    /// whether one tested for NULL is all that is tested, as it is not in <c>a || @x IS NULL</c>.
+    /// </summary>
+    private readonly record struct Occurrence(
+        int ParameterIndex, bool FollowsIn, bool NegatedIn, bool TestedForNull, bool StandsAlone);
 
     private sealed class Scanner(string sql)
     {
@@ -342,12 +365,18 @@ internal sealed class ParameterRewriter
         private readonly List<bool> _acceptsList = [];
         private readonly List<bool> _followsIn = [];
         private readonly List<bool> _testedForNull = [];
+        private readonly List<bool> _testedAlone = [];
+        private readonly List<bool> _usedAsValue = [];
         private readonly List<int> _ordinals = [];
 
         private string? _firstStyleToken;
         private int _copiedTo;
         private string _previousWord = string.Empty;
         private string _wordBeforeThat = string.Empty;
+
+        // How deep in brackets and CASEs the scan is, and at which depths a BETWEEN waits for its AND.
+        private readonly Stack<int> _ranges = new();
+        private int _depth;
 
         public ParameterStyle Style { get; private set; } = ParameterStyle.None;
 
@@ -443,6 +472,7 @@ internal sealed class ParameterRewriter
                     Occurrences = _occurrencesByParameter[i],
                     AcceptsList = _acceptsList[i] && _followsIn[i],
                     OptionalList = _acceptsList[i] && _followsIn[i] && _testedForNull[i],
+                    OptionalValue = _testedAlone[i] && _usedAsValue[i] && !(_acceptsList[i] && _followsIn[i]),
                 });
             }
 
@@ -460,6 +490,7 @@ internal sealed class ParameterRewriter
             var negated = followsIn && string.Equals(_wordBeforeThat, "NOT", StringComparison.OrdinalIgnoreCase);
 
             var tested = !followsIn && IsTestedForNull(end);
+            var alone = tested && StartsCondition(_previousWord);
 
             // A parameter accepts a list only if *every* occurrence sits in an IN position; one that
             // does not would have to be both a list and a scalar. Asking whether there is a list at all
@@ -467,10 +498,12 @@ internal sealed class ParameterRewriter
             _acceptsList[parameterIndex] = _acceptsList[parameterIndex] && (followsIn || tested);
             _followsIn[parameterIndex] |= followsIn;
             _testedForNull[parameterIndex] |= tested;
+            _testedAlone[parameterIndex] |= alone;
+            _usedAsValue[parameterIndex] |= !tested;
 
             _occurrencesByParameter[parameterIndex].Add(_occurrences.Count);
             _segments.Add(new Segment(string.Empty, _occurrences.Count));
-            _occurrences.Add(new Occurrence(parameterIndex, followsIn, negated, tested));
+            _occurrences.Add(new Occurrence(parameterIndex, followsIn, negated, tested, alone));
 
             _wordBeforeThat = _previousWord;
             _previousWord = "?";
@@ -511,6 +544,8 @@ internal sealed class ParameterRewriter
             _acceptsList.Add(true);
             _followsIn.Add(false);
             _testedForNull.Add(false);
+            _testedAlone.Add(false);
+            _usedAsValue.Add(false);
             _ordinals.Add(style == ParameterStyle.Ordinal ? ordinal : index + 1);
             return index;
         }
@@ -638,8 +673,27 @@ internal sealed class ParameterRewriter
                     end++;
                 }
 
+                var word = sql[start..end];
                 _wordBeforeThat = _previousWord;
-                _previousWord = sql[start..end];
+                switch (word.ToUpperInvariant())
+                {
+                    case "BETWEEN":
+                        _ranges.Push(_depth);
+                        break;
+                    case "AND" when _ranges.TryPeek(out var depth) && depth == _depth:
+                        // Not the AND of two conditions: what follows is the end of a range.
+                        _ranges.Pop();
+                        word = "BETWEEN AND";
+                        break;
+                    case "CASE":
+                        _depth++;
+                        break;
+                    case "END":
+                        Close();
+                        break;
+                }
+
+                _previousWord = word;
                 return end;
             }
 
@@ -647,10 +701,35 @@ internal sealed class ParameterRewriter
             {
                 _wordBeforeThat = _previousWord;
                 _previousWord = sql[start].ToString();
+                if (sql[start] == '(')
+                {
+                    _depth++;
+                }
+                else if (sql[start] == ')')
+                {
+                    Close();
+                }
             }
 
             return start + 1;
         }
+
+        private void Close()
+        {
+            _depth--;
+            while (_ranges.TryPeek(out var depth) && depth > _depth)
+            {
+                _ranges.Pop();
+            }
+        }
+
+        /// <summary>
+        /// Whether what follows <paramref name="word"/> begins a condition, so that a parameter there and
+        /// tested by <c>IS NULL</c> is the whole of what is tested. An operator binds tighter than
+        /// <c>IS</c>: <c>a || @x IS NULL</c> tests <c>a || @x</c>.
+        /// </summary>
+        private static bool StartsCondition(string word) =>
+            word.ToUpperInvariant() is "(" or "WHERE" or "AND" or "OR" or "NOT" or "ON" or "WHEN" or "HAVING";
 
         private static bool IsNameStart(char c) => char.IsAsciiLetter(c) || c == '_';
 

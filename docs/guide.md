@@ -1461,6 +1461,36 @@ use that does say. That is what an optional filter needs:
 WHERE (@from IS NULL OR day >= @from) AND (@id IS NULL OR id = @id)
 ```
 
+A run with a value has a plan with the filter alone, `id = @id`, which an index can answer. A run
+with NULL has a plan without the filter. Each is planned the first time a run needs it, and runs
+that need the same one at once wait for it together. So two optional filters can come to four
+plans, and ten to 1,024.
+
+A statement keeps up to 32 of them. When it has that many, a new one can replace one that is no
+longer used, at most once every two seconds. A run that has no plan of its own, or needs one while
+the planner cannot be reached, uses the plan the statement was prepared with. That one tests the
+values as it runs, and gives the same rows, though it usually takes longer.
+
+`PrepareOptions.PlanCacheSize` sets how many a statement keeps. Raise it for a statement whose runs
+often use more than 32:
+
+```csharp
+var search = await engine.PrepareAsync(sql, new PrepareOptions { PlanCacheSize = 200 });
+```
+
+Each plan takes memory for as long as the statement is kept. In a test with ten filters over one
+table it was about 65 KB, so 2 MB for 32 plans and 13 MB for 200. Set it to 0 to keep none, so that
+no run waits for a plan and every run uses the statement's own. Over ADO.NET, set it in
+`ChalkDataSourceOptions.Prepare`. It then holds for each statement the data source keeps, up to
+`StatementCacheSize` of them, so a large size there can take a lot of memory.
+
+The plan a statement was prepared with also serves:
+
+- a `?` parameter, since each `?` is a parameter of its own: write `@id` or `$1`
+- another test, such as `@code = ''`
+- a value a `BindingConverter` takes, since the converter may make it NULL
+- a standing view, so that `RebindAsync` can move between NULL and a value
+
 In `COALESCE`, a parameter takes the type the other values share, so `id = COALESCE(@id, id)`
 works too, though it leaves out rows whose `id` is NULL. To the left of `IN`, a parameter takes
 the type of the list, or of the subquery's column. Where the list is parameters alone, as in
