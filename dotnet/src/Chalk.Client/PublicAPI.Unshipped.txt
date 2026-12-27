@@ -1,4 +1,5 @@
 #nullable enable
+Chalk.Client.RefreshBuilder.Entitle(Chalk.Sources.IRefreshTarget! table, Chalk.Entitlements.TableEntitlementDescriptor! policy) -> Chalk.Client.RefreshBuilder!
 abstract Chalk.Client.BindingConverter.ValueType.get -> System.Type!
 abstract Chalk.Client.BindingConverter<T>.TryConvert(T value, Chalk.Catalog.ChalkType target, out object? converted) -> bool
 const Chalk.Client.PlanErrorKinds.EpochMismatch = "EpochMismatch" -> string!

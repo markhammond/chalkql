@@ -1834,6 +1834,19 @@ The default is the last over ADO.NET, and the first for the
 **More plans take more memory.** In a test of 109 statements under a policy, a plan took about 0.1 MB.
 Allow for the statements in use times the sets of entitlements when you set `StatementCacheSize`.
 
+**A change in what a caller may see takes effect at their next command.** You have nothing to invalidate:
+
+- **Their grants.** A plan is found by the values of the context, so changed grants never find the plan of the
+  old ones. Set `connection.Context` to what the caller has now. If you keep contexts in a cache of your own,
+  drop the changed one there.
+- **The policy.** Once it is changed (see
+  [Changing the policy while the engine runs](#changing-the-policy-while-the-engine-runs)), no plan made
+  before runs again.
+- **A result already being read** finishes under the old grants, and a standing view keeps the grants it was
+  made with (see [A view under an access policy](#a-view-under-an-access-policy)).
+
+Plans for grants nobody has any more are never used again, and are the first dropped when the cache is full.
+
 One connection can choose for itself: set `connection.PreparedFor` to a form of its context (see
 [Binding the context](#binding-the-context)). It is held to the same check, so a form left from another
 caller is refused, and so is one left after `connection.Context` is cleared.
@@ -4067,6 +4080,10 @@ await using var view = await engine.MaterializeAsync(feed.Query, new ViewOptions
   one, dispose of the view and make another. `view.ContextDigest` says which binding a view stands
   on, as `RequestContext.CanonicalHash` (no purpose or actor), so the views a changed grant touches
   are those whose digest is no longer `entitlements.Bind(principal).CanonicalHash`.
+- **A changed policy** is taken in at the view's next update, which prepares its statement again for the
+  same principal. Update your views right after such a change: their readers keep the rows they have until
+  then. A view whose principal does not bind a name the new policy reads is refused at that update and
+  serves nothing more, so dispose of it and make another.
 - **An index on the table keeps a view to its reader's share.** A path joins the table to the keys
   its grants name, and a maintained join holds both its sides, so without an index every view holds
   a copy of the table. Where an index of the table begins with the column the path joins on — for
@@ -5262,6 +5279,43 @@ Fewer tests mean fewer lists to bind, and fewer lookups for each row. When the c
 is bound at execution, the engine answers each test from the list it holds. So a policy
 that declares nothing still prepares as a shape, however many tests it compiles. It is
 only slower to plan and to run than one that declares what it grants.
+
+### Changing the policy while the engine runs
+
+An engine takes a changed policy in a refresh, whatever kind of source the table is in. Nothing is
+restarted, and data sources and open connections go on as they are:
+
+```csharp
+// Layer A: a table, or several at once.
+await engine.RefreshAsync(refresh => refresh
+    .Entitle(orders, new TableEntitlementDescriptor { RowPredicate = "region_id IN (@ctx.regions)" })
+    .Entitle(RefreshTarget.Table("crm", "contacts"), contactsPolicy));
+
+// The tenancy package: a whole policy, compiled against the engine's catalog.
+var entitlements = policy.Compile(engine.Catalog);
+await engine.ChangePolicyAsync(entitlements);
+```
+
+- **It takes effect at once, for every table named together.** No statement planned before runs again. A
+  data source prepares its statements again by itself. A `PreparedQuery` you keep is refused with
+  `StalePlanException`: prepare it again. A result already being read is finished under the old policy.
+- **Give the whole policy of a table**, not what changed in it. An empty `TableEntitlementDescriptor` opens
+  the table to every caller. A table that another is seen through must keep a row predicate, which may be
+  `TRUE`.
+- **A policy that is refused changes nothing.** It is checked as when an engine is created, and all the tables
+  named keep the policy they had. For this to hold, such a refresh carries no rows and re-reads nothing; it may
+  be numbered with `Version`.
+- **It is this engine's, until you change it again.** A later refresh that reads the source again does not undo
+  it. Another engine over the same source has its own. An engine created anew starts from the policy its
+  sources are built with, so keep the current policy where the host builds them.
+- **Bind principals with the new policy from then on.** `ChangePolicyAsync` puts the engine under it; the host
+  still calls `Bind` on the `TenancyEntitlements` it holds. In between, the engine applies the new policy
+  to the values the old binding gives, and refuses a statement whose policy reads a name it does not give.
+- **A table the new tenancy policy forgets is not opened.** `ChangePolicyAsync` refuses the change and names
+  the table. Declare it `Unrestricted()` if that is what you mean.
+
+Grants are not part of the policy. They change with each caller's context, and need no refresh. A role,
+rule or column disclosure is part of it.
 
 ### Pushdown and locality
 

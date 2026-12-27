@@ -242,23 +242,31 @@ public sealed class ChalkCommand : DbCommand
         var run = Start(ct);
         try
         {
-            var (statement, key, outcome) = await StatementAsync(run).ConfigureAwait(false);
-            if (behavior.HasFlag(CommandBehavior.SchemaOnly))
-            {
-                return ChalkDataReader.SchemaOnly(this, statement, behavior, run);
-            }
-
+            PreparedQuery statement;
+            StatementOutcome outcome;
             QueryExecution execution;
-            try
+            var again = false;
+            while (true)
             {
-                execution = await RunAsync(statement, run).ConfigureAwait(false);
-            }
-            catch (StalePlanException)
-            {
-                // A table the statement reads changed shape after the cache looked: prepare once more.
-                run.Source.Statements.Drop(key, statement);
-                (statement, key, outcome) = await StatementAsync(run, stale: true).ConfigureAwait(false);
-                execution = await RunAsync(statement, run).ConfigureAwait(false);
+                var epoch = run.Source.Host.Engine.Catalog.Epoch;
+                (statement, var key, outcome) = await StatementAsync(run, again).ConfigureAwait(false);
+                if (behavior.HasFlag(CommandBehavior.SchemaOnly))
+                {
+                    return ChalkDataReader.SchemaOnly(this, statement, behavior, run);
+                }
+
+                try
+                {
+                    execution = await RunAsync(statement, run).ConfigureAwait(false);
+                    break;
+                }
+                catch (StalePlanException) when (!again || run.Source.Host.Engine.Catalog.Epoch != epoch)
+                {
+                    // A policy changed, or a table the statement reads changed shape, after it was found or
+                    // prepared: prepare it again, once for each such change.
+                    run.Source.Statements.Drop(key, statement);
+                    again = true;
+                }
             }
 
             execution.Activity?.SetTag("chalkql.statement_cache.hit", outcome == StatementOutcome.Held);

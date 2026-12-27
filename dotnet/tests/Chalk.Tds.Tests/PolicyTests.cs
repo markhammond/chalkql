@@ -102,6 +102,58 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         await Assert.ThrowsAsync<SqlException>(() => command.ExecuteReaderAsync(Ct));
     }
 
+    /// <summary>
+    /// The policy over a table changes while a caller is connected, with a statement prepared: the next request on
+    /// the connection runs under the new one, and the listing shows what it gives.
+    /// </summary>
+    [Theory]
+    [InlineData(PlansFor.Everyone)]
+    [InlineData(PlansFor.EachContext)]
+    [InlineData(PlansFor.EachSetOfEntitlements)]
+    public async Task A_change_of_policy_takes_effect_on_an_open_connection(PlansFor plans)
+    {
+        await using var engine = await EngineAsync();
+        var entitled = engine.WithEntitlements();
+        await using var host = await TdsHost.StartAsync(entitled, PolicyCorpus.Login, PolicyCorpus.Planning(plans), contextNow: () => ContextOf("u1"));
+        await using var connection = await host.OpenAsync("u1");
+        await using var command = new SqlCommand("SELECT id FROM members WHERE id > @least ORDER BY id", connection);
+        command.Parameters.Add("@least", System.Data.SqlDbType.Int).Value = 0;
+        await command.PrepareAsync(Ct);
+        var members = RefreshTarget.Table(engine.Catalog.Schemas[0].Name, "members");
+        var before = engine.Catalog.Schemas[0].FindTable("members")!.Entitlement!;
+        var given = await RowsAsync();
+        var listed = await ListedAsync();
+        Assert.True(given.Count > 1 && listed.Contains("last_name"));
+
+        await engine.RefreshAsync(r => r.Entitle(members, new() { RowPredicate = "id = 1" }), Ct);
+        Assert.Equal([1], await RowsAsync());
+
+        var hidden = engine.Catalog.Schemas[0].FindTable("members")!.Columns.ToList().FindIndex(c => c.Name == "last_name");
+        await engine.RefreshAsync(
+            r => r.Entitle(members, new() { Columns = [new ColumnEntitlementDescriptor { Column = hidden, Otherwise = Disclosure.None }] }), Ct);
+        Assert.True((await RowsAsync()).Count > given.Count);
+        Assert.DoesNotContain("last_name", await ListedAsync());
+
+        await engine.RefreshAsync(r => r.Entitle(members, before), Ct);
+        Assert.Equal(given, await RowsAsync());
+        Assert.Equal(listed, await ListedAsync());
+
+        async Task<List<object>> RowsAsync()
+        {
+            var rows = new List<object>();
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+            while (await reader.ReadAsync(Ct))
+            {
+                rows.Add(reader.GetValue(0));
+            }
+
+            return rows;
+        }
+
+        async Task<List<string>> ListedAsync() =>
+            [.. (await TdsHost.QueryAsync(connection, ExcelConnector.Columns)).Where(r => r.Contains("members")).SelectMany(r => r.OfType<string>())];
+    }
+
     /// <summary>A parameter is typed through the policy, under the caller's context, as a literal would be.</summary>
     [Fact]
     public async Task A_statement_with_parameters_runs_under_the_policy()

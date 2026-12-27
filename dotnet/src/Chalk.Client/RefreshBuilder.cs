@@ -1,3 +1,4 @@
+using Chalk.Entitlements;
 using Chalk.Sources;
 
 namespace Chalk.Client;
@@ -26,6 +27,7 @@ public sealed class RefreshBuilder
 {
     private readonly List<RefreshEntry> _entries = [];
     private readonly List<IRefreshTarget> _scopes = [];
+    private readonly List<(IRefreshTarget Table, TableEntitlementDescriptor Policy)> _policies = [];
     private long? _version;
     private bool _barrier;
     private DateTimeOffset? _clock;
@@ -59,6 +61,44 @@ public sealed class RefreshBuilder
     {
         ArgumentNullException.ThrowIfNull(target);
         _scopes.Add(target);
+        return this;
+    }
+
+    /// <summary>
+    /// Puts the table under <paramref name="policy"/> from this refresh on, whatever policy its source was built
+    /// with or describes: an access policy changed while the engine runs.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Every table named changes at once. No statement planned before runs again: a data source and a standing
+    /// view prepare theirs again, and a <see cref="PreparedQuery"/> a host keeps is refused with
+    /// <see cref="StalePlanException"/>, and is to be prepared again. An execution already running finishes under
+    /// the policy it began with. A view's readers keep the rows they have until its next update.
+    /// </para>
+    /// <para>
+    /// The policy is checked as it is when an engine is created. One that is refused leaves every table as it
+    /// was. So that this holds, a refresh that changes a policy changes nothing else; it may be numbered with
+    /// <see cref="Version"/>.
+    /// </para>
+    /// <para>
+    /// It is this engine's: another engine over the same source keeps its own. It lasts as long as the engine
+    /// does, or until the table is given another; a refresh that reads the source again does not undo it. To
+    /// open a table to every caller, give it an empty <see cref="TableEntitlementDescriptor"/>; one that
+    /// another table is seen through keeps a row predicate, which may be <c>TRUE</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="table">The table: a handle, or <see cref="RefreshTarget.Table"/>.</param>
+    /// <param name="policy">The whole of its policy, not what changed in it.</param>
+    public RefreshBuilder Entitle(IRefreshTarget table, TableEntitlementDescriptor policy)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(policy);
+        if (table.Table.Length == 0)
+        {
+            throw new ArgumentException("a policy is a table's, and this names a whole source. Name each table.", nameof(table));
+        }
+
+        _policies.Add((table, policy));
         return this;
     }
 
@@ -455,6 +495,9 @@ public sealed class RefreshBuilder
 
     /// <summary>Whether this refresh's planning runs as soon as it publishes, its plans swapped in when ready.</summary>
     internal bool PlanningNow => _planNow;
+
+    /// <summary>The policies this refresh gives, in the order they were written.</summary>
+    internal IReadOnlyList<(IRefreshTarget Table, TableEntitlementDescriptor Policy)> Policies => _policies;
 
     /// <summary>What this transaction re-reads, in the order it was written (D271 (f)).</summary>
     internal IReadOnlyList<IRefreshTarget> Scopes => _scopes;

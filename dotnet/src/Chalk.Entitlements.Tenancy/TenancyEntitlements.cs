@@ -83,6 +83,9 @@ public sealed class TenancyEntitlements
     /// <summary>The policy these descriptors were compiled from.</summary>
     public TenancyPolicy Policy => _policy;
 
+    /// <summary>The schemas the policy was compiled against.</summary>
+    internal IReadOnlyList<SchemaDescriptor> Schemas => _schemas;
+
     /// <summary>
     /// The descriptor per table, by <c>schema.table</c> — the name a statement qualifies it with
     /// (A4). Unrestricted tables have none.

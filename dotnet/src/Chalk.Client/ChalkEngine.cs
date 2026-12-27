@@ -74,6 +74,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// </summary>
     private long _policyEpoch;
 
+    /// <summary>The policies the host has given since the engine was created. Written only under the refresh lock.</summary>
+    private GivenPolicies _policies = GivenPolicies.None;
+
     /// <summary>
     /// The epoch at which each table's shape last changed (D271 (d)). Replaced wholesale under the
     /// refresh lock and never mutated in place, so a reader sees one consistent map; a table absent
@@ -960,7 +963,35 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A statement planned, and planned again where a refresh put its plan out of use before it was finished: one
+    /// that changed a policy, or the shape of a table it reads. Each turn is owed to another such refresh.
+    /// </summary>
     private async ValueTask<PreparedQuery> PrepareCoreAsync(
+        string sql,
+        RequestContext? context,
+        PrepareOptions? options,
+        object? parameterValueHints,
+        PrepareReason reason,
+        int[]? answered,
+        CancellationToken ct)
+    {
+        while (true)
+        {
+            var epoch = Catalog.Epoch;
+            try
+            {
+                return await PrepareOnceAsync(sql, context, options, parameterValueHints, reason, answered, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (StalePlanException) when (Catalog.Epoch != epoch)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    private async ValueTask<PreparedQuery> PrepareOnceAsync(
         string sql,
         RequestContext? context,
         PrepareOptions? options,
@@ -1535,6 +1566,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     {
         const string plan = "plan";
         var deferred = builder.PlanningDeferred;
+        if (builder.Policies.Count > 0)
+        {
+            return await RunPolicyRefreshAsync(builder, plan, ct).ConfigureAwait(false);
+        }
+
         if (builder.Entries.Count == 0
             && builder.Scopes.Count == 0
             && builder.VersionGiven is null
@@ -1768,6 +1804,75 @@ public sealed partial class ChalkEngine : IAsyncDisposable
 
         ObserveTakenIn(taken, published, version);
         return published;
+    }
+
+    /// <summary>
+    /// A refresh that changes policies, and so nothing else: no source is read again, and the policies are
+    /// checked by the catalog's rules and by the planner before the epoch that has them is published.
+    /// </summary>
+    private async ValueTask<long> RunPolicyRefreshAsync(RefreshBuilder builder, string parameterName, CancellationToken ct)
+    {
+        if (builder.Entries.Count > 0 || builder.Scopes.Count > 0 || builder.ClockGiven is not null
+            || builder.BarrierGiven || builder.PlanningDeferred)
+        {
+            throw new ArgumentException(
+                "the refresh changes an access policy and something else. A policy that is refused must leave "
+                + "everything as it was, so change it in a refresh of its own; that one may be numbered with Version.",
+                parameterName);
+        }
+
+        var given = new Dictionary<TableKey, Chalk.Entitlements.TableEntitlementDescriptor>();
+        foreach (var (target, policy) in builder.Policies)
+        {
+            var table = Declared(Resolve(target, parameterName), target.Table);
+            if (!given.TryAdd(table, policy))
+            {
+                throw new ArgumentException(
+                    $"the refresh gives '{table}' two policies. A table has one: put what each says in one descriptor.",
+                    parameterName);
+            }
+        }
+
+        await _refreshing.WaitAsync(ct).ConfigureAwait(false);
+        TakenIn? taken;
+        long published;
+        long version;
+        try
+        {
+            CheckStamp(builder.VersionGiven, clock: null);
+            BeginChanges();
+            try
+            {
+                using var shared = _orderedSharedSourceStates.Length == 0
+                    ? null
+                    : await AcquireSharedSourcesAsync(ct).ConfigureAwait(false);
+                taken = AdmitBackgroundPlanning();
+                (published, _) = await PublishAsync(
+                    builder.VersionGiven, clock: null, deferStatistics: false, ct, _policies.With(given)).ConfigureAwait(false);
+                version = Version;
+                NamedEvery(published);
+                CaptureSharedRevisions();
+            }
+            finally
+            {
+                EndChanges();
+            }
+        }
+        finally
+        {
+            _refreshing.Release();
+        }
+
+        ObserveTakenIn(taken, published, version);
+        return published;
+    }
+
+    /// <summary>A table a source is known to declare, by the name the catalog has for it.</summary>
+    private TableKey Declared(ISourceRuntime source, string table)
+    {
+        var schema = Catalog.Schemas.First(s =>
+            string.Equals(s.SourceId, source.SourceId, StringComparison.Ordinal) && s.FindTable(table) is not null);
+        return new TableKey(schema.SourceId, schema.Name, schema.FindTable(table)!.Name);
     }
 
     /// <summary>The entry a refresh that defers its planning applies: the same, with its statistics deferred.</summary>
@@ -2218,15 +2323,17 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// to <paramref name="clock"/> when given (D339): one past the last version and the clock where
     /// it was otherwise. With <paramref name="deferStatistics"/>, no table's numbers are sent to the
     /// planner: a background run sends them (design 69 §4), and <c>Behind</c> says whether some
-    /// table's are now ahead of the planner's.
+    /// table's are now ahead of the planner's. <paramref name="given"/>, when it is not null, replaces the
+    /// policies the host has given, once they are published.
     /// </summary>
     private async ValueTask<(long Epoch, bool Behind)> PublishAsync(
-        long? version, DateTimeOffset? clock, bool deferStatistics, CancellationToken ct)
+        long? version, DateTimeOffset? clock, bool deferStatistics, CancellationToken ct, GivenPolicies? given = null)
     {
+        var policies = given ?? _policies;
         var schemas = new List<SchemaDescriptor>(_sourceRegistrations.Length);
         foreach (var registration in _sourceRegistrations)
         {
-            schemas.Add(registration.Source.DescribeSchema());
+            schemas.Add(policies.Over(registration.Source.DescribeSchema()));
         }
 
         var current = Catalog;
@@ -2331,6 +2438,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             }
         }
 
+        _policies = policies;
         Volatile.Write(ref _catalog, next);
         Stamped(next.Epoch, version, clock);
         _log.LogInformation(

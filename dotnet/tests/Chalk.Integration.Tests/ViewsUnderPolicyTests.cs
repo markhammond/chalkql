@@ -6,6 +6,7 @@ using Chalk.Entitlements.Tenancy;
 using Chalk.Execution.Maintenance;
 using Chalk.Incremental;
 using Chalk.Ir;
+using Chalk.Sources;
 using Chalk.Sources.Ado;
 using Chalk.Sources.Poco;
 using Chalk.TestKit;
@@ -583,6 +584,65 @@ public sealed class ViewsUnderPolicyTests(SharedSidecar sidecar) : IDisposable
         Assert.Equal(2, audit.Events.Count);
         Assert.All(audit.Events, e => Assert.Equal(("care", "reader 7"), (e.Purpose, e.Actor)));
         Assert.Equal(view.Statement.PlanDigest, audit.Events[^1].PlanDigest);
+    }
+
+    /// <summary>
+    /// A policy changed while a view of it stands: its next update prepares the statement again under the new one
+    /// and takes out the rows it no longer gives, and a wider one brings them back, recomputed or maintained.
+    /// </summary>
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_view_follows_a_change_of_its_policy(ViewMaintenance maintenance)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        Note[] notes =
+        [
+            new(1, 3, 101, 7, "one", "body-1", "555-0101", 1),
+            new(2, 1, 102, 5, "two", "body-2", "555-0102", 2),
+            new(3, 2, 103, 7, "three", "body-3", "555-0103", 3),
+        ];
+        var source = Desk(Policy, notes, [], []);
+        await using var engine = await EngineAsync(source);
+        var feed = await engine.WithEntitlements(new EntitlementsOptions()).PrepareAsync(
+            "SELECT seq, body FROM desk.notes", Policy.Bind(Sharer), ct: Ct);
+        await using var view = await engine.MaterializeAsync(feed.Query, Options(maintenance), Ct);
+        var replica = new Replica();
+        var cursor = ViewCursor.Start;
+        Holds(1, 3);
+
+        await GiveAsync(new() { RowPredicate = "team_id = 3" });
+        Holds(1);
+        await GiveAsync(new() { RowPredicate = "FALSE" });
+        Holds();
+
+        // The replies are seen through their note, so the notes stay under a policy of rows: one that gives them all.
+        await Assert.ThrowsAsync<CatalogValidationException>(() => GiveAsync(new()));
+        await GiveAsync(new() { RowPredicate = "TRUE" });
+        Holds(1, 2, 3);
+        await GiveAsync(Policy.For("desk", "notes")!);
+        Holds(1, 3);
+
+        // Rows are followed under the policy it is under now, too.
+        await engine.RefreshAsync(r => r.Upsert(source, "note_grants", Shares(new NoteGrant(1, 2, 7))), Ct);
+        await view.UpdateAsync(Ct);
+        Holds(1, 2, 3);
+
+        // Under a policy that reads a name its context does not give, it is refused, and gives its readers nothing more.
+        await Assert.ThrowsAsync<EntitlementException>(() => GiveAsync(new() { RowPredicate = "team_id = @ctx.nobody_binds_this" }));
+        Assert.Throws<EntitlementException>(() => view.Drain(ref cursor, replica));
+
+        async Task GiveAsync(TableEntitlementDescriptor policy)
+        {
+            await engine.RefreshAsync(r => r.Entitle(RefreshTarget.Table("desk", "notes"), policy), Ct);
+            await view.UpdateAsync(Ct);
+        }
+
+        void Holds(params long[] seqs)
+        {
+            view.Drain(ref cursor, replica);
+            Assert.Equal(seqs, replica.Rows.Keys.Order());
+        }
     }
 
     /// <summary>
