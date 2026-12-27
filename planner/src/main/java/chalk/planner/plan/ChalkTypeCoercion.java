@@ -2,12 +2,14 @@ package chalk.planner.plan;
 
 import chalk.planner.ErrorCode;
 import chalk.planner.InvalidArgumentException;
+import chalk.planner.types.DecimalsApart;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlCallBinding;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
@@ -33,6 +35,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * leaves {@code zoned > TIMESTAMP '2026-02-01 01:00:00'} and {@code zoned BETWEEN …} with two types (F428).
  * ChalkQL's executors compare one type, so the statement failed; a database compared them in its session's
  * time zone. The {@code TIMESTAMP} is now cast to the instant it is in UTC, as {@code =} casts it.
+ *
+ * <p>Two DECIMALs that no type of 38 digits holds are compared as they are ({@link DecimalsApart}).
  */
 public final class ChalkTypeCoercion extends TypeCoercionImpl {
   /** What a refusal says after naming what was mixed. */
@@ -62,11 +66,60 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
     return mixes(in, cast) ? null : cast;
   }
 
+  /**
+   * Whether the validator is casting the operands of an {@code IN}, or of a comparison with {@code ANY} or
+   * {@code ALL}. Those may compare several columns, and answering "no type" for one leaves every column
+   * uncast. The type {@code ANY} leaves only the one asked about, since no value is cast to it.
+   */
+  private boolean list;
+
+  @Override
+  public boolean inOperationCoercion(SqlCallBinding binding) {
+    boolean outer = list;
+    list = true;
+    try {
+      return super.inOperationCoercion(binding);
+    } finally {
+      list = outer;
+    }
+  }
+
+  @Override
+  public boolean quantifyOperationCoercion(SqlCallBinding binding) {
+    boolean outer = list;
+    list = true;
+    try {
+      return super.quantifyOperationCoercion(binding);
+    } finally {
+      list = outer;
+    }
+  }
+
+  /**
+   * Two DECIMALs that share no type (F511), whose shared type would round one, or two rows with such a
+   * pair. A row is cast whole, so its other pairs are cast where the rows are compared value by value.
+   */
+  private static boolean comparedAsTheyAre(RelDataType left, RelDataType right) {
+    if (!left.isStruct() || !right.isStruct() || left.getFieldCount() != right.getFieldCount()) {
+      return DecimalsApart.apart(left, right);
+    }
+    for (int i = 0; i < left.getFieldCount(); i++) {
+      if (DecimalsApart.apart(
+          left.getFieldList().get(i).getType(), right.getFieldList().get(i).getType())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public @Nullable RelDataType commonTypeForBinaryComparison(
       @Nullable RelDataType type1, @Nullable RelDataType type2) {
     if (type1 == null || type2 == null || mixes(type1, type2)) {
       return null;
+    }
+    if (comparedAsTheyAre(type1, type2)) {
+      return list ? factory.createSqlType(SqlTypeName.ANY) : null;
     }
     if (!isInstantAndWallClock(type1, type2)) {
       return super.commonTypeForBinaryComparison(type1, type2);
@@ -76,6 +129,12 @@ public final class ChalkTypeCoercion extends TypeCoercionImpl {
             SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE,
             Math.max(type1.getPrecision(), type2.getPrecision())),
         type1.isNullable() || type2.isNullable());
+  }
+
+  /** The one type of a {@code BETWEEN}'s operands, or null to leave each as it is (F511). */
+  @Override
+  protected @Nullable RelDataType commonTypeForComparison(List<RelDataType> types) {
+    return DecimalsApart.anyApart(types) ? null : super.commonTypeForComparison(types);
   }
 
   @Override

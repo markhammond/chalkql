@@ -142,6 +142,22 @@ zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB an
 the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
 drops it. An average of a double or a float is a double.
 
+### Comparing decimals, and choosing between them
+
+Two DECIMALs are compared exactly, whatever their precisions and scales. 0.6 in a
+`DECIMAL(38, 18)` is less than 1 in a `DECIMAL(38, 0)`, in a `WHERE`, a join, an `IN` or a row
+comparison. So is a constant with more places than the values it is compared with:
+`SUM(price) > 100.005` over a `DECIMAL(10, 2)` keeps a sum of 100.01 and not one of 100.00. The
+one exception is an as-of join's `MATCH_CONDITION`, which is refused where no DECIMAL of 38
+digits holds every value of both sides.
+
+`COALESCE`, `CASE`, `UNION`, `INTERSECT` and `EXCEPT` give one type to values of several. It has
+the most whole digits and the most places among them, where 38 digits are enough for both. Where
+they aren't, the whole digits are kept and the places rounded, as DuckDB does: `COALESCE(a, b)`
+over a `DECIMAL(38, 18)` and a `DECIMAL(38, 0)` is a `DECIMAL(38, 0)`, and 0.6 becomes 1. To keep
+the places, cast the other to the digits it needs: `COALESCE(a, CAST(b AS DECIMAL(20, 0)))` is a
+`DECIMAL(38, 18)`.
+
 ### Precision, and .NET's `decimal`
 
 A type's precision bounds every value its operands allow; the values themselves are usually

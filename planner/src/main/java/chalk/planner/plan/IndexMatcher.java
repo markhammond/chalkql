@@ -1,5 +1,6 @@
 package chalk.planner.plan;
 
+import chalk.planner.types.DecimalsApart;
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 
@@ -753,7 +754,8 @@ public final class IndexMatcher {
   static boolean isBound(RexNode node, RexInputRef column, RelDataType rowType) {
     SqlTypeName wanted = rowType.getFieldList().get(column.getIndex()).getType().getSqlTypeName();
     if (node instanceof RexLiteral || isComputed(node)) {
-      return node.getType().getSqlTypeName().getFamily() == wanted.getFamily();
+      return node.getType().getSqlTypeName().getFamily() == wanted.getFamily()
+          && fits(node, rowType.getFieldList().get(column.getIndex()).getType());
     }
 
     if (!(node instanceof RexDynamicParam parameter)) {
@@ -765,6 +767,17 @@ public final class IndexMatcher {
     return parameterType.getSqlTypeName() == wanted
         && parameterType.getPrecision() == columnType.getPrecision()
         && parameterType.getScale() == columnType.getScale();
+  }
+
+  /**
+   * Whether {@code bound} can be written in the key column's type, as a bound is (F511). One of two
+   * DECIMALs that share no type may be a number between two of the column's, and rounded it would be
+   * another: {@code = CAST(@x AS DECIMAL(38, 18))} with 0.6 would find the 1 of a {@code DECIMAL(38, 0)}.
+   * Such a comparison is made row by row.
+   */
+  private static boolean fits(RexNode bound, RelDataType column) {
+    return !DecimalsApart.apart(bound.getType(), column)
+        || DecimalsApart.holds(column, bound.getType());
   }
 
   /**

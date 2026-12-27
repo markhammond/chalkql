@@ -425,6 +425,9 @@ public final class SqlBodyInliner extends SqlShuttle {
               // F363, D390: a comparison of two rows as the comparisons of their values.
               : RowComparisonConvertlet.applies(call)
                   ? RowComparisonConvertlet.INSTANCE
+              // F511: = and <> of two DECIMALs that share no type, over each as it is.
+              : UnsharedDecimalConvertlet.applies(call)
+                  ? UnsharedDecimalConvertlet.INSTANCE
               // F349: a library's CONCAT as the || it stands for.
               : ConcatConvertlet.applies(call)
                   ? ConcatConvertlet.INSTANCE

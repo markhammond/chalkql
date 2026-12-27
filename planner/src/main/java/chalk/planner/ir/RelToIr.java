@@ -537,6 +537,21 @@ public final class RelToIr {
             "A composite value has no equality, so it cannot be a join key. Join on one of its fields "
                 + "instead.");
       }
+      refuseUnshared(left.getType(), right.getType(), "a join key");
+    }
+  }
+
+  /**
+   * F511: a key, and an as-of join's time, is matched in one type. {@code DecimalJoinKeysRule} gives each
+   * equality one, so what is left is a condition it does not write: refused, never matched wrongly.
+   */
+  private static void refuseUnshared(RelDataType left, RelDataType right, String what) {
+    if (chalk.planner.types.DecimalsApart.apart(left, right)) {
+      throw new UnsupportedFeatureException(
+          ErrorCode.INCOMPARABLE_TYPE,
+          what + " of " + left + " and " + right,
+          "No DECIMAL of 38 digits holds every value of both, and it is matched in one type. Cast one side"
+              + " to a DECIMAL with fewer digits.");
     }
   }
 
@@ -562,6 +577,7 @@ public final class RelToIr {
     boolean leftFirst = first.getIndex() < leftFields;
     RexInputRef leftRef = leftFirst ? first : second;
     RexInputRef rightRef = leftFirst ? second : first;
+    refuseUnshared(leftRef.getType(), rightRef.getType(), "an as-of join's MATCH_CONDITION");
     SqlKind kind = leftFirst ? match.getKind() : match.getKind().reverse();
 
     return AsOfJoin.newBuilder()
