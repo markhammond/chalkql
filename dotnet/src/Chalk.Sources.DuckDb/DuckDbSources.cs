@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Chalk.Catalog;
 using Chalk.Sources.Ado;
@@ -63,7 +64,22 @@ public static class DuckDbSources
     /// It reaches the reader through <see cref="AdoSourceBuilder.Provider"/> like any host's own
     /// declaration would; nothing here is a provider name inside <c>Chalk.Sources.Ado</c> itself.
     /// </summary>
-    private static readonly AdoProviderTraits Traits = new() { Text = TextStrategy.String };
+    /// <remarks>
+    /// The native reader binds its own parameters. Any other goes through the driver, which sends a value
+    /// as text for <see cref="DbType.Decimal"/> and <see cref="DbType.DateTime2"/>: DuckDB then refuses it,
+    /// or computes with it as text, an integer or a DOUBLE (F498). The two set here are those for which
+    /// it sends a DECIMAL and a TIMESTAMP, every digit kept.
+    /// </remarks>
+    private static readonly AdoProviderTraits Traits = new()
+    {
+        Text = TextStrategy.String,
+        ConfigureParameter = static (parameter, _) => parameter.DbType = parameter.Value switch
+        {
+            decimal => DbType.Currency,
+            DateTime => DbType.DateTime,
+            _ => parameter.DbType,
+        },
+    };
 
     /// <summary>
     /// Sets the native DuckDB reader on a builder a host is configuring itself (D148, D148a) — the

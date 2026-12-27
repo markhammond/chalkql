@@ -1074,7 +1074,27 @@ chunk arrives. `Stats.SourcePaths` tells you which reader ran.
 
 A host that already registers DuckDB through `AdoSourceBuilder` can add the reader with
 `.UseNativeReader()`. A host that uses neither `DuckDbSources` nor `.UseNativeReader()`
-keeps the `DbDataReader` path it has today.
+keeps the `DbDataReader` path it has today, and must set the type of two kinds of parameter.
+DuckDB.NET sends a `decimal` and a `DateTime` as text for the `DbType` that names them. DuckDB
+then refuses `price * @x`, and finds no row where `price + @x = 0.30` though there is one.
+`Chalk.Sources.DuckDb` sets these for you:
+
+```csharp
+.Provider(new AdoProviderTraits
+{
+    ConfigureParameter = (parameter, type) =>
+    {
+        if (parameter.Value is decimal)
+        {
+            parameter.DbType = DbType.Currency;
+        }
+        else if (parameter.Value is DateTime)
+        {
+            parameter.DbType = DbType.DateTime;
+        }
+    },
+})
+```
 
 The extension point is public. `IRemoteFetch` is what a driver implements if it can hand
 over whole columns. A fetch that builds its own `DbCommand` binds its parameters through
@@ -1500,6 +1520,9 @@ In arithmetic, a parameter takes the type of the number beside it: in `qty * @fa
 `@factor` is `qty`'s type. Where `qty` is an `INTEGER`, a factor of `1.5` is refused rather than
 rounded, so write `qty * CAST(@factor AS DECIMAL(6, 2)) > 100`. In `@a * @b` neither says what
 the other is: write a `CAST` around one of them.
+
+A parameter moved by an interval is a date or a time, as what it is compared with is. The interval
+may be a number of them: in `day >= @to - CAST(@n AS INTEGER) * INTERVAL '1' DAY`, `@to` is a `DATE`.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`

@@ -1,8 +1,10 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Apache.Arrow;
 using Chalk.Catalog;
+using Chalk.Ir;
 using Chalk.Sources.Ado;
 using DuckDB.NET.Data;
 using DuckDB.NET.Native;
@@ -187,6 +189,29 @@ internal static class DuckDbParameters
         }
     }
 
+    /// <summary>
+    /// <paramref name="value"/> as a DuckDB DECIMAL of <paramref name="type"/>, the type the planner gave
+    /// the parameter; or of its own digits, where that is not known or does not hold it.
+    /// </summary>
+    private static DuckDBDecimal Exact(decimal value, ChalkType? type)
+    {
+        Span<int> bits = stackalloc int[4];
+        decimal.GetBits(value, bits);
+        var digits = new BigInteger(new decimal(bits[0], bits[1], bits[2], value < 0, scale: 0));
+        int scale = value.Scale;
+        if (type is { Kind: TypeKind.Decimal } declared && declared.Scale >= scale)
+        {
+            var scaled = digits * BigInteger.Pow(10, declared.Scale - scale);
+            if (BigInteger.Abs(scaled) < BigInteger.Pow(10, declared.Precision))
+            {
+                return new DuckDBDecimal((byte)declared.Precision, (byte)declared.Scale, new DuckDBHugeInt(scaled));
+            }
+        }
+
+        var width = Math.Max(scale, BigInteger.Abs(digits).ToString(CultureInfo.InvariantCulture).Length);
+        return new DuckDBDecimal((byte)width, (byte)scale, new DuckDBHugeInt(digits));
+    }
+
     private static DuckDBState BindValue(
         DuckDBPreparedStatement statement, long index, object value, ChalkType? type)
     {
@@ -246,11 +271,14 @@ internal static class DuckDbParameters
                     return NativeMethods.PreparedStatements.DuckDBBindValue(statement, index, instant);
                 }
 
-            // A decimal has no duckdb_bind_decimal in the C API; the varchar form is exact and a
-            // parameter is bound once per query, not once per row.
             case decimal v:
-                return NativeMethods.PreparedStatements.DuckDBBindVarchar(
-                    statement, index, v.ToString(CultureInfo.InvariantCulture));
+                // Of the parameter's own type (F498). Bound as text, DuckDB refused it in a product, took
+                // it for an integer beside one, and added it to a DECIMAL as a DOUBLE.
+                using (var exact = NativeMethods.Value.DuckDBCreateDecimal(Exact(v, type)))
+                {
+                    return NativeMethods.PreparedStatements.DuckDBBindValue(statement, index, exact);
+                }
+
             case Guid v:
                 return NativeMethods.PreparedStatements.DuckDBBindVarchar(
                     statement, index, v.ToString("D", CultureInfo.InvariantCulture));
