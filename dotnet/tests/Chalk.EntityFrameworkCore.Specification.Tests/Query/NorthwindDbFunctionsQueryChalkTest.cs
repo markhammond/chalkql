@@ -31,7 +31,7 @@ public abstract class NorthwindDbFunctionsQueryChalkTestBase<TFixture> : Northwi
         => ChalkRefusals.AssertRefused(() => base.Collate_case_insensitive(async), "'COLLATE' is a reserved word");
 
     public override Task Like_identity(bool async)
-        => ChalkRefusals.AssertRefused(() => base.Like_identity(async), "LIKE with a pattern that is neither a literal nor a parameter");
+        => ChalkRefusals.AssertRefused(() => base.Like_identity(async), "LIKE with a pattern that may differ from row to row");
 
     [ConditionalTheory(Skip = "ChalkQL's LIKE compares case-sensitively, as PostgreSQL's does; the suite expects SQL Server's case-insensitive match")]
     [MemberData(nameof(IsAsyncData))]

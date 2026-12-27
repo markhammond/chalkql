@@ -58,13 +58,18 @@ internal static class Probe
         return (loaded, loadedWrong, exact, exactWrong);
     }
 
-    /// <summary>Random pages while the market runs, with bursts and stalls between them: each must hold <see cref="Oracle.Invariants"/>.</summary>
-    internal static async Task<(int Checks, int Wrong)> UnderLoadAsync(BlotterHost host, Random random, TimeSpan time, Action<string>? log = null)
+    /// <summary>
+    /// Random pages while the market runs, with bursts and stalls between them: each must hold
+    /// <see cref="Oracle.Invariants"/>. Runs for <paramref name="time"/>, and on a slow machine for up to
+    /// <paramref name="atMost"/>, until <paramref name="atLeast"/> pages are checked.
+    /// </summary>
+    internal static async Task<(int Checks, int Wrong)> UnderLoadAsync(
+        BlotterHost host, Random random, TimeSpan time, Action<string>? log = null, int atLeast = 0, TimeSpan atMost = default)
     {
         log ??= _ => { };
         var (checks, wrong) = (0, 0);
         var clock = Stopwatch.StartNew();
-        while (clock.Elapsed < time)
+        while (clock.Elapsed < time || (checks < atLeast && clock.Elapsed < atMost))
         {
             await Task.Delay(100);
             var tab = Tabs.All[random.Next(Tabs.All.Count)];
