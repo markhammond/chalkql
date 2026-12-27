@@ -1064,8 +1064,10 @@ var source = OdbcSources.Builder("sales", "Driver={PostgreSQL};Servername=…;Da
   refuses a session in another zone. For PostgreSQL, add `ConnSettings={SET TIME ZONE 'UTC'}`.
 - **Set time limits on the connection or the pool, as elsewhere.** ChalkQL turns off the provider's own
   30 seconds, which PostgreSQL's driver would otherwise set over the server's `statement_timeout`.
-- **Read large PostgreSQL results in parts.** Add `UseDeclareFetch=1`. Without it, PostgreSQL's driver
-  holds the whole result in memory before the first row.
+- **Read a large PostgreSQL result in parts.** Add `UseDeclareFetch=1;Fetch=10000`. Without it,
+  PostgreSQL's driver holds the whole result in memory before the first row. Keep it to the source that
+  needs it: `statement_timeout` then limits each part and not the query, so set `QueryTimeout` too;
+  PostgreSQL plans nothing in parallel; and a transaction stays open while you read.
 - **Install the driver, and unixODBC on Linux and macOS.** The package has neither.
 
 ODBC's own types drop part of some values: a timestamp parameter keeps only milliseconds. The package
