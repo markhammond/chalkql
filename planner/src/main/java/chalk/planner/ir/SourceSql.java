@@ -427,16 +427,25 @@ public final class SourceSql {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
+      // F509: months, in the forms Oracle answers as ChalkQL does. Its own ADD_MONTHS is sent to it as
+      // written, and to any other database as the sums it stands for.
+      RelNode months =
+          substitute(
+              unguarded,
+              rel ->
+                  dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle
+                      ? chalk.planner.plan.OracleMonths.shuttle(rel.getCluster().getRexBuilder())
+                      : chalk.planner.plan.OracleMonths.expander(rel.getCluster().getRexBuilder()));
       // F501: a parameter that is an interval, written so that the database reads it as one.
       RelNode intervals =
           SourceDialects.takesIntervalParameters(dialect)
               ? substitute(
-                  unguarded,
+                  months,
                   rel -> new IntervalParameters(
                       rel.getCluster().getRexBuilder(),
                       SourceDialects.castsIntervalParameters(dialect),
                       SourceDialects.castsMovedParameters(dialect)))
-              : unguarded;
+              : months;
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
       RelNode divided =
           integerDivision == null

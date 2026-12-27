@@ -131,7 +131,8 @@ class IntervalPushdownTest {
       assertThat(remoteSql(profile, months)).contains("+ CAST(? AS INTEGER) * INTERVAL '1' MONTH");
       assertThat(remoteSql(profile, days)).contains("+ CAST(? AS INTERVAL)");
     }
-    assertThat(remoteSql(named("oracle"), months)).contains("+ ? * INTERVAL '1' MONTH");
+    // Oracle is sent a count, not an interval (F509).
+    assertThat(remoteSql(named("oracle"), months)).contains("ADD_MONTHS(").contains(", ?)").doesNotContain("INTERVAL '");
   }
 
   /** DuckDB is told what an interval moves too: a NULL reaches it without a type. */
