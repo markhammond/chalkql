@@ -74,6 +74,60 @@ public sealed class DiscoveryRestrictionTests
         Assert.Empty(Discover(provider, "chalk"));
     }
 
+    /// <summary>
+    /// ODBC's listing, as PostgreSQL's driver answered it on 2026-12-27: a type is a number, 4 for an
+    /// integer, with its name in <c>TYPE_NAME</c>, its size in <c>COLUMN_SIZE</c> and its scale in
+    /// <c>DECIMAL_DIGITS</c>, and the schema's restriction is <c>TABLE_SCHEM</c>. The size of a time is
+    /// its width in characters, not its precision.
+    /// </summary>
+    [Fact]
+    public void A_listing_that_gives_a_type_as_a_number_is_read_by_its_name()
+    {
+        var provider = new FakeProvider
+        {
+            Schema = (collection, _) =>
+            {
+                var table = new DataTable();
+                void Shape(params string[] columns) => table.Columns.AddRange([.. columns.Select(c => new DataColumn(c, typeof(object)))]);
+                switch (collection)
+                {
+                    case "Restrictions":
+                        Shape("CollectionName", "RestrictionName", "RestrictionNumber");
+                        foreach (var name in new[] { "Tables", "Columns" })
+                        {
+                            table.Rows.Add(name, "TABLE_CAT", 1);
+                            table.Rows.Add(name, "TABLE_SCHEM", 2);
+                            table.Rows.Add(name, "TABLE_NAME", 3);
+                        }
+
+                        break;
+                    case "Tables":
+                        Shape("TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE");
+                        table.Rows.Add("public", "kinds", "TABLE");
+                        break;
+                    default:
+                        Shape("TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE", "TYPE_NAME", "COLUMN_SIZE", "DECIMAL_DIGITS", "ORDINAL_POSITION", "IS_NULLABLE");
+                        table.Rows.Add("public", "kinds", "id", 4, "int4", 10, 0, 1, "NO");
+                        table.Rows.Add("public", "kinds", "n", 2, "numeric", 28, 10, 2, "YES");
+                        table.Rows.Add("public", "kinds", "t", -9, "varchar", 20, DBNull.Value, 3, "YES");
+                        table.Rows.Add("public", "kinds", "tm", 92, "time", 8, 6, 4, "YES");
+                        table.Rows.Add("public", "kinds", "tz", 93, "timestamptz", 26, 6, 5, "YES");
+                        break;
+                }
+
+                return table;
+            },
+            FailOnExecute = new FakeDbException("no information_schema here"),
+        };
+
+        var found = Assert.Single(Discover(provider, "public"));
+
+        Assert.Equal(
+            ["id I32", "n DECIMAL(28,10)?", "t STRING?", "tm TIME(6)?", "tz TIMESTAMP_TZ(6)?"],
+            found.Descriptor.Columns.Select(c => $"{c.Name} {c.Type}"));
+        Assert.Contains(provider.SchemaAsked, a => a.Collection == "Columns" && Same(a.Restrictions, [null, "public", null]));
+    }
+
     private static FakeProvider Provider(
         IReadOnlyList<(string Collection, string Name, int Number)> restrictions,
         IReadOnlyDictionary<string, int> refuseBeyond) => new()

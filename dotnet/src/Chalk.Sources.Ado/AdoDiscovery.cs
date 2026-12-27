@@ -47,16 +47,20 @@ internal static class AdoDiscovery
         DbConnection connection, string schema, DialectProfileDescriptor profile)
     {
         var differing = IsPostgres(profile) ? PostgresDifferingColumns(connection, schema) : NoneDiffer;
-        var tables = FromSchemaCollections(connection, schema, differing, profile);
-        if (tables.Count > 0)
-        {
-            return tables;
-        }
 
-        tables = FromInformationSchema(connection, schema, differing, profile);
-        if (tables.Count > 0)
+        // ODBC's own listing comes from the driver, whose names for types are its own: DuckDB's calls a
+        // TIMESTAMP WITH TIME ZONE a TIMESTAMP. The database's is asked first, and the driver's serves a
+        // database that has no information_schema.
+        var databaseFirst = connection.GetType().FullName == "System.Data.Odbc.OdbcConnection";
+        foreach (var fromDatabase in new[] { databaseFirst, !databaseFirst })
         {
-            return tables;
+            var tables = fromDatabase
+                ? FromInformationSchema(connection, schema, differing, profile)
+                : FromSchemaCollections(connection, schema, differing, profile);
+            if (tables.Count > 0)
+            {
+                return tables;
+            }
         }
 
         return FromSqlitePragmas(connection, profile);
@@ -106,15 +110,26 @@ internal static class AdoDiscovery
                 continue;
             }
 
+            // ODBC gives a type as a number and names it beside, with its size and digits in columns
+            // that mean a length or a width for other types.
+            var declared = Text(row, "DATA_TYPE", "TYPE_NAME", "COLUMN_TYPE");
+            var coded = int.TryParse(declared, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
+                && Text(row, "TYPE_NAME").Length > 0;
+            if (coded)
+            {
+                declared = Text(row, "TYPE_NAME");
+            }
+
+            var sized = coded && AdoTypeMapping.Parse(declared).Name is "DECIMAL" or "NUMERIC" or "DEC";
             Add(columns, Key(tableSchema, table), Column(
                 table,
                 name,
-                Text(row, "DATA_TYPE", "TYPE_NAME", "COLUMN_TYPE"),
+                declared,
                 Flag(row, "IS_NULLABLE", "ALLOWDBNULL") ?? true,
-                (int)Number(row, "NUMERIC_PRECISION", "PRECISION", "COLUMN_PRECISION"),
-                (int)Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE"),
+                (int)(sized ? Number(row, "COLUMN_SIZE") : Number(row, "NUMERIC_PRECISION", "PRECISION", "COLUMN_PRECISION")),
+                (int)(sized ? Number(row, "DECIMAL_DIGITS") : Number(row, "NUMERIC_SCALE", "SCALE", "COLUMN_SCALE")),
                 Differing(differing, tableSchema, table, name),
-                TimePrecision(Reported(row, "DATETIME_PRECISION"), profile),
+                TimePrecision(Reported(row, coded ? "DECIMAL_DIGITS" : "DATETIME_PRECISION"), profile),
                 profile.FloatsAreDoubles));
         }
 
@@ -526,7 +541,7 @@ internal static class AdoDiscovery
 
         var count = (int)mine.Max(r => Number(r, "RestrictionNumber"));
         var at = mine.FirstOrDefault(r => Text(r, "RestrictionName") is var name
-            && (name.Contains("SCHEMA", StringComparison.OrdinalIgnoreCase) || name.Equals("OWNER", StringComparison.OrdinalIgnoreCase)));
+            && (name.Contains("SCHEM", StringComparison.OrdinalIgnoreCase) || name.Equals("OWNER", StringComparison.OrdinalIgnoreCase)));
         if (at is null || count < 1)
         {
             return null;
