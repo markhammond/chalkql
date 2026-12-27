@@ -382,6 +382,15 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         }
 
         await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(bare, "SELECT id FROM members"));
+
+        // A use of a column the policy refuses is refused in a description as it is in a run.
+        const string Tested = "SELECT id, national_id = @P0 AS confirmed FROM members";
+        await using var counter = await host.OpenAsync("u9");
+        var run = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(counter, Tested, ("@P0", "x")));
+        var described = await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(counter, $"set fmtonly on {Tested.Replace("@P0", "?", StringComparison.Ordinal)}\nset fmtonly off"));
+        Assert.Contains("main.members.national_id is population-only", run.Message, StringComparison.Ordinal);
+        Assert.Equal(run.Message, described.Message);
     }
 
     /// <summary>

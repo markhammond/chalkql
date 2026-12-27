@@ -151,7 +151,7 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
     /// Compiles the program and the socket factory it can be told to use into <paramref name="into"/>; returns
     /// the class path. Not run from its source: the driver looks the factory up on its own class path.
     /// </summary>
-    private static async Task<string> CompileAsync(string jar, string into)
+    internal static async Task<string> CompileAsync(string jar, string into)
     {
         var folder = Path.GetDirectoryName(Program())!;
         var start = new ProcessStartInfo(Jdk("javac"), ["-d", into, "-cp", jar, .. Directory.GetFiles(folder, "*.java")]) { RedirectStandardError = true };
@@ -182,7 +182,7 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
     /// The program, its clock in New York: a value shifted by the client's time zone would show, as it would
     /// not on a machine that keeps UTC.
     /// </summary>
-    private static Process Start(string classes)
+    internal static Process Start(string classes, string program = "JdbcProbe")
     {
         var start = new ProcessStartInfo(Jdk("java"))
         {
@@ -194,7 +194,7 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
         start.ArgumentList.Add("-Duser.timezone=America/New_York");
         start.ArgumentList.Add("-cp");
         start.ArgumentList.Add(classes);
-        start.ArgumentList.Add("JdbcProbe");
+        start.ArgumentList.Add(program);
         return Process.Start(start)!;
     }
 

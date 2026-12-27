@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Chalk.Client;
+using Chalk.Data;
 using Chalk.Entitlements;
 using Chalk.Sessions;
 using Microsoft.AspNetCore.Builder;
@@ -83,6 +84,31 @@ public sealed class TdsHost : IAsyncDisposable
     public static Task<TdsHost> StartAsync(EntitledEngine entitled, Func<TdsLoginAttempt, TdsLoginResult> login) =>
         StartAsync((services, options) => services.AddChalkTds(entitled, options), login, null, 0, contexts: true);
 
+    /// <summary>
+    /// An engine under an access policy, on 127.0.0.1 or on a Unix socket at <paramref name="path"/>. Each
+    /// caller's context is the one <paramref name="login"/> gave them, or what <paramref name="contextNow"/>
+    /// says when it is asked.
+    /// </summary>
+    internal static Task<TdsHost> StartAsync(
+        EntitledEngine entitled,
+        Func<TdsLoginAttempt, TdsLoginResult> login,
+        ChalkDataSourceOptions dataSource,
+        string? path = null,
+        Func<RequestContext?>? contextNow = null)
+    {
+        var logins = new ConcurrentQueue<TdsLoginAttempt>();
+        var module = new HostLogin(login, logins);
+        return StartAsync(
+            (services, options) => services.AddChalkTds(entitled, options),
+            module.Alone,
+            contextNow is null ? module.ContextFor : (_, _) => ValueTask.FromResult(contextNow()),
+            logins,
+            null,
+            path is null ? new IPEndPoint(IPAddress.Loopback, 0) : new UnixDomainSocketEndPoint(path),
+            [],
+            dataSource);
+    }
+
     /// <summary>A host with the modules a deployment has, and the services they need.</summary>
     public static Task<TdsHost> StartWithAsync(
         Action<IServiceCollection, ChalkTdsOptions> endpoint,
@@ -132,7 +158,8 @@ public sealed class TdsHost : IAsyncDisposable
         ConcurrentQueue<TdsLoginAttempt> logins,
         TimeSpan? loginTimeout,
         EndPoint listenOn,
-        IPNetwork[] balancers)
+        IPNetwork[] balancers,
+        ChalkDataSourceOptions? dataSource = null)
     {
         var certificate = Certificate();
         var log = new CapturedLog();
@@ -156,6 +183,7 @@ public sealed class TdsHost : IAsyncDisposable
             LoginTimeout = loginTimeout ?? TimeSpan.FromSeconds(30),
             Authentication = authentication,
             ContextFor = contextFor,
+            DataSource = dataSource,
         });
 
         var app = builder.Build();

@@ -2168,6 +2168,18 @@ call), and `DatabaseMetaData` in Microsoft's JDBC driver. A key, an index or a r
 caller may use each of its columns as a value. A table that is not theirs is answered as one there is not.
 Excel alone is not told of relations: it would add a column of related rows to every table it opens.
 
+`ContextFor` is asked again before every request, so a change in what a caller may see takes effect at their next
+statement, on a connection already open and for a statement already prepared.
+
+**One plan serves every caller** whose context has the same shape, as it does through ADO.NET. It cannot know who
+will run it, so it is made for the most restricted:
+
+- A column that the policy lets *any* caller only aggregate is refused as a value to all of them, those who may
+  read it included, and so is `SELECT *` over its table. Name the other columns.
+- An aggregate over such a column, withheld from one caller when a group is small, is withheld from all.
+
+No caller is given more than the policy gives them, and some are given less.
+
 ChalkQL's types arrive as SQL Server's nearest:
 
 | ChalkQL | SQL Server |

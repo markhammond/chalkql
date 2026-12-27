@@ -107,7 +107,7 @@ public sealed class ChalkConnection : DbConnection
     /// </summary>
     public RequestContext? PreparedFor
     {
-        get => _preparedFor ?? Context?.Shape();
+        get => _preparedFor ?? (_source is { Options.PlansForEachContext: true } ? Context : Context?.Shape());
         set => _preparedFor = value;
     }
 
