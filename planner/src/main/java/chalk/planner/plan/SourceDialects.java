@@ -698,6 +698,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect's driver sends a DECIMAL parameter as text, which the database then compares as
+   * text wherever nothing says it is a number (F512). Microsoft.Data.Sqlite does, since SQLite has no
+   * decimal: a double would lose digits.
+   */
+  public static boolean bindsDecimalsAsText(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite;
+  }
+
+  /**
    * Whether this dialect takes the remainder of a DECIMAL (F510). SQLite's {@code %} cuts both of its
    * operands to integers first, so {@code 7 % 2.5} is 1 there and not 2, and {@code 7 % 0.75} is a division
    * by zero, which is NULL there and not 0.25.
