@@ -68,6 +68,37 @@ internal static class TdsRequests
         return new TdsRpc(name, number, parameters);
     }
 
+    /// <summary>
+    /// The names in a statement's parameter declarations, in order: <c>@P0</c> and <c>@P1</c> of
+    /// <c>@P0 decimal(38,2),@P1 nvarchar(4000)</c>. The types are not read: a value carries its own.
+    /// </summary>
+    public static IReadOnlyList<string> DeclaredNames(string? declarations)
+    {
+        var names = new List<string>();
+        var text = declarations ?? string.Empty;
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i <= text.Length; i++)
+        {
+            if (i < text.Length && (text[i] != ',' || depth > 0))
+            {
+                depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+                continue;
+            }
+
+            var one = text[start..i].Trim();
+            if (one.Length > 0)
+            {
+                var end = one.IndexOfAny([' ', '\t', '\r', '\n']);
+                names.Add(end < 0 ? one : one[..end]);
+            }
+
+            start = i + 1;
+        }
+
+        return names;
+    }
+
     /// <summary>The message without the headers a request begins with: a transaction descriptor, and the like.</summary>
     private static ReadOnlySpan<byte> SkipHeaders(ReadOnlySpan<byte> payload)
     {

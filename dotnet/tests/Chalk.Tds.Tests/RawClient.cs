@@ -107,10 +107,10 @@ internal sealed class RawClient : IAsyncDisposable
         return Assert.Single(response.Errors);
     }
 
-    /// <summary>Logs in with the user name and the key, and expects to be let in.</summary>
-    public async Task LoginAsync()
+    /// <summary>Logs in with the user name and the key, or a key of the test's own, and expects to be let in.</summary>
+    public async Task LoginAsync(string? password = null)
     {
-        await _transport.WriteMessageAsync(TdsMessageType.Login, Login(integrated: false, federated: false, password: null), Ct);
+        await _transport.WriteMessageAsync(TdsMessageType.Login, Login(integrated: false, federated: false, password), Ct);
         var response = await ReadAsync();
         Assert.Empty(response.Errors);
         Assert.True(response.LoggedIn);
@@ -157,15 +157,47 @@ internal sealed class RawClient : IAsyncDisposable
 
         await SendAsync(TdsMessageType.Rpc, [.. Headers(), .. call.ToArray()], 0);
         return await ReadAsync();
+    }
 
-        static void Text(MemoryStream into, string value)
+    /// <summary>
+    /// Calls a procedure that runs a statement, with integer values that have no names, as Microsoft's JDBC
+    /// driver does. Running a statement again takes no text: its handle is the first of the values.
+    /// </summary>
+    public async Task<RawResponse> CallAsync(ushort procedure, string? sql, string? declarations, params int[] values)
+    {
+        var call = new MemoryStream();
+        call.Write([0xFF, 0xFF, (byte)procedure, 0, 0, 0]);
+        switch (procedure)
         {
-            // An unnamed nvarchar(4000) parameter.
-            var bytes = Encoding.Unicode.GetBytes(value);
-            into.Write([0x00, 0x00, 0xE7, 0x40, 0x1F, 0x09, 0x04, 0xD0, 0x00, 0x34]);
-            into.Write(BitConverter.GetBytes((ushort)bytes.Length));
-            into.Write(bytes);
+            case TdsRpc.ExecuteSql:
+                Text(call, sql!);
+                Text(call, declarations!);
+                break;
+            case TdsRpc.PrepareAndExecute:
+                // The handle, null and to be handed back; then the declarations before the statement.
+                call.Write([0x00, 0x01, 0x26, 4, 0]);
+                Text(call, declarations!);
+                Text(call, sql!);
+                break;
         }
+
+        foreach (var value in values)
+        {
+            call.Write([0x00, 0x00, 0x26, 4, 4]);
+            call.Write(BitConverter.GetBytes(value));
+        }
+
+        await SendAsync(TdsMessageType.Rpc, [.. Headers(), .. call.ToArray()], 0);
+        return await ReadAsync();
+    }
+
+    /// <summary>An unnamed nvarchar(4000) parameter.</summary>
+    private static void Text(MemoryStream into, string value)
+    {
+        var bytes = Encoding.Unicode.GetBytes(value);
+        into.Write([0x00, 0x00, 0xE7, 0x40, 0x1F, 0x09, 0x04, 0xD0, 0x00, 0x34]);
+        into.Write(BitConverter.GetBytes((ushort)bytes.Length));
+        into.Write(bytes);
     }
 
     /// <summary>Sends a message of any type, whole.</summary>

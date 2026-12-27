@@ -159,6 +159,41 @@ public sealed class RequestTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// The same with a reader that does not await, cancelled with rows already read: it fails, and never ends
+    /// as though the rows it had were all there were.
+    /// </summary>
+    [Fact]
+    public async Task A_cancel_part_way_through_a_result_is_never_its_end()
+    {
+        var valve = new Valve(pauseAt: 3_000);
+        await using var engine = await Gauges.EngineAsync(sidecar, valve);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        await using var command = new SqlCommand("SELECT Id, Val FROM gauge", connection);
+        var read = 0;
+
+        var running = Task.Run(
+            () =>
+            {
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    read++;
+                }
+            },
+            Ct);
+        await valve.Paused.Task.WaitAsync(Ct);
+        command.Cancel();
+        await host.SeenAsync("attention");
+        valve.Open();
+
+        var failure = await Assert.ThrowsAsync<SqlException>(() => running);
+        Assert.Contains("cancel", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.InRange(read, 1, Total - 1);
+        Assert.Equal([7, 70], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Id, Val FROM gauge WHERE Id = 7")));
+    }
+
+    /// <summary>
     /// A client that goes away while its statement runs, closed in order or killed, takes the statement
     /// with it: the source stops being read, and nothing runs on for nobody.
     /// </summary>

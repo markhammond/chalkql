@@ -129,7 +129,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
 
     private readonly PrefixedStream _socket = new(socket);
     private readonly TdsTransport _transport = new(Stream.Null);
-    private readonly Dictionary<int, string> _prepared = [];
+    private readonly Dictionary<int, PreparedStatement> _prepared = [];
     private int _nextHandle = 1;
     private SslStream? _tls;
     private string _subject = string.Empty;
@@ -483,9 +483,20 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
                 reading = _transport.ReadMessageAsync(stopping).AsTask();
             }
 
-            await Quietly(work).ConfigureAwait(false);
+            var answered = await work.ConfigureAwait(false);
             if (attention)
             {
+                // As SQL Server does it: what the statement had to say ends first, as a message of its own, and
+                // the acknowledgement is the next. A client may read for the second message once it has the
+                // first, and Microsoft's JDBC driver waits for ever when both are in one.
+                // The first carries no error mark: with one, Microsoft's .NET client reports a severe error in
+                // place of the cancel. Either client reports the cancel from the acknowledgement it asked for.
+                if (!answered)
+                {
+                    writer.Done(TdsWriter.DoneFinal, token: request.Type == TdsMessageType.Rpc ? (byte)0xFE : (byte)0xFD);
+                }
+
+                await _transport.WriteResponseAsync(writer.Buffer, final: true, stopping).ConfigureAwait(false);
                 writer.Done(TdsWriter.DoneAttention);
             }
 
@@ -505,19 +516,11 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         }
     }
 
-    private static async Task Quietly(Task work)
-    {
-        try
-        {
-            await work.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    /// <summary>Answers one request into <paramref name="writer"/>, sending whole packets as they fill; the caller sends what is left.</summary>
-    private async Task AnswerAsync(TdsMessage request, TdsWriter writer, CancellationToken ct)
+    /// <summary>
+    /// Answers one request into <paramref name="writer"/>, sending whole packets as they fill; the caller sends
+    /// what is left. False when it was stopped before its answer's end, which the caller then writes.
+    /// </summary>
+    private async Task<bool> AnswerAsync(TdsMessage request, TdsWriter writer, CancellationToken ct)
     {
         if (request.ResetsConnection)
         {
@@ -555,10 +558,13 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
                 default:
                     throw new TdsProtocolException($"A request of type 0x{request.Type:X2} is not one this server reads.");
             }
+
+            return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // An attention, or the connection going away: the caller finishes the response.
+            return false;
         }
         catch (Exception failure) when (failure is not TdsProtocolException and not IOException and not TdsStreamBroken)
         {
@@ -566,6 +572,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             server.Observe?.Invoke("error", message);
             writer.Error(TdsErrors.Number, 1, 16, message, server.Options.ServerName);
             writer.Done(TdsWriter.DoneError, token: request.Type == TdsMessageType.Rpc ? (byte)0xFE : (byte)0xFD);
+            return true;
         }
     }
 
@@ -578,19 +585,21 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         switch (call.Procedure)
         {
             case TdsRpc.ExecuteSql:
-                await RunAsync(Text(parameters, 0, "statement"), Values(parameters, 2), writer, inProcedure: true, ct).ConfigureAwait(false);
+                await RunAsync(Text(parameters, 0, "statement"), Values(parameters, 2, TdsRequests.DeclaredNames(Declarations(parameters))), writer, inProcedure: true, ct).ConfigureAwait(false);
                 break;
 
             case TdsRpc.PrepareAndExecute:
             {
                 var statement = Text(parameters, 2, "statement");
-                handle = Keep(statement);
-                await RunAsync(statement, Values(parameters, 3), writer, inProcedure: true, ct).ConfigureAwait(false);
+                var names = TdsRequests.DeclaredNames(Declarations(parameters));
+                handle = Keep(new PreparedStatement(statement, names));
+                await RunAsync(statement, Values(parameters, 3, names), writer, inProcedure: true, ct).ConfigureAwait(false);
                 break;
             }
 
             case TdsRpc.Prepare:
-                handle = Keep(Text(parameters, 2, "statement"));
+                handle = Keep(new PreparedStatement(
+                    Text(parameters, 2, "statement"), TdsRequests.DeclaredNames(Declarations(parameters))));
                 break;
 
             case TdsRpc.Execute:
@@ -600,7 +609,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
                     throw new TdsRefusal("The prepared statement's handle is not one this connection holds. Prepare the statement again.");
                 }
 
-                await RunAsync(statement, Values(parameters, 1), writer, inProcedure: true, ct).ConfigureAwait(false);
+                await RunAsync(statement.Text, Values(parameters, 1, statement.Names), writer, inProcedure: true, ct).ConfigureAwait(false);
                 break;
             }
 
@@ -627,7 +636,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         writer.Done(TdsWriter.DoneFinal, token: 0xFE);
     }
 
-    private int Keep(string statement)
+    private int Keep(PreparedStatement statement)
     {
         if (_prepared.Count >= 256)
         {
@@ -636,7 +645,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
 
         var handle = _nextHandle++;
         _prepared[handle] = statement;
-        server.Observe?.Invoke("prepare", statement);
+        server.Observe?.Invoke("prepare", statement.Text);
         return handle;
     }
 
@@ -645,8 +654,33 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             ? text
             : throw new TdsRefusal($"The procedure call carries no {what}.");
 
-    private static IReadOnlyList<TdsParameter> Values(IReadOnlyList<TdsParameter> parameters, int from) =>
-        parameters.Count > from ? [.. parameters.Skip(from)] : [];
+    /// <summary>What a call says its statement's parameters are, each as its name and its type; null when it says nothing.</summary>
+    private static string? Declarations(IReadOnlyList<TdsParameter> parameters) =>
+        parameters.Count > 1 ? parameters[1].Value as string : null;
+
+    /// <summary>
+    /// The values a call gives its statement's parameters, from the call's parameter at <paramref name="from"/>
+    /// on. One that arrives without a name, as Microsoft's JDBC driver sends them all, is for the parameter
+    /// declared in its place.
+    /// </summary>
+    private static IReadOnlyList<TdsParameter> Values(IReadOnlyList<TdsParameter> parameters, int from, IReadOnlyList<string> names)
+    {
+        var values = new List<TdsParameter>();
+        for (var i = from; i < parameters.Count; i++)
+        {
+            var value = parameters[i];
+            var place = i - from;
+            values.Add(
+                value.Name.Length > 0 ? value
+                : place < names.Count ? value with { Name = names[place] }
+                : throw new TdsRefusal($"The call gives value {place + 1} without a name, and declares {names.Count} parameters."));
+        }
+
+        return values;
+    }
+
+    /// <summary>A statement a client prepared: its text, and its parameters' names in the order they were declared.</summary>
+    private sealed record PreparedStatement(string Text, IReadOnlyList<string> Names);
 
     /// <summary>Runs one statement and writes its result: its columns, its rows as they are produced, and how many there were.</summary>
     private async Task RunAsync(string sql, IReadOnlyList<TdsParameter> values, TdsWriter writer, bool inProcedure, CancellationToken ct)
