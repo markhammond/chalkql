@@ -589,3 +589,4 @@ Chalk.Sources.SourceTimeLimit.QueryTimeout = 0 -> Chalk.Sources.SourceTimeLimit
 Chalk.Sources.SourceTimeoutException.Limit.get -> Chalk.Sources.SourceTimeLimit
 Chalk.Sources.SourceTimeoutException.SourceTimeoutException(string! sourceId, string! subject, Chalk.Sources.SourceTimeLimit limit, System.TimeSpan? timeout, bool whileOpening, System.Exception? innerException = null) -> void
 Chalk.Sources.SourceTimeoutException.WhileOpening.get -> bool
+override Chalk.Sources.SourceExecutionException.SqlState.get -> string?

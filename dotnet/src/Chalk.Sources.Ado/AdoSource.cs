@@ -551,7 +551,21 @@ public sealed class AdoSource : ISourceRuntime
                 SourceId, subject, SourceTimeLimit.Connection, timeout, whileOpening, failure);
         }
 
-        return new SourceExecutionException(SourceId, subject, failure);
+        return new SourceExecutionException(SourceId, subject, failure, DeclaredState(failure));
+    }
+
+    /// <summary>The SQLSTATE the host's <see cref="AdoProviderTraits.SqlState"/> reads from a failure, or null.</summary>
+    private string? DeclaredState(Exception? failure)
+    {
+        for (var at = failure; at is not null && _traits?.SqlState is { } read; at = at.InnerException)
+        {
+            if (at is DbException database && read(database) is { Length: > 0 } state)
+            {
+                return state;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -572,7 +586,7 @@ public sealed class AdoSource : ISourceRuntime
             }
 
             if (at is DbException database
-                && (database.SqlState == QueryCanceled || _traits?.IsTimeout?.Invoke(database) == true))
+                && ((_traits?.SqlState?.Invoke(database) ?? database.SqlState) == QueryCanceled || _traits?.IsTimeout?.Invoke(database) == true))
             {
                 return true;
             }

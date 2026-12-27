@@ -139,3 +139,5 @@ Chalk.Sources.Ado.AdoDiscoveredTable.Refused.get -> System.Collections.Generic.I
 Chalk.Sources.Ado.AdoDiscoveredTable.Refused.init -> void
 Chalk.Sources.Ado.AdoDiscoveredTable.RemoteName.get -> string!
 Chalk.Sources.Ado.AdoDiscoveredTable.RemoteName.init -> void
+Chalk.Sources.Ado.AdoProviderTraits.SqlState.get -> System.Func<System.Data.Common.DbException!, string?>?
+Chalk.Sources.Ado.AdoProviderTraits.SqlState.init -> void
