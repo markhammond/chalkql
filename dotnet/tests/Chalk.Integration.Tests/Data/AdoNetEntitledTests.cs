@@ -87,6 +87,103 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A plan that carries one principal's values is refused to the next. Left on the connection when its context
+    /// changed, it once gave the second the first's rows.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_set_for_another_principal_is_refused()
+    {
+        var (desk, entitled) = await DeskAsync();
+        await using var _ = desk;
+        await using var __ = entitled;
+        await using var connection = entitled.OpenConnection();
+        connection.Context = connection.PreparedFor = DeskOf(1);
+        Assert.Equal([1, 7], await IdsAsync(connection));
+
+        connection.Context = DeskOf(0);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => IdsAsync(connection));
+        Assert.StartsWith("ChalkConnection.PreparedFor gives 'desk' a value that is not the one in Context", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(1, entitled.CachedStatements);
+
+        connection.Context = DeskOf(0).With("team", 5);
+        refused = await Assert.ThrowsAsync<InvalidOperationException>(() => IdsAsync(connection));
+        Assert.Contains("PreparedFor", refused.Message, StringComparison.Ordinal);
+
+        connection.PreparedFor = null;
+        connection.Context = DeskOf(0);
+        Assert.Equal([4, 10], await IdsAsync(connection));
+    }
+
+    /// <summary>With the context cleared there is nobody to run for, and the plan does not run as the last principal.</summary>
+    [Fact]
+    public async Task A_plan_set_for_a_principal_is_refused_once_the_context_is_cleared()
+    {
+        var (desk, entitled) = await DeskAsync();
+        await using var _ = desk;
+        await using var __ = entitled;
+        await using var connection = entitled.OpenConnection();
+        connection.Context = connection.PreparedFor = DeskOf(1);
+        Assert.Equal([1, 7], await IdsAsync(connection));
+
+        connection.Context = null;
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => IdsAsync(connection));
+        Assert.StartsWith("ChalkConnection.PreparedFor gives 'desk', which Context does not", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The same values are the same principal: in another object, and with a list's rows in another order or
+    /// repeated, since a host may tidy a list so that more principals share a plan.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_set_for_the_same_values_runs()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var desk = await AdoNetDesk.CreateAsync(
+            sidecar, entitlement: new TableEntitlementDescriptor { RowPredicate = "Desk IN (@ctx.desks)" });
+        await using var entitled = desk.Engine.WithEntitlements().AsDataSource();
+        await using var connection = entitled.OpenConnection();
+        connection.Context = DesksOf(1, 0);
+        connection.PreparedFor = DesksOf(0, 1);
+        Assert.Equal([1, 4, 7, 10], await IdsAsync(connection));
+        connection.PreparedFor = DesksOf(0, 1, 1);
+        Assert.Equal([1, 4, 7, 10], await IdsAsync(connection));
+
+        connection.PreparedFor = DesksOf(0);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => IdsAsync(connection));
+        Assert.Contains("'desks'", refused.Message, StringComparison.Ordinal);
+        connection.PreparedFor = DesksOf(0, 1, 2);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => IdsAsync(connection));
+    }
+
+    /// <summary>
+    /// Each run is audited with its own actor and purpose. A plan that carries its values serves every request
+    /// with the same ones, and once put the first request's name to them all.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Each_run_of_a_shared_plan_is_audited_as_who_ran_it(bool carriesValues)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var audit = new RecordingAudit();
+        await using var desk = await AdoNetDesk.CreateAsync(
+            sidecar, entitlement: new TableEntitlementDescriptor { RowPredicate = "Desk IN (@ctx.desks)" });
+        await using var entitled = desk.Engine.WithEntitlements(audit: audit).AsDataSource();
+        await using var connection = entitled.OpenConnection();
+        foreach (var (actor, purpose) in new[] { ("alice", "billing"), ("bob", "a fraud review"), ("", "") })
+        {
+            var context = connection.Context = DesksOf([1], actor, purpose);
+            connection.PreparedFor = carriesValues ? context : null;
+            Assert.Equal([1, 7], await IdsAsync(connection));
+        }
+
+        Assert.Equal(1, entitled.CachedStatements);
+        Assert.Equal(
+            [("alice", "billing", 1), ("bob", "a fraud review", 1), ("", "", 1)],
+            audit.Events.Select(e => (e.Actor, e.Purpose, e.ContextListRowCounts["desks"])));
+    }
+
+    /// <summary>
     /// A statement over a table the policy reads the context for is refused without one, as a
     /// <see cref="DbException"/> carrying the code a host branches on.
     /// </summary>
@@ -130,6 +227,30 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
         Assert.Equal(["Id", "Symbol"], reader.GetColumnSchema().Select(c => c.ColumnName));
     }
 
+    private static RequestContext DesksOf(params int[] desks) => DesksOf(desks, actor: "", purpose: "");
+
+    private static RequestContext DesksOf(int[] desks, string actor, string purpose) => new()
+    {
+        Lists = new Dictionary<string, ContextRelation>
+        {
+            ["desks"] = new()
+            {
+                Columns = ["desk"],
+                Rows = [.. desks.Select(d => (IReadOnlyList<object?>)[d])],
+                ColumnTypes = [ChalkType.Int32()],
+            },
+        },
+        Actor = actor,
+        Purpose = purpose,
+    };
+
+    private sealed class RecordingAudit : IEntitlementsAudit
+    {
+        public List<EntitlementsAuditEvent> Events { get; } = [];
+
+        public void Executed(EntitlementsAuditEvent audited) => Events.Add(audited);
+    }
+
     private static async Task<List<int>> IdsAsync(ChalkDataSource source, RequestContext context, bool foldValues = false)
     {
         await using var connection = await source.OpenConnectionAsync(Ct);
@@ -139,6 +260,11 @@ public sealed class AdoNetEntitledTests(SharedSidecar sidecar)
             connection.PreparedFor = context;
         }
 
+        return await IdsAsync(connection);
+    }
+
+    private static async Task<List<int>> IdsAsync(ChalkConnection connection)
+    {
         await using var command = new ChalkCommand(BySymbol, connection);
         command.Parameters.AddWithValue("skip", "GBP");
         var ids = new List<int>();

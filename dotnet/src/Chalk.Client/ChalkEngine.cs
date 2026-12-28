@@ -69,6 +69,12 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     private long _shapeEpoch;
 
     /// <summary>
+    /// The epoch a policy last moved at (<see cref="PolicyRoutes"/>): no plan from before it runs, whatever
+    /// tables it reads. Written only under the refresh lock.
+    /// </summary>
+    private long _policyEpoch;
+
+    /// <summary>
     /// The epoch at which each table's shape last changed (D271 (d)). Replaced wholesale under the
     /// refresh lock and never mutated in place, so a reader sees one consistent map; a table absent
     /// from it has never changed shape since the engine was created, and a table the catalog no
@@ -1927,11 +1933,27 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         PreparedQuery query,
         RequestContext? context,
         IReadOnlyDictionary<string, object?> parameters,
-        CancellationToken ct)
+        CancellationToken ct,
+        RequestContext? request = null)
     {
         RequireNamed(query);
         var (values, clock) = Named(query, parameters);
-        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock);
+        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock, request: request);
+    }
+
+    /// <summary>
+    /// The same for <c>?</c> and <c>$n</c> parameters: <paramref name="context"/> for a statement that binds
+    /// its values at each run, or <paramref name="request"/>, whose run it is, for one that carries them.
+    /// </summary>
+    internal ValueTask<QueryExecution> ExecutePositionalAsync(
+        PreparedQuery query,
+        RequestContext? context,
+        IReadOnlyList<object?>? parameters,
+        CancellationToken ct,
+        RequestContext? request)
+    {
+        var (values, clock) = Positional(query, parameters);
+        return query.ExecuteAsync(values, context, arena: null, ct, clockParameter: clock, request: request);
     }
 
     /// <summary>
@@ -2291,6 +2313,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             _shapeVersion = nextShapeVersion;
             Volatile.Write(ref _tableShapeEpochs, epochs);
             Volatile.Write(ref _shapeEpoch, next.Epoch);
+            if (PolicyRoutes.Moved(current, next, changed, removed))
+            {
+                Volatile.Write(ref _policyEpoch, next.Epoch);
+            }
         }
         else
         {
@@ -3084,6 +3110,12 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 plan.ContextId, plan.CatalogEpoch, Catalog.ContextId, Catalog.Epoch);
         }
 
+        if (plan.CatalogEpoch < Volatile.Read(ref _policyEpoch))
+        {
+            throw new StalePlanException(
+                plan.ContextId, plan.CatalogEpoch, Catalog.ContextId, Catalog.Epoch);
+        }
+
         if (tables is null)
         {
             // No honest list of tables (a pushed query whose subtree is absent): the whole catalog's
@@ -3110,8 +3142,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether a plan is still one this engine may run: the same catalog, and no table <em>it
-    /// reads</em> changed shape since it was planned (D260 §2, per table since D271 (d)). A refresh
+    /// Whether a plan is still one this engine may run: the same catalog, the same access policies, and
+    /// no table <em>it reads</em> changed shape since it was planned (D260 §2, per table since D271 (d)). A refresh
     /// that replaced rows or moved statistics leaves every shape where it was, and a refresh that
     /// changed one table's shape strands only the plans that read that table — the compiled plan
     /// holds column positions and source references for the tables it reads, and nothing else.
@@ -3121,6 +3153,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// <inheritdoc cref="IsCurrent(Plan)"/>
     internal bool IsCurrent(Plan plan, IReadOnlyList<TableKey>? tables) =>
         string.Equals(plan.ContextId, Catalog.ContextId, StringComparison.Ordinal)
+        && plan.CatalogEpoch >= Volatile.Read(ref _policyEpoch)
         && (tables is null
             ? SharedShapesCurrent() && plan.CatalogEpoch >= ShapeEpoch
             : StaleTable(plan, tables) is null);

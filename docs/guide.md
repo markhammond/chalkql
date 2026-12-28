@@ -1782,10 +1782,12 @@ connection.Context = principalContext;
 
 Each command is prepared for `connection.PreparedFor`, which is the context's shape unless you
 set it, so every principal of one shape shares one plan and runs it with its own values. Set
-`PreparedFor` to the context itself to fold its values into the plan, or to `Context.Shape(names)`
-to leave only those names open (see [Binding the context](#binding-the-context)). The policy's
-rules hold unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes`
-schema collections are refused under a policy, since nothing yet says which tables and columns a
+`PreparedFor` to the context itself to fold its values into the plan, or to
+`Context.Shape(names)` to leave only those names open (see [Binding the
+context](#binding-the-context)). Set it again whenever `Context` changes, or to null: a command
+whose `PreparedFor` carries another caller's values is refused. The policy's rules hold
+unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes` schema
+collections are refused under a policy, since nothing yet says which tables and columns a
 context may read across the whole catalog: a statement's shape says what it may read.
 
 **What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes

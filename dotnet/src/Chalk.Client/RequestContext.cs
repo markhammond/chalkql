@@ -338,6 +338,83 @@ public sealed class RequestContext
         };
     }
 
+    /// <summary>These values under <paramref name="request"/>'s purpose and actor.</summary>
+    internal RequestContext RequestedBy(RequestContext request) => new()
+    {
+        ShapeOnly = ShapeOnly,
+        Scalars = Scalars,
+        ScalarTypes = ScalarTypes,
+        Lists = Lists,
+        Relations = Relations,
+        FoldMaxRows = FoldMaxRows,
+        Purpose = request.Purpose,
+        Actor = request.Actor,
+    };
+
+    /// <summary>
+    /// Refuses a plan that carries <paramref name="prepared"/>'s values for a run that is this context's, unless
+    /// they are the same values: the plan gives the rows of whoever it was prepared for. The order of rows is no
+    /// part of a list's or a relation's value, nor is how often a list has one.
+    /// </summary>
+    /// <param name="prepared">What the plan is prepared for.</param>
+    /// <param name="what">Where the host set it, for the refusal, which names the entry and never its value.</param>
+    internal void EnsureSameValuesAs(RequestContext prepared, string what)
+    {
+        if (ReferenceEquals(this, prepared)
+            || string.Equals(CanonicalHash, prepared.CanonicalHash, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var own = ComparableValues();
+        var carried = prepared.ComparableValues();
+        foreach (var entry in own.Keys.Union(carried.Keys).OrderBy(e => e.Name, StringComparer.Ordinal))
+        {
+            if (!own.TryGetValue(entry, out var value))
+            {
+                throw Refused($"gives '{entry.Name}', which Context does not bind");
+            }
+
+            if (!carried.TryGetValue(entry, out var other))
+            {
+                throw Refused($"leaves out '{entry.Name}', which Context binds");
+            }
+
+            if (!string.Equals(value, other, StringComparison.Ordinal))
+            {
+                throw Refused($"gives '{entry.Name}' a value that is not the one in Context");
+            }
+        }
+
+        InvalidOperationException Refused(string how) => new(
+            $"{what} {how}. A plan that carries values gives the rows of the caller it was prepared for, so "
+            + "nothing was run. Set it again whenever Context changes, or set it to null.");
+    }
+
+    /// <summary>Each entry's type and value as text: rows in one order, and a list's each once.</summary>
+    private Dictionary<(string Name, ContextRelationKind? Kind), string> ComparableValues()
+    {
+        var values = new Dictionary<(string Name, ContextRelationKind? Kind), string>();
+        if (ToProto() is not { } bound)
+        {
+            return values;
+        }
+
+        foreach (var scalar in bound.Scalars)
+        {
+            values[(scalar.Name, null)] = scalar.ToString();
+        }
+
+        foreach (var relation in bound.Relations)
+        {
+            var rows = relation.Rows.Select(r => r.ToString());
+            rows = relation.Kind == ContextRelationKind.List ? rows.Distinct(StringComparer.Ordinal) : rows;
+            values[(relation.Name, relation.Kind)] = string.Join('\n', rows.Order(StringComparer.Ordinal).Prepend(relation.RowType.ToString()));
+        }
+
+        return values;
+    }
+
     private void RefuseShapeOnly(string name)
     {
         if (ShapeOnly)

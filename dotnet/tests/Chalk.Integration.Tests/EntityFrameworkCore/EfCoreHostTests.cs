@@ -145,6 +145,29 @@ public sealed class EfCoreHostTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A plan set for one principal with SetChalkPreparedFor is refused to the next, and does not give them the
+    /// first's rows: a DbContext whose principal changes changes both, or sets the first back to null.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_set_for_another_principal_is_refused()
+    {
+        var (desk, entitled) = await EntitledAsync();
+        await using var _ = desk;
+        await using var __ = entitled;
+        await using var db = new TradesContext(new DbContextOptionsBuilder<TradesContext>().UseChalk(entitled).Options);
+        db.Database.SetChalkContext(DeskOf(1));
+        db.Database.SetChalkPreparedFor(DeskOf(1));
+        Assert.Equal(Ids(1), await db.Trades.Select(t => t.Id).OrderBy(i => i).ToListAsync(Ct));
+
+        db.Database.SetChalkContext(DeskOf(0));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => db.Trades.Select(t => t.Id).OrderBy(i => i).ToListAsync(Ct));
+        Assert.StartsWith("ChalkConnection.PreparedFor gives '", refused.Message, StringComparison.Ordinal);
+
+        db.Database.SetChalkPreparedFor(null);
+        Assert.Equal(Ids(0), await db.Trades.Select(t => t.Id).OrderBy(i => i).ToListAsync(Ct));
+    }
+
+    /// <summary>
     /// A pooled context forgets its principal when it goes back to its pool (D382): the next request that sets
     /// none is refused, ContextRequired, rather than served as the last principal.
     /// </summary>
