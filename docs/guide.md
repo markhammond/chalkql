@@ -2436,7 +2436,7 @@ These forms of its own are read too:
 | `GETDATE()`, `SYSDATETIME()` | The time now in UTC, as on a SQL Server set to UTC. `GETUTCDATE()` and `SYSUTCDATETIME()` give the same |
 | `DATEDIFF(day, a, b)` | How many midnights are between them. Also by year, quarter, month, hour, minute and second. `week` is refused |
 | `ISNULL(a, b)` | `b` where `a` is `NULL`, converted to the type of `a` |
-| `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | `b` must be a value that is never `NULL`, such as `ISNULL(b, 0)` |
+| `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | A row where `b` is `NULL` comes first when ascending, and last when descending |
 | `YEAR`, `MONTH`, `DAY`, `IIF`, `CHARINDEX`, `TRY_CONVERT`, `!=` | As in SQL Server |
 
 What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between

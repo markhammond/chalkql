@@ -65,6 +65,15 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         Assert.Contains(up, r => r[0] is not null);
         Assert.Equal(up.OrderBy(r => (int?)r[0]).ThenBy(r => (int)r[1]!), up);
         Assert.Equal(up.OrderByDescending(r => (int?)r[0]).ThenBy(r => (int)r[1]!).Select(r => r[1]), down.Select(r => r[1]));
+
+        // In a list as well, where the rows it withholds the column from are at the end NULL is at.
+        var withheld = up.Where(r => r[0] is null).Select(r => (int)r[1]!).Order().ToList();
+        Assert.Equal(withheld, (await ListedAsync(" ASC")).Take(withheld.Count).Order());
+        Assert.Equal(withheld, (await ListedAsync(" DESC")).TakeLast(withheld.Count).Order());
+
+        async Task<IEnumerable<int>> ListedAsync(string direction) => ((string)Assert.Single(await TdsHost.QueryAsync(
+                connection, "SELECT STRING_AGG(CAST(id AS varchar(10)), ',') WITHIN GROUP (ORDER BY org_id" + direction + ") FROM orders"))[0]!)
+            .Split(',').Select(id => int.Parse(id, CultureInfo.InvariantCulture)).ToList();
     }
 
     [Fact]
