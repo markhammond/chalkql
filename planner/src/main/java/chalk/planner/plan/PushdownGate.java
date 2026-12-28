@@ -1111,6 +1111,7 @@ public final class PushdownGate {
         && !unsupportedFunctions.contains(id)
         && !answersOverBytesOtherwise(call, id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
+        && !answersBitsOtherwise(call, id)
         && !divisorMayBeZeroThere(call)
         && !answersADecimalOtherwise(call)
         && !dividesAnInterval(call)
@@ -1231,6 +1232,20 @@ public final class PushdownGate {
   private boolean truncatesAsChalkDoes(RexCall call) {
     return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
         || SourceDialects.truncatesAsChalkDoes(dialect(), call);
+  }
+
+  /**
+   * D434: a bitwise function goes to a SQL source only where its dialect was measured to have it
+   * ({@link SourceDialects#answersBitsAsChalkDoes}). A source that interprets the pushed plan evaluates
+   * it as the IR says, so it is not asked.
+   */
+  private boolean answersBitsOtherwise(RexCall call, FunctionId id) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && switch (id) {
+          case FUNCTION_ID_BIT_AND, FUNCTION_ID_BIT_OR, FUNCTION_ID_BIT_XOR, FUNCTION_ID_BIT_NOT ->
+              !SourceDialects.answersBitsAsChalkDoes(dialect(), call.getOperator());
+          default -> false;
+        };
   }
 
   /**

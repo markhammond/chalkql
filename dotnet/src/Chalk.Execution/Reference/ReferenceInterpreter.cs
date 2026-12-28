@@ -547,6 +547,11 @@ internal sealed class ReferenceInterpreter
                 or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Arithmetic.Unary(call.Function, operands, type),
 
+            FunctionId.BitAnd => (long)operands[0]! & (long)operands[1]!,
+            FunctionId.BitOr => (long)operands[0]! | (long)operands[1]!,
+            FunctionId.BitXor => (long)operands[0]! ^ (long)operands[1]!,
+            FunctionId.BitNot => ~(long)operands[0]!,
+
             // F308: over FP64, following IEEE 754, whatever numeric kind the operands are.
             FunctionId.Ln => Math.Log(AsDouble(operands[0]!)),
             FunctionId.Log10 => Math.Log10(AsDouble(operands[0]!)),

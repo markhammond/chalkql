@@ -39,6 +39,9 @@ public final class OperandCoercion {
           FunctionId.FUNCTION_ID_DIVIDE,
           FunctionId.FUNCTION_ID_MODULUS,
           FunctionId.FUNCTION_ID_POWER,
+          FunctionId.FUNCTION_ID_BIT_AND,
+          FunctionId.FUNCTION_ID_BIT_OR,
+          FunctionId.FUNCTION_ID_BIT_XOR,
           FunctionId.FUNCTION_ID_NULLIF,
           FunctionId.FUNCTION_ID_COALESCE);
 
