@@ -9,6 +9,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlIntervalLiteral;
+import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.type.InferTypes;
@@ -35,6 +36,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *
  * <p>The plan is then the one {@code CAST(? AS TIMESTAMP(…))} gives, so where the arithmetic runs is
  * decided as it is for that: a source evaluates it only when its dialect can, and Chalk otherwise.
+ *
+ * <p>A function whose answer is of its datetime argument's type is followed the same way (F500): {@code
+ * ts >= DATE_TRUNC('month', ?)}, {@code FLOOR(? TO DAY)} and {@code TIMESTAMPADD(DAY, 1, ?)}. And {@code
+ * TIMESTAMPDIFF(HOUR, ?, ts)} counts between two datetimes, so one takes the other's type.
  */
 final class ParameterBesideInterval {
   private final Map<Integer, RelDataType> types = new HashMap<>();
@@ -57,23 +62,25 @@ final class ParameterBesideInterval {
       RelDataType inferred,
       Function<SqlNode, @Nullable RelDataType> derive,
       Predicate<SqlDynamicParam> declared) {
-    if (isArithmetic(call)) {
+    if (moves(call)) {
       if (SqlTypeUtil.isDatetime(inferred)) {
         assign(call, inferred, derive, declared);
       }
       return;
     }
 
-    if (call.getOperator().getOperandTypeInference() != InferTypes.FIRST_KNOWN) {
+    boolean counts = isNamed(call, "TIMESTAMPDIFF");
+    if (!counts && call.getOperator().getOperandTypeInference() != InferTypes.FIRST_KNOWN) {
       return;
     }
 
-    // Nothing is derived unless an operand is arithmetic holding a parameter: a statement without
-    // one is validated exactly as it was.
+    // Nothing is derived unless an operand moves a parameter, or is one that is counted from: a
+    // statement without one is validated exactly as it was.
     List<@Nullable SqlNode> operands = call.getOperandList();
     boolean candidate = false;
     for (SqlNode operand : operands) {
-      if (operand instanceof SqlCall arithmetic && isArithmetic(arithmetic) && holdsParameter(arithmetic)) {
+      if ((counts && operand instanceof SqlDynamicParam)
+          || (operand instanceof SqlCall moved && moves(moved) && holdsParameter(moved))) {
         candidate = true;
         break;
       }
@@ -99,8 +106,9 @@ final class ParameterBesideInterval {
     }
 
     for (SqlNode operand : operands) {
-      if (operand instanceof SqlCall arithmetic && isArithmetic(arithmetic)) {
-        assign(arithmetic, datetime, derive, declared);
+      if ((counts && operand instanceof SqlDynamicParam)
+          || (operand instanceof SqlCall moved && moves(moved))) {
+        assign(operand, datetime, derive, declared);
       }
     }
   }
@@ -126,14 +134,20 @@ final class ParameterBesideInterval {
         && !node.isA(SqlKind.QUERY);
   }
 
-  /** Follows the datetime side of nested arithmetic to a parameter there, and types it. */
+  /** Follows the datetime side of what moves it to a parameter there, and types it. */
   private void assign(
-      SqlCall arithmetic,
+      SqlNode moved,
       RelDataType datetime,
       Function<SqlNode, @Nullable RelDataType> derive,
       Predicate<SqlDynamicParam> declared) {
-    SqlNode node = arithmetic;
-    while (node instanceof SqlCall call && isArithmetic(call)) {
+    SqlNode node = moved;
+    while (node instanceof SqlCall call && moves(call)) {
+      SqlNode argument = datetimeArgument(call);
+      if (argument != null) {
+        node = argument;
+        continue;
+      }
+
       SqlNode left = call.operand(0);
       SqlNode right = call.operand(1);
       if (isInterval(right, derive)) {
@@ -148,6 +162,28 @@ final class ParameterBesideInterval {
     if (node instanceof SqlDynamicParam parameter && !declared.test(parameter)) {
       types.putIfAbsent(parameter.getIndex(), datetime);
     }
+  }
+
+  /** Whether {@code call} answers a datetime of the type of the one it is given. */
+  private static boolean moves(SqlCall call) {
+    return isArithmetic(call) || datetimeArgument(call) != null;
+  }
+
+  /** The argument whose type a datetime function answers in, or null for any other call. */
+  private static @Nullable SqlNode datetimeArgument(SqlCall call) {
+    if ((call.getKind() == SqlKind.FLOOR || call.getKind() == SqlKind.CEIL)
+        && call.operandCount() == 2
+        && call.operand(1) instanceof SqlIntervalQualifier) {
+      return call.operand(0);
+    }
+    if (isNamed(call, "DATE_TRUNC") && call.operandCount() == 2) {
+      return call.operand(1);
+    }
+    return isNamed(call, "TIMESTAMPADD") && call.operandCount() == 3 ? call.operand(2) : null;
+  }
+
+  private static boolean isNamed(SqlCall call, String function) {
+    return call.getOperator().getName().equalsIgnoreCase(function);
   }
 
   private static boolean isArithmetic(SqlCall call) {
