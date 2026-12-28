@@ -39,12 +39,6 @@ public abstract class NorthwindMiscellaneousQueryChalkTestBase<TFixture> : North
     public override Task Complex_nested_query_doesnt_try_binding_to_grandparent_when_parent_returns_complex_result(bool async)
         => ChalkRefusals.AssertRefused(() => base.Complex_nested_query_doesnt_try_binding_to_grandparent_when_parent_returns_complex_result(async), "a LATERAL sub-query that constrains");
 
-    public override Task Select_expression_datetime_add_month(bool async)
-        => ChalkRefusals.AssertRefused(() => base.Select_expression_datetime_add_month(async), "month arithmetic is not implemented");
-
-    public override Task Select_expression_date_add_year(bool async)
-        => ChalkRefusals.AssertRefused(() => base.Select_expression_date_add_year(async), "month arithmetic is not implemented");
-
 
     public override Task Client_code_using_instance_in_anonymous_type(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.Client_code_using_instance_in_anonymous_type(async), "The client projection contains a reference to a constant expression");

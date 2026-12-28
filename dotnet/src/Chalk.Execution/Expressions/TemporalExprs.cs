@@ -377,6 +377,63 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
 }
 
 /// <summary>
+/// <c>temporal ± INTERVAL_YEAR</c>: a DATE, TIMESTAMP or TIMESTAMP_TZ moved by whole months, its time of
+/// day kept and its day of the month held to the last of a shorter month. A TIMESTAMP_TZ moves in UTC,
+/// which it is stored in.
+/// </summary>
+internal sealed class TemporalMonthsExpr : VectorExprBase
+{
+    private readonly IVectorExpr _temporal;
+    private readonly IVectorExpr _months;
+    private readonly bool _subtract;
+
+    public TemporalMonthsExpr(ChalkType type, IVectorExpr temporal, IVectorExpr months, bool subtract)
+        : base(type)
+    {
+        _temporal = temporal;
+        _months = months;
+        _subtract = subtract;
+    }
+
+    public override Vector Evaluate(EvalContext context)
+    {
+        var temporal = _temporal.Evaluate(context);
+        var interval = _months.Evaluate(context);
+        var length = context.Length;
+        var nulls = IntersectValidity(length, temporal, interval, context.SelectionMask);
+        var valid = Scratch.CurrentValidity(length);
+        var date = Type.Kind == TypeKind.Date;
+        var days = date ? Scratch.Values<int>(length) : default;
+        var stamps = date ? default : Scratch.Values<long>(length);
+        var unitsPerDay = date ? 1 : checked(CivilTime.SecondsPerDay * TemporalLanes.UnitsPerSecond(Type));
+        var months = Lanes<int>.From(interval);
+
+        for (var i = 0; i < length; i++)
+        {
+            var moved = 0L;
+            if (valid.IsEmpty || BitUtility.GetBit(valid, i))
+            {
+                var value = TemporalDifference.At(temporal, Type, i);
+                var day = CivilTime.FloorDiv(value, unitsPerDay);
+                var to = CivilTime.AddMonths(checked((int)day), _subtract ? -(long)months[i] : months[i]);
+                moved = checked((to * unitsPerDay) + (value - (day * unitsPerDay)));
+            }
+
+            if (date)
+            {
+                days[i] = (int)moved;
+            }
+            else
+            {
+                stamps[i] = moved;
+            }
+        }
+
+        return Scratch.Finish(length, nulls);
+    }
+}
+
+/// <summary>
 /// <c>FLOOR(temporal TO unit)</c>: truncates towards the past, which for a pre-1970 timestamp means
 /// towards more negative storage. The result keeps the operand's type.
 /// </summary>

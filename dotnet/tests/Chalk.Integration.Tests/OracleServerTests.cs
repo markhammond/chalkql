@@ -673,8 +673,8 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 
     /// <summary>
     /// An interval bound is the one written out: Oracle too takes a plain number beside a date for days,
-    /// and a count of months is a plain number. A day the month has not, such as 31 March less a month,
-    /// Oracle refuses with ORA-01839, as it does for months written out over a column.
+    /// and a count of months is a plain number. A month before 31 March, which Oracle's own interval has
+    /// no answer for, is the last of February.
     /// </summary>
     [Fact]
     public async Task An_interval_bound_is_as_long_as_one_written_out()
@@ -685,7 +685,7 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         var ct = TestContext.Current.CancellationToken;
         foreach (var (where, value, written, type) in new (string, object, string, ChalkType)[]
         {
-            ("d > DATE '2026-03-28' - @x", 1, "INTERVAL '1' MONTH", ChalkType.IntervalYear(nullable: true)),
+            ("d > DATE '2026-03-31' - @x", 1, "INTERVAL '1' MONTH", ChalkType.IntervalYear(nullable: true)),
             ("d + @x > DATE '2027-03-15'", 13, "INTERVAL '13' MONTH", ChalkType.IntervalYear(nullable: true)),
             ("ts > TIMESTAMP '2026-01-15 00:00:00' + @x", 2, "INTERVAL '2' MONTH", ChalkType.IntervalYear(nullable: true)),
             ("ts > TIMESTAMP '2026-01-15 00:00:00' - @x", -2, "INTERVAL -'2' MONTH", ChalkType.IntervalYear(nullable: true)),
@@ -703,6 +703,253 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
             Assert.Empty(await IdsAsync(engine, bound, [null], at: 0));
         }
     }
+
+    /// <summary>
+    /// F520: a bound moved by an interval is found through the column's index, whichever of Oracle's types
+    /// the column has. Its DATE holds a time and is discovered as a TIMESTAMP(0), so the bound was sent as
+    /// a timestamp, and Oracle converted the column to compare: 50,000 rows were read for 20. The plan is
+    /// read from <c>V$SQL_PLAN</c> as SYSTEM.
+    /// </summary>
+    [Theory]
+    [InlineData("chalk_moved1", "d", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved2", "s", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved3", "ts", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved4", "d", "declared", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved5", "d", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved6", "s", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved7", "ts", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved8", "d", "declared", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved9", "d", "discovered", "@n")]
+    public async Task A_bound_moved_by_an_interval_seeks(string schema, string column, string table, string interval)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema(schema);
+
+        // A row a minute from the start of 2026: the last is at 17:20 on 4 February.
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"stamps\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"d\" DATE NOT NULL, \"s\" TIMESTAMP(0) NOT NULL, \"ts\" TIMESTAMP(6) NOT NULL, \"note\" VARCHAR2(100))",
+            "INSERT INTO \"stamps\" SELECT n, m, m, m, RPAD('n', 100, 'n') FROM (SELECT level AS n, DATE '2026-01-01' + NUMTODSINTERVAL(level, 'MINUTE') AS m FROM dual CONNECT BY level <= 50000)",
+            "CREATE INDEX \"stamps_d\" ON \"stamps\" (\"d\")",
+            "CREATE INDEX \"stamps_s\" ON \"stamps\" (\"s\")",
+            "CREATE INDEX \"stamps_ts\" ON \"stamps\" (\"ts\")",
+            $"BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"{schema}\"', '\"stamps\"'); END;");
+        var source = OracleSources.Builder("ora", connectionString, "ora");
+        var isDate = table == "declared";
+        await using var engine = await EngineAsync(
+            ExecutionEngine.Vectorised,
+            (isDate
+                ? source.AddTable("stamps", [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }, new ColumnDescriptor { Name = "d", Type = ChalkType.Date() }])
+                : source.DiscoverTables(schema)).Build());
+
+        var byMonth = interval != "INTERVAL '1' DAY";
+        var after = isDate ? new DateTime(2026, 2, 4) : new DateTime(2026, 2, 4, 17, 0, 0);
+        var bound = byMonth ? after.AddMonths(1) : after.AddDays(1);
+        object value = isDate ? DateOnly.FromDateTime(bound) : bound;
+        var options = interval == "@n"
+            ? new PrepareOptions { ParameterTypes = [ChalkType.Timestamp(0, nullable: true), ChalkType.IntervalYear(nullable: true)] }
+            : null;
+        var prepared = await engine.PrepareAsync($"SELECT id FROM ora.stamps WHERE {column} > @x - {interval}", options, ct);
+        object?[] parameters = interval == "@n" ? [value, 1] : [value];
+        var from = (int)(after - new DateTime(2026, 1, 1)).TotalMinutes + 1;
+
+        Assert.Equal(Enumerable.Range(from, 50_001 - from).Select(i => (long)i), (await IdsAsync(engine, prepared, parameters, at: 0)).Order());
+        var (plan, _, sent) = await ReadAgainAsync(server, schema, $"\"{column}\" >", () => IdsAsync(engine, prepared, parameters, at: 0), "stamps");
+        Assert.Equal(50_001 - from, sent);
+        Assert.True(plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal) && !plan.Contains("FULL", StringComparison.Ordinal), "plan: " + plan);
+    }
+
+    /// <summary>Dates at the ends of months, a timestamp to the microsecond, and a DATE with a time of day.</summary>
+    private static readonly (int Id, DateTime? At, int? Months)[] Moves =
+    [
+        (1, new DateTime(2026, 1, 31, 23, 59, 59, 999).AddTicks(9990), 1),
+        (2, new DateTime(2024, 2, 29, 12, 30, 0), 12),
+        (3, new DateTime(2026, 2, 28, 0, 0, 0), 1),
+        (4, new DateTime(2024, 2, 28, 6, 0, 0, 123), 1),
+        (5, new DateTime(2026, 3, 31, 1, 0, 0), -1),
+        (6, new DateTime(2025, 11, 30, 4, 5, 6), 3),
+        (7, new DateTime(1969, 12, 31, 23, 59, 59, 500), -10),
+        (8, new DateTime(1900, 3, 31, 1, 2, 3), -1),
+        (9, new DateTime(9999, 11, 30, 0, 0, 0), -1),
+        (10, new DateTime(2026, 8, 31, 8, 0, 0), 0),
+        (11, new DateTime(2026, 5, 31, 8, 0, 0), null),
+        (12, null, 3),
+    ];
+
+    private async Task<string> MovesAsync(string schema)
+    {
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var connectionString = server.CreateSchema(schema);
+        await ExecuteAsync(connectionString, TestContext.Current.CancellationToken,
+        [
+            "CREATE TABLE \"moves\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"d\" DATE, \"ts\" TIMESTAMP(6), \"clock\" DATE, \"n\" NUMBER(9))",
+            .. Moves.Select(m => m.At is { } at
+                ? $"INSERT INTO \"moves\" VALUES ({m.Id}, DATE '{at:yyyy-MM-dd}', TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss.ffffff}', "
+                    + $"TO_DATE('{at:yyyy-MM-dd HH:mm:ss}', 'YYYY-MM-DD HH24:MI:SS'), {m.Months?.ToString(Invariant) ?? "NULL"})"
+                : $"INSERT INTO \"moves\" VALUES ({m.Id}, NULL, NULL, NULL, {m.Months})"),
+        ]);
+        return connectionString;
+    }
+
+    private static AdoSource MovesSource(string connectionString) =>
+        OracleSources.Builder("ora", connectionString, "ora")
+            .AddTable(
+                "moves",
+                [
+                    new() { Name = "id", Type = ChalkType.Int32() },
+                    new() { Name = "d", Type = ChalkType.Date(nullable: true) },
+                    new() { Name = "ts", Type = ChalkType.Timestamp(6, nullable: true) },
+                    new() { Name = "clock", Type = ChalkType.Timestamp(0, nullable: true) },
+                    new() { Name = "n", Type = ChalkType.Int32(nullable: true) },
+                ],
+                configure: t => t.UniqueKey("id"))
+            .Build();
+
+    /// <summary>
+    /// A date and an interval of months is the same day of that month, or its last, as it is over every
+    /// other source. Oracle's own sum is ORA-01839 where there is no such day, and one such row failed the
+    /// statement. It is sent <c>ADD_MONTHS</c>, less the days that goes past where Oracle's rule differs.
+    /// </summary>
+    [Fact]
+    public async Task Months_move_a_date_as_they_do_everywhere()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, MovesSource(await MovesAsync("chalk_months")));
+        (string Written, Func<int?, int?> Months)[] sums =
+        [
+            ("{0} + INTERVAL '1' MONTH", _ => 1),
+            ("{0} - INTERVAL '1' MONTH", _ => -1),
+            ("INTERVAL '2' MONTH + {0}", _ => 2),
+            ("{0} - INTERVAL '1' YEAR", _ => -12),
+            ("{0} - INTERVAL '1-2' YEAR TO MONTH", _ => -14),
+            ("{0} - INTERVAL '3' QUARTER", _ => -9),
+            ("{0} + n * INTERVAL '1' MONTH", n => n),
+            ("{0} - n * INTERVAL '1' YEAR", n => -12 * n),
+            ("TIMESTAMPADD(MONTH, n, {0})", n => n),
+            ("TIMESTAMPADD(QUARTER, -1, {0})", _ => -3),
+        ];
+        foreach (var (written, months) in sums)
+        {
+            // After 9999 there is no date, so that row is left out where it goes on.
+            var rows = Moves.Where(m => m.At is not { Year: 9999 } || months(m.Months) < 0).ToArray();
+            string Of(string column) => string.Format(Invariant, written, column);
+            await AgreesAsync(
+                engine,
+                $"SELECT id, {Of("d")}, {Of("ts")}, {Of("clock")} FROM ora.moves WHERE id IN ({string.Join(", ", rows.Select(m => m.Id))}) ORDER BY id",
+                [],
+                rows.Select(m => (object?[])
+                [
+                    m.Id,
+                    m.At is { } day && months(m.Months) is { } a ? DateOnly.FromDateTime(day.AddMonths(a)) : null,
+                    m.At is { } at && months(m.Months) is { } b ? at.AddMonths(b) : null,
+                    m.At is { } clock && months(m.Months) is { } c ? Second(clock).AddMonths(c) : null,
+                ]));
+        }
+
+        // In a filter, with the count, the date and both a parameter, and none.
+        var end = new DateOnly(2026, 3, 31);
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE ts - INTERVAL '1' MONTH < TIMESTAMP '2026-03-01 00:00:00' ORDER BY id", [],
+            Moves.Where(m => m.At?.AddMonths(-1) < new DateTime(2026, 3, 1)).Select(m => (object?[])[m.Id]));
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE d > CAST(? AS DATE) - INTERVAL '1' MONTH ORDER BY id", [end],
+            Moves.Where(m => m.At is { } at && DateOnly.FromDateTime(at) > end.AddMonths(-1)).Select(m => (object?[])[m.Id]));
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE d > CAST(? AS DATE) - n * INTERVAL '1' MONTH ORDER BY id", [end],
+            Moves.Where(m => m.At is { } at && m.Months is { } n && DateOnly.FromDateTime(at) > end.AddMonths(-n)).Select(m => (object?[])[m.Id]));
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE ts > CAST(? AS TIMESTAMP(6)) - CAST(? AS INTERVAL MONTH) ORDER BY id", [new DateTime(2026, 3, 31, 1, 0, 0), 1],
+            Moves.Where(m => m.At > new DateTime(2026, 2, 28, 1, 0, 0)).Select(m => (object?[])[m.Id]));
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE d > CAST(? AS DATE) - n * INTERVAL '1' MONTH ORDER BY id", [null], []);
+        await AgreesAsync(engine, "SELECT id FROM ora.moves WHERE ts > CAST(? AS TIMESTAMP(6)) - CAST(? AS INTERVAL MONTH) ORDER BY id", [null, null], []);
+
+        // A timestamp with a time zone moves in UTC, which Oracle isn't asked to do.
+        await AgreesAsync(engine, "SELECT id, CAST(CAST(ts AS TIMESTAMP(6) WITH LOCAL TIME ZONE) + INTERVAL '1' MONTH AS TIMESTAMP(6)) FROM ora.moves WHERE id < 9 ORDER BY id", [],
+            Moves.Where(m => m.Id < 9).Select(m => (object?[])[m.Id, m.At?.AddMonths(1)]), sent: null);
+    }
+
+    /// <summary>
+    /// <c>ADD_MONTHS</c> with Oracle's library named is sent to Oracle as written, and it is what ChalkQL
+    /// answers itself: the last day of a month stays the last day, and a fraction of a second is cut.
+    /// </summary>
+    [Fact]
+    public async Task Its_own_add_months_is_sent_and_is_chalkql_s()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var connectionString = await MovesAsync("chalk_add_months");
+        await using var pushing = await EngineAsync(ExecutionEngine.Vectorised, MovesSource(connectionString));
+        await using var reference = await EngineAsync(ExecutionEngine.Reference, MovesSource(connectionString));
+        foreach (var (sql, parameters) in new (string, object?[])[]
+        {
+            ("SELECT id, ADD_MONTHS(d, n), ADD_MONTHS(ts, n), ADD_MONTHS(clock, n) FROM ora.moves ORDER BY id", []),
+            ("SELECT id, ADD_MONTHS(d, -1), ADD_MONTHS(ts, -1), ADD_MONTHS(clock, -13) FROM ora.moves ORDER BY id", []),
+            ("SELECT id, ADD_MONTHS(d, n * CAST(1.5 AS DECIMAL(10, 2))), ADD_MONTHS(d, 1.9), ADD_MONTHS(ts, -1.9) FROM ora.moves WHERE id < 9 ORDER BY id", []),
+            ("SELECT id FROM ora.moves WHERE ADD_MONTHS(d, 1) = DATE '2026-03-31' ORDER BY id", []),
+            ("SELECT id FROM ora.moves WHERE ADD_MONTHS(ts, n) > TIMESTAMP '2026-02-28 23:59:58.5' ORDER BY id", []),
+            ("SELECT id FROM ora.moves WHERE ADD_MONTHS(d, ?) > DATE '2026-03-28' ORDER BY id", [-2]),
+            ("SELECT id FROM ora.moves WHERE ADD_MONTHS(d, ?) > DATE '2026-03-28' ORDER BY id", [null]),
+            ("SELECT id FROM ora.moves WHERE d = ADD_MONTHS(CAST(? AS DATE), n) ORDER BY id", [new DateOnly(2026, 1, 31)]),
+            ("SELECT ADD_MONTHS(d, 1) AS m, COUNT(*) AS c FROM ora.moves WHERE id < 9 GROUP BY ADD_MONTHS(d, 1) ORDER BY m", []),
+            ("SELECT id, ADD_MONTHS(ADD_MONTHS(d, 1), 1) FROM ora.moves WHERE id < 9 ORDER BY id", []),
+            ("SELECT ADD_MONTHS(DATE '9999-12-31', n) FROM ora.moves WHERE id = 5", []),
+        })
+        {
+            var options = new PrepareOptions { Libraries = [SqlLibrary.Oracle] };
+            var sent = await pushing.PrepareAsync(sql, options);
+            var kept = await reference.PrepareAsync(sql, new PrepareOptions { Libraries = [SqlLibrary.Oracle], Pushdown = PushdownLevel.None });
+            var answered = await TextsAsync(pushing, sent, parameters);
+
+            Assert.Equal((sql, string.Join("\n", await TextsAsync(reference, kept, parameters))), (sql, string.Join("\n", answered)));
+            Assert.Contains("ADD_MONTHS(", Sent(sent), StringComparison.Ordinal);
+            Assert.DoesNotContain("GREATEST", Sent(sent), StringComparison.Ordinal);
+        }
+
+        var last = await pushing.PrepareAsync("SELECT ADD_MONTHS(d, 1), ADD_MONTHS(ts, 1) FROM ora.moves WHERE id IN (1, 3) ORDER BY id", new PrepareOptions { Libraries = [SqlLibrary.Oracle] });
+        Assert.Equal(["2026-02-28|2026-02-28 23:59:59.000000", "2026-03-31|2026-03-31 00:00:00.000000"], await TextsAsync(pushing, last, []));
+    }
+
+    private static DateTime Second(DateTime at) => at.AddTicks(-(at.Ticks % TimeSpan.TicksPerSecond));
+
+    /// <summary>Holds a statement to the rows it should give, and to its sum having gone to Oracle.</summary>
+    private static async Task AgreesAsync(
+        ChalkEngine engine, string sql, object?[] parameters, IEnumerable<object?[]> expected, string? sent = "ADD_MONTHS(")
+    {
+        var prepared = await engine.PrepareAsync(sql, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(
+            (sql, string.Join("\n", expected.Select(row => string.Join("|", row.Select(Text))))),
+            (sql, string.Join("\n", await TextsAsync(engine, prepared, parameters))));
+        if (sent is null)
+        {
+            Assert.DoesNotContain("ADD_MONTHS", Sent(prepared), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(sent, Sent(prepared), StringComparison.Ordinal);
+        }
+    }
+
+    private static string Sent(PreparedQuery prepared) =>
+        Assert.Single(PlanWalker.Rels(prepared.Plan.Root), r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText;
+
+    private static async Task<List<string>> TextsAsync(ChalkEngine engine, PreparedQuery prepared, object?[] parameters)
+    {
+        await using var execution = await engine.ExecuteAsync(prepared, parameters);
+        var rows = new List<string>();
+        await foreach (var batch in execution.Batches)
+        {
+            rows.AddRange(BatchReader.ToRows(batch).Select(row => string.Join("|", row.Select(Text))));
+            batch.Dispose();
+        }
+
+        return rows;
+    }
+
+    private static string Text(object? value) => value switch
+    {
+        null => "null",
+        DateOnly day => day.ToString("yyyy-MM-dd", Invariant),
+        DateTime at => at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", Invariant),
+        var other => Convert.ToString(other, Invariant)!,
+    };
 
     private static async Task<List<long>> IdsAsync(ChalkEngine engine, PreparedQuery prepared, object?[] parameters, int at)
     {
@@ -728,11 +975,11 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     /// which depends on what ran before it, so only a later run is counted.
     /// </summary>
     private static async Task<(string Plan, long Gets, long Sent)> ReadAgainAsync(
-        OracleFixture server, string schema, string text, Func<Task> run)
+        OracleFixture server, string schema, string text, Func<Task> run, string table = "pages")
     {
         var statement =
             $"FROM v$sql s WHERE s.parsing_schema_name = '{schema}' "
-            + $"AND s.sql_text LIKE '%\"pages\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
+            + $"AND s.sql_text LIKE '%\"{table}\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
         long Total(string count) => long.Parse(server.Query($"SELECT SUM(s.{count}) " + statement).Trim(), Invariant);
         var (gets, sent) = (Total("buffer_gets"), Total("rows_processed"));
         await run();

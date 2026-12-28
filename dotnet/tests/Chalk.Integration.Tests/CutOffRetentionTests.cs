@@ -84,6 +84,50 @@ public sealed class CutOffRetentionTests(SharedSidecar sidecar, ITestOutputHelpe
         output.WriteLine($"{where}: {view.StateBytes:N0} B held after the clock moved");
     }
 
+    /// <summary>
+    /// A cut-off a month back can fall as the clock rises. At 23:00 on 30 March it is 23:00 on 28 February,
+    /// and at 01:00 on the 31st it is 01:00 on the 28th, so the rows of that day come back, and the filter
+    /// has to have held them. By the day it only rises.
+    /// </summary>
+    [Theory]
+    [InlineData("ts >= @now - INTERVAL '1' MONTH")]
+    [InlineData("ts >= TIMESTAMPADD(MONTH, -1, CURRENT_TIMESTAMP)")]
+    [InlineData("CAST(ts AS DATE) >= CURRENT_DATE - INTERVAL '1' MONTH")]
+    [InlineData("day >= CURRENT_DATE - INTERVAL '1' MONTH")]
+    public async Task A_cut_off_a_month_back_that_falls_brings_its_rows_back(string condition)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var start = new DateTime(2026, 2, 20);
+        Dated[] rows = [.. Enumerable.Range(0, 24 * 45).Select(i => new Dated(i, start.AddHours(i), DateOnly.FromDateTime(start.AddHours(i)), i))];
+        var source = new PocoSourceBuilder("desk")
+            .NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("dated", (IReadOnlyList<Dated>)rows, t => t.Keyed(x => x.Seq))
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+        await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(2026, 3, 30, 12, 0, 0, TimeSpan.Zero)), Ct);
+        var sql = $"SELECT seq AS k, CAST(px AS DOUBLE) AS v FROM dated WHERE {condition}";
+        await using var view = await engine.MaterializeAsync(sql, Options(), Ct);
+        var (replica, cursor) = Drained(view);
+        Same(await StatementAsync(engine, sql), replica.Rows);
+
+        var counts = new List<int> { replica.Rows.Count };
+        foreach (var hours in new[] { 11, 13, 20, 24, 72, 500 })
+        {
+            await engine.RefreshAsync(
+                r => r.AdvanceClock(new DateTimeOffset(2026, 3, 30, 12, 0, 0, TimeSpan.Zero).AddHours(hours)), Ct);
+            await view.UpdateAsync(Ct);
+            view.Drain(ref cursor, replica);
+            Same(await StatementAsync(engine, sql), replica.Rows);
+            counts.Add(replica.Rows.Count);
+        }
+
+        output.WriteLine($"{condition}: {string.Join(", ", counts)} rows");
+        Assert.Equal(condition.StartsWith("ts", StringComparison.Ordinal), counts[2] > counts[1]);
+    }
+
+    private sealed record Dated(long Seq, DateTime Ts, DateOnly Day, long Px);
+
     /// <summary>Marks from <paramref name="from"/> on, two seconds apart, four instruments in turn.</summary>
     private static Mark[] Marks(int from, int count) =>
         [.. Enumerable.Range(from, count).Select(i => new Mark(i, i % 4, Open.AddSeconds(2 * i), (i * 37) % 100))];

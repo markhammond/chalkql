@@ -427,16 +427,25 @@ public final class SourceSql {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
+      // F509: months, in the forms Oracle answers as ChalkQL does. Its own ADD_MONTHS is sent to it as
+      // written, and to any other database as the sums it stands for.
+      RelNode months =
+          substitute(
+              unguarded,
+              rel ->
+                  dialect instanceof chalk.planner.plan.ChalkSqlDialects.Oracle
+                      ? chalk.planner.plan.OracleMonths.shuttle(rel.getCluster().getRexBuilder(), dialect)
+                      : chalk.planner.plan.OracleMonths.expander(rel.getCluster().getRexBuilder()));
       // F501: a parameter that is an interval, written so that the database reads it as one.
       RelNode intervals =
           SourceDialects.takesIntervalParameters(dialect)
               ? substitute(
-                  unguarded,
+                  months,
                   rel -> new IntervalParameters(
                       rel.getCluster().getRexBuilder(),
                       SourceDialects.castsIntervalParameters(dialect),
-                      SourceDialects.castsMovedParameters(dialect)))
-              : unguarded;
+                      dialect))
+              : months;
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
       RelNode divided =
           integerDivision == null
@@ -979,25 +988,24 @@ public final class SourceSql {
     /**
      * A year-month interval parameter as so many months, {@code ? * INTERVAL '1' MONTH} (F501): it is
      * bound as a plain number, which beside a date a database reads as days. A day-time one is bound as
-     * an interval, and is cast to one where the dialect has to be told. So is a date or a timestamp an
-     * interval moves.
+     * an interval, and is cast to one where the dialect has to be told. A date or a timestamp an interval
+     * moves is cast for every dialect ({@link SourceDialects#movedParameter}).
      */
     private static final class IntervalParameters extends RexShuttle {
       private final RexBuilder rexBuilder;
       private final boolean cast;
-      private final boolean castMoved;
+      private final SqlDialect dialect;
 
-      IntervalParameters(RexBuilder rexBuilder, boolean cast, boolean castMoved) {
+      IntervalParameters(RexBuilder rexBuilder, boolean cast, SqlDialect dialect) {
         this.rexBuilder = rexBuilder;
         this.cast = cast;
-        this.castMoved = castMoved;
+        this.dialect = dialect;
       }
 
       @Override
       public RexNode visitCall(RexCall call) {
         RexNode visited = super.visitCall(call);
-        if (!castMoved
-            || !(visited instanceof RexCall moved)
+        if (!(visited instanceof RexCall moved)
             || (moved.getKind() != SqlKind.PLUS && moved.getKind() != SqlKind.MINUS)
             || moved.getOperands().stream().noneMatch(o -> SqlTypeUtil.isInterval(o.getType()))) {
           return visited;
@@ -1005,8 +1013,9 @@ public final class SourceSql {
         List<RexNode> operands = new ArrayList<>();
         for (RexNode operand : moved.getOperands()) {
           operands.add(
-              operand instanceof org.apache.calcite.rex.RexDynamicParam && isDateOrWallClock(operand)
-                  ? rexBuilder.makeAbstractCast(operand.getType(), operand, false)
+              operand instanceof org.apache.calcite.rex.RexDynamicParam parameter
+                      && isDateOrWallClock(operand)
+                  ? SourceDialects.movedParameter(rexBuilder, parameter, dialect)
                   : operand);
         }
         return moved.clone(moved.getType(), operands);

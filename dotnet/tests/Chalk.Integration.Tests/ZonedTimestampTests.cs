@@ -92,17 +92,13 @@ public sealed class ZonedTimestampTests(SharedSidecar sidecar, SharedPostgres po
         ("EXTRACT(QUARTER FROM zoned) = 4", [3, 4]),
     ];
 
-    /// <summary>Months are added by the databases that have them; ChalkQL adds none itself and says so.</summary>
-    private static bool Runs(string written, string place) =>
-        !written.Contains("MONTH", StringComparison.Ordinal) || place is "duckdb" or "duckdb-arrow" or "postgresql";
-
     /// <summary>Read in UTC in a select list, whatever the database's session says.</summary>
     [Theory]
     [MemberData(nameof(Places))]
     public async Task A_timestamp_with_a_time_zone_is_read_in_utc(string place)
     {
         await using var engine = await EngineAsync(place);
-        foreach (var (written, worth) in Columns.Where(c => Runs(c.Written, place)))
+        foreach (var (written, worth) in Columns)
         {
             var expected = Deals.Select(d => $"{d.Id}|{Text(d.At is { } at ? worth(at, d.Months!.Value) : null)}");
             var answered = await RowsAsync(engine, $"SELECT id, {written} FROM deals ORDER BY id");
@@ -116,7 +112,7 @@ public sealed class ZonedTimestampTests(SharedSidecar sidecar, SharedPostgres po
     public async Task A_condition_reads_one_in_utc(string place)
     {
         await using var engine = await EngineAsync(place);
-        foreach (var (written, kept) in Filters.Where(f => Runs(f.Written, place)))
+        foreach (var (written, kept) in Filters)
         {
             var answered = await RowsAsync(engine, $"SELECT id FROM deals WHERE {written} ORDER BY id");
             Assert.Equal((written, string.Join(" ", kept)), (written, string.Join(" ", answered)));

@@ -67,10 +67,12 @@ public abstract class DealTables(SharedSidecar sidecar, SharedPostgres postgres,
         return PlanWalker.Rels(prepared.Plan).Single(r => r.KindCase == Rel.KindOneofCase.RemoteQuery).RemoteQuery.QueryText;
     }
 
-    protected static async Task<List<string>> RowsAsync(ChalkEngine engine, string sql, params object?[] values)
+    protected static async Task<List<string>> RowsAsync(ChalkEngine engine, string sql, params object?[] values) =>
+        await RowsAsync(engine, await engine.PrepareAsync(sql, ct: TestContext.Current.CancellationToken), values);
+
+    protected static async Task<List<string>> RowsAsync(ChalkEngine engine, PreparedQuery prepared, object?[] values)
     {
         var ct = TestContext.Current.CancellationToken;
-        var prepared = await engine.PrepareAsync(sql, ct: ct);
         await using var run = await engine.ExecuteAsync(prepared, (IReadOnlyList<object?>)values, ct: ct);
         var rows = new List<string>();
         await foreach (var batch in run.Batches)
@@ -102,6 +104,12 @@ public abstract class DealTables(SharedSidecar sidecar, SharedPostgres postgres,
                     t => t.OrderedBy(d => d.AtTime))
                 .Build(),
         };
+        return await EngineAsync(place, source);
+    }
+
+    protected async Task<ChalkEngine> EngineAsync(string place, ISourceRuntime source)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         return await ChalkEngine.CreateAsync(
             new ChalkEngineOptions
             {

@@ -825,6 +825,12 @@ public final class PushdownGate {
     if (!isDeterministic(call)) {
       return false;
     }
+    if (OracleMonths.is(call)) {
+      return pushableAddMonths(call);
+    }
+    if (writesMonthsForOracle() && OracleMonths.moves(call)) {
+      return pushableMonths(call);
+    }
     boolean writtenForEmptyStrings = emptyStringIsNull() && comparedForEmptyStrings(call);
     for (RexNode operand : call.getOperands()) {
       if (writtenForEmptyStrings && (isEmptyText(operand) || isTextParameter(operand))) {
@@ -1164,6 +1170,42 @@ public final class PushdownGate {
         && qualifier.timeUnitRange.startUnit != qualifier.typeName().getStartUnit()
         && !SourceDialects.writesTheUnitAnIntervalCounts(dialect());
   }
+
+  private boolean writesMonthsForOracle() {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && dialect() instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * F509: a date moved by months, which Oracle is sent as {@link OracleMonths} writes it. It is written of
+   * a count of months, so the unit the interval was written in doesn't matter, and an interval whose count
+   * can't be told from the statement stays here.
+   */
+  private boolean pushableMonths(RexCall sum) {
+    RexNode months = OracleMonths.months(MONTHS, sum);
+    return months != null
+        && OracleMonths.depth(sum) <= 2
+        && pushable(OracleMonths.moved(sum))
+        && pushable(months)
+        && function(sum);
+  }
+
+  /** F509: Oracle's {@code ADD_MONTHS}, sent to Oracle where it adds to a date, and elsewhere as sums. */
+  private boolean pushableAddMonths(RexCall call) {
+    if (OracleMonths.depth(call) > 2) {
+      return false;
+    }
+    return writesMonthsForOracle()
+        ? pushableFunctions.contains(FunctionId.FUNCTION_ID_ADD)
+            && !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_ADD)
+            && call.getOperands().stream().allMatch(this::pushable)
+        : pushable(OracleMonths.expand(MONTHS, call));
+  }
+
+  /** Builds the sums the two above ask about, which are never sent. */
+  private static final org.apache.calcite.rex.RexBuilder MONTHS =
+      new org.apache.calcite.rex.RexBuilder(
+          new org.apache.calcite.jdbc.JavaTypeFactoryImpl(chalk.planner.types.ChalkTypeSystem.INSTANCE));
 
   /**
    * F429: Calcite's own division of an interval, which {@code TIMESTAMPADD(MICROSECOND, n, ts)} is

@@ -1650,9 +1650,7 @@ is: `EXTRACT(HOUR FROM CAST(@x AS TIMESTAMP)) = 9`.
 
 A parameter can be the interval itself. Declare its type, `ChalkType.IntervalDay()` for a `TimeSpan`
 or `ChalkType.IntervalYear()` for an `int` of months, or write it: `day + CAST(@n AS INTERVAL MONTH)`.
-A `TimeSpan` works over every source. Months are added by PostgreSQL, DuckDB and Oracle, and refused
-elsewhere. Oracle raises ORA-01839 for a day the month has not, such as 31 March less a month, where
-the other two give the month's last day.
+Both work over every source.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
@@ -2872,6 +2870,32 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 `to - from`, with no unit, is refused, as the SQL standard has it. To keep the recent rows,
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
+
+### Months, quarters and years added to a date
+
+`placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
+to the same day of the next month, or to that month's last day where it has no such day: a
+month after 31 January is 28 February, or the 29th in a leap year. The time of day is kept.
+To move by a number each row holds, write `TIMESTAMPADD(MONTH, term_months, placed_on)`.
+`QUARTER` and `YEAR` work the same way.
+
+Going there and back need not end where it started: 31 January, a month on and a month back,
+is 28 January. A timestamp with a time zone moves in UTC.
+
+The answer is the same over every source. Oracle's own `+ INTERVAL '1' MONTH` is an error
+where the month has no such day (ORA-01839), so ChalkQL sends Oracle an expression that gives
+the last day instead.
+
+Oracle and Spark have a function for this too, and theirs differ. Name the library whose you
+mean:
+
+| | `ADD_MONTHS(DATE '2026-02-28', 1)` |
+|---|---|
+| `SqlLibrary.Oracle` | 31 March: the last day of a month stays the last day. Of a timestamp, the result is a `TIMESTAMP(0)`, as an Oracle `DATE` has no parts of a second. |
+| `SqlLibrary.Spark` | 28 March, as `+ INTERVAL '1' MONTH`. Spark has worked this way since 3.0. |
+
+With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
+your own.
 
 ### `Babel` also changes the parser
 
