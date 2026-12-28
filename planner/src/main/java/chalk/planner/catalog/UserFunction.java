@@ -1,10 +1,14 @@
 package chalk.planner.catalog;
 
+import chalk.ir.v1.Column;
+import chalk.ir.v1.Field;
 import chalk.ir.v1.FunctionDescriptor;
 import chalk.ir.v1.FunctionKind;
 import chalk.ir.v1.Monotonicity;
 import chalk.ir.v1.Parameter;
+import chalk.ir.v1.RowType;
 import chalk.ir.v1.Schema;
+import chalk.ir.v1.Table;
 import chalk.ir.v1.Volatility;
 import java.util.List;
 import java.util.Locale;
@@ -21,11 +25,39 @@ public final class UserFunction {
   private final Schema schema;
   private final FunctionDescriptor descriptor;
   private final String qualifiedName;
+  private final boolean nativeQuery;
 
   UserFunction(Schema schema, FunctionDescriptor descriptor) {
+    this(schema, descriptor, false);
+  }
+
+  private UserFunction(Schema schema, FunctionDescriptor descriptor, boolean nativeQuery) {
     this.schema = schema;
     this.descriptor = descriptor;
     this.qualifiedName = schema.getName() + "." + descriptor.getName();
+    this.nativeQuery = nativeQuery;
+  }
+
+  /** A native query that takes arguments, as the table function a statement calls it as. */
+  static UserFunction ofNativeQuery(Schema schema, Table table) {
+    RowType.Builder row = RowType.newBuilder();
+    for (Column column : table.getColumnsList()) {
+      row.addFields(Field.newBuilder().setName(column.getName()).setType(column.getType()));
+    }
+    return new UserFunction(
+        schema,
+        FunctionDescriptor.newBuilder()
+            .setName(table.getName())
+            .setKind(FunctionKind.FUNCTION_KIND_TABLE)
+            .setReturnsTable(row)
+            .addAllParameters(table.getNativeQuery().getParametersList())
+            .build(),
+        true);
+  }
+
+  /** Whether this is a table of the catalog, read as a call because it takes arguments. */
+  public boolean isNativeQuery() {
+    return nativeQuery;
   }
 
   public Schema schema() {

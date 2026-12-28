@@ -40,7 +40,19 @@ internal sealed class LookupJoinOperator : OperatorBase
     private readonly IBatchOperator _driving;
     private readonly ISourceRuntime _source;
     private readonly RemoteQuery _query;
-    private readonly KeySetQuery _keySet;
+    private readonly int _keySetOrdinal;
+    private readonly bool _keySetAsRows;
+
+    /// <summary>What the lookup binds beside its keys, the same for every call.</summary>
+    private readonly QueryValues _own;
+
+    /// <summary>This run's own values and its text, with one placeholder left standing for the keys.</summary>
+    private QueryValues.Sent _sent;
+
+    /// <summary>The text <see cref="_keySet"/> expands, which another run's lists may change.</summary>
+    private string _keySetText;
+
+    private KeySetQuery _keySet;
 
     /// <summary>
     /// The lookup's own text with its literals as pseudonyms, when the engine's redaction is on
@@ -83,6 +95,7 @@ internal sealed class LookupJoinOperator : OperatorBase
         IBatchOperator driving,
         ISourceRuntime source,
         RemoteQuery query,
+        QueryValues own,
         int keySetOrdinal,
         bool keySetAsRows,
         JoinType joinType,
@@ -103,6 +116,10 @@ internal sealed class LookupJoinOperator : OperatorBase
         // which lookup failed, and the template says exactly that without an expansion that could
         // fail while a failure is already being reported.
         _redactedQueryText = redactedQueryText;
+        _own = own;
+        _keySetOrdinal = keySetOrdinal;
+        _keySetAsRows = keySetAsRows;
+        _keySetText = query.QueryText;
         _keySet = new KeySetQuery(query.QueryText, keySetOrdinal, keySetAsRows, drivingKeys.Count);
         _joinType = joinType;
         _maxKeysPerCall = Math.Max(1, maxKeysPerCall);
@@ -156,6 +173,15 @@ internal sealed class LookupJoinOperator : OperatorBase
 
         try
         {
+            _own.Read();
+            _sent = _own.Send(_query.QueryText, _keySetOrdinal);
+            if (!string.Equals(_sent.Text, _keySetText, StringComparison.Ordinal))
+            {
+                // A list before the keys has moved them.
+                _keySetText = _sent.Text;
+                _keySet = new KeySetQuery(_sent.Text, _sent.Before, _keySetAsRows, _drivingKeys.Length);
+            }
+
             _buffered.Begin();
             await foreach (var batch in _driving.ExecuteAsync(ct).ConfigureAwait(false))
             {
@@ -281,17 +307,31 @@ internal sealed class LookupJoinOperator : OperatorBase
         // `keys` is flat, so a call of `width`-column keys carries `keys.Count / width` of them and
         // its parameter types cycle through the key's columns in the same order.
         var width = _drivingKeys.Length;
-        var parameterTypes = new ChalkType[keys.Count];
+        var parameters = new List<object?>(keys.Count + _sent.Values.Count);
+        var parameterTypes = new List<ChalkType>(keys.Count + _sent.Values.Count);
+        for (var i = 0; i < _sent.Before; i++)
+        {
+            parameters.Add(_sent.Values[i]);
+            parameterTypes.Add(_sent.Types[i]);
+        }
+
         for (var i = 0; i < keys.Count; i++)
         {
-            parameterTypes[i] = _keyTypes[i % width];
+            parameters.Add(keys[i].ToHost());
+            parameterTypes.Add(_keyTypes[i % width]);
+        }
+
+        for (var i = _sent.Before; i < _sent.Values.Count; i++)
+        {
+            parameters.Add(_sent.Values[i]);
+            parameterTypes.Add(_sent.Types[i]);
         }
 
         var request = new RemoteQueryRequest
         {
             QueryText = _keySet.For(keys.Count / width),
             PushedPlan = _query.PushedPlan,
-            Parameters = keys.Select(k => k.ToHost()).ToArray(),
+            Parameters = parameters,
             ParameterTypes = parameterTypes,
             OutputSchema = _lookupSchema,
             BatchSize = Context.Settings.BatchSize,

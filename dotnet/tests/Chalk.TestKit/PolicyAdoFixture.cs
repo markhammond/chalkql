@@ -18,7 +18,7 @@ namespace Chalk.TestKit;
 /// The same six tables, the same rows and the <em>same descriptors</em> as
 /// <see cref="PolicyFixture"/> — they are read from <see cref="PolicyEntitlements"/> rather than
 /// repeated — so a difference between the POCO run and this one is a difference the remote path
-/// introduced and nothing else. That is what makes the fifteen cases naming an ADO source worth
+/// introduced and nothing else. That is what makes the fourteen cases naming an ADO source worth
 /// running at all: they are the ones <c>row_predicate_pushed</c>, the remote query's text and
 /// <c>PUSHDOWN_REQUIRED</c> are actually about, and a POCO table has no source to push into.
 /// </para>

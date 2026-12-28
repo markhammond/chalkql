@@ -60,6 +60,9 @@ internal abstract class MeasureAccumulator : ArenaScratch
     /// </summary>
     public virtual bool NeedsOrderKey => false;
 
+    /// <summary>Whether a NULL is part of the answer, so <c>DISTINCT</c> has to tell a second one apart.</summary>
+    public virtual bool KeepsNulls => false;
+
     /// <summary>Folds one row in, with the key it is ordered by. Only the ordered holistics take one.</summary>
     public virtual void AddOrdered(
         int group, ReadOnlySpan<byte> lane, bool valid, ReadOnlySpan<byte> key, bool keyValid) =>
@@ -77,12 +80,14 @@ internal abstract class MeasureAccumulator : ArenaScratch
     /// </param>
     /// <param name="keyType">The order key's type, or null when the aggregate has no ordering.</param>
     /// <param name="descending">Whether that ordering is descending.</param>
+    /// <param name="nullsFirst">Whether it puts a NULL key before every value.</param>
     public static MeasureAccumulator Create(
         Measure measure,
         ChalkType resultType,
         ChalkType? argumentType,
         ChalkType? keyType = null,
-        bool descending = false)
+        bool descending = false,
+        bool nullsFirst = false)
     {
         switch (measure.Function)
         {
@@ -97,13 +102,14 @@ internal abstract class MeasureAccumulator : ArenaScratch
             case AggregateFunctionId.Listagg:
             case AggregateFunctionId.StringAgg:
                 return new ListAggAccumulator(
-                    resultType, argumentType ?? resultType, keyType, Separator(measure), descending);
+                    resultType, argumentType ?? resultType, keyType, Separator(measure), descending, nullsFirst);
             case AggregateFunctionId.ArrayAgg:
                 return new ArrayAggAccumulator(
                     resultType,
                     argumentType ?? resultType.Element ?? resultType,
                     keyType,
-                    descending);
+                    descending,
+                    nullsFirst);
             case AggregateFunctionId.Mode:
                 return new ModeAccumulator(resultType, argumentType ?? resultType);
             case AggregateFunctionId.Count:

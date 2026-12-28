@@ -37,6 +37,14 @@ public final class BoundParam extends RexDynamicParam {
     this.digest = "@ctx." + key;
   }
 
+  /**
+   * The value a native query's text takes from the context by this name. It stands in no tree, only in
+   * the values sent with the query, so its slot tells it from nothing.
+   */
+  public static BoundParam named(RelDataType type, String key) {
+    return new BoundParam(type, 0, key);
+  }
+
   /** The name the host bound the value under — {@code DynamicParam.bound_key}. */
   public String key() {
     return key;

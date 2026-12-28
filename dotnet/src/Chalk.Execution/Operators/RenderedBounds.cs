@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Chalk.Catalog;
 using Chalk.Ir;
 
 namespace Chalk.Execution.Operators;
@@ -49,61 +50,17 @@ internal static class RenderedBounds
         }
 
         var result = new StringBuilder(text.Length + (positions.Count * 20));
-        var placeholder = 0;
+        var markers = SentSql.Markers(text);
         var next = 0;
-        var i = 0;
-        while (i < text.Length)
+        var copied = 0;
+        for (var placeholder = 0; placeholder < markers.Count && next < positions.Count; placeholder++)
         {
-            var c = text[i];
-            switch (c)
+            if (positions[next] == placeholder)
             {
-                case '\'':
-                case '"':
-                case '`':
-                {
-                    var end = SkipQuoted(text, i, c);
-                    result.Append(text, i, end - i);
-                    i = end;
-                    continue;
-                }
-
-                case '/' when i + 1 < text.Length && text[i + 1] == '*':
-                {
-                    var close = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                    var end = close < 0 ? text.Length : close + 2;
-                    result.Append(text, i, end - i);
-                    i = end;
-                    continue;
-                }
-
-                case '-' when i + 1 < text.Length && text[i + 1] == '-':
-                {
-                    var newline = text.IndexOf('\n', i);
-                    var end = newline < 0 ? text.Length : newline + 1;
-                    result.Append(text, i, end - i);
-                    i = end;
-                    continue;
-                }
-
-                case '?':
-                    if (next < positions.Count && positions[next] == placeholder)
-                    {
-                        result.Append(values[next].ToString(CultureInfo.InvariantCulture));
-                        next++;
-                    }
-                    else
-                    {
-                        result.Append('?');
-                    }
-
-                    placeholder++;
-                    i++;
-                    continue;
-
-                default:
-                    result.Append(c);
-                    i++;
-                    continue;
+                result.Append(text, copied, markers[placeholder] - copied)
+                    .Append(values[next].ToString(CultureInfo.InvariantCulture));
+                copied = markers[placeholder] + 1;
+                next++;
             }
         }
 
@@ -113,32 +70,9 @@ internal static class RenderedBounds
                 "I-IR-4",
                 "rendered_bounds",
                 $"the plan names placeholder {positions[next]} as a bound to render and the query "
-                + $"text has {placeholder} placeholder(s)");
+                + $"text has {markers.Count} placeholder(s)");
         }
 
-        return result.ToString();
-    }
-
-    private static int SkipQuoted(string text, int start, char quote)
-    {
-        var i = start + 1;
-        while (i < text.Length)
-        {
-            if (text[i] == quote)
-            {
-                // A doubled quote is an escape, not the end.
-                if (i + 1 < text.Length && text[i + 1] == quote)
-                {
-                    i += 2;
-                    continue;
-                }
-
-                return i + 1;
-            }
-
-            i++;
-        }
-
-        return text.Length;
+        return result.Append(text, copied, text.Length - copied).ToString();
     }
 }

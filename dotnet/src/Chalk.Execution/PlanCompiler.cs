@@ -185,7 +185,7 @@ internal static class PlanCompiler
         private readonly HostFunctionSet _functions;
 
         /// <summary>Where this plan's named bound scalars sit among the execution's values (D209).</summary>
-        private readonly IReadOnlyDictionary<string, int> _boundSlots;
+        private readonly BoundSlots _boundSlots;
 
         /// <summary>Compile every window onto the buffered operator, whatever its frame (D258.4).</summary>
         private readonly bool _bufferedWindows;
@@ -202,7 +202,7 @@ internal static class PlanCompiler
             CatalogContext catalog,
             IReadOnlyDictionary<string, ISourceRuntime> sources,
             HostFunctionSet functions,
-            IReadOnlyDictionary<string, int> boundSlots,
+            BoundSlots boundSlots,
             bool bufferedWindows,
             IReadOnlyDictionary<string, string>? redactedQueryText = null)
         {
@@ -425,22 +425,47 @@ internal static class PlanCompiler
                     $"The engine holds no source with that id. Known: {string.Join(", ", _sources.Keys)}.");
             }
 
-            // The plan's parameter expressions are DynamicParams, in placeholder order; what the
-            // operator needs is their indexes into this execution's bound values. An entry may also be
-            // an expression over the statement's parameters alone (design 93: the flag that says an
-            // Oracle parameter is the empty string), which the operator computes once per execution,
-            // as a lookup computes a bound (D337); its index is -1.
-            var indexes = new int[query.Parameters.Count];
-            Dictionary<int, Expr>? derived = null;
-            for (var i = 0; i < indexes.Length; i++)
+            var schema = ArrowTypeMapping.ToArrowSchema(rel.RowType);
+            var rendered = RenderedBounds(query, path);
+            var values = Values(query, path, p => rendered.Any(r => r.Position == p));
+            var quarantine = _quarantine;
+            var fallback = quarantine is null ? null : Fallback(query, path);
+            return context => new RemoteQueryOperator(
+                context,
+                path,
+                source,
+                query,
+                values(context),
+                rendered,
+                context.Settings.SourceTimeout(query.SourceId),
+                schema,
+                Types(rel.RowType),
+                Redacted(query.QueryText),
+                quarantine,
+                fallback);
+        }
+
+        /// <summary>
+        /// What a query binds at its placeholders but those <paramref name="taken"/> says something else
+        /// fills. Each entry is a DynamicParam, which reads one of this execution's values; a list of the
+        /// caller's context; or an expression over the statement's parameters alone (design 93: the flag
+        /// that says an Oracle parameter is the empty string), computed once per execution, as a lookup
+        /// computes a bound (D337).
+        /// </summary>
+        private Func<OperatorContext, QueryValues> Values(Chalk.Ir.RemoteQuery query, string path, Func<int, bool> taken)
+        {
+            List<QueryValues.Entry> entries = [];
+            var skipped = 0;
+            for (var i = 0; i < query.Parameters.Count; i++)
             {
-                var parameter = query.Parameters[i];
-                if (parameter.KindCase == Expr.KindOneofCase.Param)
+                if (taken(i))
                 {
-                    indexes[i] = BoundSlots.Of(parameter.Param, _boundSlots);
+                    // A bound is out of the text by the time a value is counted; a key set still stands.
+                    skipped += query.RenderedBounds.Contains((uint)i) ? 1 : 0;
                     continue;
                 }
 
+                var parameter = query.Parameters[i];
                 if (parameter.KindCase is Expr.KindOneofCase.KeySet or Expr.KindOneofCase.KeySetMatch
                     || ReadsAColumn(parameter))
                 {
@@ -448,43 +473,25 @@ internal static class PlanCompiler
                         "I-IR-4",
                         path,
                         $"RemoteQuery.parameters[{i}] is a {parameter.KindCase}; every entry must be a "
-                        + "DynamicParam naming one of the statement's parameters, or an expression over "
-                        + "them alone");
+                        + "DynamicParam naming one of the statement's parameters, a ContextList, or an "
+                        + "expression over the parameters alone");
                 }
 
-                indexes[i] = -1;
-                (derived ??= [])[i] = parameter;
-            }
-
-            var schema = ArrowTypeMapping.ToArrowSchema(rel.RowType);
-            var rendered = RenderedBounds(query, indexes, path);
-            var quarantine = _quarantine;
-            var fallback = quarantine is null ? null : Fallback(query, path);
-            IReadOnlyDictionary<int, IVectorExpr>? Derived()
-            {
-                if (derived is null)
+                var type = ChalkType.FromProto(parameter.Type);
+                entries.Add(parameter.KindCase switch
                 {
-                    return null;
-                }
-
-                var compiler = Expressions(path);
-                return derived.ToDictionary(e => e.Key, e => compiler.Compile(e.Value));
+                    Expr.KindOneofCase.Param =>
+                        new(i - skipped, BoundSlots.Of(parameter, _boundSlots), Derived: null, List: null, type),
+                    Expr.KindOneofCase.ContextList =>
+                        new(i - skipped, -1, Derived: null, parameter.ContextList.Name, type),
+                    _ => new(i - skipped, -1, parameter, List: null, type),
+                });
             }
 
-            return context => new RemoteQueryOperator(
-                context,
-                path,
-                source,
-                query,
-                indexes,
-                rendered,
-                context.Settings.SourceTimeout(query.SourceId),
-                schema,
-                Types(rel.RowType),
-                Redacted(query.QueryText),
-                quarantine,
-                fallback,
-                Derived());
+            var longest = _catalog.Schemas
+                .FirstOrDefault(s => string.Equals(s.SourceId, query.SourceId, StringComparison.Ordinal))?.Capabilities.MaxInList ?? 0;
+            return context => new QueryValues(
+                context, path, query.SourceId, longest, entries, expr => Expressions(path).Compile(expr));
         }
 
         /// <summary>
@@ -561,6 +568,12 @@ internal static class PlanCompiler
         private bool Unpushed(Rel rel)
         {
             var read = rel.Read;
+            if (read.Arguments.Count > 0)
+            {
+                // A native query whose text takes values, which only the query sent has.
+                return false;
+            }
+
             if (_catalog.FindTable(read.Table.Schema, read.Table.Table) is not { } descriptor
                 || descriptor.Table.Entitlement is { Enforcement: Chalk.Entitlements.Enforcement.PushdownRequired })
             {
@@ -614,7 +627,7 @@ internal static class PlanCompiler
         /// generated from.
         /// </summary>
         private IReadOnlyList<RemoteQueryOperator.RenderedBound> RenderedBounds(
-            Chalk.Ir.RemoteQuery query, int[] indexes, string path)
+            Chalk.Ir.RemoteQuery query, string path)
         {
             if (query.RenderedBounds.Count == 0)
             {
@@ -625,20 +638,20 @@ internal static class PlanCompiler
             for (var i = 0; i < bounds.Length; i++)
             {
                 var position = (int)query.RenderedBounds[i];
-                if (position >= indexes.Length)
+                if (position >= query.Parameters.Count)
                 {
                     throw new InvalidPlanException(
                         "I-IR-4",
                         path,
                         $"RemoteQuery.rendered_bounds names placeholder {position} and the query "
-                        + $"has {indexes.Length}");
+                        + $"has {query.Parameters.Count}");
                 }
 
                 var param = query.Parameters[position].Param;
                 var clause = ClauseOf(query.PushedPlan, param);
                 bounds[i] = new RemoteQueryOperator.RenderedBound(
                     position,
-                    RowBound.Parameter(indexes[position], Named(param)),
+                    RowBound.Parameter(BoundSlots.Of(query.Parameters[position], _boundSlots), Named(param)),
                     clause);
             }
 
@@ -756,6 +769,7 @@ internal static class PlanCompiler
             var lookupSchema = ArrowTypeMapping.ToArrowSchema(lookup.RowType);
             var outputTypes = Types(rel.RowType);
 
+            var own = Values(query, path, p => p == ordinal);
             var drivingKeys = join.DrivingKeys.Select(k => (int)k).ToArray();
             var lookupKeys = join.LookupKeys.Select(k => (int)k).ToArray();
 
@@ -769,6 +783,7 @@ internal static class PlanCompiler
                 drivingFactory(context),
                 source,
                 query,
+                own(context),
                 ordinal,
                 join.KeySetRows,
                 join.Type,
@@ -1129,7 +1144,7 @@ internal static class PlanCompiler
             Expr.KindOneofCase.Literal =>
                 IndexLookupOperator.BoundPlan.Constant(Literals.ToScalar(bound).ToClr()),
             Expr.KindOneofCase.Param =>
-                IndexLookupOperator.BoundPlan.Parameter(BoundSlots.Of(bound.Param, _boundSlots)),
+                IndexLookupOperator.BoundPlan.Parameter(BoundSlots.Of(bound, _boundSlots)),
             _ when !ReadsAColumn(bound) => IndexLookupOperator.BoundPlan.Computed(bound),
             _ => throw new InvalidPlanException(
                 "I-IR-6",
@@ -1826,7 +1841,7 @@ internal static class PlanCompiler
 
                 case Expr.KindOneofCase.Param:
                 {
-                    var index = BoundSlots.Of(expr.Param, _boundSlots);
+                    var index = BoundSlots.Of(expr, _boundSlots);
                     return context => context.Parameters[index];
                 }
 
@@ -2066,7 +2081,8 @@ internal static class PlanCompiler
                             ChalkType.FromProto(measure.Type),
                             argumentType,
                             key?.Type,
-                            descending),
+                            descending,
+                            ordered is not null && Aggregates.PutsNullsFirst(ordered.Direction)),
                     Argument = argument,
                     Filter = measure.Filter is null ? null : compiler.Compile(measure.Filter),
                     Distinct = measure.Distinct,

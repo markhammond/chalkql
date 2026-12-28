@@ -167,16 +167,17 @@ public sealed class TextStrategyTests
     }
 
     /// <summary>
-    /// V55: the one provider whose length query is not a question but a crash — on either
-    /// accessor. A SIGSEGV cannot be caught, so it cannot be pinned by running it; what is pinned
-    /// is the guard that stops it being run, and that the guard is narrow — no other reader loses
-    /// the measured path.
+    /// V55: the providers whose length query is not a question but a crash or a wrong answer. A
+    /// SIGSEGV cannot be caught, so it cannot be pinned by running it; what is pinned is the guard
+    /// that stops it being run, and that the guard is narrow — no other reader loses the measured
+    /// path.
     /// </summary>
     [Fact]
-    public void The_one_provider_that_cannot_be_probed_is_not_probed()
+    public void A_provider_that_cannot_be_probed_is_not_probed()
     {
         Assert.False(AdoBatchReader.CanBeProbed(
             typeof(Microsoft.Data.Sqlite.SqliteDataReader)));
+        Assert.False(AdoBatchReader.CanBeProbed(typeof(System.Data.Odbc.OdbcDataReader)));
 
         Assert.True(AdoBatchReader.CanBeProbed(typeof(TextReader)));
         Assert.True(AdoBatchReader.CanBeProbed(typeof(DbDataReader)));

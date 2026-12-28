@@ -639,7 +639,7 @@ public sealed class AdoSource : ISourceRuntime
             }
         }
 
-        if (stringColumns.Count == 0)
+        if (stringColumns.Count == 0 || descriptor.Descriptor.NativeQuery is { Values.Count: > 0 })
         {
             return [];
         }

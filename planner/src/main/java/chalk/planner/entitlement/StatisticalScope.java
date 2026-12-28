@@ -184,7 +184,10 @@ final class StatisticalScope {
           continue;
         }
         for (org.apache.calcite.rel.metadata.RelColumnOrigin origin : origins) {
-          String table = String.join(".", origin.getOriginTable().getQualifiedName());
+          String table =
+              String.join(
+                  ".",
+                  chalk.planner.plan.rel.CalledRelOptTable.declaredName(origin.getOriginTable()));
           java.util.Set<Integer> columns = declared.get(table);
           if (columns != null && columns.contains(origin.getOriginColumnOrdinal())) {
             throw windowRefusal(

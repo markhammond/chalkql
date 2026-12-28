@@ -351,6 +351,36 @@ class CatalogAssemblyTest {
   }
 
   @Test
+  void a_native_query_that_cannot_be_sent_as_a_table_is_rejected_at_registration() {
+    Table query = TestCatalogs.region().toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText("SELECT 1")).build();
+    CatalogContext remote =
+        TestCatalogs.withRemote(
+            "db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.duckDbProfile());
+    java.util.function.Function<Table, CatalogContext> with =
+        table -> {
+          CatalogContext.Builder built = remote.toBuilder();
+          built.getSchemasBuilderList().stream()
+              .filter(schema -> schema.getName().equals("db"))
+              .forEach(schema -> schema.addTables(table.toBuilder().setName("latest")));
+          return built.build();
+        };
+
+    new CatalogRegistry().register(with.apply(query));
+    for (CatalogContext refused :
+        java.util.List.of(
+            with.apply(query.toBuilder().addRemoteName("sales").build()),
+            with.apply(query.toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText(" ")).build()),
+            with.apply(query.toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText("SELECT '\u0002'")).build()),
+            withOnlyTable(query))) {
+      assertThatThrownBy(() -> new CatalogRegistry().register(refused))
+          .isInstanceOf(InvalidCatalogException.class)
+          .hasMessageContaining("native query")
+          .extracting(failure -> ((InvalidCatalogException) failure).code())
+          .isEqualTo(ErrorCode.INVALID_NATIVE_QUERY);
+    }
+  }
+
+  @Test
   void an_out_of_range_unique_key_column_is_rejected_at_registration() {
     Table broken =
         TestCatalogs.bars().toBuilder()

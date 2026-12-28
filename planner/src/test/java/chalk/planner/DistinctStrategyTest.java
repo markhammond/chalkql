@@ -1,6 +1,7 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -117,6 +118,28 @@ class DistinctStrategyTest {
     String text = plan("SELECT COUNT(DISTINCT symbol), SUM(volume) FROM bars");
     assertThat(text).contains("DISTINCT");
     assertThat(countAggregates(text)).isEqualTo(1);
+  }
+
+  /** A separator is no value: a list of distinct values that has one is kept, and written, as one that has not. */
+  @Test
+  void a_separator_is_not_a_second_distinct_value() {
+    String text = plan("SELECT LISTAGG(DISTINCT symbol, ',') FROM bars");
+
+    assertThat(text).contains("DISTINCT");
+    assertThat(countAggregates(text)).isEqualTo(1);
+  }
+
+  /**
+   * Over the threshold, a list ordered by its own value may be joined. One ordered by another column is
+   * refused: the rows of one value may differ there, and none is said to give the value its place.
+   */
+  @Test
+  void a_list_of_distinct_values_is_in_the_order_of_the_values() {
+    assertThat(plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY bars.trade_count) FROM bars"))
+        .doesNotContain("DISTINCT");
+
+    assertThatThrownBy(() -> plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY volume) FROM bars"))
+        .hasStackTraceContaining("order the list by the MIN or the MAX of that column");
   }
 
   /** The logical tree the strategy is asked about: exactly what the pipeline hands it. */

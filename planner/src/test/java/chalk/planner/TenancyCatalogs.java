@@ -84,8 +84,8 @@ public final class TenancyCatalogs {
    * SQL — §8's query 16 — so the row predicate has somewhere to be pushed to
    * (docs/design/16-entitlements.md §3.7, §3.8).
    *
-   * @param enforcement what the two entitled tables declare: {@code PUSHDOWN} (the default),
-   *     {@code LOCAL} (no predicate reaches the source at all) or {@code PUSHDOWN_REQUIRED}
+   * @param enforcement what the two entitled tables declare: {@code PUSHDOWN} (the default) or
+   *     {@code PUSHDOWN_REQUIRED}
    * @param capabilities what the source declares it can take; a profile without
    *     {@code PREDICATE_SHAPE_IN} is what makes {@code PUSHDOWN_REQUIRED} bite
    * @param pushMasks the table's half of D153's mask opt-in

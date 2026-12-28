@@ -41,7 +41,7 @@ internal sealed class LikeParameters
     public static LikeParameters None { get; } = new([], []);
 
     /// <summary>Every parameter <paramref name="plan"/> uses as a pattern, pushed subtrees included.</summary>
-    public static LikeParameters Of(Plan plan, IReadOnlyDictionary<string, int> boundSlots)
+    public static LikeParameters Of(Plan plan, BoundSlots boundSlots)
     {
         ArgumentNullException.ThrowIfNull(plan);
         var entries = new List<Entry>();
@@ -126,7 +126,7 @@ internal sealed class LikeParameters
     }
 
     private static void Add(
-        List<Entry> entries, DynamicParam param, string? escape, IReadOnlyDictionary<string, int> slots)
+        List<Entry> entries, DynamicParam param, string? escape, BoundSlots slots)
     {
         var slot = BoundSlots.Of(param, slots);
         if (entries.Any(e => e.Slot == slot && e.Escape == escape))

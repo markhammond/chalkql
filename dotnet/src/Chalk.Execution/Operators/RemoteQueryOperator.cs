@@ -43,13 +43,12 @@ internal sealed class RemoteQueryOperator : OperatorBase
     private readonly TimeSpan? _timeout;
     private readonly ColumnarBatch _output;
     private readonly ColumnView[]?[] _children;
-    private readonly ChalkType[] _parameterTypes;
 
-    /// <summary>The slot each placeholder the <em>provider</em> binds reads, in placeholder order.</summary>
-    private readonly int[] _parameterIndexes;
-
-    /// <summary>This execution's value for each of those, reused between executions.</summary>
-    private readonly object?[] _bound;
+    /// <summary>
+    /// What the <em>provider</em> binds: every placeholder but the bounds this executor writes, in
+    /// placeholder order.
+    /// </summary>
+    private readonly QueryValues _values;
 
     /// <summary>The placeholders this executor writes a number into, ascending (D288).</summary>
     private readonly int[] _renderedPositions;
@@ -90,21 +89,21 @@ internal sealed class RemoteQueryOperator : OperatorBase
         string path,
         ISourceRuntime source,
         RemoteQuery query,
-        IReadOnlyList<int> parameterIndexes,
+        QueryValues values,
         IReadOnlyList<RenderedBound> renderedBounds,
         TimeSpan? timeout,
         ArrowSchema schema,
         IReadOnlyList<ChalkType> columnTypes,
         string? redactedQueryText = null,
         string? quarantine = null,
-        OperatorFactory? fallback = null,
-        IReadOnlyDictionary<int, Expressions.IVectorExpr>? derived = null)
+        OperatorFactory? fallback = null)
         : base(context, schema, columnTypes, path)
     {
         _source = source;
         _quarantine = quarantine;
         _fallback = fallback;
         _query = query;
+        _values = values;
         _redactedQueryText = redactedQueryText;
         _site = new ReadSite(path, source.SourceId, PlanTables.Of(query.PushedPlan));
         _timeout = timeout;
@@ -121,44 +120,7 @@ internal sealed class RemoteQueryOperator : OperatorBase
             _renderedBounds[i] = renderedBounds[i].Bound;
             _renderedClauses[i] = renderedBounds[i].Clause;
         }
-
-        // What is left after the bounds are taken out is what the provider binds, still in
-        // placeholder order — which is what makes dropping one from the middle of the list safe.
-        var bound = parameterIndexes.Count - _renderedPositions.Length;
-        _parameterIndexes = new int[bound];
-        _parameterTypes = new ChalkType[bound];
-        _bound = new object?[bound];
-        _derived = derived is null ? null : new Expressions.IVectorExpr?[bound];
-        _eval = derived is null ? null : context.NewEvalContext();
-        var next = 0;
-        var rendered = 0;
-        for (var i = 0; i < parameterIndexes.Count; i++)
-        {
-            if (rendered < _renderedPositions.Length && _renderedPositions[rendered] == i)
-            {
-                rendered++;
-                continue;
-            }
-
-            _parameterIndexes[next] = parameterIndexes[i];
-            _parameterTypes[next] = ChalkType.FromProto(query.Parameters[i].Type);
-            if (derived is not null && derived.TryGetValue(i, out var expression))
-            {
-                _derived![next] = expression;
-            }
-
-            next++;
-        }
     }
-
-    /// <summary>
-    /// Each placeholder computed from the statement's parameters rather than bound from one, by its
-    /// position among those the provider binds; null where there is none (design 93).
-    /// </summary>
-    private readonly Expressions.IVectorExpr?[]? _derived;
-
-    /// <summary>Where a derived placeholder is computed: one per operator, only when there is one.</summary>
-    private readonly Expressions.EvalContext? _eval;
 
     /// <summary>One pushed bound the executor renders: where it is, what it reads, what to call it.</summary>
     internal readonly record struct RenderedBound(int Position, RowBound Bound, string Clause);
@@ -176,7 +138,7 @@ internal sealed class RemoteQueryOperator : OperatorBase
             _rendered[i] = _renderedBounds[i].Resolve(Context.Parameters, _renderedClauses[i]);
         }
 
-        var parameters = BindParameters();
+        _values.Read();
 
         // A standing view over a database keeps what this read returned, and replays it until a
         // refresh names one of its tables (D340): no round trip, and no fetch to record.
@@ -193,12 +155,14 @@ internal sealed class RemoteQueryOperator : OperatorBase
             yield break;
         }
 
+        // The bounds first: what the provider binds is counted among the placeholders that are left.
+        var sent = _values.Send(RenderedBounds.Substitute(_query.QueryText, _renderedPositions, _rendered));
         var request = new RemoteQueryRequest
         {
-            QueryText = RenderedBounds.Substitute(_query.QueryText, _renderedPositions, _rendered),
+            QueryText = sent.Text,
             PushedPlan = _query.PushedPlan,
-            Parameters = parameters,
-            ParameterTypes = _parameterTypes,
+            Parameters = sent.Values,
+            ParameterTypes = sent.Types,
             OutputSchema = Schema,
             BatchSize = Context.Settings.BatchSize,
             Timeout = _timeout,
@@ -331,43 +295,14 @@ internal sealed class RemoteQueryOperator : OperatorBase
     /// </summary>
     private object?[] KeptValues()
     {
-        var values = new object?[_bound.Length + _rendered.Length];
-        System.Array.Copy(_bound, values, _bound.Length);
-        for (var i = 0; i < _rendered.Length; i++)
+        var values = new List<object?>();
+        _values.Identify(values);
+        foreach (var rendered in _rendered)
         {
-            values[_bound.Length + i] = _rendered[i];
+            values.Add(rendered);
         }
 
-        return values;
-    }
-
-    /// <summary>
-    /// This execution's values for the placeholders the provider binds, in placeholder order —
-    /// which is every placeholder the text still has a <c>?</c> for. Reused between executions: the
-    /// array is plan-shaped, and the values it holds belong to one run.
-    /// </summary>
-    private IReadOnlyList<object?> BindParameters()
-    {
-        for (var i = 0; i < _parameterIndexes.Length; i++)
-        {
-            if (_derived?[i] is { } derived)
-            {
-                // Computed from this execution's parameters, once (design 93).
-                var answer = _eval!.EvaluateOnce(derived);
-                var value = answer.IsScalar
-                    ? answer.Scalar
-                    : Vectors.ScalarValue.FromLane(answer.View, 0, derived.Type);
-                _bound[i] = value.ToHost();
-                continue;
-            }
-
-            var index = _parameterIndexes[i];
-            _bound[i] = index >= 0 && index < Context.Parameters.Count
-                ? Context.Parameters[index].ToHost()
-                : null;
-        }
-
-        return _bound;
+        return [.. values];
     }
 
     /// <summary>
