@@ -21,6 +21,13 @@ public sealed class CatalogValidationException : ChalkException
         Path = path;
     }
 
+    /// <summary>The same, with what the source said when it was asked.</summary>
+    internal CatalogValidationException(string code, string path, string detail, Exception inner)
+        : base(code, $"Invalid catalog at {path}: {detail}", inner)
+    {
+        Path = path;
+    }
+
     /// <summary>Where, e.g. <c>schemas[0].tables[2].collations[0].keys[1]</c>.</summary>
     public string Path { get; }
 }

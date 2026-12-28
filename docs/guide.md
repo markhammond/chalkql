@@ -959,6 +959,66 @@ Every failure names where it came from:
 
 Cancelling a query calls `DbCommand.Cancel` on the driver.
 
+### A query in the database's own SQL
+
+Register a query as a table when ChalkQL's SQL can't say what the database's can, or when the
+database answers it faster:
+
+```csharp
+var source = new AdoSourceBuilder("sales", NpgsqlFactory.Instance, connectionString, "public")
+    .Dialect(DialectProfiles.PostgreSql)
+    .Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql))
+    .DiscoverTables()
+    .AddNativeQuery("latest_price", """
+        SELECT DISTINCT ON (symbol) symbol, price, traded_at
+        FROM trades
+        ORDER BY symbol, traded_at DESC
+        """,
+        table => table.UniqueKey("symbol").RowCount(5_000))
+    .Build();
+```
+
+```sql
+SELECT p.symbol, p.price, h.qty
+FROM latest_price p JOIN holdings h ON h.symbol = p.symbol
+WHERE p.price > 100
+```
+
+ChalkQL sends your text as it is, in brackets, and puts filters, joins and limits on top. It works in
+statements, views and policies wherever a table does.
+
+- **Write the text in your code.** Never build it from a caller's input. Keep secrets out of it: it
+  shows in the plan, and in the error when the database refuses a statement.
+- **Write one query.** `SHOW`, `CALL`, `EXEC` and a change to data are refused where the database
+  won't take them in brackets. Parameters are refused.
+- **Give every column a name and a certain type.** `Build()` asks the database for them without
+  reading a row, and refuses what it can't be sure of. Cast a computed `numeric`:
+  `CAST(price * qty AS DECIMAL(18, 2))`. A refresh asks again.
+- **Or give the columns yourself**, with `AddNativeQuery(name, sql, columns)`. Then nothing is asked,
+  so a mistake shows when a statement first reads the query. SQLite needs this for a computed
+  column and for a decimal, and so does ODBC for a decimal. On MySQL, use it for a slow query that
+  holds a `LIMIT` or an aggregate: MySQL runs those to describe them.
+- **Say how many rows it returns, and its keys.** ChalkQL never counts it. Without a number, joins
+  to it are planned on a guess.
+- **Expect the database's rules inside it.** Its comparisons, rounding and time zone apply there, and
+  ChalkQL's outside. An `ORDER BY` inside it chooses rows for its own `LIMIT`; order the result in
+  the statement.
+- **Check that a filter reaches an index.** The database decides whether to move a filter inside your
+  query. PostgreSQL does for a plain query, and for `GROUP BY`, `DISTINCT ON` or a window's
+  `PARTITION BY` when the filter is on their columns, but not past a `LIMIT`.
+
+**Give it a policy of its own.** The policies on the tables it reads don't reach it. In an engine that has
+any policy, a native query without one is refused with `MissingEntitlement`. Attach one by name, as to a
+table: a tenancy policy needs the query to return the tenant's column, or a foreign key that leads to
+it. Or call `Public()` to let every caller read all of it, also where the policy says `Unrestricted()`:
+
+```csharp
+.AddNativeQuery("trading_days", "SELECT DISTINCT day FROM trades", table => table.Public())
+```
+
+Prefer a view in the database when you can create one. `DiscoverTables()` finds it, and its owner can
+change it without a release of your application.
+
 ### Connection pools and time limits
 
 Give each time limit one job:

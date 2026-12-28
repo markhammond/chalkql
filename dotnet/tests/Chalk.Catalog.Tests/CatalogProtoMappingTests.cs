@@ -49,6 +49,79 @@ public sealed class CatalogProtoMappingTests
         Assert.True(CatalogChange.Between(Of("sales.deals"), Of("risk.deals")).Structural);
     }
 
+    /// <summary>
+    /// A native query's text reaches the planner as written, and another text is another table to a refresh:
+    /// a plan made over the old one would send it. One that can't be sent as a table is refused.
+    /// </summary>
+    [Fact]
+    public void A_native_query_is_carried_as_written()
+    {
+        static CatalogContext Of(string text, string? remoteName = null, SourceKind kind = SourceKind.Remote, Chalk.Entitlements.TableEntitlementDescriptor? onOther = null, bool isPublic = false) => new()
+        {
+            ContextId = "demo",
+            Epoch = 1,
+            Schemas =
+            [
+                new SchemaDescriptor
+                {
+                    SourceId = "crm",
+                    Name = "crm",
+                    Kind = kind,
+                    Dialect = "ansi",
+                    Tables =
+                    [
+                        new TableDescriptor
+                        {
+                            Name = "latest",
+                            NativeQuery = text,
+                            RemoteName = remoteName,
+                            IsPublic = isPublic,
+                            RowCount = -1,
+                            Columns = [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }],
+                        },
+                        new TableDescriptor
+                        {
+                            Name = "trades",
+                            Entitlement = onOther,
+                            RowCount = -1,
+                            Columns = [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        const string Text = "SELECT id -- isn't it?\nFROM trades";
+        var sent = Of(Text).ToProto();
+        Assert.Equal(Text, sent.Schemas[0].Tables[0].NativeQuery);
+        Assert.Equal(Text, CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[0].NativeQuery);
+        Assert.Null(CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[1].NativeQuery);
+        CatalogValidator.Validate(Of(Text));
+
+        Assert.True(CatalogChange.Between(Of(Text), Of(Text + " t")).Structural);
+        Assert.False(CatalogChange.Between(Of(Text), Of(Text)).Structural);
+
+        foreach (var (wrong, because) in ((CatalogContext, string)[])
+            [
+                (Of(Text, remoteName: "sales.latest"), "no name at its source"),
+                (Of(Text, kind: SourceKind.Local), "not one SQL is sent to"),
+                (Of("  "), "is empty"),
+                (Of("SELECT '\u0001' AS id"), "control character"),
+                (Of("SELECT id FROM trades WHERE id = ?"), "read as a parameter"),
+            ])
+        {
+            var refused = Assert.Throws<CatalogValidationException>(() => CatalogValidator.Validate(wrong));
+            Assert.Equal(ChalkErrorCodes.InvalidNativeQuery, refused.Code);
+            Assert.Contains(because, refused.Message, StringComparison.Ordinal);
+        }
+
+        var policy = new Chalk.Entitlements.TableEntitlementDescriptor { RowPredicate = "id > 1" };
+        Assert.Equal(
+            ChalkErrorCodes.MissingEntitlement,
+            Assert.Throws<CatalogValidationException>(void () => CatalogValidator.Validate(Of(Text, onOther: policy))).Code);
+        CatalogValidator.Validate(Of(Text, onOther: policy, isPublic: true));
+    }
+
     private static CatalogContext Sample() => new()
     {
         ContextId = "demo",

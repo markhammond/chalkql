@@ -273,6 +273,11 @@ message Table {
   // connection resolves by itself, then its table name. SQL sent to the source names the table so,
   // as the source's own scan does. Empty = `name`.
   repeated string remote_name = 12;
+
+  // The table is a query, in the source's own SQL: SQL sent to the source reads the table from
+  // `(<native_query>)`, the text exactly as it is here. Never set beside `remote_name`. Empty = the
+  // table is one the source has.
+  string native_query = 13;
 }
 
 // Row and column disclosure for one table. The whole

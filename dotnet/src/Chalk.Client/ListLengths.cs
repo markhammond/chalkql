@@ -1,5 +1,5 @@
 using System.Collections;
-using Chalk.Execution.Operators;
+using Chalk.Catalog;
 using Chalk.Ir;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
@@ -432,7 +432,7 @@ internal static class ListLengths
         private bool Write(RemoteQuery query)
         {
             var text = query.QueryText;
-            var marks = text.Length == 0 ? [] : KeySetQuery.Placeholders(text);
+            var marks = text.Length == 0 ? [] : SentSql.Markers(text);
             if (text.Length > 0 && marks.Count != query.Parameters.Count)
             {
                 return false;

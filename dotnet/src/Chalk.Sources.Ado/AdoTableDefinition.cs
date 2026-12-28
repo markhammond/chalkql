@@ -55,7 +55,15 @@ internal sealed class AdoTableDefinition
         }
 
         sql.Append(" FROM ");
-        AdoQuoting.AppendQualifiedName(sql, RemoteName, profile);
+        if (Descriptor.NativeQuery is { } query)
+        {
+            AdoNativeQuery.AppendFrom(sql, query, Name, profile);
+        }
+        else
+        {
+            AdoQuoting.AppendQualifiedName(sql, RemoteName, profile);
+        }
+
         return sql.ToString();
     }
 }

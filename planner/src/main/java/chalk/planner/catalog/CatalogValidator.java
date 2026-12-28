@@ -106,6 +106,32 @@ public final class CatalogValidator {
     validateJoinPolicy(catalog.getJoinPolicy(), "join_policy");
   }
 
+  /**
+   * The parts of a native query's rules that ChalkQL's own SQL depends on. Whether the source can run
+   * it is the client's to ask, since the client has the connection.
+   */
+  private static void validateNativeQuery(Table table, String path, Schema schema) {
+    String text = table.getNativeQuery();
+    if (text.isEmpty()) {
+      return;
+    }
+    if (table.getRemoteNameCount() > 0) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_NATIVE_QUERY,
+          path, "the table is a native query, which has no name at its source, and gives one");
+    }
+    if (schema.getKind() != SourceKind.SOURCE_KIND_REMOTE) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_NATIVE_QUERY,
+          path, "the table is a native query, and its source is not one SQL is sent to");
+    }
+    if (text.isBlank() || text.indexOf('\u0001') >= 0 || text.indexOf('\u0002') >= 0) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_NATIVE_QUERY,
+          path, "the native query is blank, or holds a control character");
+    }
+  }
+
   private static void validateSchema(Schema schema, String path) {
     validateCapabilities(schema, path);
     validateFunctions(schema, path);
@@ -122,6 +148,7 @@ public final class CatalogValidator {
         throw new InvalidCatalogException(
             ErrorCode.EMPTY_NAME, tablePath, "a part of the table's remote name is empty");
       }
+      validateNativeQuery(table, tablePath, schema);
       if (!tableNames.add(lower(table.getName()))) {
         throw new InvalidCatalogException(
             ErrorCode.DUPLICATE_NAME,

@@ -157,6 +157,21 @@ neither its value nor its range, a partition with other columns than the table.
 
 **What to do:** Correct the partitions.
 
+### InvalidNativeQuery
+
+SQLSTATE `42P17` (invalid object definition).
+
+A query registered with `AddNativeQuery` can't be used as a table. `Build()` says which it is:
+
+- **The database refused it.** ChalkQL sends the query in brackets inside a `SELECT`, so it must be
+  one query and nothing else. `SHOW`, `CALL`, `EXEC` and a change to data can't be one.
+- **It holds a parameter**, such as `?`, `$1` or `@p0`. ChalkQL marks its own values that way.
+- **It leaves a quote or a comment open**, or closes a bracket it doesn't open.
+- **A column has no certain type**, has no name, or shares its name with another.
+
+**What to do:** Correct the query. For a column, name it with `AS` and cast it to the type you want, or
+give `AddNativeQuery` the columns yourself. Write PostgreSQL's `?` operator as `jsonb_exists`.
+
 ### InvalidFunction
 
 SQLSTATE `42P13` (invalid function definition).

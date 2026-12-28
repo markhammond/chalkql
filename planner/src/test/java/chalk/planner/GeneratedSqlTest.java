@@ -137,6 +137,62 @@ class GeneratedSqlTest {
     assertThat(sql).contains("\"l_orderkey\"");
   }
 
+  /**
+   * A native query is sent as written, in one pair of brackets, its lines kept: joined into one, its
+   * comment would swallow the rest. The SQL around it is what a table's would be.
+   */
+  @Test
+  void a_native_query_is_sent_as_written() {
+    String text = "SELECT * -- isn't it?\nFROM trades WHERE note = 'a  ?\n b' -- all of it";
+    for (String sql :
+        List.of(
+            "SELECT ts FROM db.bars WHERE symbol = 'A'",
+            "SELECT * FROM db.bars",
+            "SELECT * FROM db.bars WHERE volume > 1 AND symbol LIKE 'a%' LIMIT 3",
+            "SELECT symbol, COUNT(*) AS n FROM db.bars GROUP BY symbol")) {
+      String table = remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText();
+      assertThat(nativeQuery(text, sql))
+          .contains(text)
+          .isEqualTo(
+              table
+                  .replace("\"bars\" AS ", "(" + text + "\n) AS ")
+                  .replaceAll("(FROM|JOIN) \"bars\"(?! AS)", "$1 " + java.util.regex.Matcher.quoteReplacement("(" + text + "\n) AS \"bars\"")));
+    }
+  }
+
+  private static String nativeQuery(String text, String sql) {
+    chalk.ir.v1.CatalogContext.Builder context =
+        TestCatalogs.withRemote(
+                "db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.duckDbProfile())
+            .toBuilder();
+    chalk.ir.v1.Schema.Builder db =
+        context.getSchemasBuilderList().stream()
+            .filter(schema -> schema.getName().equals("db"))
+            .findFirst()
+            .orElseThrow();
+    db.getTablesBuilderList().stream()
+        .filter(table -> table.getName().equals("bars"))
+        .forEach(table -> table.setNativeQuery(text));
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(new CatalogRegistry().register(context.build()), PushdownPolicy.full())) {
+      PlannerPipeline.Result result = pipeline.plan(sql, false);
+      Plan plan =
+          new RelToIr(
+                  new chalk.planner.types.TypeMapper(
+                      result.physical().getCluster().getTypeFactory()),
+                  result.physical().getCluster().getRexBuilder(),
+                  org.apache.calcite.rel.metadata.RelMetadataQuery.instance(),
+                  IrVersionGate.current())
+              .toPlan(result.physical(), result.parameterRowType(), "test", 1L);
+      List<RemoteQuery> found = new ArrayList<>();
+      collect(plan.getRoot(), found);
+      assertThat(found).as("a RemoteQuery for: " + sql).hasSize(1);
+      return found.get(0).getQueryText();
+    } catch (Exception failure) {
+      throw new AssertionError("planning failed for: " + sql, failure);
+    }
+  }
+
   /** The two dialects spell a fetch differently, which is the whole point of a per-source dialect. */
   @Test
   void sqlite_and_duckdb_spell_limit_the_same_way_and_neither_uses_fetch() {

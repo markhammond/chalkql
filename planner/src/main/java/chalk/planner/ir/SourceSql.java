@@ -147,7 +147,8 @@ public final class SourceSql {
    * <p>Written as a scanner rather than a regular expression because a regular expression over the
    * finished text would also rewrite the inside of a string literal — turning
    * {@code WHERE name = 'John\n Smith'} into a different predicate, which is a wrong-answer bug
-   * rather than a formatting one. Quoted identifiers are skipped for the same reason.
+   * rather than a formatting one. Quoted identifiers are skipped for the same reason, and so is a
+   * {@link NativeQuery}, whose marks are taken out here.
    */
   public static String singleLine(String sql) {
     StringBuilder out = new StringBuilder(sql.length());
@@ -160,6 +161,12 @@ public final class SourceSql {
           pendingSpace = false;
         }
         i = copyQuoted(sql, i, c, out);
+        continue;
+      }
+      int close = c == NativeQuery.OPEN ? sql.indexOf(NativeQuery.CLOSE, i) : -1;
+      if (close >= 0) {
+        out.append(sql, i + 1, close);
+        i = close;
         continue;
       }
       if (Character.isWhitespace(c)) {
@@ -359,6 +366,14 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
+      ChalkTable table = scan.getTable().unwrap(ChalkTable.class);
+      if (table != null && table.nativeQuery() != null) {
+        return result(
+            NativeQuery.of(table.nativeQuery(), table.tableName(), scan.getRowType().getFieldNames()),
+            ImmutableList.of(Clause.FROM),
+            scan,
+            null);
+      }
       return result(
           new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }

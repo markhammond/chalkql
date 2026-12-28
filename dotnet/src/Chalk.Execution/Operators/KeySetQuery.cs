@@ -1,4 +1,5 @@
 using System.Text;
+using Chalk.Catalog;
 
 namespace Chalk.Execution.Operators;
 
@@ -122,61 +123,7 @@ internal sealed class KeySetQuery
     /// <summary>The index of the <paramref name="ordinal"/>-th top-level <c>?</c>, or -1.</summary>
     private static int PlaceholderAt(string text, int ordinal)
     {
-        var marks = Placeholders(text);
+        var marks = SentSql.Markers(text);
         return ordinal < marks.Count ? marks[ordinal] : -1;
-    }
-
-    /// <summary>
-    /// The index of each top-level <c>?</c>, in order. Quote-aware: a <c>?</c> inside <c>'…'</c> or
-    /// <c>"…"</c> is a character of a value or a name, not a placeholder, and doubled quotes escape
-    /// themselves in both.
-    /// </summary>
-    internal static IReadOnlyList<int> Placeholders(string text)
-    {
-        var marks = new List<int>();
-        var i = 0;
-        while (i < text.Length)
-        {
-            var c = text[i];
-            if (c is '\'' or '"' or '`')
-            {
-                i = SkipQuoted(text, i, c);
-                continue;
-            }
-
-            if (c == '?')
-            {
-                marks.Add(i);
-            }
-
-            i++;
-        }
-
-        return marks;
-    }
-
-    /// <summary>The index just past a quoted run starting at <paramref name="start"/>.</summary>
-    private static int SkipQuoted(string text, int start, char quote)
-    {
-        var i = start + 1;
-        while (i < text.Length)
-        {
-            if (text[i] != quote)
-            {
-                i++;
-                continue;
-            }
-
-            // A doubled quote is one quote character, not the end of the run.
-            if (i + 1 < text.Length && text[i + 1] == quote)
-            {
-                i += 2;
-                continue;
-            }
-
-            return i + 1;
-        }
-
-        return i;
     }
 }

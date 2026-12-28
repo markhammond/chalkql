@@ -94,6 +94,8 @@ public static class CatalogValidator
             }
         }
 
+        RequirePoliciesOverNativeQueries(catalog);
+
         // M5: a partition names a table in another schema, so it can only be checked once every
         // schema has been read.
         for (var s = 0; s < catalog.Schemas.Count; s++)
@@ -369,6 +371,7 @@ public static class CatalogValidator
                     tablePath, $"table name '{table.Name}' is used twice in schema '{schema.Name}'");
             }
 
+            ValidateNativeQuery(schema, table, tablePath);
             Validate(table, tablePath, catalog, schema);
             ValidateEntitlementAgainstSource(schema, table, tablePath);
         }
@@ -1824,6 +1827,64 @@ public static class CatalogValidator
                 $"{path}.tables[{t}] ({table.Name})",
                 $"CatalogOptions.RequireEntitlements is on and table '{table.Name}' neither carries "
                 + "an entitlement nor is marked Public(). Declare one, or say Public() and mean it.");
+        }
+    }
+
+    /// <summary>
+    /// In a catalog with any policy, a native query has one too, or is marked
+    /// <see cref="TableDescriptor.IsPublic"/> (D426). It reads the source's tables itself, so the
+    /// policies ChalkQL holds on them never reach it, and nothing would say so.
+    /// </summary>
+    private static void RequirePoliciesOverNativeQueries(CatalogContext catalog)
+    {
+        if (!catalog.Schemas.Any(s => s.Tables.Any(t => t.Entitlement is not null)))
+        {
+            return;
+        }
+
+        for (var s = 0; s < catalog.Schemas.Count; s++)
+        {
+            var schema = catalog.Schemas[s];
+            for (var t = 0; t < schema.Tables.Count; t++)
+            {
+                var table = schema.Tables[t];
+                if (table.NativeQuery is null || table.Entitlement is not null || table.IsPublic)
+                {
+                    continue;
+                }
+
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.MissingEntitlement,
+                    $"schemas[{s}] ({schema.Name}).tables[{t}] ({table.Name})",
+                    $"'{table.Name}' is a native query with no access policy, in a catalog that has one. "
+                    + "The policies on the tables it reads don't reach it. Give it a policy of its own, "
+                    + "or call Public() to say every caller may read all of it.");
+            }
+        }
+    }
+
+    /// <summary>What ChalkQL's own SQL depends on in a native query's text (D426).</summary>
+    private static void ValidateNativeQuery(SchemaDescriptor schema, TableDescriptor table, string path)
+    {
+        if (table.NativeQuery is not { } text)
+        {
+            return;
+        }
+
+        var wrong = table.RemoteName is not null
+            ? "it is a native query, which has no name at its source, and gives one"
+            : schema.Kind != SourceKind.Remote
+                ? "it is a native query, and its source is not one SQL is sent to"
+                : string.IsNullOrWhiteSpace(text)
+                    ? "its native query is empty"
+                    : text.AsSpan().ContainsAny('\u0001', '\u0002')
+                        ? "its native query holds a control character"
+                        : SentSql.Markers(text).Count > 0
+                            ? "its native query holds a '?' outside quotes and comments, which is read as a parameter"
+                            : null;
+        if (wrong is not null)
+        {
+            throw new CatalogValidationException(ChalkErrorCodes.InvalidNativeQuery, path, wrong);
         }
     }
 

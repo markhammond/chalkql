@@ -343,6 +343,11 @@ internal static class CatalogProtoMapping
             message.RemoteName.AddRange(remoteName.Split('.'));
         }
 
+        if (table.NativeQuery is { } nativeQuery)
+        {
+            message.NativeQuery = nativeQuery;
+        }
+
         message.Columns.AddRange(table.Columns.Select(c => new Column
         {
             Name = c.Name,
@@ -530,6 +535,7 @@ internal static class CatalogProtoMapping
     {
         Name = message.Name,
         RemoteName = message.RemoteName.Count == 0 ? null : string.Join('.', message.RemoteName),
+        NativeQuery = message.NativeQuery.Length == 0 ? null : message.NativeQuery,
         RowCount = message.RowCount,
         RowCountKind = message.RowCountKind,
         CostProfile = FromProto(message.CostProfile),

@@ -38,6 +38,8 @@ public enum ErrorCode {
   INVALID_FOREIGN_KEY("InvalidForeignKey"),
   /** Partitions that do not match the table they partition. */
   INVALID_PARTITIONING("InvalidPartitioning"),
+  /** A native query the source refuses, or whose columns or parameter markers ChalkQL can't be sure of. */
+  INVALID_NATIVE_QUERY("InvalidNativeQuery"),
   /** A user function whose kind, signature, body or properties disagree. */
   INVALID_FUNCTION("InvalidFunction"),
   /**

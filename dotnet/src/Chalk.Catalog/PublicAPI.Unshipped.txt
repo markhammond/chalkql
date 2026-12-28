@@ -452,6 +452,8 @@ Chalk.Catalog.TableDescriptor.IsPublic.get -> bool
 Chalk.Catalog.TableDescriptor.IsPublic.init -> void
 Chalk.Catalog.TableDescriptor.Name.get -> string!
 Chalk.Catalog.TableDescriptor.Name.init -> void
+Chalk.Catalog.TableDescriptor.NativeQuery.get -> string?
+Chalk.Catalog.TableDescriptor.NativeQuery.init -> void
 Chalk.Catalog.TableDescriptor.Partitioning.get -> Chalk.Catalog.PartitioningDescriptor?
 Chalk.Catalog.TableDescriptor.Partitioning.init -> void
 Chalk.Catalog.TableDescriptor.RemoteName.get -> string?

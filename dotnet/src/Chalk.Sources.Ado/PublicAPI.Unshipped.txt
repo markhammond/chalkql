@@ -24,6 +24,10 @@ Chalk.Sources.Ado.AdoSource.Table(string! name) -> Chalk.Sources.Ado.AdoTable
 Chalk.Sources.Ado.AdoSource.TryClaimEngine(object! identity, out Chalk.Sources.SourceSharing Mode) -> bool
 Chalk.Sources.Ado.AdoSourceBuilder
 Chalk.Sources.Ado.AdoSourceBuilder.AddFunction(string! name, System.Action<Chalk.Catalog.FunctionBuilder!>! configure) -> Chalk.Sources.Ado.AdoSourceBuilder!
+Chalk.Sources.Ado.AdoSourceBuilder.AddNativeQuery(string! name, string! sql, out Chalk.Sources.Ado.AdoTable table, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
+Chalk.Sources.Ado.AdoSourceBuilder.AddNativeQuery(string! name, string! sql, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
+Chalk.Sources.Ado.AdoSourceBuilder.AddNativeQuery(string! name, string! sql, System.Collections.Generic.IReadOnlyList<Chalk.Catalog.ColumnDescriptor!>! columns, out Chalk.Sources.Ado.AdoTable table, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
+Chalk.Sources.Ado.AdoSourceBuilder.AddNativeQuery(string! name, string! sql, System.Collections.Generic.IReadOnlyList<Chalk.Catalog.ColumnDescriptor!>! columns, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
 Chalk.Sources.Ado.AdoSourceBuilder.AddTable(string! name, out Chalk.Sources.Ado.AdoTable table, string? remoteName = null, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
 Chalk.Sources.Ado.AdoSourceBuilder.AddTable(string! name, string? remoteName = null, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
 Chalk.Sources.Ado.AdoSourceBuilder.AddTable(string! name, System.Collections.Generic.IReadOnlyList<Chalk.Catalog.ColumnDescriptor!>! columns, out Chalk.Sources.Ado.AdoTable table, string? remoteName = null, System.Action<Chalk.Sources.Ado.AdoTableBuilder!>? configure = null) -> Chalk.Sources.Ado.AdoSourceBuilder!
@@ -55,6 +59,7 @@ Chalk.Sources.Ado.AdoTableBuilder
 Chalk.Sources.Ado.AdoTableBuilder.Costs(Chalk.Catalog.CostProfile! costProfile) -> Chalk.Sources.Ado.AdoTableBuilder!
 Chalk.Sources.Ado.AdoTableBuilder.ForeignKey(string! name, string![]! columns, string! parentTable, string![]! parentColumns) -> Chalk.Sources.Ado.AdoTableBuilder!
 Chalk.Sources.Ado.AdoTableBuilder.Index(string! name, bool unique, params System.ReadOnlySpan<string!> columns) -> Chalk.Sources.Ado.AdoTableBuilder!
+Chalk.Sources.Ado.AdoTableBuilder.Public() -> Chalk.Sources.Ado.AdoTableBuilder!
 Chalk.Sources.Ado.AdoTableBuilder.RowCount(long rows, Chalk.Ir.RowCountKind kind = Chalk.Ir.RowCountKind.Estimate) -> Chalk.Sources.Ado.AdoTableBuilder!
 Chalk.Sources.Ado.AdoTableBuilder.UniqueKey(params System.ReadOnlySpan<string!> columns) -> Chalk.Sources.Ado.AdoTableBuilder!
 Chalk.Sources.Ado.AdoTypeMapping

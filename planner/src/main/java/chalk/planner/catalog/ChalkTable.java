@@ -38,6 +38,7 @@ import org.apache.calcite.schema.TranslatableTable;
 import org.apache.calcite.schema.impl.AbstractTable;
 import org.apache.calcite.util.ImmutableBitSet;
 import org.apache.calcite.util.mapping.IntPair;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * A table the client owns, as the planner sees it. Named {@code ChalkTable} rather than {@code
@@ -114,6 +115,11 @@ public final class ChalkTable extends AbstractTable implements ScannableTable, T
     return descriptor.getRemoteNameCount() == 0
         ? List.of(descriptor.getName())
         : List.copyOf(descriptor.getRemoteNameList());
+  }
+
+  /** The query this table is, in the source's own SQL, or null for a table the source has. */
+  public @Nullable String nativeQuery() {
+    return descriptor.getNativeQuery().isEmpty() ? null : descriptor.getNativeQuery();
   }
 
   /** The declared indexes, in declaration order. Empty for a table that declares none. */
