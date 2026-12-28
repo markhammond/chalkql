@@ -357,6 +357,21 @@ public sealed class SystemTableTests(SharedSidecar sidecar)
         { "SELECT s.* FROM  chalk.sys.synonyms s WHERE s.schema_id=@P0 ORDER BY s.name", ["#main."], "name", [] },
         { "SELECT * FROM chalk.sys.synonyms WHERE schema_name(schema_id)=@P0", ["main"], "name", [] },
         { "SELECT c.* FROM chalk.sys.check_constraints c WHERE c.parent_object_id=@P0", ["#main.trades"], "name", [] },
+        // What it asks where a page needs a whole schema, and for one of these tables named in its editor.
+        { "SELECT o.*,ep.value as description,t.is_external FROM chalk.sys.all_objects o\n LEFT OUTER JOIN chalk.sys.extended_properties ep ON ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name='MS_Description'\n LEFT OUTER JOIN chalk.sys.tables t ON t.object_id=o.object_id\nWHERE o.type IN ('U','S','V','TT') AND o.schema_id = #main.",
+            [], "name, type, is_external", ["currencies|U|False", "fills|U|False", "trades|U|False"] },
+        { "SELECT o.*,ep.value as description,t.is_external FROM chalk.sys.all_objects o\n LEFT OUTER JOIN chalk.sys.extended_properties ep ON ep.class=1 AND ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name='MS_Description'\n LEFT OUTER JOIN chalk.sys.tables t ON t.object_id=o.object_id\nWHERE o.type IN ('U','S','V','TT') AND o.schema_id = 4 AND o.name = N'tables'",
+            [], "name, type, is_external", ["tables|V|NULL"] },
+        { "SELECT c.*,t.name as table_name,t.schema_id,cc.is_persisted,cc.definition as computed_definition, COLUMNPROPERTY(c.object_id, c.name, 'charmaxlen') as char_max_length, dc.definition as default_definition,dc.name as default_constraint_name,ep.value as description\nFROM chalk.sys.all_columns c\nJOIN chalk.sys.all_objects t ON t.object_id=c.object_id\nLEFT OUTER JOIN chalk.sys.default_constraints dc ON dc.parent_object_id=t.object_id AND dc.parent_column_id=c.column_id\nLEFT OUTER JOIN chalk.sys.extended_properties ep ON ep.class=1 AND ep.major_id=t.object_id AND ep.minor_id=c.column_id AND ep.name='MS_Description'\nLEFT OUTER JOIN chalk.sys.computed_columns cc ON cc.object_id=t.object_id AND cc.column_id=c.column_id\nWHERE t.object_id=@P0\nORDER BY c.object_id,c.column_id",
+            ["#main.fills"], "name, char_max_length", ["TradeId|NULL", "Number|NULL", "Venue|-1", "Price|NULL"] },
+        { "SELECT c.*,t.name as table_name,t.schema_id,cc.is_persisted,cc.definition as computed_definition, COLUMNPROPERTY(c.object_id, c.name, 'charmaxlen') as char_max_length, dc.definition as default_definition,dc.name as default_constraint_name,ep.value as description\nFROM chalk.sys.all_columns c\nJOIN chalk.sys.all_objects t ON t.object_id=c.object_id\nLEFT OUTER JOIN chalk.sys.default_constraints dc ON dc.parent_object_id=t.object_id AND dc.parent_column_id=c.column_id\nLEFT OUTER JOIN chalk.sys.extended_properties ep ON ep.class=1 AND ep.major_id=t.object_id AND ep.minor_id=c.column_id AND ep.name='MS_Description'\nLEFT OUTER JOIN chalk.sys.computed_columns cc ON cc.object_id=t.object_id AND cc.column_id=c.column_id\nWHERE t.schema_id=@P0\nORDER BY c.object_id,c.column_id",
+            ["#ref."], "table_name, column_id, name, char_max_length", ["venues|1|Code|-1", "venues|2|Country|-1"] },
+        { "SELECT i.*,ic.index_column_id,ic.column_id,ic.key_ordinal,ic.is_descending_key,ic.is_included_column,t.name as table_name\nFROM chalk.sys.indexes i, chalk.sys.index_columns ic, chalk.sys.all_objects t\nWHERE t.object_id = i.object_id AND ic.object_id=i.object_id AND ic.index_id=i.index_id AND t.schema_id = @P0\nORDER BY i.object_id,i.index_id,ic.key_ordinal",
+            ["#ref."], "table_name, name, index_id, column_id", ["venues|PK_venues|2|1"] },
+        { "SELECT kc.*,t.name as table_name FROM \nchalk.sys.key_constraints kc,chalk.sys.all_objects t\nWHERE kc.parent_object_id=t.object_id AND kc.schema_id=@P0\nORDER BY kc.name",
+            ["#main."], "name, table_name", ["PK_currencies|currencies", "PK_fills|fills", "PK_trades|trades"] },
+        { "SELECT t.name as table_name,fk.name,fk.key_index_id,fk.is_disabled,fk.delete_referential_action,fk.update_referential_action,fkc.*,tr.schema_id referenced_schema_id\nFROM chalk.sys.tables t,chalk.sys.foreign_keys fk,chalk.sys.foreign_key_columns fkc, chalk.sys.tables tr\nWHERE t.object_id = fk.parent_object_id AND fk.object_id=fkc.constraint_object_id AND tr.object_id=fk.referenced_object_id AND t.schema_id=@P0\nORDER BY fkc.constraint_object_id, fkc.constraint_column_id",
+            ["#main."], "table_name, name, referenced_object_id, referenced_schema_id", ["fills|FK_fills_venues|#ref.venues|#ref.", "trades|fk_trades_currencies_0|#main.currencies|#main.", "fills|fk_fills_trades_0|#main.trades|#main."] },
         // Its generic connection asks these two of the same server.
         { "SELECT * FROM chalk.sys.sequences WHERE schema_name(schema_id)=@P0", ["main"], "name", [] },
         { "SELECT cast(value as varchar(8000)) as value FROM fn_listextendedproperty ('MS_DESCRIPTION', 'schema', @P0, 'table', @P1, default, default);", ["main", "trades"], "value", [] },
@@ -391,10 +406,14 @@ public sealed class SystemTableTests(SharedSidecar sidecar)
         }
     }
 
-    /// <summary>What it asks that is refused, it goes on without: whether the server is a Sybase, and an index written out as SQL.</summary>
+    /// <summary>
+    /// What it asks that is refused, it goes on without: whether the server is a Sybase, an index written out as SQL,
+    /// and who else is connected.
+    /// </summary>
     [Theory]
     [InlineData("SELECT TOP 1 1 FROM SYS.SYSPROCEDURE WHERE 1 <> 1", "sys.SYSPROCEDURE is not one of the sys tables this server has. sys.system_views lists those it has.")]
     [InlineData("SELECT STUFF((SELECT ' , ' + C.name FROM chalk.sys.columns C FOR XML PATH('')), 1, 2, '') KeyColumns FROM chalk.sys.indexes I", "FOR XML is not something this server has")]
+    [InlineData("SELECT s.*,db.name as database_name,c.connection_id,(select text from sys.dm_exec_sql_text(c.most_recent_sql_handle)) as sql_text\nFROM sys.dm_exec_sessions s\nJOIN sys.dm_exec_connections c ON c.session_id=s.session_id\nLEFT OUTER JOIN sys.sysdatabases db on db.dbid=s.database_id\nORDER BY s.session_id DESC", "sys.dm_exec_sql_text is not one of the sys functions this server has")]
     public async Task What_is_refused_is_refused_by_name_and_the_connection_goes_on(string sql, string says)
     {
         await using var engine = await CatalogEngineAsync(sidecar);

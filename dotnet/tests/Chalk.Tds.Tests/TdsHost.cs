@@ -110,8 +110,8 @@ public sealed class TdsHost : IAsyncDisposable
             },
             authentication, null, logins ?? new ConcurrentQueue<TdsLoginAttempt>(), null, path);
 
-    public static Task<TdsHost> StartAsync(EntitledEngine entitled, Func<TdsLoginAttempt, TdsLoginResult> login) =>
-        StartAsync((services, options) => services.AddChalkTds(entitled, options), login, null, 0, contexts: true);
+    public static Task<TdsHost> StartAsync(EntitledEngine entitled, Func<TdsLoginAttempt, TdsLoginResult> login, int port = 0) =>
+        StartAsync((services, options) => services.AddChalkTds(entitled, options), login, null, port, contexts: true);
 
     /// <summary>
     /// An engine under an access policy, on 127.0.0.1 or on a Unix socket at <paramref name="path"/>. Each

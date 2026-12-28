@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Chalk.Catalog;
 using Chalk.Client;
+using Chalk.Entitlements;
+using Chalk.Sources;
 using Chalk.Sources.Poco;
 using static Chalk.Tds.Tests.Desk;
 
@@ -27,8 +30,9 @@ namespace Chalk.Tds.Tests;
 /// </para>
 /// <para>
 /// <c>CHALK_TDS_RECORD_DATA=catalog</c> serves two schemas with keys, relations and indexes, and more rows than a
-/// tool shows at first, for a client that browses what there is. <c>CHALK_TDS_SYSTEM_TABLES=1</c> gives it SQL
-/// Server's own tables too.
+/// tool shows at first, for a client that browses what there is. <c>policy</c> serves the same under an access policy,
+/// to the users <c>ann</c> and <c>bob</c>, with the one key: see <see cref="PolicyAsync"/>.
+/// <c>CHALK_TDS_SYSTEM_TABLES=1</c> gives them SQL Server's own tables too.
 /// </para>
 /// </remarks>
 [Collection(SidecarCollection.Name)]
@@ -50,22 +54,23 @@ public sealed class ClientRecorder(SharedSidecar sidecar)
         var stop = Path.Combine(folder!, "stop");
         File.Delete(stop);
 
-        await using var engine = Environment.GetEnvironmentVariable("CHALK_TDS_RECORD_DATA") == "catalog"
-            ? await CatalogEngineAsync(sidecar, 1_000)
-            : await TradesAsync();
-        await using var host = await TdsHost.StartAsync(
-            engine,
-            attempt =>
-            {
-                var accepted = attempt.UserName == User && CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(attempt.Password), Encoding.UTF8.GetBytes(key));
-                Append(requests, "login", $"{(accepted ? "accepted" : "refused")} user={attempt.UserName} server={attempt.ServerName} "
-                    + $"tls-server-name={attempt.TlsServerName ?? "(none)"} database={attempt.Database} application={attempt.Application}");
-                return accepted
-                    ? TdsLoginResult.Accept("excel")
-                    : TdsLoginResult.Refuse("The user name or connection key was not accepted.");
-            },
-            port: port);
+        var data = Environment.GetEnvironmentVariable("CHALK_TDS_RECORD_DATA");
+        await using var engine = data is "catalog" or "policy" ? await CatalogEngineAsync(sidecar, 1_000) : await TradesAsync();
+        await using var host = data == "policy"
+            ? await TdsHost.StartAsync(await PolicyAsync(engine), attempt => Login(attempt, ContextOf), port)
+            : await TdsHost.StartAsync(engine, attempt => Login(attempt, user => user == User ? RequestContext.Empty : null), port: port);
+        TdsLoginResult Login(TdsLoginAttempt attempt, Func<string, RequestContext?> contextOf)
+        {
+            var context = contextOf(attempt.UserName);
+            var accepted = context is not null && CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(attempt.Password), Encoding.UTF8.GetBytes(key));
+            Append(requests, "login", $"{(accepted ? "accepted" : "refused")} user={attempt.UserName} server={attempt.ServerName} "
+                + $"tls-server-name={attempt.TlsServerName ?? "(none)"} database={attempt.Database} application={attempt.Application}");
+            return accepted
+                ? TdsLoginResult.Accept(attempt.UserName == User ? "excel" : attempt.UserName, context)
+                : TdsLoginResult.Refuse("The user name or connection key was not accepted.");
+        }
+
         Append(requests, "listening", $"127.0.0.1,{port} for {minutes} minutes");
 
         var until = DateTime.UtcNow.AddMinutes(minutes);
@@ -103,6 +108,51 @@ public sealed class ClientRecorder(SharedSidecar sidecar)
 
         Append(requests, "stopped", File.Exists(stop) ? "asked to" : "time is up");
     }
+
+    /// <summary>
+    /// Each of the two sees the trades in one currency, their price masked and their bytes not at all, and the price of a
+    /// fill for aggregates only. The currencies are Ann's alone, so that the relation to them is too.
+    /// </summary>
+    private static async Task<EntitledEngine> PolicyAsync(ChalkEngine engine)
+    {
+        const string Theirs = "\"Symbol\" = @ctx.symbol";
+        const string Leads = "@ctx.lead";
+        int Column(string table, string column) => engine.Catalog.Schemas[0].FindTable(table)!.Columns.ToList().FindIndex(c => c.Name == column);
+        await engine.RefreshAsync(
+            refresh => refresh
+                .Entitle(RefreshTarget.Table("main", "trades"), new()
+                {
+                    RowPredicate = Theirs,
+                    Columns =
+                    [
+                        new ColumnEntitlementDescriptor { Column = Column("trades", "Price"), Mask = "0", Rules = [new DisclosureRule { When = Theirs, Then = Disclosure.Masked }] },
+                        new ColumnEntitlementDescriptor { Column = Column("trades", "Blob") },
+                    ],
+                })
+                .Entitle(RefreshTarget.Table("main", "fills"), new()
+                {
+                    Columns =
+                    [
+                        new ColumnEntitlementDescriptor
+                        {
+                            Column = Column("fills", "Price"), Otherwise = Disclosure.AggregateOnly, AggregateOnlyFunctions = ["COUNT", "SUM", "SUM0"], MinGroupSize = 1,
+                        },
+                    ],
+                })
+                .Entitle(RefreshTarget.Table("main", "currencies"), new()
+                {
+                    Columns = [.. new[] { 0, 1 }.Select(c => new ColumnEntitlementDescriptor { Column = c, Rules = [new DisclosureRule { When = Leads, Then = Disclosure.Full }] })],
+                }),
+            Ct);
+        return engine.WithEntitlements();
+    }
+
+    private static RequestContext? ContextOf(string user) => user switch
+    {
+        "ann" => RequestContext.Empty.With("symbol", "JPY").With("lead", true),
+        "bob" => RequestContext.Empty.With("symbol", "GBP").With("lead", false),
+        _ => null,
+    };
 
     private async Task<ChalkEngine> TradesAsync()
     {
