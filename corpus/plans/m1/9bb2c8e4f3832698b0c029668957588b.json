@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "4190996101688648140",
+  "planDigest": "9176262322145594498",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -599,21 +599,11 @@
                             {
                               "type": {
                                 "kind": "TYPE_KIND_DECIMAL",
-                                "precision": 16,
+                                "precision": 15,
                                 "scale": 2
                               },
-                              "cast": {
-                                "input": {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 15,
-                                    "scale": 2
-                                  },
-                                  "fieldRef": {
-                                    "index": 1
-                                  }
-                                },
-                                "onFailure": "CAST_FAILURE_ERROR"
+                              "fieldRef": {
+                                "index": 1
                               }
                             },
                             {
@@ -628,8 +618,7 @@
                                   {
                                     "type": {
                                       "kind": "TYPE_KIND_DECIMAL",
-                                      "precision": 15,
-                                      "scale": 2
+                                      "precision": 10
                                     },
                                     "cast": {
                                       "input": {
@@ -680,21 +669,11 @@
                                   {
                                     "type": {
                                       "kind": "TYPE_KIND_DECIMAL",
-                                      "precision": 16,
+                                      "precision": 15,
                                       "scale": 2
                                     },
-                                    "cast": {
-                                      "input": {
-                                        "type": {
-                                          "kind": "TYPE_KIND_DECIMAL",
-                                          "precision": 15,
-                                          "scale": 2
-                                        },
-                                        "fieldRef": {
-                                          "index": 1
-                                        }
-                                      },
-                                      "onFailure": "CAST_FAILURE_ERROR"
+                                    "fieldRef": {
+                                      "index": 1
                                     }
                                   },
                                   {
@@ -709,8 +688,7 @@
                                         {
                                           "type": {
                                             "kind": "TYPE_KIND_DECIMAL",
-                                            "precision": 15,
-                                            "scale": 2
+                                            "precision": 10
                                           },
                                           "cast": {
                                             "input": {
@@ -743,51 +721,40 @@
                             {
                               "type": {
                                 "kind": "TYPE_KIND_DECIMAL",
-                                "precision": 32,
-                                "scale": 4
+                                "precision": 16,
+                                "scale": 2
                               },
-                              "cast": {
-                                "input": {
-                                  "type": {
-                                    "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 16,
-                                    "scale": 2
-                                  },
-                                  "call": {
-                                    "function": "FUNCTION_ID_ADD",
-                                    "args": [
-                                      {
+                              "call": {
+                                "function": "FUNCTION_ID_ADD",
+                                "args": [
+                                  {
+                                    "type": {
+                                      "kind": "TYPE_KIND_DECIMAL",
+                                      "precision": 10
+                                    },
+                                    "cast": {
+                                      "input": {
                                         "type": {
-                                          "kind": "TYPE_KIND_DECIMAL",
-                                          "precision": 15,
-                                          "scale": 2
+                                          "kind": "TYPE_KIND_I32"
                                         },
-                                        "cast": {
-                                          "input": {
-                                            "type": {
-                                              "kind": "TYPE_KIND_I32"
-                                            },
-                                            "literal": {
-                                              "i32Value": 1
-                                            }
-                                          },
-                                          "onFailure": "CAST_FAILURE_ERROR"
+                                        "literal": {
+                                          "i32Value": 1
                                         }
                                       },
-                                      {
-                                        "type": {
-                                          "kind": "TYPE_KIND_DECIMAL",
-                                          "precision": 15,
-                                          "scale": 2
-                                        },
-                                        "fieldRef": {
-                                          "index": 3
-                                        }
-                                      }
-                                    ]
+                                      "onFailure": "CAST_FAILURE_ERROR"
+                                    }
+                                  },
+                                  {
+                                    "type": {
+                                      "kind": "TYPE_KIND_DECIMAL",
+                                      "precision": 15,
+                                      "scale": 2
+                                    },
+                                    "fieldRef": {
+                                      "index": 3
+                                    }
                                   }
-                                },
-                                "onFailure": "CAST_FAILURE_ERROR"
+                                ]
                               }
                             }
                           ]
@@ -1019,8 +986,7 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 38,
-                          "scale": 6
+                          "precision": 19
                         },
                         "cast": {
                           "input": {
@@ -1079,8 +1045,7 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 38,
-                          "scale": 6
+                          "precision": 19
                         },
                         "cast": {
                           "input": {
@@ -1139,8 +1104,7 @@
                       {
                         "type": {
                           "kind": "TYPE_KIND_DECIMAL",
-                          "precision": 38,
-                          "scale": 6
+                          "precision": 19
                         },
                         "cast": {
                           "input": {

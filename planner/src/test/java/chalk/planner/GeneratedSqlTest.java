@@ -360,6 +360,39 @@ class GeneratedSqlTest {
   }
 
   /**
+   * SQLite's {@code %} cuts both of its operands to integers, so {@code 7 % 2.5} is 1 there and
+   * {@code 7 % 0.75} is NULL. It is sent a remainder of integers and the column for any other, inside
+   * an aggregate too, whatever DECIMAL arithmetic its host accepts.
+   */
+  @Test
+  void sqlite_is_not_sent_a_remainder_of_decimals() {
+    SourceCapabilities modulus =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    for (chalk.ir.v1.DecimalPushdown accepted :
+        List.of(
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+      DialectProfile sqlite =
+          TestCatalogs.sqliteProfile().toBuilder().setDecimalPushdown(accepted).build();
+      for (String remainder : List.of("MOD(volume, 2.5)", "volume % 0.75", "MOD(2.5, trade_count)")) {
+        assertThat(remoteQuery(modulus, sqlite, "SELECT " + remainder + " AS m FROM db.bars").getQueryText())
+            .as(remainder)
+            .doesNotContain("%");
+        assertThat(remoteQuery(modulus, sqlite, "SELECT SUM(" + remainder + ") AS m FROM db.bars").getQueryText())
+            .as(remainder)
+            .doesNotContain("%");
+      }
+      assertThat(remoteQuery(modulus, sqlite, "SELECT MOD(volume, 3) AS m FROM db.bars").getQueryText())
+          .contains("(\"volume\" % 3)");
+    }
+    assertThat(
+            remoteQuery(modulus, TestCatalogs.postgresProfile(), "SELECT MOD(volume, 2.5) AS m FROM db.bars")
+                .getQueryText())
+        .contains("2.5");
+  }
+
+  /**
    * Design 93: Oracle stores {@code ''} as NULL, so a comparison with an empty literal is written as
    * the comparison of the column with itself that answers as Chalk does — {@code x = x} is unknown
    * where {@code x} is NULL and true elsewhere — and an IN list holding one is written out first.

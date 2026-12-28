@@ -659,6 +659,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect takes the remainder of a DECIMAL (F510). SQLite's {@code %} cuts both of its
+   * operands to integers first, so {@code 7 % 2.5} is 1 there and not 2, and {@code 7 % 0.75} is a division
+   * by zero, which is NULL there and not 0.25.
+   */
+  public static boolean takesARemainderOfDecimals(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Sqlite);
+  }
+
+  /**
    * Whether this dialect answers this {@code TRUNCATE} as Chalk does, so it may be sent, written
    * {@code trunc} (D388). Measured on 2026-12-17 against PostgreSQL 16.13 and DuckDB (through
    * DuckDB.NET 1.5.5): both truncate a decimal to any digit count exactly, a negative count and one
