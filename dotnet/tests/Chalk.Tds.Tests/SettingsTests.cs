@@ -55,6 +55,30 @@ public sealed class SettingsTests(SharedSidecar sidecar)
         Assert.Equal(8, (await TdsHost.QueryAsync(connection, prepared)).Count);
     }
 
+    /// <summary>
+    /// A tool shows more rows by raising the limit and running the same statement again, then keeps what is past
+    /// the ones it has. Rows that tie on the sort key stay where they were, so it shows each row once.
+    /// </summary>
+    [Fact]
+    public async Task A_higher_limit_gives_the_same_rows_first()
+    {
+        await using var engine = await EngineAsync(sidecar, 1_000);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        const string Sorted = "SELECT Id FROM chalk.main.trades ORDER BY Symbol";
+
+        List<int> shown = [];
+        foreach (var limit in new[] { 200, 400, 600, 800, 0 })
+        {
+            await SetAsync(connection, $"SET ROWCOUNT {limit}");
+            var rows = (await IdsAsync(connection, Sorted)).ToList();
+            Assert.Equal(shown, rows.Take(shown.Count));
+            shown = rows;
+        }
+
+        Assert.Equal(Enumerable.Range(1, 1_000), shown.Order());
+    }
+
     /// <summary>What is past the limit is not read either: a tool that asks for the first rows of a long table waits for those.</summary>
     [Fact]
     public async Task A_row_limit_stops_the_source()
