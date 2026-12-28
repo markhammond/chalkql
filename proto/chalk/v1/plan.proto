@@ -208,6 +208,11 @@ message Read {
   // consumer does gains nothing and should leave it unread; what helps there is a `LIMIT` in the
   // query the source is sent.
   int64 row_goal = 9;
+  // What a native query's text takes, in the text's order (`NativeQuery.values`): set only on a Read
+  // inside a `pushed_plan`, and only for a table that is such a query. The enclosing RemoteQuery's
+  // `parameters` are what is bound; these say which of them are this table's, since no scan can supply
+  // them.
+  repeated Expr arguments = 10;
   // Superseded by `disclosures`: two ordinal lists (withheld, tainted) that could not say FULL
   // apart from "not mentioned".
   reserved 4, 5;
@@ -440,7 +445,7 @@ message WindowCall {
   repeated Expr args = 3;
   // Aggregate calls only. Executed through a counted multiset.
   bool distinct = 4;
-  // IGNORE NULLS on a navigation function. RESPECT NULLS is the default.
+  // IGNORE NULLS on a navigation function or ARRAY_AGG. RESPECT NULLS is the default.
   bool ignore_nulls = 5;
   Type type = 6;
   // As Measure.order_by: the WITHIN GROUP ordering of a holistic aggregate, over the input row.
@@ -627,7 +632,8 @@ message RemoteQuery {
   // placeholder in the text, so a parameter the text names twice is listed twice and a consumer
   // binds the list straight through by position.
   //
-  // An entry is a `DynamicParam`, or an expression over the statement's parameters alone, which the
+  // An entry is a `DynamicParam`, a `ContextList`, which is the one entry that becomes several
+  // placeholders, or an expression over the statement's parameters alone, which the
   // executor computes once per execution as it binds the rest and binds in its place (design 93: the
   // flag beside a string parameter sent to Oracle, 1 when the parameter is the empty string). An
   // entry that reads a column is refused (I-IR-4).

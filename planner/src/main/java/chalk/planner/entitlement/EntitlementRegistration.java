@@ -128,6 +128,21 @@ public final class EntitlementRegistration {
     RelDataType rowType = new ChalkTable(table, schema).getRowType(typeFactory);
     TableEntitlement entitlement = table.getEntitlement();
 
+    // An older client's LOCAL (D430), which asked that no predicate of the table reach its source:
+    // read as the default, it would be sent one.
+    if (entitlement.getEnforcement() == chalk.ir.v1.Enforcement.UNRECOGNIZED) {
+      throw new InvalidCatalogException(
+          ErrorCode.INVALID_ENTITLEMENT,
+          path + ".enforcement",
+          "on " + where
+              + (entitlement.getEnforcementValue() == 2
+                  ? ", Enforcement.Local was removed in 0.11.0. Every setting there is now lets the"
+                      + " table's row predicate reach its source. "
+                  : ", the enforcement " + entitlement.getEnforcementValue()
+                      + " is not one this version has. ")
+              + "Use Enforcement.Pushdown, the default, or Enforcement.PushdownRequired.");
+    }
+
     // Visibility derived through a parent (§3.13, D225): the shape of the relationship first, then
     // the parents' rows beside the child's in the FROM, so that `<parent_table>.<column>` resolves
     // in a rule condition at all.

@@ -9,14 +9,14 @@ import chalk.planner.entitlement.PolicyOptions;
 import chalk.planner.plan.PlannerPipeline;
 import chalk.planner.plan.PushdownPolicy;
 import chalk.planner.plan.RuleSets;
+import chalk.planner.plan.rules.CaseToFilterRule;
 import chalk.planner.rpc.v1.RequestContext;
 import java.util.List;
-import org.apache.calcite.rel.rules.CoreRules;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code AGGREGATE_CASE_TO_FILTER} in the Hep pre-pass (ADR 0058 §4;
+ * {@code CaseToFilterRule} in the Hep pre-pass (ADR 0058 §4;
  * docs/design/03-planner.md §4.2).
  *
  * <p>{@code SUM(CASE WHEN c THEN x ELSE NULL END)} and {@code SUM(x) FILTER (WHERE c)} are the same
@@ -41,7 +41,7 @@ class AggregateCaseToFilterTest {
   /** The rule is in the collection the hash reads, which is what makes it configuration (F76). */
   @Test
   void the_rule_is_in_the_hep_pre_pass() {
-    assertThat(RuleSets.hep()).contains(CoreRules.AGGREGATE_CASE_TO_FILTER);
+    assertThat(RuleSets.hep()).contains(CaseToFilterRule.INSTANCE);
   }
 
   @Test
@@ -81,6 +81,57 @@ class AggregateCaseToFilterTest {
             "SELECT SUM(CASE WHEN region = 'east' THEN amount ELSE -1 END) AS s FROM sales");
 
     assertThat(plan).doesNotContain("FILTER");
+  }
+
+  /**
+   * An argument that can raise keeps its {@code CASE}, whichever arm it is in: as a {@code FILTER}'s
+   * it was divided for every row, the ones the condition leaves out among them.
+   */
+  @Test
+  void a_case_that_guards_what_can_raise_is_left_alone() throws Exception {
+    for (String guarded :
+        List.of(
+            "SUM(CASE WHEN amount <> 0 THEN 100 / amount END)",
+            "SUM(CASE WHEN amount = 0 THEN NULL ELSE 100 / amount END)",
+            "MAX(CASE WHEN region <> 'none' THEN CAST(region AS INTEGER) END)")) {
+      String plan = plan(corpus, "SELECT " + guarded + " AS s FROM sales");
+
+      assertThat(plan).as(guarded).contains("CASE(").doesNotContain("FILTER");
+    }
+  }
+
+  /** A {@code FILTER} the statement writes guards its argument, and its order, just the same. */
+  @Test
+  void a_filter_guards_an_argument_that_can_raise() throws Exception {
+    String plan =
+        plan(
+            corpus,
+            "SELECT SUM(100 / amount) FILTER (WHERE amount <> 0) AS s,"
+                + " MAX(100 / amount) FILTER (WHERE amount <> 0) AS m,"
+                + " SUM(amount) FILTER (WHERE amount <> 0) AS t,"
+                + " ARRAY_AGG(id ORDER BY 100 / amount) FILTER (WHERE amount <> 0) AS l"
+                + " FROM sales");
+
+    assertThat(plan).contains("FILTER");
+    // One guarded column, which the three calls share; the bare column needs none.
+    // Divided there and nowhere else: a second, bare division would be made for every row.
+    assertThat(plan.split("CASE\\(", -1)).as(plan).hasSize(2);
+    assertThat(plan.split("/\\(", -1)).as(plan).hasSize(2);
+  }
+
+  /** Two filters over one argument guard it apart, and an unfiltered use reads it for every row. */
+  @Test
+  void each_filter_guards_its_own() throws Exception {
+    String plan =
+        plan(
+            corpus,
+            "SELECT SUM(100 / amount) FILTER (WHERE amount > 5) AS a,"
+                + " SUM(100 / amount) FILTER (WHERE amount < 0) AS b,"
+                + " SUM(200 / amount) FILTER (WHERE amount < 0) AS c, SUM(200 / amount) AS d"
+                + " FROM sales");
+
+    assertThat(plan.split("CASE\\(", -1)).as(plan).hasSize(4);
+    assertThat(plan.split("/\\(", -1)).as(plan).hasSize(5);
   }
 
   /**

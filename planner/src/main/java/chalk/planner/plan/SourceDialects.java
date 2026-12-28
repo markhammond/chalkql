@@ -519,6 +519,17 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this database works out an aggregate's argument for the rows its {@code FILTER} leaves out
+   * too (F536), so that {@code SUM(CAST(name AS INTEGER)) FILTER (WHERE id > 100)} fails on a name the
+   * filter would have dropped. DuckDB does: it computes the argument in a projection below the
+   * aggregate. Measured on 2026-12-28 on 1.5.5, and read in the source of 2.0.1. PostgreSQL 16 and
+   * SQLite apply the filter first.
+   */
+  public static boolean evaluatesWhatAFilterLeavesOut(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether this dialect writes an interval's literal in the unit its text counts (F429): {@code INTERVAL
    * '9' MONTH} for three quarters, where Calcite writes {@code '9' QUARTER}. PostgreSQL's and DuckDB's
    * do, and are measured to read every interval written so.
@@ -645,6 +656,15 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres
         || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect takes the remainder of a DECIMAL (F510). SQLite's {@code %} cuts both of its
+   * operands to integers first, so {@code 7 % 2.5} is 1 there and not 2, and {@code 7 % 0.75} is a division
+   * by zero, which is NULL there and not 0.25.
+   */
+  public static boolean takesARemainderOfDecimals(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Sqlite);
   }
 
   /**

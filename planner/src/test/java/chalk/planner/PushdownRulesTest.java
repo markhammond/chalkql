@@ -401,6 +401,27 @@ class PushdownRulesTest {
     assertThat(plan(withListagg, TestCatalogs.postgresProfile(), byKey)).contains("SourceAggregate");
   }
 
+  /** A list's order is sent with its NULLs' place written out, and not to a source that could not honour it. */
+  @Test
+  public void a_list_is_sent_with_the_place_of_its_nulls() {
+    SourceCapabilities withListagg =
+        TestCatalogs.fullSqlCapabilities()
+            .addPushableAggregates(chalk.ir.v1.AggregateFunctionId.AGGREGATE_FUNCTION_ID_LISTAGG)
+            .build();
+    String descending =
+        "SELECT LISTAGG(c_phone, ',') WITHIN GROUP (ORDER BY c_acctbal DESC) FROM db.customer";
+
+    assertThat(plan(withListagg, TestCatalogs.postgresProfile(), descending))
+        .contains("SourceAggregate")
+        .contains("DESC-nulls-last");
+
+    DialectProfile noClause =
+        TestCatalogs.postgresProfile().toBuilder().setSupportsNullOrderingClause(false).build();
+    assertThat(plan(withListagg, noClause, descending)).doesNotContain("SourceAggregate");
+    assertThat(plan(withListagg, noClause, descending.replace("DESC", "DESC NULLS FIRST")))
+        .contains("SourceAggregate");
+  }
+
   private static DialectProfile localeWithoutLike() {
     return duck().toBuilder().setStringCollation(StringCollation.STRING_COLLATION_LOCALE).build();
   }

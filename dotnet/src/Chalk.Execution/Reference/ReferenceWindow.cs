@@ -451,10 +451,16 @@ internal static class ReferenceWindow
             case AggregateFunctionId.StringAgg:
             case AggregateFunctionId.ArrayAgg:
             {
+                var listed = call.IgnoreNulls ? present : values;
+                if (call.Distinct)
+                {
+                    listed = [.. listed.Where((v, i) => !listed.Take(i).Any(seen => ReferenceValues.GroupEquals(seen, v)))];
+                }
+
                 var measure = new Measure { Function = call.Aggregate, Type = call.Type };
                 measure.Args.AddRange(call.Args);
                 return Holistic.Result(
-                    measure, type, [.. values.Select(v => (v, (object?)null))]);
+                    measure, type, [.. listed.Select(v => (v, (object?)null))]);
             }
 
             default:

@@ -295,7 +295,7 @@ internal sealed class AdoBatchReader : IDisposable
 
     /// <summary>
     /// Whether this reader's type may be asked how long a TEXT value is at all (V55, ADR 0024).
-    /// One may not, on either accessor.
+    /// Two may not.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -314,8 +314,8 @@ internal sealed class AdoBatchReader : IDisposable
     /// <para>
     /// V44 made the strategy a measurement rather than a declaration on purpose, and it was right
     /// to: a provider's cost is not something a manual can be trusted for. But a measurement
-    /// presumes the instrument survives the reading, and here it does not, so the one provider
-    /// that cannot be measured is named and takes <see cref="TextStrategy.String"/> unasked.
+    /// presumes the instrument survives the reading, and here it does not, so a provider that
+    /// cannot be measured is named and takes <see cref="TextStrategy.String"/> unasked.
     /// Everything else keeps the measured path, another SQLite driver included, and naming this one
     /// costs nothing: it materialises the value to answer a length query (V40, V44), so it was
     /// never going to earn a streaming path anyway.
@@ -329,11 +329,17 @@ internal sealed class AdoBatchReader : IDisposable
     /// cost a declaration could stand in for and not a fact reflection over the type can derive —
     /// nothing about <c>SqliteDataReader</c>'s shape says it crashes, only V55's measurement does.
     /// A trait a host declares wrongly costs a wrong number; being wrong here costs the process, so
-    /// it stays a name, and it is the only one <c>Chalk.Sources.Ado</c> keeps.
+    /// it stays a name.
+    /// </para>
+    /// <para>
+    /// Microsoft's <c>System.Data.Odbc.OdbcDataReader</c> is the second, and what it gets wrong is the
+    /// answer: a length query asks the ODBC driver for the string as binary. PostgreSQL's driver says it
+    /// is empty, for nothing, so every value then read as an empty string; DuckDB's throws through the
+    /// C interface and ends the process.
     /// </para>
     /// </remarks>
     internal static bool CanBeProbed(System.Type reader) =>
-        reader.FullName != "Microsoft.Data.Sqlite.SqliteDataReader";
+        reader.FullName is not ("Microsoft.Data.Sqlite.SqliteDataReader" or "System.Data.Odbc.OdbcDataReader");
 
     /// <summary>
     /// One reflection answer per reader type for the whole process (D263, ADR 0046 §1): the type
@@ -808,8 +814,8 @@ internal sealed class AdoBatchReader : IDisposable
         /// side: a provider that answers for nothing is handing over bytes it already has, and one
         /// that allocates to answer will allocate to give them to you. The measurement is one
         /// thread-local read per column per scan, and being wrong costs speed rather than
-        /// correctness — <em>on a provider that survives being asked</em>. See
-        /// <see cref="CanBeProbed"/> for the one that does not.
+        /// correctness — <em>on a provider that survives being asked</em>, and answers truly. See
+        /// <see cref="CanBeProbed"/> for the two that don't.
         /// </para>
         /// <para>
         /// Called only for a column whose source declared nothing (D263, ADR 0046 §2): a declared

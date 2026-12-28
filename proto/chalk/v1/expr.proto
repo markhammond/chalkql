@@ -26,6 +26,7 @@ message Expr {
     KeySetMatch key_set_match = 11;
     FieldAccess field_access = 12;
     ContextMembership context_membership = 13;
+    ContextList context_list = 14;
   }
 }
 
@@ -82,6 +83,15 @@ message ContextMembership {
   string list = 1;
   // One per list column, in the list's column order.
   repeated Expr columns = 2;
+}
+
+// The values of the list the host bound as `@ctx.<name>`, at one placeholder of a RemoteQuery whose text
+// is a native query's (`NativeQueryValue.context_list`). The executor writes a placeholder for each value
+// and binds them, and one NULL for an empty list: `x IN (NULL)` holds for no row, and neither does
+// `x NOT IN (NULL)`. Appears only in a RemoteQuery's `parameters` and in the `arguments` of a Read it
+// pushes. Expr.type is the type of each value.
+message ContextList {
+  string name = 1;
 }
 
 // A field of the enclosing relation's input row. For binary relations (joins) the input
@@ -153,9 +163,9 @@ message DynamicParam {
   // Set instead of `index`: this parameter is one of the request's named bound scalars,
   // bound by the executor from the
   // ExecutionContext rather than by the caller from the statement's parameters, and `index` is then
-  // meaningless. A named bound value is a general facility; today only the entitlement rewrite
-  // produces one, and only under execute-time binding — prepare-time binding folds the value into a
-  // literal before the plan is built.
+  // meaningless. A named bound value is a general facility. The entitlement rewrite produces one only
+  // under execute-time binding — prepare-time binding folds the value into a literal before the plan
+  // is built. A native query's text produces one under either.
   string bound_key = 2;
 }
 

@@ -1,7 +1,5 @@
 package chalk.planner.plan;
 
-import chalk.planner.ErrorCode;
-import chalk.planner.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.rel.RelCollation;
@@ -67,24 +65,24 @@ final class SqlServerOrders {
   }
 
   /**
-   * The aggregates that join texts in an order. The executors put a NULL key after every value whatever the
-   * order says, so an order that wants it elsewhere is refused where its key can be NULL.
+   * The lists an aggregate makes, each in its own order. In a list ChalkQL puts NULL last whichever way the
+   * order goes, so that is where a key that is never NULL has it.
    */
   private static RelNode ordered(Aggregate aggregate) {
     List<RelDataTypeField> fields = aggregate.getInput().getRowType().getFieldList();
     List<AggregateCall> calls = new ArrayList<>();
     for (AggregateCall call : aggregate.getAggCallList()) {
-      RelCollation order = asDeclared(call.collation, fields);
-      for (RelFieldCollation key : order.getFieldCollations()) {
-        if (key.nullDirection != key.getDirection().defaultNullDirection()) {
-          throw new UnsupportedFeatureException(
-              ErrorCode.UNSUPPORTED_FUNCTION,
-              "STRING_AGG in an order with a key that can be NULL",
-              "SQL Server puts NULL before every value there, and ChalkQL would put it after. Order by"
-                  + " ISNULL(…), with a value for NULL that sorts where you want it.");
-        }
+      List<RelFieldCollation> keys = new ArrayList<>();
+      for (RelFieldCollation key : call.collation.getFieldCollations()) {
+        keys.add(
+            fields.get(key.getFieldIndex()).getType().isNullable()
+                ? key
+                : key.withNullDirection(RelFieldCollation.NullDirection.LAST));
       }
-      calls.add(order == call.collation ? call : call.withCollation(order));
+      calls.add(
+          !DistinctStrategy.isList(call) || keys.equals(call.collation.getFieldCollations())
+              ? call
+              : call.withCollation(RelCollations.of(keys)));
     }
     return calls.equals(aggregate.getAggCallList())
         ? aggregate

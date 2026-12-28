@@ -291,13 +291,8 @@ public final class PushdownRules {
       RelNode input = ChalkInputs.intoSource(filter.getInput(), convention);
       RelTraitSet traits = filter.getCluster().traitSetOf(convention);
 
-      // Under LOCAL enforcement (D156) the source receives a projected scan and no predicate at
-      // all, so the tenant set never appears in remote query text.
       chalk.planner.plan.MaskLocality.Redacted withheld =
           chalk.planner.plan.MaskLocality.of(filter.getInput());
-      if (withheld != null && withheld.isLocalOnly()) {
-        return null;
-      }
 
       // Design 88, F326: a condition on a column whose source treats its strings otherwise stays.
       org.apache.calcite.rel.metadata.RelMetadataQuery mq = filter.getCluster().getMetadataQuery();

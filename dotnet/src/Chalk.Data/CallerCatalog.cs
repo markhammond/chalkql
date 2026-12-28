@@ -37,10 +37,11 @@ internal sealed class CallerCatalog(ChalkDataSource dataSource, Action<string, s
     /// <summary>The tables a caller may see among those <paramref name="wanted"/>, by schema and then by name.</summary>
     public async Task<IReadOnlyList<CallerTable>> TablesAsync(RequestContext? caller, TablesWanted wanted, CancellationToken ct)
     {
-        // By name first: under a policy each table asked about is a statement prepared for this caller.
+        // By name first: under a policy each table asked about is a statement prepared for this caller. A native
+        // query that takes arguments is called, and cannot be opened by its name as a table can.
         var candidates = Catalog.Schemas
             .SelectMany(schema => schema.Tables.Select(table => (Schema: schema, Table: table)))
-            .Where(t => wanted.Admit(t.Schema.Name, t.Table.Name))
+            .Where(t => t.Table.NativeQuery is not { Parameters.Count: > 0 } && wanted.Admit(t.Schema.Name, t.Table.Name))
             .OrderBy(t => t.Schema.Name, StringComparer.Ordinal)
             .ThenBy(t => t.Table.Name, StringComparer.Ordinal)
             .ToList();

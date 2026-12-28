@@ -838,8 +838,16 @@ public final class PlannerPipeline implements AutoCloseable {
     if (dialect == StatementDialect.SQL_SERVER) {
       converted = SqlServerOrders.asDeclared(converted);
     }
-    RelRoot root =
-        converted.withRel(SameParameters.unify(converted.rel, parameterRowType, parameterSameAs));
+    RelNode unified = SameParameters.unify(converted.rel, parameterRowType, parameterSameAs);
+    if (catalog.functions().anyNativeQuery()) {
+      // Before the policy step, which reads scans: a call left as one would keep its policy from it.
+      unified =
+          NativeQueryCalls.asScans(
+              unified,
+              (org.apache.calcite.prepare.Prepare.CatalogReader)
+                  java.util.Objects.requireNonNull(planner.validator()).getCatalogReader());
+    }
+    RelRoot root = converted.withRel(unified);
     long t3 = System.nanoTime();
     return new Front(
         validated,
@@ -1036,12 +1044,16 @@ public final class PlannerPipeline implements AutoCloseable {
       chalk.planner.entitlement.TaintCheck.logical(logical);
     }
 
+    if (catalog.hasNativeQueryValues()) {
+      NativeQueryCalls.check(logical, context);
+    }
+
     // D415: ANY_VALUE as MIN, once the pass has read the name the statement wrote.
     logical = AnyValues.rewrite(logical);
 
     // The statement's identity, before any rule (D342): the rules below read statistics in two
     // places, and this must not move with them.
-    long logicalDigest = LogicalDigest.of(logical);
+    long logicalDigest = LogicalDigest.of(logical, context);
 
     // Which of this request's parameters were planned against a value the caller expected (D284).
     // The ordinals and nothing else: a hint's value never reaches a stage list, a log line, an
@@ -1247,6 +1259,9 @@ public final class PlannerPipeline implements AutoCloseable {
         pushed,
         this::gateFor,
         new chalk.planner.entitlement.PushdownRequired.Exchanges(joinPolicy, this::sourceOfSchema));
+
+    // Last, once every check has read the plan as it was chosen (F534).
+    physical = FilteredArguments.guard(physical);
 
     long t4 = System.nanoTime();
     PlanningState state = planningState(governor);
@@ -1662,11 +1677,22 @@ public final class PlannerPipeline implements AutoCloseable {
     return new chalk.planner.entitlement.StarProvenance.EntitledNames() {
       @Override
       public String entitledTable(org.apache.calcite.sql.SqlIdentifier identifier) {
+        return entitled(identifier, false);
+      }
+
+      @Override
+      public String entitledCall(org.apache.calcite.sql.SqlIdentifier function) {
+        return entitled(function, true);
+      }
+
+      private String entitled(org.apache.calcite.sql.SqlIdentifier identifier, boolean called) {
         List<String> names = identifier.names;
         String table = names.get(names.size() - 1);
         for (chalk.ir.v1.Schema schema : catalog.descriptor().getSchemasList()) {
           for (chalk.ir.v1.Table declared : schema.getTablesList()) {
-            if (declared.hasEntitlement() && declared.getName().equalsIgnoreCase(table)) {
+            if (declared.hasEntitlement()
+                && declared.getName().equalsIgnoreCase(table)
+                && (!called || declared.getNativeQuery().getParametersCount() > 0)) {
               return schema.getName() + "." + declared.getName();
             }
           }

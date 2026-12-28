@@ -6,6 +6,7 @@ import chalk.ir.v1.Expr;
 import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.Type;
 import chalk.ir.v1.TypeKind;
+import chalk.planner.types.ChalkTypeSystem;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -56,7 +57,15 @@ public final class OperandCoercion {
           TypeKind.TYPE_KIND_FP32,
           TypeKind.TYPE_KIND_FP64);
 
-  /** Coerces a call's arguments if the function requires homogeneous operands. */
+  /**
+   * Coerces a call's arguments if the function requires homogeneous operands.
+   *
+   * <p>DECIMAL arithmetic takes each DECIMAL as it is, at its own precision and scale, and an integer as
+   * the DECIMAL that holds every value of its type (F453). The kernels read each operand's scale, and
+   * the call's type says what the answer is rounded to, so a shared type would add nothing, and could
+   * take digits away: no type of 38 digits holds both a {@code DECIMAL(28, 18)} and a
+   * {@code DECIMAL(28, 2)}. {@code POWER} is computed over doubles, so each operand is cast to one.
+   */
   public static List<Expr> harmonise(FunctionId function, List<Expr> args) {
     if (!HOMOGENEOUS.contains(function) || args.size() < 2) {
       return args;
@@ -67,7 +76,44 @@ public final class OperandCoercion {
       return args;
     }
     Type target = leastRestrictive(args);
-    return target == null ? args : harmoniseTo(target, args);
+    if (target == null) {
+      return args;
+    }
+    if (function == FunctionId.FUNCTION_ID_POWER) {
+      return harmoniseTo(DOUBLE, args);
+    }
+    return ARITHMETIC.contains(function) && target.getKind() == TypeKind.TYPE_KIND_DECIMAL
+        ? eachAsDecimal(args)
+        : harmoniseTo(target, args);
+  }
+
+  private static final Type DOUBLE = Type.newBuilder().setKind(TypeKind.TYPE_KIND_FP64).build();
+
+  private static List<Expr> eachAsDecimal(List<Expr> args) {
+    List<Expr> result = new ArrayList<>(args.size());
+    for (Expr arg : args) {
+      result.add(coerce(arg, asDecimal(arg.getType())));
+    }
+    return result;
+  }
+
+  /** The DECIMAL that holds every value of an exact type: a DECIMAL is its own. */
+  private static Type asDecimal(Type type) {
+    int digits =
+        switch (type.getKind()) {
+          case TYPE_KIND_I8 -> 3;
+          case TYPE_KIND_I16 -> 5;
+          case TYPE_KIND_I32 -> 10;
+          case TYPE_KIND_I64 -> 19;
+          default -> 0;
+        };
+    return digits == 0
+        ? type
+        : type.toBuilder()
+            .setKind(TypeKind.TYPE_KIND_DECIMAL)
+            .setPrecision(digits)
+            .setScale(0)
+            .build();
   }
 
   /**
@@ -201,12 +247,16 @@ public final class OperandCoercion {
       if (compatible(widest, type)) {
         continue;
       }
+      if (type.getKind() == TypeKind.TYPE_KIND_DECIMAL
+          && widest.getKind() == TypeKind.TYPE_KIND_DECIMAL) {
+        widest = holdingBoth(widest, type);
+        continue;
+      }
       if (type.getKind() == widest.getKind()) {
-        // Same kind, different scale or precision: take the wider of each.
+        // Same kind, different precision: take the wider.
         widest =
             widest.toBuilder()
                 .setPrecision(Math.max(widest.getPrecision(), type.getPrecision()))
-                .setScale(Math.max(widest.getScale(), type.getScale()))
                 .build();
         continue;
       }
@@ -232,12 +282,25 @@ public final class OperandCoercion {
 
   /** Widens {@code wider} enough to hold {@code narrower}; only DECIMAL carries a scale. */
   private static Type merge(Type wider, Type narrower) {
-    if (wider.getKind() != TypeKind.TYPE_KIND_DECIMAL) {
-      return wider;
-    }
-    int scale = Math.max(wider.getScale(), narrower.getScale());
-    int precision = Math.max(wider.getPrecision(), narrower.getPrecision());
-    return wider.toBuilder().setPrecision(Math.max(precision, scale)).setScale(scale).build();
+    return wider.getKind() == TypeKind.TYPE_KIND_DECIMAL
+        ? holdingBoth(wider, asDecimal(narrower))
+        : wider;
+  }
+
+  /**
+   * The DECIMAL with the whole digits of whichever has more and the places of whichever has more. Taking
+   * the larger precision and the larger scale apart loses whole digits: {@code DECIMAL(7, 2)} and
+   * {@code DECIMAL(4, 4)} need nine digits, not seven. Past 38 digits the places are kept, so a value
+   * that does not fit is refused where rounding one could answer a comparison wrongly.
+   */
+  private static Type holdingBoth(Type left, Type right) {
+    int scale = Math.max(left.getScale(), right.getScale());
+    int whole =
+        Math.max(left.getPrecision() - left.getScale(), right.getPrecision() - right.getScale());
+    return left.toBuilder()
+        .setPrecision(Math.min(ChalkTypeSystem.MAX_DECIMAL_PRECISION, whole + scale))
+        .setScale(scale)
+        .build();
   }
 
   private static TypeKind kindOf(Expr expr) {

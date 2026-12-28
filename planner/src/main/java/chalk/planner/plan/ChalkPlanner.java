@@ -573,8 +573,33 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
 
       @Override
       public SqlNode validate(SqlNode statement) {
+        ListOrders.writeOut(statement);
         inText.read(statement);
         return super.validate(statement);
+      }
+
+      /** Calcite lets a list of {@code DISTINCT} values be ordered by anything. */
+      @Override
+      public void validateAggregateParams(
+          org.apache.calcite.sql.SqlCall aggregate,
+          @Nullable SqlNode filter,
+          org.apache.calcite.sql.@Nullable SqlNodeList distinct,
+          org.apache.calcite.sql.@Nullable SqlNodeList order,
+          org.apache.calcite.sql.validate.SqlValidatorScope scope) {
+        super.validateAggregateParams(aggregate, filter, distinct, order, scope);
+        ListOrders.refuseAnotherColumn(aggregate, order, node -> expand(node, scope));
+      }
+
+      /** An aggregate that says what becomes of NULL is validated without its parameters. */
+      @Override
+      public void validateCall(
+          org.apache.calcite.sql.SqlCall call,
+          org.apache.calcite.sql.validate.SqlValidatorScope scope) {
+        super.validateCall(call, scope);
+        if (call.getOperator() instanceof org.apache.calcite.sql.SqlNullTreatmentOperator
+            && call.operand(0) instanceof org.apache.calcite.sql.SqlCall aggregate) {
+          ListOrders.refuseAnotherColumn(aggregate, null, node -> expand(node, scope));
+        }
       }
 
       private final java.util.Set<SqlNode> lookedWithin =

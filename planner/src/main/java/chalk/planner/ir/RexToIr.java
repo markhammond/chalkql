@@ -109,6 +109,12 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
 
   @Override
   public Expr visitDynamicParam(RexDynamicParam param) {
+    if (param instanceof ContextListParam list) {
+      return Expr.newBuilder()
+          .setType(types.toIr(param.getType()))
+          .setContextList(chalk.ir.v1.ContextList.newBuilder().setName(list.name()))
+          .build();
+    }
     DynamicParam.Builder builder = DynamicParam.newBuilder();
     if (param instanceof chalk.planner.entitlement.BoundParam bound) {
       // A named bound value rather than one of the statement's own (D209): the executor reads it

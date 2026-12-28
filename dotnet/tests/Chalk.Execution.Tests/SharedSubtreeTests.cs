@@ -280,8 +280,10 @@ public sealed class SharedSubtreeTests
         }
     }
 
-    [Fact]
-    public async Task A_volatile_call_under_a_built_in_runs_once_per_occurrence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_volatile_call_under_a_built_in_runs_once_per_occurrence(bool reference)
     {
         var counter = new Counter();
         var noisy = Upper(UserCall("main.noise", Str(nullable: true), Name()));
@@ -295,12 +297,19 @@ public sealed class SharedSubtreeTests
                     (Call(FunctionId.Eq, Bool(nullable: true), noisy, Lit("X")), noisy))),
             ]));
 
-        var compiled = Compile(plan, [NoiseDeclaration()], [NoiseHost(counter)]);
+        var compiled = Compile(plan, [NoiseDeclaration()], [NoiseHost(counter)], reference);
         var rows = await RunAsync(compiled);
 
-        // Neither UPPER(noise(name)) nor noise(name) is shared, so the delegate runs twice a row.
-        Assert.Equal(0, compiled.Sharing["root/Project"].SharedNodes);
-        Assert.Equal(2L * Rows, counter.Calls);
+        // Neither UPPER(noise(name)) nor noise(name) is shared, so the delegate runs for the condition
+        // on every row, and again for each row that takes the branch, which is the branch's alone.
+        if (!reference)
+        {
+            Assert.Equal(0, compiled.Sharing["root/Project"].SharedNodes);
+        }
+
+        var taken = People().Count(p => p.Name.Equals("X", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1639, taken);
+        Assert.Equal(Rows + taken, counter.Calls);
         Assert.Equal(Rows, rows.Count);
     }
 

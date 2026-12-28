@@ -620,19 +620,25 @@ class SqlServerStatementTest {
                 .replaceAll("fetch=\\[\\?2]", "fetch=[?0]"));
   }
 
-  /** An order that an aggregate's rows would not have is refused where NULL could be in it. */
+  /** NULL is the lowest value in a list's order too, and the order of a key that is never NULL says nothing of it. */
   @Test
-  void a_list_in_an_order_that_can_hold_null_is_refused() throws Exception {
-    assertThatThrownBy(
-            () ->
-                plan(TYPES, "select string_agg([c_string], ',') within group (order by [c_nullable_string]) as [v] from [all_types]",
-                    StatementDialect.SQL_SERVER, null))
-        .hasStackTraceContaining("a key that can be NULL")
-        .hasStackTraceContaining("ISNULL");
+  void a_list_has_null_where_sql_server_puts_it() throws Exception {
+    same(
+        TYPES,
+        "select string_agg([c_string], ',') within group (order by [c_nullable_string]) as [v] from [all_types]",
+        "SELECT LISTAGG(c_string, ',') WITHIN GROUP (ORDER BY c_nullable_string NULLS FIRST) AS v FROM all_types");
+    same(
+        TYPES,
+        "select string_agg([c_string], ',') within group (order by [c_nullable_string] desc) as [v] from [all_types]",
+        "SELECT LISTAGG(c_string, ',') WITHIN GROUP (ORDER BY c_nullable_string DESC NULLS LAST) AS v FROM all_types");
     same(
         TYPES,
         "select string_agg([c_string], ',') within group (order by [c_i32] desc) as [v] from [all_types]",
         "SELECT LISTAGG(c_string, ',') WITHIN GROUP (ORDER BY c_i32 DESC) AS v FROM all_types");
+    same(
+        TYPES,
+        "select string_agg([c_string], ',') within group (order by [c_i32]) as [v] from [all_types]",
+        "SELECT LISTAGG(c_string, ',') WITHIN GROUP (ORDER BY c_i32) AS v FROM all_types");
   }
 
   private static String inDatabase(String database, String sql) throws Exception {

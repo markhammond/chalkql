@@ -18,6 +18,7 @@
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
     <PackageReference Include="DuckDB.NET.Data.Full" />
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="System.Data.Odbc" />
   </ItemGroup>
 
   <PropertyGroup>

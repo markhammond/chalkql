@@ -1,6 +1,5 @@
 package chalk.planner.plan;
 
-import chalk.ir.v1.Enforcement;
 import chalk.planner.catalog.ChalkTable;
 import chalk.planner.entitlement.Disclosed;
 import chalk.planner.entitlement.DisclosureMap;
@@ -17,8 +16,7 @@ import org.apache.calcite.rex.RexVisitorImpl;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
- * Masks stay local, and a {@code LOCAL} table's predicates stay local
- * (docs/design/16-entitlements.md §3.7, §3.8; D153, D156, D200).
+ * Masks stay local (docs/design/16-entitlements.md §3.7, §3.8; D153, D200).
  *
  * <p>A mask lives in {@code Project_D} and only there, but {@code Project_D} is an ordinary
  * projection that {@code PROJECT_MERGE} may fold together with the statement's own, so locality
@@ -69,11 +67,7 @@ public final class MaskLocality {
     ChalkTable chalkTable = table.unwrap(ChalkTable.class);
     boolean pushMasks =
         chalkTable != null && chalkTable.descriptor().getEntitlement().getPushMasks();
-    Enforcement enforcement =
-        chalkTable == null
-            ? Enforcement.ENFORCEMENT_UNSPECIFIED
-            : chalkTable.descriptor().getEntitlement().getEnforcement();
-    return new Redacted(redacted, any, pushMasks, enforcement);
+    return new Redacted(redacted, any, pushMasks);
   }
 
   /** Which of {@code rel}'s output columns are not disclosed plainly, or null when it is not a leaf's. */
@@ -157,18 +151,11 @@ public final class MaskLocality {
     private final boolean[] columns;
     private final boolean any;
     private final boolean pushMasks;
-    private final Enforcement enforcement;
 
-    private Redacted(boolean[] columns, boolean any, boolean pushMasks, Enforcement enforcement) {
+    private Redacted(boolean[] columns, boolean any, boolean pushMasks) {
       this.columns = columns;
       this.any = any;
       this.pushMasks = pushMasks;
-      this.enforcement = enforcement;
-    }
-
-    /** {@code LOCAL} (D156): the source receives a projected scan and no predicate at all. */
-    public boolean isLocalOnly() {
-      return enforcement == Enforcement.ENFORCEMENT_LOCAL;
     }
 
     /**

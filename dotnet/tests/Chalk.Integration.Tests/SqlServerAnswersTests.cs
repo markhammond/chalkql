@@ -232,6 +232,8 @@ public sealed class SqlServerAnswersTests(SharedSidecar sidecar, SharedPostgres 
         await SameAsync(engine, place, "SELECT id, TRY_CONVERT(int, price) AS v FROM lots ORDER BY id", Each(l => l.Price is { } p ? (long)decimal.Truncate(p) : null));
 
         await SameAsync(engine, place, "SELECT STRING_AGG(sku, ',') WITHIN GROUP (ORDER BY id DESC) AS v FROM lots", [string.Join(',', Lots.Reverse().Select(l => l.Sku).OfType<string>())]);
+        await SameAsync(engine, place, "SELECT STRING_AGG(CAST(id AS varchar(10)), ',') WITHIN GROUP (ORDER BY price) AS v FROM lots WHERE id < 9", [string.Join(',', Lots.Where(l => l.Id < 9).OrderBy(l => l.Price).Select(l => l.Id))]);
+        await SameAsync(engine, place, "SELECT STRING_AGG(CAST(id AS varchar(10)), ',') WITHIN GROUP (ORDER BY price DESC) AS v FROM lots WHERE id < 9", [string.Join(',', Lots.Where(l => l.Id < 9).OrderByDescending(l => l.Price).Select(l => l.Id))]);
         await SameAsync(engine, place, "SELECT id FROM lots WHERE day > GETDATE() AND id < 0", Array.Empty<int>());
     }
 
@@ -578,7 +580,7 @@ public sealed class SqlServerAnswersTests(SharedSidecar sidecar, SharedPostgres 
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
         var connection = postgres.Fixture.CreateDatabase(
-            "lots_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
+            "sql_server_answers_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         await using var create = new NpgsqlCommand(

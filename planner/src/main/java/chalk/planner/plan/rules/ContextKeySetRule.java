@@ -141,15 +141,6 @@ public final class ContextKeySetRule extends org.apache.calcite.plan.RelRule<Cha
       return; // a local table has no source to ship a key set to, and LOCAL is already correct
     }
 
-    // D156's barrier is a gate rule and it applies here too: under LOCAL enforcement the source
-    // receives a projected scan and no predicate at all, so the tenant set never appears in remote
-    // query text — and a key set is exactly the tenant set.
-    chalk.planner.plan.MaskLocality.Redacted withheld =
-        chalk.planner.plan.MaskLocality.of(join.getLeft());
-    if (withheld != null && withheld.isLocalOnly()) {
-      return;
-    }
-
     PushdownGate gate = pushdown.gateFor(convention);
     int maxInList = gate.maxInList();
     if (maxInList <= 0) {

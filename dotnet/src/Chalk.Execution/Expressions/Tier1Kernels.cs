@@ -12,7 +12,8 @@ namespace Chalk.Execution.Expressions;
 /// A <c>STRICT</c> function's NULL lanes are skipped here, before the delegate is called — that is
 /// what the flag means, and it also spares the host writing the check. A non-strict function sees
 /// every lane and decides for itself, which is why its arguments are declared with nullable CLR
-/// types.
+/// types. A row a filter, a policy or a guard left out is skipped here too, whatever the function is
+/// (F529): the delegate is the host's code, and it is never called for one.
 /// </para>
 /// <para>
 /// Every type parameter <c>allows ref struct</c> (D304): a STRING or BINARY argument is handed to the
@@ -62,17 +63,23 @@ internal abstract class Tier1Kernel : IVectorFunction
         return true;
     }
 
+    /// <summary>Whether the delegate is not called for this row, whose answer is then NULL.</summary>
+    private bool Skips(ReadOnlySpan<ColumnView> args, ReadOnlySpan<byte> kept, int row) =>
+        (!kept.IsEmpty && !Apache.Arrow.BitUtility.GetBit(kept, row)) || (Strict && !AllValid(args, row));
+
     /// <summary>
     /// The shared shape of every arity: a validity bitmap, then a lane loop that either appends
     /// (variable-length results) or writes a lane, setting the bit when the delegate answered.
     /// </summary>
     protected void Run<TOut>(
-        ReadOnlySpan<ColumnView> args, ColumnWriter result, int length, LaneProducer<TOut> produce)
+        ReadOnlySpan<ColumnView> args, ColumnWriter result, in FunctionContext context, LaneProducer<TOut> produce)
         where TOut : allows ref struct
     {
+        var length = context.RowCount;
+        var kept = context.Kept.Span;
         if (_composite is CompositeWriter<TOut> record)
         {
-            RunComposite(args, result, length, produce, record);
+            RunComposite(args, result, length, kept, produce, record);
             return;
         }
 
@@ -81,7 +88,7 @@ internal abstract class Tier1Kernel : IVectorFunction
             result.BeginVarLength(length, nullable: true);
             for (var row = 0; row < length; row++)
             {
-                if (Strict && !AllValid(args, row))
+                if (Skips(args, kept, row))
                 {
                     result.AppendNull();
                     continue;
@@ -96,7 +103,7 @@ internal abstract class Tier1Kernel : IVectorFunction
         var validity = result.BeginValidity(length);
         for (var row = 0; row < length; row++)
         {
-            if (Strict && !AllValid(args, row))
+            if (Skips(args, kept, row))
             {
                 continue;
             }
@@ -114,13 +121,14 @@ internal abstract class Tier1Kernel : IVectorFunction
 
     /// <summary>
     /// The lane loop of a COMPOSITE result (D294): one delegate call per lane, one write per field, and
-    /// the composite's own validity. A strict lane is skipped as a scalar's is, and still gets its row in
+    /// the composite's own validity. A lane is skipped as a scalar's is, and still gets its row in
     /// every field, which is what keeps the fields aligned with the composite.
     /// </summary>
     private void RunComposite<TOut>(
         ReadOnlySpan<ColumnView> args,
         ColumnWriter result,
         int length,
+        ReadOnlySpan<byte> kept,
         LaneProducer<TOut> produce,
         CompositeWriter<TOut> record)
         where TOut : allows ref struct
@@ -129,7 +137,7 @@ internal abstract class Tier1Kernel : IVectorFunction
         record.Begin(result, length);
         for (var row = 0; row < length; row++)
         {
-            if (Strict && !AllValid(args, row))
+            if (Skips(args, kept, row))
             {
                 record.WriteNull(row);
                 continue;
@@ -169,7 +177,7 @@ internal sealed class Tier1Kernel0<TOut> : Tier1Kernel
     }
 
     public override void Invoke(ReadOnlySpan<ColumnView> args, ColumnWriter result, in FunctionContext context) =>
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
 }
 
 internal sealed class Tier1Kernel1<T1, TOut> : Tier1Kernel
@@ -192,7 +200,7 @@ internal sealed class Tier1Kernel1<T1, TOut> : Tier1Kernel
     public override void Invoke(ReadOnlySpan<ColumnView> args, ColumnWriter result, in FunctionContext context)
     {
         _a1 = args[0];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(LaneCodec.Read<T1>(_a1, row, in _f1));
@@ -223,7 +231,7 @@ internal sealed class Tier1Kernel2<T1, T2, TOut> : Tier1Kernel
     {
         _a1 = args[0];
         _a2 = args[1];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(LaneCodec.Read<T1>(_a1, row, in _f1), LaneCodec.Read<T2>(_a2, row, in _f2));
@@ -259,7 +267,7 @@ internal sealed class Tier1Kernel3<T1, T2, T3, TOut> : Tier1Kernel
         _a1 = args[0];
         _a2 = args[1];
         _a3 = args[2];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(
@@ -301,7 +309,7 @@ internal sealed class Tier1Kernel4<T1, T2, T3, T4, TOut> : Tier1Kernel
         _a2 = args[1];
         _a3 = args[2];
         _a4 = args[3];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(
@@ -351,7 +359,7 @@ internal sealed class Tier1Kernel5<T1, T2, T3, T4, T5, TOut> : Tier1Kernel
         _a3 = args[2];
         _a4 = args[3];
         _a5 = args[4];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(
@@ -408,7 +416,7 @@ internal sealed class Tier1Kernel6<T1, T2, T3, T4, T5, T6, TOut> : Tier1Kernel
         _a4 = args[3];
         _a5 = args[4];
         _a6 = args[5];
-        Run(args, result, context.RowCount, _produce);
+        Run(args, result, in context, _produce);
     }
 
     private TOut Produce(int row) => _f(

@@ -103,8 +103,9 @@ public sealed class PolicyBatteryTests(
         // grant confined along two tenancy kinds at once, written directly as one membership over
         // a tuple of arity three. And four more since D265 clause (h): 201–204, group U, related
         // visibility written directly as an `Inherited` entry with its endpoint predicate.
-        Assert.Equal(229, all.Count);
-        Assert.Equal(228, run.Count);
+        // And one fewer since Enforcement.Local was removed, whose case 154 was.
+        Assert.Equal(228, all.Count);
+        Assert.Equal(227, run.Count);
         // Six fewer than the part-2d run reported: 079, 080, 089, 090, 093 and 094 were the five
         // F43 adjudications and the one §3.4 laxity, all of which rested on `orders.amount` being
         // NOT NULL where the statement could see it. It is nullable there from the F58 run onwards,
@@ -116,7 +117,7 @@ public sealed class PolicyBatteryTests(
         Assert.Equal(37, disputed);
         // D261's six are undisputed, and so are D266's four and D265 clause (h)'s four: the engine
         // answers what each of them declares.
-        Assert.Equal(191, run.Count - disputed);
+        Assert.Equal(190, run.Count - disputed);
         Assert.Equal(28, refusals);
 
         // Every case has a statement, and every statement has a case.

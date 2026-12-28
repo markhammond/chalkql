@@ -395,6 +395,8 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT TRY_CONVERT(int, 'x')", null)]
     [InlineData("SELECT TRY_CONVERT(int, '27')", 27)]
     [InlineData("SELECT STRING_AGG(Symbol, '-') WITHIN GROUP (ORDER BY Id DESC) FROM trades WHERE Id < 3", "GBP-JPY")]
+    [InlineData("SELECT STRING_AGG(CAST(Id AS varchar(10)), ',') WITHIN GROUP (ORDER BY Note) FROM trades WHERE Id < 6", "4,1,2,3,5")] // 4 has no note
+    [InlineData("SELECT STRING_AGG(CAST(Id AS varchar(10)), ',') WITHIN GROUP (ORDER BY Note DESC) FROM trades WHERE Id < 6", "5,3,2,1,4")]
     public async Task What_a_program_sends_sql_server_is_read(string sql, object? expected)
     {
         await using var engine = await EngineAsync(sidecar);
@@ -429,7 +431,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT Id FROM trades WITH (UPDLOCK)", "The one hint read after a table is WITH (NOLOCK)")]
     [InlineData("SELECT Id FROM trades WITH (NOLOCK, INDEX(1))", "The one hint read after a table is WITH (NOLOCK)")]
     [InlineData("SELECT DATEDIFF(week, Day, Day) FROM trades", "DATEDIFF is read with one of the parts")]
-    [InlineData("SELECT STRING_AGG(Symbol, ',') WITHIN GROUP (ORDER BY Note) FROM trades", "a key that can be NULL")]
+    [InlineData("SELECT STRING_AGG(DISTINCT Symbol, ',') WITHIN GROUP (ORDER BY Id) FROM trades", "DISTINCT values in the order of another column")]
     [InlineData("SELECT DATEDIFF(second, '1900-01-01', '2026-12-02')", "The statement failed")] // past an int
     public async Task What_would_be_answered_otherwise_is_refused(string sql, string says)
     {

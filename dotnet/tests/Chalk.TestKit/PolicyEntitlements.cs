@@ -135,9 +135,6 @@ public static class PolicyEntitlements
     /// <summary>The entitlement <c>members_pushdown_required</c> on <c>members</c>.</summary>
     public const string MembersPushdownRequired = "members_pushdown_required";
 
-    /// <summary>The entitlement <c>members_local</c> on <c>members</c>.</summary>
-    public const string MembersLocal = "members_local";
-
     /// <summary>The entitlement <c>members_blocked</c> on <c>members</c>.</summary>
     public const string MembersBlocked = "members_blocked";
 
@@ -815,18 +812,6 @@ public static class PolicyEntitlements
         {
             RowPredicate = Predicates.MembersScope,
             Enforcement = Enforcement.PushdownRequired,
-            Columns =
-            [
-                MembersFirstName,
-                MembersLastName,
-                MembersDob,
-                MembersNationalId,
-            ],
-        }),
-        [MembersLocal] = new(MembersLocal, "members", new TableEntitlementDescriptor
-        {
-            RowPredicate = Predicates.MembersScope,
-            Enforcement = Enforcement.Local,
             Columns =
             [
                 MembersFirstName,
