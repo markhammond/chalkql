@@ -5,6 +5,7 @@ import chalk.planner.catalog.ChalkTable;
 import chalk.planner.plan.ChalkConvention;
 import chalk.planner.plan.ChalkKeySet;
 import chalk.planner.plan.JoinPolicy;
+import chalk.planner.plan.MaskLocality;
 import chalk.planner.plan.PushdownGate;
 import chalk.planner.plan.PushdownPolicy;
 import chalk.planner.plan.RowCountProvenance;
@@ -186,6 +187,14 @@ public final class CrossSourceJoinRule
 
     Orientation oriented = commuted ? Orientation.commute(join) : Orientation.asWritten(join);
     if (oriented == null) {
+      return;
+    }
+
+    // D156's barrier, as `ContextKeySetRule` and `ParentKeySetRule` apply it (F522): under LOCAL
+    // enforcement the source receives a projected scan and no predicate at all. A look-up is one, with
+    // the policy's own beside it.
+    MaskLocality.Redacted withheld = MaskLocality.of(oriented.lookupInput());
+    if (withheld != null && withheld.isLocalOnly()) {
       return;
     }
 

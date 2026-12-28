@@ -318,6 +318,33 @@ class EntitlementPushdownTest {
     assertThat(result.pushedRowPredicates()).isEmpty();
   }
 
+  /**
+   * F522: and none where the table is joined to another source's. A look-up asks for the keys the other
+   * side has, and sent the row predicate with them.
+   */
+  @Test
+  void local_enforcement_pushes_no_predicate_of_a_joined_table() throws Exception {
+    String sql =
+        "SELECT o.id, m.org_id FROM main.orgs o JOIN remote.members m ON m.id = o.id";
+    PlannerPipeline.Result pushed =
+        plan(manyMembers(TenancyCatalogs.remote()), sql, TenancyCatalogs.manager(1, 2));
+    assertThat(pushed.physicalPlanText()).contains("ChalkLookupJoin");
+    assertThat(onlyRemote(pushed).getQueryText()).contains("WHERE");
+
+    PlannerPipeline.Result local =
+        plan(
+            manyMembers(
+                TenancyCatalogs.remote(
+                    Enforcement.ENFORCEMENT_LOCAL,
+                    TestCatalogs.fullSqlCapabilities().build(),
+                    false)),
+            sql,
+            TenancyCatalogs.manager(1, 2));
+    assertThat(local.physicalPlanText()).doesNotContain("LookupJoin").doesNotContain("AdaptiveJoin");
+    assertThat(onlyRemote(local).getQueryText()).startsWith("SELECT ").doesNotContain("WHERE");
+    assertThat(local.pushedRowPredicates()).isEmpty();
+  }
+
   // ------------------------------------------------------------------ PUSHDOWN_REQUIRED (D199)
 
   /**
@@ -975,6 +1002,16 @@ class EntitlementPushdownTest {
     String remote = remoteFor(result, "members");
     assertThat(remote).contains("ORDER BY").contains("IN (1, 2)");
     assertThat(result.physicalPlanText()).doesNotContain("ChalkSort").doesNotContain("ChalkTopN");
+  }
+
+  /** Members enough that a join asks for those it needs rather than fetching them all. */
+  private static CatalogContext manyMembers(CatalogContext catalog) {
+    CatalogContext.Builder many = catalog.toBuilder();
+    many.getSchemasBuilderList().stream()
+        .flatMap(schema -> schema.getTablesBuilderList().stream())
+        .filter(table -> table.getName().equals("members"))
+        .forEach(table -> table.setRowCount(1_000_000));
+    return many.build();
   }
 
   private static PlannerPipeline.Result plan(

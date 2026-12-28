@@ -126,10 +126,76 @@ public sealed class LookedUpColumnTests(SharedSidecar sidecar, SharedPostgres po
         await AssertAsync(engine, asked, async sql => await engine.PrepareAsync(Asked(sql, way), Options(way), ct: Ct));
     }
 
+    /// <summary>What a reader is shown of the masked columns, whatever a statement makes of them.</summary>
+    private static readonly (string Sql, string Rows)[] Masked =
+    [
+        ($"SELECT o.id, m.note {Join}", "10,S 20,O 50,NULL"),
+        ($"SELECT o.id, m.name {Join}", "10,hidden 20,hidden 50,hidden"),
+        ($"SELECT o.id, m.note, m.name, m.qty, m.price, m.id {Join}", "10,S,hidden,0,NULL,1 20,O,hidden,0,NULL,2 50,NULL,hidden,0,NULL,3"),
+        ($"SELECT MAX(m.note), MIN(m.name), SUM(m.qty) {Join}", "S,hidden,0"),
+        ($"SELECT COUNT(DISTINCT m.name), COUNT(m.note) {Join}", "1,2"),
+        ($"SELECT o.id, UPPER(m.note) || '!' {Join}", "10,S! 20,O! 50,NULL"),
+        ($"SELECT o.id, CAST(o.id AS VARCHAR) || m.note {Join}", "10,10S 20,20O 50,NULL"),
+        ($"SELECT o.id, CHAR_LENGTH(m.note), CHAR_LENGTH(m.name) {Join}", "10,1,6 20,1,6 50,NULL,6"),
+        ($"SELECT o.id, COALESCE(m.note, 'none') {Join}", "10,S 20,O 50,none"),
+        ($"SELECT o.id, LOWER(m.note), m.name, m.qty {Left}", "10,s,hidden,0 20,o,hidden,0 30,NULL,NULL,NULL 40,NULL,NULL,NULL 50,NULL,hidden,0"),
+        ($"SELECT o.id, m.price, UPPER(m.note) {AsOf}", "10,NULL,S 20,NULL,O 30,NULL,NULL 50,NULL,NULL"),
+        ($"SELECT m.note, COUNT(*) {Join} GROUP BY m.note", "NULL,1 O,1 S,1"),
+        ($"SELECT o.id {Join} WHERE m.note = 'S'", "10"),
+        ($"SELECT o.id {Join} WHERE m.note = 'Secret one'", ""),
+        ($"SELECT o.id {Join} WHERE m.name LIKE '%secret%'", ""),
+        ($"SELECT o.id {Join} WHERE m.qty > 4", ""),
+        ($"SELECT o.id {Join} ORDER BY m.note DESC NULLS LAST LIMIT 1", "10"),
+        ("SELECT x.v FROM (SELECT m.note AS v, o.id FROM db.members m JOIN own.orders o ON o.member = m.id) x WHERE x.id = 10", "S"),
+        ("SELECT o.id FROM own.orders o WHERE EXISTS (SELECT 1 FROM db.members m WHERE m.id = o.member AND CHAR_LENGTH(m.note) > 1)", ""),
+    ];
+
     /// <summary>A masked column is masked, whatever the statement makes of it and however it is fetched.</summary>
     [Theory]
     [MemberData(nameof(Ways))]
     public async Task A_masked_column_is_masked_when_it_is_looked_up(string place, Way way)
+    {
+        var (table, context) = await ReaderAsync(place, way);
+        await using var engine = await EngineAsync(way, await SourceAsync(place, way, table));
+        await AssertAsync(engine, Masked, async sql => (await engine.WithEntitlements().PrepareAsync(Asked(sql, way), context, Options(way), ct: Ct)).Query);
+    }
+
+    /// <summary>
+    /// F522: a table enforced here answers the same, and its database is sent no condition: neither the
+    /// policy's, which names the tenant, nor the keys a look-up asks for.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task A_table_enforced_here_is_sent_no_condition(string place, Way way)
+    {
+        var (table, context) = await ReaderAsync(place, way);
+        await using var engine = await EngineAsync(way, await SourceAsync(place, way, EnforcedHere(table)));
+        var sent = new List<string>();
+        await AssertAsync(engine, Masked, async sql =>
+        {
+            var statement = (await engine.WithEntitlements().PrepareAsync(Asked(sql, way), context, Options(way), ct: Ct)).Query;
+            sent.AddRange(PeopleSources.Sent(statement));
+            return statement;
+        });
+
+        // The reference executor scans the table and sends no SQL of the planner's.
+        Assert.Equal(way != Way.Reference, sent.Count > 0);
+        Assert.All(sent, sql => Assert.False(sql.Contains("WHERE", StringComparison.Ordinal) || sql.Contains("acme", StringComparison.Ordinal), sql));
+    }
+
+    private static TableEntitlementDescriptor EnforcedHere(TableEntitlementDescriptor table) => new()
+    {
+        RowPredicate = table.RowPredicate,
+        Columns = table.Columns,
+        DefaultDisclosure = table.DefaultDisclosure,
+        PushMasks = table.PushMasks,
+        Through = table.Through,
+        Inherited = table.Inherited,
+        Enforcement = Enforcement.Local,
+    };
+
+    /// <summary>A reader at acme, who is shown a mask of three columns and nothing of a fourth.</summary>
+    private async Task<(TableEntitlementDescriptor Table, RequestContext Context)> ReaderAsync(string place, Way way)
     {
         var bare = await SourceAsync(place, way, null);
         var catalog = new CatalogContext { ContextId = "looked-up", Schemas = [bare.DescribeSchema()] };
@@ -144,32 +210,9 @@ public sealed class LookedUpColumnTests(SharedSidecar sidecar, SharedPostgres po
         table.Access(new AccessRule { Roles = [reader], Column = table.Column("price"), Grants = Verdict.None });
         var entitlements = policy.Compile(catalog);
 
-        await using var engine = await EngineAsync(way, await SourceAsync(place, way, entitlements.For("db", "members")));
-        var context = entitlements.Bind(new TenancyPrincipal { User = "u", Grants = [Grant.ForTenancy(tenancy, "acme", reader)] });
-        (string Sql, string Rows)[] asked =
-        [
-            ($"SELECT o.id, m.note {Join}", "10,S 20,O 50,NULL"),
-            ($"SELECT o.id, m.name {Join}", "10,hidden 20,hidden 50,hidden"),
-            ($"SELECT o.id, m.note, m.name, m.qty, m.price, m.id {Join}", "10,S,hidden,0,NULL,1 20,O,hidden,0,NULL,2 50,NULL,hidden,0,NULL,3"),
-            ($"SELECT MAX(m.note), MIN(m.name), SUM(m.qty) {Join}", "S,hidden,0"),
-            ($"SELECT COUNT(DISTINCT m.name), COUNT(m.note) {Join}", "1,2"),
-            ($"SELECT o.id, UPPER(m.note) || '!' {Join}", "10,S! 20,O! 50,NULL"),
-            ($"SELECT o.id, CAST(o.id AS VARCHAR) || m.note {Join}", "10,10S 20,20O 50,NULL"),
-            ($"SELECT o.id, CHAR_LENGTH(m.note), CHAR_LENGTH(m.name) {Join}", "10,1,6 20,1,6 50,NULL,6"),
-            ($"SELECT o.id, COALESCE(m.note, 'none') {Join}", "10,S 20,O 50,none"),
-            ($"SELECT o.id, LOWER(m.note), m.name, m.qty {Left}", "10,s,hidden,0 20,o,hidden,0 30,NULL,NULL,NULL 40,NULL,NULL,NULL 50,NULL,hidden,0"),
-            ($"SELECT o.id, m.price, UPPER(m.note) {AsOf}", "10,NULL,S 20,NULL,O 30,NULL,NULL 50,NULL,NULL"),
-            ($"SELECT m.note, COUNT(*) {Join} GROUP BY m.note", "NULL,1 O,1 S,1"),
-            ($"SELECT o.id {Join} WHERE m.note = 'S'", "10"),
-            ($"SELECT o.id {Join} WHERE m.note = 'Secret one'", ""),
-            ($"SELECT o.id {Join} WHERE m.name LIKE '%secret%'", ""),
-            ($"SELECT o.id {Join} WHERE m.qty > 4", ""),
-            ($"SELECT o.id {Join} ORDER BY m.note DESC NULLS LAST LIMIT 1", "10"),
-            ("SELECT x.v FROM (SELECT m.note AS v, o.id FROM db.members m JOIN own.orders o ON o.member = m.id) x WHERE x.id = 10", "S"),
-            ("SELECT o.id FROM own.orders o WHERE EXISTS (SELECT 1 FROM db.members m WHERE m.id = o.member AND CHAR_LENGTH(m.note) > 1)", ""),
-        ];
-
-        await AssertAsync(engine, asked, async sql => (await engine.WithEntitlements().PrepareAsync(Asked(sql, way), context, Options(way), ct: Ct)).Query);
+        return (
+            entitlements.For("db", "members")!,
+            entitlements.Bind(new TenancyPrincipal { User = "u", Grants = [Grant.ForTenancy(tenancy, "acme", reader)] }));
     }
 
     /// <summary>Each way above is the one used, or the tests would ask one way over and over.</summary>
