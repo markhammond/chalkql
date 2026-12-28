@@ -45,6 +45,30 @@ public sealed class AsofSeekTests(SharedSidecar sidecar) : IClassFixture<SharedS
     }
 
     /// <summary>
+    /// Over left rows a filter keeps, each seek is for a row it kept: the filter is ChalkQL's own, so
+    /// the row it left out, the first of them, is still in the batch the join reads.
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionEngine.Vectorised, "ASOF")]
+    [InlineData(ExecutionEngine.Vectorised, "LEFT ASOF")]
+    [InlineData(ExecutionEngine.Reference, "LEFT ASOF")]
+    public async Task A_seek_over_filtered_rows_gives_the_plain_joins_rows(ExecutionEngine executor, string join)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await CreateEngineAsync(executor);
+
+        var sql = $"SELECT p.id, m.price FROM (SELECT * FROM positions WHERE id <> 1) p {join} JOIN {{0}} m "
+            + "MATCH_CONDITION p.as_of >= m.ts ON p.symbol = m.symbol ORDER BY p.id";
+        var seek = await engine.PrepareAsync(string.Format(CultureInfo.InvariantCulture, sql, "marks"));
+        var plain = await engine.PrepareAsync(string.Format(CultureInfo.InvariantCulture, sql, "marks_plain"));
+
+        Assert.True(PlanWalker.Has(seek.Plan, Rel.KindOneofCase.AsOfLookupJoin), "the indexed table is sought");
+        var expected = (await RowsAsync(engine, plain)).Rows;
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, (await RowsAsync(engine, seek)).Rows);
+    }
+
+    /// <summary>
     /// Keys beyond ASCII, sought straight from the left rows' columns. The index orders text by code
     /// point, as UTF-8 does, in which U+E000 sorts before 😀 where UTF-16 code units put it after, and
     /// each seek ranks its keys the same way and finds its own key's row: six symbols that have marks,

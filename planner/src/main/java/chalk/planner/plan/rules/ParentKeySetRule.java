@@ -71,9 +71,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * cannot be driven from its right side; a child whose leaf is not a scan the key set can be put into;
  * a child source that takes no {@code IN} list, or a composite key without
  * {@code supports_row_value_in_list}; a parent whose visible keys could exceed
- * {@code max_in_list × lookup_max_calls}; a child under {@code LOCAL} enforcement, where D156
- * keeps the tenant set — which a key set is — out of the source's query text; and a child whose
- * source a pair rule of the join policy forbids looking up into (F139).
+ * {@code max_in_list × lookup_max_calls}; and a child whose source a pair rule of the join policy
+ * forbids looking up into (F139).
  *
  * <p><b>The join policy binds it (F139).</b> This rule used to read the policy for
  * {@code lookup_max_calls} alone and never ask {@code allowed(left, right)}, so a host that had
@@ -155,14 +154,6 @@ public final class ParentKeySetRule extends org.apache.calcite.plan.RelRule<Chal
     SourceConvention convention = conventionOf(childSource);
     if (convention == null) {
       return; // the child is in process: there is no source to ship a key set to
-    }
-
-    // D156's barrier, as `ContextKeySetRule` applies it: under LOCAL enforcement the source receives
-    // a projected scan and no predicate at all, and a key set *is* the tenant set.
-    chalk.planner.plan.MaskLocality.Redacted withheld =
-        chalk.planner.plan.MaskLocality.of(join.getLeft());
-    if (withheld != null && withheld.isLocalOnly()) {
-      return;
     }
 
     PushdownGate gate = pushdown.gateFor(convention);

@@ -31,7 +31,7 @@ internal sealed class ReferenceInterpreter
         IReadOnlyList<object?> parameters,
         Chalk.Catalog.CatalogContext? catalog,
         Chalk.Sources.HostFunctionSet functions,
-        IReadOnlyDictionary<string, int>? boundSlots = null)
+        BoundSlots? boundSlots = null)
     {
         _parameters = parameters;
         _catalog = catalog;
@@ -40,7 +40,7 @@ internal sealed class ReferenceInterpreter
     }
 
     /// <summary>Where this plan's named bound scalars sit among the values (D209).</summary>
-    private readonly IReadOnlyDictionary<string, int> _boundSlots;
+    private readonly BoundSlots _boundSlots;
 
     /// <summary>
     /// The value bound to <paramref name="param"/>, by the slot the plan gives it. What a
@@ -161,7 +161,7 @@ internal sealed class ReferenceInterpreter
     {
         Expr.KindOneofCase.FieldRef => row[(int)expr.FieldRef.Index],
         Expr.KindOneofCase.Literal => ReadLiteral(expr),
-        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr.Param, _boundSlots)],
+        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr, _boundSlots)],
         Expr.KindOneofCase.Cast => Cast(
             Evaluate(expr.Cast.Input, row),
             ChalkType.FromProto(expr.Cast.Input.Type),
@@ -534,7 +534,7 @@ internal sealed class ReferenceInterpreter
 
             FunctionId.Add or FunctionId.Subtract or FunctionId.Multiply
                 or FunctionId.Divide or FunctionId.Modulus =>
-                type.Kind == TypeKind.Decimal && call.Function != FunctionId.Modulus
+                type.Kind == TypeKind.Decimal
                     ? Arithmetic.ExactDecimal(
                         call.Function,
                         operands[0]!,
@@ -746,7 +746,7 @@ internal sealed class ReferenceInterpreter
     private static class Arithmetic
     {
         /// <summary>
-        /// A DECIMAL sum, difference, product or quotient, worked out longhand in a
+        /// A DECIMAL sum, difference, product, quotient or remainder, worked out longhand in a
         /// <see cref="System.Numerics.BigInteger"/> on the unscaled values and rounded half away
         /// from zero to the result's scale (D338, design 63 §5). Written apart from the engine's
         /// kernel, as this interpreter's arithmetic is (D13). The value is a <see cref="decimal"/>
@@ -768,6 +768,21 @@ internal sealed class ReferenceInterpreter
                     var y = b * System.Numerics.BigInteger.Pow(10, common - sb);
                     n = function == FunctionId.Add ? x + y : x - y;
                     n *= System.Numerics.BigInteger.Pow(10, Math.Max(0, type.Scale - common));
+                    d = System.Numerics.BigInteger.Pow(10, Math.Max(0, common - type.Scale));
+                    break;
+                }
+
+                case FunctionId.Modulus:
+                {
+                    if (b.IsZero)
+                    {
+                        throw new DivideByZeroException("A DECIMAL was divided by zero.");
+                    }
+
+                    var common = Math.Max(sa, sb);
+                    var x = a * System.Numerics.BigInteger.Pow(10, common - sa);
+                    var y = b * System.Numerics.BigInteger.Pow(10, common - sb);
+                    n = System.Numerics.BigInteger.Remainder(x, y) * System.Numerics.BigInteger.Pow(10, Math.Max(0, type.Scale - common));
                     d = System.Numerics.BigInteger.Pow(10, Math.Max(0, common - type.Scale));
                     break;
                 }
@@ -863,21 +878,6 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Multiply => a * b,
                         _ => a / b,
                     };
-                }
-
-                case TypeKind.Decimal:
-                {
-                    var a = (decimal)left;
-                    var b = (decimal)right;
-                    var result = function switch
-                    {
-                        FunctionId.Add => a + b,
-                        FunctionId.Subtract => a - b,
-                        FunctionId.Multiply => a * b,
-                        FunctionId.Divide => a / b,
-                        _ => a % b,
-                    };
-                    return Conversions.Rescale(result, type);
                 }
 
                 default:

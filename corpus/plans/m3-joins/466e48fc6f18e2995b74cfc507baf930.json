@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "10571881366475976050",
+  "planDigest": "2750310909616720216",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -821,21 +821,11 @@
                                 {
                                   "type": {
                                     "kind": "TYPE_KIND_DECIMAL",
-                                    "precision": 16,
+                                    "precision": 15,
                                     "scale": 2
                                   },
-                                  "cast": {
-                                    "input": {
-                                      "type": {
-                                        "kind": "TYPE_KIND_DECIMAL",
-                                        "precision": 15,
-                                        "scale": 2
-                                      },
-                                      "fieldRef": {
-                                        "index": 1
-                                      }
-                                    },
-                                    "onFailure": "CAST_FAILURE_ERROR"
+                                  "fieldRef": {
+                                    "index": 1
                                   }
                                 },
                                 {
@@ -850,8 +840,7 @@
                                       {
                                         "type": {
                                           "kind": "TYPE_KIND_DECIMAL",
-                                          "precision": 15,
-                                          "scale": 2
+                                          "precision": 10
                                         },
                                         "cast": {
                                           "input": {

@@ -52,6 +52,14 @@ public final class ReservedNames {
    */
   public static final String ENTITLED = PREFIX + "entitled";
 
+  /**
+   * The first segment of a called native query's qualified name, with the call's number in its
+   * statement after a colon: what tells two calls with different arguments apart in a {@code
+   * TableScan}'s digest. The arguments aren't in it, since a name is never redacted.
+   * {@link chalk.planner.plan.rel.CalledRelOptTable} wears it.
+   */
+  public static final String CALL = PREFIX + "call";
+
   private ReservedNames() {}
 
   /**

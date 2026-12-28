@@ -5,7 +5,7 @@ using Chalk.Ir;
 namespace Chalk.Execution.Numeric;
 
 /// <summary>
-/// DECIMAL sums, differences, products and quotients, computed exactly on their unscaled integers
+/// DECIMAL sums, differences, products, quotients and remainders, computed exactly on their unscaled integers
 /// and rounded half away from zero to the result's scale, as every DECIMAL result is written (D338,
 /// design 63 §5). The planner types a product or quotient to keep its integer digits and give up
 /// scale, up to 38 digits, which <see cref="decimal"/>'s 28 cannot hold, so nothing here goes through
@@ -67,6 +67,26 @@ internal static class DecimalArithmetic
                 var n = shift >= 0 ? (BigInteger)left * BigInteger.Pow(10, shift) : (BigInteger)left;
                 var d = shift >= 0 ? (BigInteger)right : (BigInteger)right * BigInteger.Pow(10, -shift);
                 return Fit(Quotient(n, d), precision, scale);
+            }
+
+            case FunctionId.Modulus:
+            {
+                if (right == Int128.Zero)
+                {
+                    throw new DivideByZeroException("A DECIMAL was divided by zero.");
+                }
+
+                // Exact, and never larger than either operand; it takes the sign of the left one.
+                var common = Math.Max(leftScale, rightScale);
+                if (Digits(left) + (common - leftScale) <= 38 && Digits(right) + (common - rightScale) <= 38)
+                {
+                    var remainder = left * Pow(common - leftScale) % (right * Pow(common - rightScale));
+                    return Fit(Rescale(remainder, common, scale), precision, scale);
+                }
+
+                var x = (BigInteger)left * BigInteger.Pow(10, common - leftScale);
+                var y = (BigInteger)right * BigInteger.Pow(10, common - rightScale);
+                return Fit(Rescale(BigInteger.Remainder(x, y), common, scale), precision, scale);
             }
 
             default:

@@ -381,6 +381,13 @@ public sealed class PreparedQuery
 
         foreach (var expr in PlanWalker.AllExprs(plan))
         {
+            // A list a native query takes, sent to the source as this execution binds it.
+            if (expr.KindCase == Expr.KindOneofCase.ContextList)
+            {
+                Require(expr.ContextList.Name, context, ref names);
+                continue;
+            }
+
             if (expr.KindCase != Expr.KindOneofCase.Param
                 || expr.Param.BoundKey.Length == 0)
             {
@@ -964,6 +971,11 @@ public sealed class PreparedQuery
     /// For an update of a standing view, the version of the epoch it reads, which the run is heard
     /// with (D361); null for any other execution.
     /// </param>
+    /// <param name="request">
+    /// Whose run it is, for a statement that carries its values and serves several requests with the same
+    /// ones: the run is heard with this request's purpose and actor and not the prepare's. Its values are
+    /// not read. Null where the prepare's request is the run's.
+    /// </param>
     internal ValueTask<QueryExecution> ExecuteAsync(
         object?[] values,
         RequestContext? context,
@@ -971,12 +983,13 @@ public sealed class PreparedQuery
         CancellationToken ct,
         ArenaPool? pool = null,
         int clockParameter = -1,
-        long? version = null) =>
+        long? version = null,
+        RequestContext? request = null) =>
         // With nobody listening, the execution itself and nothing more: no timestamp, no span, and no
         // second state machine around it (D380).
         ChalkTelemetry.Listening
-            ? ExecuteObservedAsync(values, context, arena, ct, pool, clockParameter, version)
-            : ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version);
+            ? ExecuteObservedAsync(values, context, arena, ct, pool, clockParameter, version, request)
+            : ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version, request);
 
     private async ValueTask<QueryExecution> ExecuteObservedAsync(
         object?[] values,
@@ -985,7 +998,8 @@ public sealed class PreparedQuery
         CancellationToken ct,
         ArenaPool? pool,
         int clockParameter,
-        long? version)
+        long? version,
+        RequestContext? request)
     {
         // A span from the call to the end of the result, where a listener asks (D380): binding is in
         // it, and so is the reading, since nothing runs until the batches are read.
@@ -993,7 +1007,7 @@ public sealed class PreparedQuery
         var activity = ChalkTelemetry.Start(ChalkTelemetry.Execute, PlanDigest, RedactedSql);
         try
         {
-            var execution = await ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version)
+            var execution = await ExecuteCoreAsync(values, context, arena, ct, pool, clockParameter, version, request)
                 .ConfigureAwait(false);
             execution.Observe(activity, started);
             return execution;
@@ -1013,7 +1027,8 @@ public sealed class PreparedQuery
         CancellationToken ct,
         ArenaPool? pool,
         int clockParameter,
-        long? version)
+        long? version,
+        RequestContext? request)
     {
         // An execution's own context is checked as a prepare's is, once, here (D317, D323).
         var bindings = Bindings(context?.Bound(_engine.Binding));
@@ -1031,7 +1046,8 @@ public sealed class PreparedQuery
             : ShapePlanAsync(state, values, ct)).ConfigureAwait(false);
 
         // Heard under the plan it runs, which for a list of another length is not the statement's (F438).
-        var run = new StatementRun(bindings, plan.Compiled.Plan.PlanDigest, version);
+        var run = new StatementRun(
+            request is null ? bindings : bindings?.RequestedBy(request), plan.Compiled.Plan.PlanDigest, version);
         _beforeRun?.Invoke(run);
 
         if (_options.RequireCurrentCatalog)
@@ -1626,7 +1642,10 @@ public sealed class PreparedQuery
             }
 
             missing ??= [];
-            missing.Add(bound[i].Name);
+            if (!missing.Contains(bound[i].Name))
+            {
+                missing.Add(bound[i].Name);
+            }
         }
 
         return missing is null ? all : throw new ContextRequiredException(missing);

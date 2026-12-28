@@ -87,7 +87,7 @@ public sealed class ParameterBesideIntervalTests(SharedSidecar sidecar) : IClass
         var duck = await engine.PrepareAsync($"SELECT COUNT(*) AS n FROM duck.funding WHERE {Condition}");
 
         Assert.DoesNotContain("INTERVAL", Assert.Single(TenancyRemoteBindingTests.RemoteSql(sqlite.Plan)), StringComparison.Ordinal);
-        Assert.Contains("? - INTERVAL '6' HOUR", Assert.Single(TenancyRemoteBindingTests.RemoteSql(duck.Plan)), StringComparison.Ordinal);
+        Assert.Contains("CAST(? AS TIMESTAMP(3)) - INTERVAL '6' HOUR", Assert.Single(TenancyRemoteBindingTests.RemoteSql(duck.Plan)), StringComparison.Ordinal);
         var expected = Fixtures.FundingRates().Count(f => f.Ts >= Now.AddHours(-6));
         Assert.Equal(expected, await CountAsync(engine, sqlite));
         Assert.Equal(expected, await CountAsync(engine, duck));

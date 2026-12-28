@@ -60,6 +60,14 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("AVG of an integer", "SELECT AVG(i) AS a FROM ora.probe", null),
         ("SUM of a decimal", "SELECT SUM(n) AS s FROM ora.probe", null),
         ("decimal times an integer", "SELECT id, n * 2 AS n2 FROM ora.probe", null),
+        ("an integer times a decimal", "SELECT id, i * 1.5 AS v, 0.25 - i AS w FROM ora.probe", null),
+        ("an integer divided by a decimal", "SELECT id, i / 2.5 AS v FROM ora.probe", null),
+        ("a decimal divided by an integer", "SELECT id, 2.5 / NULLIF(i, 0) AS v FROM ora.probe", null),
+        ("MOD of an integer by a decimal", "SELECT id, MOD(i, 2.5) AS v, i % -0.75 AS w FROM ora.probe", null),
+        ("MOD of a decimal", "SELECT id, MOD(n, 0.0825) AS v, MOD(n, 7) AS w FROM ora.probe", null),
+        ("decimals of two scales", "SELECT id, n * 0.0825 AS v, n + 0.0000001 AS w, n / 0.0825 AS x FROM ora.probe", null),
+        ("an integer times a decimal in a predicate", "SELECT id FROM ora.probe WHERE i * 1.5 > 10 AND MOD(i, 2.5) < 3", null),
+        ("a sum of an integer times a decimal", "SELECT SUM(i * 1.5) AS v, SUM(n * 0.0825) FILTER (WHERE i * 0.5 > 1) AS w FROM ora.probe", null),
         ("a comparison projected", "SELECT id, i > 5 AS big FROM ora.probe", null),
         ("a boolean column", "SELECT id FROM ora.probe WHERE flag", null),
         ("a boolean column projected", "SELECT id, flag FROM ora.probe", null),
@@ -652,6 +660,39 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
 
     private static AdoSource Pages(string connectionString, string schema) =>
         OracleSources.Builder("ora", connectionString, "ora").DiscoverTables(schema).Build();
+
+    /// <summary>
+    /// An interval bound is the one written out: Oracle too takes a plain number beside a date for days,
+    /// and a count of months is a plain number. A day the month has not, such as 31 March less a month,
+    /// Oracle refuses with ORA-01839, as it does for months written out over a column.
+    /// </summary>
+    [Fact]
+    public async Task An_interval_bound_is_as_long_as_one_written_out()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var (_, connectionString) = await ProbeTableAsync("chalk_interval");
+        await using var engine = await EngineAsync(ExecutionEngine.Vectorised, Probe(connectionString));
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var (where, value, written, type) in new (string, object, string, ChalkType)[]
+        {
+            ("d > DATE '2026-03-28' - @x", 1, "INTERVAL '1' MONTH", ChalkType.IntervalYear(nullable: true)),
+            ("d + @x > DATE '2027-03-15'", 13, "INTERVAL '13' MONTH", ChalkType.IntervalYear(nullable: true)),
+            ("ts > TIMESTAMP '2026-01-15 00:00:00' + @x", 2, "INTERVAL '2' MONTH", ChalkType.IntervalYear(nullable: true)),
+            ("ts > TIMESTAMP '2026-01-15 00:00:00' - @x", -2, "INTERVAL -'2' MONTH", ChalkType.IntervalYear(nullable: true)),
+            ("ts > TIMESTAMP '2026-01-03 00:00:00' - @x", TimeSpan.FromHours(47), "INTERVAL '47' HOUR", ChalkType.IntervalDay(nullable: true)),
+            ("ts > TIMESTAMP '2025-12-31 00:00:00' - @x", TimeSpan.FromHours(-25), "INTERVAL -'25' HOUR", ChalkType.IntervalDay(nullable: true)),
+            ("d + @x > DATE '2026-03-02'", TimeSpan.FromDays(1), "INTERVAL '1' DAY", ChalkType.IntervalDay(nullable: true)),
+        })
+        {
+            var literal = await engine.PrepareAsync($"SELECT id FROM ora.probe WHERE {where.Replace("@x", written, StringComparison.Ordinal)} ORDER BY id", ct: ct);
+            var bound = await engine.PrepareAsync($"SELECT id FROM ora.probe WHERE {where} ORDER BY id", new PrepareOptions { ParameterTypes = [type] }, ct);
+            var expected = await IdsAsync(engine, literal, [], at: 0);
+
+            Assert.NotEmpty(expected);
+            Assert.Equal((where, string.Join(",", expected)), (where, string.Join(",", await IdsAsync(engine, bound, [value], at: 0))));
+            Assert.Empty(await IdsAsync(engine, bound, [null], at: 0));
+        }
+    }
 
     private static async Task<List<long>> IdsAsync(ChalkEngine engine, PreparedQuery prepared, object?[] parameters, int at)
     {

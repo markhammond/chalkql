@@ -43,6 +43,10 @@ public final class RegisteredCatalog {
     this.sourceConventions = conventionsOf(descriptor);
     this.functions = UserFunctions.of(descriptor);
     this.hasEntitlements = anyEntitlement(descriptor);
+    this.hasNativeQueryValues =
+        descriptor.getSchemasList().stream()
+            .flatMap(schema -> schema.getTablesList().stream())
+            .anyMatch(table -> table.getNativeQuery().getValuesCount() > 0);
     for (UserFunction function : functions.declarations()) {
       if (function.isSqlBodied()) {
         chalk.planner.ir.SqlBodyInliner.check(function);
@@ -213,6 +217,13 @@ public final class RegisteredCatalog {
   }
 
   private final boolean hasEntitlements;
+
+  /** Whether the text of any native query in this catalog takes a value. */
+  public boolean hasNativeQueryValues() {
+    return hasNativeQueryValues;
+  }
+
+  private final boolean hasNativeQueryValues;
 
   private static boolean anyEntitlement(CatalogContext descriptor) {
     for (Schema schema : descriptor.getSchemasList()) {

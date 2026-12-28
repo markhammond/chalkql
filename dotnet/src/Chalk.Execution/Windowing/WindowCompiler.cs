@@ -355,7 +355,8 @@ internal static class WindowCompiler
                     descriptor.Parameters[0].Type,
                     result,
                     descriptor.Name,
-                    Field(call, 0, inputTypes, path)));
+                    ValueOf(call, inputTypes, path),
+                    call.Distinct));
         }
 
         return call.FunctionCase == WindowCall.FunctionOneofCase.WindowFunction
@@ -437,9 +438,7 @@ internal static class WindowCompiler
             }
 
             // D297: the counted multiset hashes and compares the argument.
-            var distinct = Field(call, 0, inputTypes, path);
-            ColumnKinds.RequireComparable(inputTypes[distinct], "a DISTINCT window aggregate's argument");
-            return new WindowDistinctEvaluator(result, call.Aggregate, distinct);
+            return new WindowDistinctEvaluator(result, call.Aggregate, ValueOf(call, inputTypes, path));
         }
 
         switch (call.Aggregate)
@@ -487,7 +486,14 @@ internal static class WindowCompiler
             // concerned, so no plan carries them (V22, ADR 0018).
             case AggregateFunctionId.Mode:
             {
-                var column = Field(call, 0, inputTypes, path);
+                var column = ValueOf(call, inputTypes, path);
+
+                // Each value counted once, every one is as frequent as the next, and a tie goes to the least.
+                if (call.Distinct)
+                {
+                    return new WindowExtremumEvaluator(result, column, max: false);
+                }
+
                 return new WindowModeEvaluator(result, column, inputTypes[column]);
             }
 
@@ -496,12 +502,18 @@ internal static class WindowCompiler
                 return new WindowCollectingEvaluator(
                     result,
                     AggregateFunctionId.Listagg,
-                    Field(call, 0, inputTypes, path),
-                    Separator(call, path));
+                    ValueOf(call, inputTypes, path),
+                    Separator(call, path),
+                    call.Distinct);
 
             case AggregateFunctionId.ArrayAgg:
                 return new WindowCollectingEvaluator(
-                    result, AggregateFunctionId.ArrayAgg, Field(call, 0, inputTypes, path), string.Empty);
+                    result,
+                    AggregateFunctionId.ArrayAgg,
+                    ValueOf(call, inputTypes, path),
+                    string.Empty,
+                    call.Distinct,
+                    call.IgnoreNulls);
 
             default:
                 throw new UnsupportedFeatureException(
@@ -541,6 +553,18 @@ internal static class WindowCompiler
     /// so the argument that reaches here is a column reference; anything else would need the operator
     /// to evaluate expressions over its buffered input, which §4 does not ask for.
     /// </summary>
+    /// <summary>The column an aggregate takes its values from, which DISTINCT has to be able to compare.</summary>
+    private static int ValueOf(WindowCall call, ChalkType[] inputTypes, string path)
+    {
+        var column = Field(call, 0, inputTypes, path);
+        if (call.Distinct)
+        {
+            ColumnKinds.RequireComparable(inputTypes[column], "a DISTINCT window aggregate's argument");
+        }
+
+        return column;
+    }
+
     private static int Field(WindowCall call, int index, ChalkType[] inputTypes, string path)
     {
         if (index >= call.Args.Count)

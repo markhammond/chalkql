@@ -319,6 +319,52 @@ class RelToIrTest {
         .isEmpty();
   }
 
+  /**
+   * DECIMAL arithmetic takes each DECIMAL as it is, and an integer as the DECIMAL that holds every value
+   * of its type. Casting the integer to the literal's own type, {@code DECIMAL(2, 1)}, refused any of
+   * ten or more; casting both to the more digits and the more places of the two lost whole digits.
+   */
+  @Test
+  void each_operand_of_decimal_arithmetic_keeps_its_own_digits() {
+    for (String operator : List.of("volume %s 1.5", "MOD(volume, 1.5)")) {
+      for (String sign : operator.contains("%s") ? List.of("+", "-", "*", "/") : List.of("")) {
+        assertThat(operandsOf(String.format(operator, sign)))
+            .as(operator + sign)
+            .containsExactly("CAST DECIMAL(19, 0)", "LITERAL DECIMAL(2, 1)");
+      }
+    }
+    assertThat(operandsOf("trade_count + 0.25")).containsExactly("CAST DECIMAL(10, 0)", "LITERAL DECIMAL(3, 2)");
+    assertThat(operandsOf("CAST(trade_count AS SMALLINT) * 1.5"))
+        .containsExactly("CAST DECIMAL(5, 0)", "LITERAL DECIMAL(2, 1)");
+    assertThat(operandsOf("CAST(trade_count AS TINYINT) * 1.5"))
+        .containsExactly("CAST DECIMAL(3, 0)", "LITERAL DECIMAL(2, 1)");
+    assertThat(operandsOf("vwap * 0.0825")).containsExactly("FIELD_REF DECIMAL(28, 10)", "LITERAL DECIMAL(5, 4)");
+  }
+
+  /** A power, and a root, which is one, is computed over doubles. */
+  @Test
+  void a_power_takes_each_operand_as_a_double() {
+    for (String power : List.of("SQRT(volume)", "POWER(volume, 0.5)", "POWER(1.5, trade_count)")) {
+      assertThat(operandsOf(power)).as(power).containsExactly("CAST FP64", "CAST FP64");
+    }
+  }
+
+  private List<String> operandsOf(String expression) {
+    Plan plan = planner.plan("SELECT " + expression + " AS v FROM bars", PushdownPolicy.none());
+    Expr call =
+        exprs(plan).stream().filter(e -> e.getKindCase() == Expr.KindCase.CALL).findFirst().orElseThrow();
+    return call.getCall().getArgsList().stream()
+        .map(
+            a ->
+                a.getKindCase()
+                    + " "
+                    + a.getType().getKind().name().replace("TYPE_KIND_", "")
+                    + (a.getType().getKind() == TypeKind.TYPE_KIND_DECIMAL
+                        ? "(" + a.getType().getPrecision() + ", " + a.getType().getScale() + ")"
+                        : ""))
+        .toList();
+  }
+
   @Test
   void query_22_is_an_empty_virtual_table_with_the_full_schema() {
     Plan plan = planner.plan(sql("22_empty_result"));

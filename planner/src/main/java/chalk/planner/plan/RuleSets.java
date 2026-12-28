@@ -28,6 +28,8 @@ import com.google.common.collect.ImmutableSet;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.plan.RelOptRule;
+import org.apache.calcite.rel.logical.LogicalAggregate;
+import org.apache.calcite.rel.rules.AggregateExpandDistinctAggregatesRule;
 import org.apache.calcite.rel.rules.AggregateReduceFunctionsRule;
 import org.apache.calcite.rel.rules.CoreRules;
 import org.apache.calcite.rel.rules.PruneEmptyRules;
@@ -55,6 +57,13 @@ public final class RuleSets {
                   .addAll(SqlKind.AVG_AGG_FUNCTIONS)
                   .addAll(SqlKind.COVAR_AVG_AGG_FUNCTIONS)
                   .build())
+          .toRule();
+
+  /** Calcite's expansion of a {@code DISTINCT} aggregate into a join, where {@link DistinctStrategy} lets it. */
+  private static final RelOptRule EXPAND_DISTINCT =
+      AggregateExpandDistinctAggregatesRule.Config.JOIN
+          .withOperandSupplier(
+              b -> b.operand(LogicalAggregate.class).predicate(DistinctStrategy::expands).anyInputs())
           .toRule();
 
   private RuleSets() {}
@@ -142,8 +151,9 @@ public final class RuleSets {
         //     expression the executor has to evaluate for every row it then discards. Unambiguously
         //     smaller, which is why it belongs in this collection rather than in Volcano. A mask in
         //     the other arm is not this shape and is left alone — the rule wants a NULL (or, for a
-        //     COUNT, a zero) there, and a sanitiser's placeholder is neither.
-        CoreRules.AGGREGATE_CASE_TO_FILTER,
+        //     COUNT, a zero) there, and a sanitiser's placeholder is neither. Nor is an argument that
+        //     can raise: the CASE is what keeps it from the rows it would raise for (F534).
+        chalk.planner.plan.rules.CaseToFilterRule.INSTANCE,
 
         // 4. Joins: a predicate that belongs to one side belongs on that side (D43). All of these
         //    are unambiguous improvements — they shrink what a join has to read — so they run here
@@ -205,7 +215,7 @@ public final class RuleSets {
         PruneEmptyRules.MINUS_INSTANCE);
 
     if (distinct == DistinctStrategy.JOIN) {
-      rules.add(CoreRules.AGGREGATE_EXPAND_DISTINCT_AGGREGATES_TO_JOIN);
+      rules.add(EXPAND_DISTINCT);
     }
 
     // 7. Windows (D49). PROJECT_TO_LOGICAL_PROJECT_AND_WINDOW is what turns a RexOver in a project

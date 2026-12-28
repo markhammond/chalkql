@@ -39,6 +39,7 @@ import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.SqlWriterConfig;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.util.SqlString;
@@ -86,7 +87,7 @@ public final class SourceSql {
    * The SQL, the parameter index each placeholder in it is for, in the order the text writes them,
    * and the placeholders that are computed from the statement's parameters rather than bound from
    * one (design 93): each index there names the expression to compute, over the statement's own
-   * parameters.
+   * parameters. A value a native query's text takes is one too, and may be a value of the context.
    */
   public record Generated(String sql, List<Integer> placeholders, Map<Integer, RexNode> derived) {
     public Generated(String sql, List<Integer> placeholders) {
@@ -103,6 +104,9 @@ public final class SourceSql {
   /** Where the index of a condition computed from the parameters starts (F443), past every flag. */
   private static final int COMPUTED_BASE = 2 * DERIVED_BASE;
 
+  /** Where the index of a value a native query's text takes starts, past every condition. */
+  private static final int NATIVE_BASE = 3 * DERIVED_BASE;
+
   /**
    * The SQL for {@code pushed}, in its source's dialect. {@code sendsLists} is whether a value
    * compared with a list of parameters may be written as an {@code IN} list ({@link ParameterLists}).
@@ -118,7 +122,7 @@ public final class SourceSql {
               written,
               rel -> ParameterLists.of(rel.getCluster().getRexBuilder(), convention.capabilities()));
     }
-    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect).visitRoot(written);
+    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
         ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
@@ -147,7 +151,8 @@ public final class SourceSql {
    * <p>Written as a scanner rather than a regular expression because a regular expression over the
    * finished text would also rewrite the inside of a string literal — turning
    * {@code WHERE name = 'John\n Smith'} into a different predicate, which is a wrong-answer bug
-   * rather than a formatting one. Quoted identifiers are skipped for the same reason.
+   * rather than a formatting one. Quoted identifiers are skipped for the same reason, and so is a
+   * {@link NativeQuery}, whose marks are taken out here.
    */
   public static String singleLine(String sql) {
     StringBuilder out = new StringBuilder(sql.length());
@@ -160,6 +165,12 @@ public final class SourceSql {
           pendingSpace = false;
         }
         i = copyQuoted(sql, i, c, out);
+        continue;
+      }
+      int close = c == NativeQuery.OPEN ? sql.indexOf(NativeQuery.CLOSE, i) : -1;
+      if (close >= 0) {
+        out.append(sql, i + 1, close);
+        i = close;
         continue;
       }
       if (Character.isWhitespace(c)) {
@@ -207,8 +218,19 @@ public final class SourceSql {
     // Public, and so is its visit method: Calcite dispatches to it reflectively, and a public
     // method on a package-private class is not callable that way.
     public SourceRelToSqlConverter(SqlDialect dialect) {
-      super(dialect);
+      this(dialect, new java.util.HashMap<>());
     }
+
+    /** The same, putting each value a native query's text takes into {@code derived}, by its index. */
+    SourceRelToSqlConverter(SqlDialect dialect, Map<Integer, RexNode> derived) {
+      super(dialect);
+      this.derived = derived;
+    }
+
+    private final Map<Integer, RexNode> derived;
+
+    /** How many values the native queries written so far take. */
+    private int nativeValues;
 
     /**
      * An aggregate as Calcite writes it, with one repair (F57): where the dialect answers an integer
@@ -359,6 +381,21 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
+      ChalkTable table = scan.getTable().unwrap(ChalkTable.class);
+      if (table != null && table.nativeQuery() != null) {
+        int first = NATIVE_BASE + nativeValues;
+        List<RexNode> values =
+            NativeQuery.values(table, scan.getTable(), scan.getCluster().getTypeFactory());
+        for (RexNode value : values) {
+          derived.put(NATIVE_BASE + nativeValues++, value);
+        }
+        return result(
+            NativeQuery.of(
+                table.nativeQuery().getTextList(), first, table.tableName(), scan.getRowType().getFieldNames()),
+            ImmutableList.of(Clause.FROM),
+            scan,
+            null);
+      }
       return result(
           new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }
@@ -390,12 +427,22 @@ public final class SourceSql {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
+      // F501: a parameter that is an interval, written so that the database reads it as one.
+      RelNode intervals =
+          SourceDialects.takesIntervalParameters(dialect)
+              ? substitute(
+                  unguarded,
+                  rel -> new IntervalParameters(
+                      rel.getCluster().getRexBuilder(),
+                      SourceDialects.castsIntervalParameters(dialect),
+                      SourceDialects.castsMovedParameters(dialect)))
+              : unguarded;
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
       RelNode divided =
           integerDivision == null
-              ? unguarded
+              ? intervals
               : substitute(
-                  unguarded,
+                  intervals,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
       // F340, F377: a DECIMAL result cast into its declared scale, and a division by such a constant
       // multiplied by its reciprocal. Before the exact division, which writes every other.
@@ -926,6 +973,76 @@ public final class SourceSql {
                 rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE, integer),
                 rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO, integer)));
         return rexBuilder.makeDynamicParam(integer, index);
+      }
+    }
+
+    /**
+     * A year-month interval parameter as so many months, {@code ? * INTERVAL '1' MONTH} (F501): it is
+     * bound as a plain number, which beside a date a database reads as days. A day-time one is bound as
+     * an interval, and is cast to one where the dialect has to be told. So is a date or a timestamp an
+     * interval moves.
+     */
+    private static final class IntervalParameters extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final boolean cast;
+      private final boolean castMoved;
+
+      IntervalParameters(RexBuilder rexBuilder, boolean cast, boolean castMoved) {
+        this.rexBuilder = rexBuilder;
+        this.cast = cast;
+        this.castMoved = castMoved;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!castMoved
+            || !(visited instanceof RexCall moved)
+            || (moved.getKind() != SqlKind.PLUS && moved.getKind() != SqlKind.MINUS)
+            || moved.getOperands().stream().noneMatch(o -> SqlTypeUtil.isInterval(o.getType()))) {
+          return visited;
+        }
+        List<RexNode> operands = new ArrayList<>();
+        for (RexNode operand : moved.getOperands()) {
+          operands.add(
+              operand instanceof org.apache.calcite.rex.RexDynamicParam && isDateOrWallClock(operand)
+                  ? rexBuilder.makeAbstractCast(operand.getType(), operand, false)
+                  : operand);
+        }
+        return moved.clone(moved.getType(), operands);
+      }
+
+      /** An instant is written with its time zone, and so with its type, already (F426). */
+      private static boolean isDateOrWallClock(RexNode node) {
+        SqlTypeName type = node.getType().getSqlTypeName();
+        return type == SqlTypeName.DATE || type == SqlTypeName.TIMESTAMP;
+      }
+
+      @Override
+      public RexNode visitDynamicParam(org.apache.calcite.rex.RexDynamicParam parameter) {
+        org.apache.calcite.rel.type.RelDataType type = parameter.getType();
+        if (SqlTypeName.YEAR_INTERVAL_TYPES.contains(type.getSqlTypeName())) {
+          org.apache.calcite.rel.type.RelDataTypeFactory types = rexBuilder.getTypeFactory();
+          org.apache.calcite.rel.type.RelDataType integer =
+              types.createTypeWithNullability(
+                  types.createSqlType(SqlTypeName.INTEGER), type.isNullable());
+          RexNode months = rexBuilder.makeDynamicParam(integer, parameter.getIndex());
+          return rexBuilder.makeCall(
+              type,
+              SqlStdOperatorTable.MULTIPLY,
+              List.of(
+                  cast ? rexBuilder.makeAbstractCast(integer, months, false) : months,
+                  rexBuilder.makeIntervalLiteral(
+                      java.math.BigDecimal.ONE,
+                      new org.apache.calcite.sql.SqlIntervalQualifier(
+                          org.apache.calcite.avatica.util.TimeUnit.MONTH,
+                          null,
+                          org.apache.calcite.sql.parser.SqlParserPos.ZERO))));
+        }
+        return cast && SqlTypeName.DAY_INTERVAL_TYPES.contains(type.getSqlTypeName())
+            ? rexBuilder.makeCall(
+                type, chalk.planner.plan.ChalkSqlDialects.INTERVAL_PARAMETER, List.of(parameter))
+            : parameter;
       }
     }
 

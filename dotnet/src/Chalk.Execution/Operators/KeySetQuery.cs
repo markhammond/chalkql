@@ -1,4 +1,5 @@
 using System.Text;
+using Chalk.Catalog;
 
 namespace Chalk.Execution.Operators;
 
@@ -24,9 +25,8 @@ namespace Chalk.Execution.Operators;
 /// <para>
 /// Finding the placeholder is a scan, not a search: a <c>?</c> inside a string literal or a quoted
 /// identifier is data, and the same care <c>AdoParameters.Rewrite</c> takes on the adapter's side is
-/// taken here. The planner refuses to emit a lookup whose subtree carries any other dynamic
-/// parameter, so in practice the key set is the only <c>?</c> there is — but the ordinal is honoured
-/// anyway, because a rule that only works by accident is one nobody can change.
+/// taken here. A lookup of a native query carries that query's own values as well
+/// (<see cref="QueryValues"/>), so the key set is found by its ordinal among the placeholders.
 /// </para>
 /// <para>
 /// Texts are cached by key count. A lookup makes many calls of exactly <c>max_keys_per_call</c> keys
@@ -122,61 +122,7 @@ internal sealed class KeySetQuery
     /// <summary>The index of the <paramref name="ordinal"/>-th top-level <c>?</c>, or -1.</summary>
     private static int PlaceholderAt(string text, int ordinal)
     {
-        var marks = Placeholders(text);
+        var marks = SentSql.Markers(text);
         return ordinal < marks.Count ? marks[ordinal] : -1;
-    }
-
-    /// <summary>
-    /// The index of each top-level <c>?</c>, in order. Quote-aware: a <c>?</c> inside <c>'…'</c> or
-    /// <c>"…"</c> is a character of a value or a name, not a placeholder, and doubled quotes escape
-    /// themselves in both.
-    /// </summary>
-    internal static IReadOnlyList<int> Placeholders(string text)
-    {
-        var marks = new List<int>();
-        var i = 0;
-        while (i < text.Length)
-        {
-            var c = text[i];
-            if (c is '\'' or '"' or '`')
-            {
-                i = SkipQuoted(text, i, c);
-                continue;
-            }
-
-            if (c == '?')
-            {
-                marks.Add(i);
-            }
-
-            i++;
-        }
-
-        return marks;
-    }
-
-    /// <summary>The index just past a quoted run starting at <paramref name="start"/>.</summary>
-    private static int SkipQuoted(string text, int start, char quote)
-    {
-        var i = start + 1;
-        while (i < text.Length)
-        {
-            if (text[i] != quote)
-            {
-                i++;
-                continue;
-            }
-
-            // A doubled quote is one quote character, not the end of the run.
-            if (i + 1 < text.Length && text[i + 1] == quote)
-            {
-                i += 2;
-                continue;
-            }
-
-            return i + 1;
-        }
-
-        return i;
     }
 }

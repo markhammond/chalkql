@@ -345,7 +345,7 @@ internal static class AdoDiscovery
     /// no time finer than that, and a column typed finer than its dialect has no comparison sent.
     /// Null leaves the declared type to decide, which an unknown dialect's nanoseconds already do.
     /// </summary>
-    private static int? TimePrecision(long? reported, DialectProfileDescriptor profile) =>
+    internal static int? TimePrecision(long? reported, DialectProfileDescriptor profile) =>
         reported is >= 0 and <= 9
             ? (int)reported
             : profile.MaxTimestampPrecision is > 0 and < 9 ? (int)profile.MaxTimestampPrecision : null;
@@ -385,7 +385,7 @@ internal static class AdoDiscovery
 
     private static readonly IReadOnlyDictionary<string, int> NoneDiffer = new Dictionary<string, int>();
 
-    private static bool IsPostgres(DialectProfileDescriptor profile) =>
+    internal static bool IsPostgres(DialectProfileDescriptor profile) =>
         profile.Dialect.Equals("postgresql", StringComparison.OrdinalIgnoreCase)
         || profile.Dialect.Equals("postgres", StringComparison.OrdinalIgnoreCase);
 

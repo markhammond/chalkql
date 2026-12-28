@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "6045872908747755765",
+  "planDigest": "97471474242407263",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -1069,21 +1069,11 @@
                                                     {
                                                       "type": {
                                                         "kind": "TYPE_KIND_DECIMAL",
-                                                        "precision": 16,
+                                                        "precision": 15,
                                                         "scale": 2
                                                       },
-                                                      "cast": {
-                                                        "input": {
-                                                          "type": {
-                                                            "kind": "TYPE_KIND_DECIMAL",
-                                                            "precision": 15,
-                                                            "scale": 2
-                                                          },
-                                                          "fieldRef": {
-                                                            "index": 5
-                                                          }
-                                                        },
-                                                        "onFailure": "CAST_FAILURE_ERROR"
+                                                      "fieldRef": {
+                                                        "index": 5
                                                       }
                                                     },
                                                     {
@@ -1098,8 +1088,7 @@
                                                           {
                                                             "type": {
                                                               "kind": "TYPE_KIND_DECIMAL",
-                                                              "precision": 15,
-                                                              "scale": 2
+                                                              "precision": 10
                                                             },
                                                             "cast": {
                                                               "input": {

@@ -105,10 +105,35 @@ public sealed class ChalkConnection : DbConnection
     /// one plan serves every context of that shape. Set the context itself to fold its values into the
     /// plan, or <c>Context.Shape(names)</c> to leave only the named entries open.
     /// </summary>
+    /// <remarks>
+    /// The values it carries must be <see cref="Context"/>'s. A command is refused where they are not, as when
+    /// <see cref="Context"/> has changed or been cleared since. Set it again with each change, or to null.
+    /// </remarks>
     public RequestContext? PreparedFor
     {
         get => _preparedFor ?? Context?.Shape();
         set => _preparedFor = value;
+    }
+
+    /// <summary>
+    /// What a command is prepared for, the values its run binds, and whose run it is. A plan that leaves names
+    /// open binds <see cref="Context"/>'s values, and the engine refuses values it was not prepared for. A plan
+    /// that carries its values binds none, so they are held to <see cref="Context"/>'s here.
+    /// </summary>
+    internal (RequestContext? PreparedFor, RequestContext? Run, RequestContext? Request) Contexts()
+    {
+        if (PreparedFor is not { } preparedFor)
+        {
+            return (null, null, null);
+        }
+
+        if (preparedFor.ShapeOnly || preparedFor.ShapeNames.Count > 0)
+        {
+            return (preparedFor, Context, null);
+        }
+
+        (Context ?? RequestContext.Empty).EnsureSameValuesAs(preparedFor, nameof(ChalkConnection) + "." + nameof(PreparedFor));
+        return (preparedFor, null, Context ?? preparedFor);
     }
 
     /// <summary>The data source the open connection runs on.</summary>

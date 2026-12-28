@@ -22,6 +22,10 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
     private readonly ArenaAggregateSpec<TState, TIn, TOut> _spec;
     private readonly ArenaStore _store = new();
     private readonly int _valueColumn;
+
+    /// <summary>The frame's values and how often each is in it, where <c>DISTINCT</c> asks for each once.</summary>
+    private readonly LaneMultiset? _seen;
+    private readonly byte[] _scratch = new byte[16];
     private readonly CompositeEmitter<TOut>? _composite;
     private readonly ColumnCopier? _appended;
     private readonly LaneFormat _input;
@@ -37,12 +41,14 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
         ChalkType resultType,
         string name,
         ArenaAggregateSpec<TState, TIn, TOut> spec,
-        int valueColumn)
+        int valueColumn,
+        bool distinct)
         : base(resultType)
     {
         _spec = spec;
         _name = name;
         _valueColumn = valueColumn;
+        _seen = distinct ? new LaneMultiset() : null;
         _input = new LaneFormat(inputType, $"the input of '{name}'");
         _result = new LaneFormat(resultType, $"the result of '{name}'");
         _text = resultType.Kind == Ir.TypeKind.String;
@@ -102,7 +108,7 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
         }
 
         var scope = new ArenaScope(_store);
-        var state = _spec.Init(ref scope);
+        var state = Start(ref scope);
         var low = start;
         var high = start - 1;
         for (var i = start; i < end; i++)
@@ -111,7 +117,7 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
             var hi = run.FrameHi[i];
             if (lo > hi)
             {
-                state = _spec.Init(ref scope);
+                state = Start(ref scope);
                 low = lo;
                 high = lo - 1;
                 Write(i, in state);
@@ -120,7 +126,7 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
 
             if (low > high || lo > high || hi < low)
             {
-                state = _spec.Init(ref scope);
+                state = Start(ref scope);
                 for (var r = lo; r <= hi; r++)
                 {
                     AddRow(ref state, column, r);
@@ -152,7 +158,7 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
             // The previous frame's answer is written; nothing references its buffers any more.
             _store.Reset();
             var scope = new ArenaScope(_store);
-            var state = _spec.Init(ref scope);
+            var state = Start(ref scope);
             var lo = run.FrameLo[i];
             var hi = run.FrameHi[i];
             for (var r = lo; r <= hi; r++)
@@ -167,9 +173,16 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
         }
     }
 
+    /// <summary>An empty frame's state.</summary>
+    private TState Start(ref ArenaScope scope)
+    {
+        _seen?.Clear();
+        return _spec.Init(ref scope);
+    }
+
     private void AddRow(ref TState state, WindowColumn column, int row)
     {
-        if (column.IsValid(row))
+        if (column.IsValid(row) && _seen?.Add(column.Lane(row, _scratch)) != false)
         {
             // The view in a local, and the scope declared `scoped` to the same block: a span read from
             // the view may then be passed beside the scope, which the compiler otherwise takes for a
@@ -182,7 +195,7 @@ internal sealed class ArenaWindowUserAggregateEvaluator<TState, TIn, TOut> : Win
 
     private void RemoveRow(ref TState state, WindowColumn column, int row)
     {
-        if (column.IsValid(row))
+        if (column.IsValid(row) && _seen?.Remove(column.Lane(row, _scratch)) != false)
         {
             var view = column.View;
             scoped var scope = new ArenaScope(_store);
