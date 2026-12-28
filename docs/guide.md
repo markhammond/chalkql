@@ -2236,6 +2236,10 @@ it gives no context is refused at login. The Navigator then lists what the calle
   is removed or grouped.
 - **No row counts**: a count would be of every caller's rows.
 
+A table is left out when the caller may use none of its columns. If its policy hides the columns alone, a query that
+names the table still runs: it gives a row of `NULL`s for each row there is, and so tells how many. Give the table a row
+condition too, to hide that.
+
 **Every client is told the same**, however it asks: Excel's connector, SQL Server's catalog procedures
 (`sp_tables`, `sp_columns_100`, `sp_pkeys`, `sp_fkeys`, `sp_statistics` and the rest that Microsoft's drivers
 call), `DatabaseMetaData` in Microsoft's JDBC driver, and [SQL Server's own tables](#sql-servers-own-tables) where they are on. A key, an index or a relation is listed when the
@@ -2378,8 +2382,9 @@ a table's description when you open its properties. Close the box and carry on. 
 [SQL Server's own tables](#sql-servers-own-tables) shows none of these errors.
 
 **DBeaver's own *SQL Server* connection needs those tables.** It reads `sys` as it connects, and stops where there is
-none. Where there are, use either: that one needs no driver added, and its folders for what ChalkQL has none of are
-empty. It cannot show an index as SQL, or change anything.
+none. Where there are, use either: that one needs no driver of your own, and does all of the above. Its folders for
+what ChalkQL has none of are empty, and every table's size is 0 bytes. Two of its pages show an error: *Sessions*, under
+*Administer*, and *Source*, for an index.
 
 ### SQL Server's own tables
 
