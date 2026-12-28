@@ -71,6 +71,13 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
         { "SELECT ARRAY_AGG(rank ORDER BY rank DESC NULLS FIRST) FROM notes WHERE book = 'A'", "[NULL,3,2,1]" },
         { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank NULLS FIRST) FROM notes", "[NULL,1,2,3]" },
 
+        // Each value once. Ordered by another column, it comes where the first of its rows does.
+        { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY id DESC) FROM notes", "[2,1,NULL,3]" },
+        { "SELECT LISTAGG(DISTINCT book, ',') WITHIN GROUP (ORDER BY id DESC) FROM notes", "C,B,A" },
+        { "SELECT STRING_AGG(DISTINCT book, ', ' ORDER BY book) FROM notes", "A, B, C" },
+        { "SELECT id, LISTAGG(DISTINCT book, ',') OVER (ORDER BY id) FROM notes WHERE id > 3", "4:A 5:A,B 6:A,B 7:A,B,C 8:A,B,C" },
+        { "SELECT id, ARRAY_AGG(DISTINCT rank) OVER (ORDER BY id) FROM notes WHERE id > 4", "5:[NULL] 6:[NULL] 7:[NULL,1] 8:[NULL,1,2]" },
+
         // A text has no way to show a NULL, so a list of texts leaves it out; an array keeps it, and FILTER takes it out.
         { "SELECT LISTAGG(text, ',') WITHIN GROUP (ORDER BY id) FROM notes WHERE book = 'A'", "two,none,one" },
         { "SELECT ARRAY_AGG(text ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one,NULL]" },

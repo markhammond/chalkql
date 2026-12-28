@@ -197,13 +197,21 @@ internal static class ReferenceAggregation
         {
             if (_user is not null)
             {
-                _user.Add(value);
+                if (_seen is null || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
+                {
+                    _seen?.Add(value);
+                    _user.Add(value);
+                }
+
                 return;
             }
 
             if (Holistic.Applies(measure.Function))
             {
-                if (_seen is null || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
+                // A list drops its repeats once it is in order.
+                if (_seen is null
+                    || (Holistic.IsOrdered(measure) && !Holistic.IsPercentile(measure.Function))
+                    || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
                 {
                     _seen?.Add(value);
                     _holistic.Add((value, key));

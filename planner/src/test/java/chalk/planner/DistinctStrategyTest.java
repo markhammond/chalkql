@@ -119,6 +119,29 @@ class DistinctStrategyTest {
     assertThat(countAggregates(text)).isEqualTo(1);
   }
 
+  /** A separator is no value: a list of distinct values that has one is kept, and written, as one that has not. */
+  @Test
+  void a_separator_is_not_a_second_distinct_value() {
+    String text = plan("SELECT LISTAGG(DISTINCT symbol, ',') FROM bars");
+
+    assertThat(text).contains("DISTINCT");
+    assertThat(countAggregates(text)).isEqualTo(1);
+  }
+
+  /**
+   * Over the threshold, a list ordered by its own value may be joined. One ordered by another column may
+   * not: its values would be grouped with that column, and come once for each of its keys.
+   */
+  @Test
+  void a_list_ordered_by_another_column_is_never_joined() {
+    assertThat(plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY trade_count) FROM bars"))
+        .doesNotContain("DISTINCT");
+
+    String text = plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY volume) FROM bars");
+    assertThat(text).contains("DISTINCT");
+    assertThat(countAggregates(text)).isEqualTo(1);
+  }
+
   /** The logical tree the strategy is asked about: exactly what the pipeline hands it. */
   private static RelNode aggregateOf(String sql) {
     try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {

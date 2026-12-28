@@ -65,6 +65,32 @@ public enum DistinctStrategy {
   }
 
   /**
+   * Whether an aggregate puts its values in a list: {@code LISTAGG}, {@code STRING_AGG} or {@code
+   * ARRAY_AGG}. {@code DISTINCT} applies to the value alone, and not to the separator beside it.
+   */
+  static boolean isList(AggregateCall call) {
+    return switch (call.getAggregation().getKind()) {
+      case LISTAGG, STRING_AGG, ARRAY_AGG -> true;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether {@link #JOIN} may expand this aggregate. It makes a grouping column of everything a {@code
+   * DISTINCT} call reads, so it may not where a list reads more than its value: a separator is no longer
+   * a constant above the grouping, and an order by another column keeps a value once for each of its keys.
+   */
+  static boolean expands(Aggregate aggregate) {
+    return aggregate.getAggCallList().stream()
+        .noneMatch(
+            call ->
+                call.isDistinct()
+                    && isList(call)
+                    && (call.getArgList().size() > 1
+                        || !call.getArgList().containsAll(call.getCollation().getKeys())));
+  }
+
+  /**
    * The largest number of distinct values any aggregate in the tree would have to hold at once, or
    * {@link Double#MAX_VALUE} when a measure's column has no statistics.
    */
@@ -94,7 +120,7 @@ public enum DistinctStrategy {
       }
 
       any = true;
-      if (call.getArgList().size() != 1) {
+      if (call.getArgList().size() != 1 && !isList(call)) {
         // COUNT(DISTINCT a, b) has no native path: the executor's set is keyed on one lane.
         return Double.MAX_VALUE;
       }

@@ -298,13 +298,24 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
     private readonly AggregateFunctionId _function;
     private readonly int _valueColumn;
     private readonly string _separator;
+    private readonly bool _ignoreNulls;
     private readonly StringBuilder _text = new();
     private readonly byte[] _scratch = new byte[16];
 
+    /// <summary>The values already in the list being made, where <c>DISTINCT</c> asks for each once.</summary>
+    private readonly ByteSet? _seen;
+
     public WindowCollectingEvaluator(
-        ChalkType resultType, AggregateFunctionId function, int valueColumn, string separator)
+        ChalkType resultType,
+        AggregateFunctionId function,
+        int valueColumn,
+        string separator,
+        bool distinct,
+        bool ignoreNulls = false)
         : base(resultType)
     {
+        _seen = distinct ? new ByteSet() : null;
+        _ignoreNulls = ignoreNulls;
         _function = function;
         _valueColumn = valueColumn;
         _separator = separator;
@@ -333,10 +344,11 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
         }
 
         _text.Clear();
+        _seen?.Clear();
         var any = false;
         for (var r = run.FrameLo[row]; r <= run.FrameHi[row]; r++)
         {
-            if (run.Excluded(row, r) || !column.IsValid(r))
+            if (run.Excluded(row, r) || !column.IsValid(r) || Repeats(column, r))
             {
                 continue;
             }
@@ -367,12 +379,12 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
     /// The frame is walked twice because the answer's validity is only known at the end and a row
     /// closed as invalid would still own anything appended before it.
     /// </remarks>
-    private static void EmitList(ColumnCopier copier, WindowRun run, WindowColumn column, int row)
+    private void EmitList(ColumnCopier copier, WindowRun run, WindowColumn column, int row)
     {
         var any = false;
         for (var r = run.FrameLo[row]; r <= run.FrameHi[row] && !any; r++)
         {
-            any = !run.Excluded(row, r);
+            any = !run.Excluded(row, r) && !(_ignoreNulls && !column.IsValid(r));
         }
 
         if (!any)
@@ -381,9 +393,10 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
             return;
         }
 
+        _seen?.Clear();
         for (var r = run.FrameLo[row]; r <= run.FrameHi[row]; r++)
         {
-            if (run.Excluded(row, r))
+            if (run.Excluded(row, r) || (_ignoreNulls && !column.IsValid(r)) || Repeats(column, r))
             {
                 continue;
             }
@@ -394,6 +407,11 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
 
         copier.EndList(valid: true);
     }
+
+    /// <summary>Whether a list of distinct values has this row's already. One NULL is as good as another.</summary>
+    private bool Repeats(WindowColumn column, int row) =>
+        _seen is not null
+        && !(column.IsValid(row) ? _seen.Add(column.Lane(row, _scratch)) : _seen.AddNull());
 
     private static string Text(WindowColumn column, int row, Span<byte> scratch)
     {

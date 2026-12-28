@@ -36,6 +36,12 @@ internal abstract class HolisticAccumulator : MeasureAccumulator
 
     protected bool HasOrderKey { get; init; }
 
+    /// <inheritdoc/>
+    public override bool DropsRepeats => Seen is not null;
+
+    /// <summary>The values already in the group's list, where the accumulator drops the repeats itself.</summary>
+    protected ByteSet? Seen { get; init; }
+
     protected ChalkType ValueType { get; }
 
     protected ColumnKind ValueKind { get; }
@@ -79,7 +85,23 @@ internal abstract class HolisticAccumulator : MeasureAccumulator
             Store.SortByKey(entries, collected, Descending);
         }
 
-        return collected;
+        return Seen is null ? collected : WithoutRepeats(entries, collected, Seen);
+    }
+
+    /// <summary>Keeps the first of each value, and of NULL.</summary>
+    private int WithoutRepeats(int[] entries, int count, ByteSet seen)
+    {
+        seen.Clear();
+        var kept = 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (Store.IsValid(entries[i]) ? seen.Add(Store.Value(entries[i])) : seen.AddNull())
+            {
+                entries[kept++] = entries[i];
+            }
+        }
+
+        return kept;
     }
 
     /// <summary>
@@ -195,10 +217,17 @@ internal sealed class ListAggAccumulator : HolisticAccumulator
     private byte[] _buffer = [];
 
     public ListAggAccumulator(
-        ChalkType resultType, ChalkType valueType, ChalkType? keyType, string separator, bool descending, bool nullsFirst)
+        ChalkType resultType,
+        ChalkType valueType,
+        ChalkType? keyType,
+        string separator,
+        bool descending,
+        bool nullsFirst,
+        bool dropsRepeats)
         : base(resultType, valueType, keyType, descending, nullsFirst)
     {
         HasOrderKey = keyType is not null;
+        Seen = dropsRepeats ? new ByteSet() : null;
         _separator = Encoding.UTF8.GetBytes(separator);
         if (ValueKind != ColumnKind.Utf8)
         {
@@ -257,8 +286,12 @@ internal sealed class ListAggAccumulator : HolisticAccumulator
 internal sealed class ArrayAggAccumulator : HolisticAccumulator
 {
     public ArrayAggAccumulator(
-        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending, bool nullsFirst)
-        : base(resultType, valueType, keyType, descending, nullsFirst) => HasOrderKey = keyType is not null;
+        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending, bool nullsFirst, bool dropsRepeats)
+        : base(resultType, valueType, keyType, descending, nullsFirst)
+    {
+        HasOrderKey = keyType is not null;
+        Seen = dropsRepeats ? new ByteSet() : null;
+    }
 
     public override bool KeepsNulls => true;
 

@@ -435,7 +435,7 @@ message WindowCall {
   repeated Expr args = 3;
   // Aggregate calls only. Executed through a counted multiset.
   bool distinct = 4;
-  // IGNORE NULLS on a navigation function. RESPECT NULLS is the default.
+  // IGNORE NULLS on a navigation function or ARRAY_AGG. RESPECT NULLS is the default.
   bool ignore_nulls = 5;
   Type type = 6;
   // As Measure.order_by: the WITHIN GROUP ordering of a holistic aggregate, over the input row.

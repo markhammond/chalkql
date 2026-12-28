@@ -2552,7 +2552,8 @@ GROUP BY book
   write `NULLS FIRST`. A statement's own `ORDER BY rank DESC` is different: it puts NULL first.
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
-- **`DISTINCT`** keeps one of each value, and one NULL.
+- **`DISTINCT`** keeps one of each value, and one NULL. Ordered by another column, a value comes where the
+  first of its rows does. Over a window, it looks at the rows of the frame.
 - A group with no rows gives NULL.
 
 ### `MAX_BY` and `MIN_BY`
@@ -3975,6 +3976,9 @@ The properties you declare change what Chalk does; they are not decoration:
 loop: it reads each value, calls the delegate, writes the result and whether it is NULL,
 and skips a strict function's NULL values before the call. Nothing is allocated per row
 unless the delegate allocates.
+
+A client aggregate called with `DISTINCT` is given each value once, over a window too. One with a SQL
+body is refused, since its body has no way to say it.
 
 Aggregates are state machines of the same shape as PostgreSQL's: a starting state, a
 step for each row, and a final result. The state and the result are fixed-width. A

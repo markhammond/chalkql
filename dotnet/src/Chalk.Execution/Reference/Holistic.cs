@@ -166,7 +166,22 @@ internal static class Holistic
 
             return order != 0 ? order : a.Index.CompareTo(b.Index);
         });
-        return indexed.Select(e => e.Value);
+        var values = indexed.Select(e => e.Value);
+        if (!measure.Distinct)
+        {
+            return values;
+        }
+
+        var once = new List<object?>();
+        foreach (var value in values)
+        {
+            if (!once.Any(seen => ReferenceValues.GroupEquals(seen, value)))
+            {
+                once.Add(value);
+            }
+        }
+
+        return once;
     }
 
     private static double Fraction(Measure measure)

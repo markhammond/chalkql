@@ -1332,6 +1332,26 @@ public final class RelToIr {
    * single order key against {@code current ± offset}: an interval for a temporal key, and the key's
    * own kind for a numeric one.
    */
+  /**
+   * Over a window, {@code COUNT} and a {@code DISTINCT} aggregate look at one column. Given more, they
+   * would answer for the first alone.
+   */
+  private static void refuseSeveralValues(
+      org.apache.calcite.rel.core.Window.RexWinAggCall call, SqlAggFunction function) {
+    boolean counts = function.getKind() == SqlKind.COUNT;
+    boolean distinct = call.distinct && chalk.planner.plan.UserOperators.declarationOf(function) != null;
+    if (call.getOperands().size() > 1 && (counts || distinct)) {
+      String name = function.getName() + (call.distinct ? "(DISTINCT a, b)" : "(a, b)");
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_SQL,
+          name + " OVER (...)",
+          call.distinct
+              ? "Over a window, DISTINCT applies to one column."
+              : "Over a window, COUNT takes one column. Write COUNT(CASE WHEN a IS NOT NULL AND b IS NOT"
+                  + " NULL THEN 1 END).");
+    }
+  }
+
   private Type offsetType(
       org.apache.calcite.rel.core.Window.Group group, RelDataType inputRow) {
     if (group.isRows || group.orderKeys.getFieldCollations().size() != 1) {
@@ -1359,6 +1379,7 @@ public final class RelToIr {
   private WindowCall windowCall(
       org.apache.calcite.rel.core.Window.RexWinAggCall call, RelDataType inputRow, RelNode input) {
     SqlAggFunction function = (SqlAggFunction) call.getOperator();
+    refuseSeveralValues(call, function);
     Type resultType = types.toIr(call.getType());
     WindowCall.Builder ir =
         WindowCall.newBuilder()

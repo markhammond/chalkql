@@ -50,6 +50,18 @@ internal sealed class ByteSet
         return true;
     }
 
+    /// <summary>Forgets every value, and keeps the room made for them.</summary>
+    public void Clear()
+    {
+        if (_count > 0)
+        {
+            System.Array.Clear(_slots);
+        }
+
+        _count = 0;
+        _null = false;
+    }
+
     /// <summary>Adds a NULL, which is no value and isn't counted; true when it was not already present.</summary>
     public bool AddNull()
     {

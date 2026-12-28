@@ -63,6 +63,12 @@ internal abstract class MeasureAccumulator : ArenaScratch
     /// <summary>Whether a NULL is part of the answer, so <c>DISTINCT</c> has to tell a second one apart.</summary>
     public virtual bool KeepsNulls => false;
 
+    /// <summary>
+    /// Whether the accumulator drops the repeats of a <c>DISTINCT</c> itself. A list ordered by another column
+    /// has to: a value's place is that of its first row in the order, which is known once the rows are sorted.
+    /// </summary>
+    public virtual bool DropsRepeats => false;
+
     /// <summary>Folds one row in, with the key it is ordered by. Only the ordered holistics take one.</summary>
     public virtual void AddOrdered(
         int group, ReadOnlySpan<byte> lane, bool valid, ReadOnlySpan<byte> key, bool keyValid) =>
@@ -70,6 +76,10 @@ internal abstract class MeasureAccumulator : ArenaScratch
 
     /// <summary>Writes the group's result, which for an empty group is what §4 says it is.</summary>
     public abstract void Emit(ColumnCopier copier, int group);
+
+    /// <summary>Whether a list of distinct values is in the order of something else.</summary>
+    private static bool OrdersRepeats(Measure measure) =>
+        measure.Distinct && measure.OrderBy.Count > 0 && !measure.OrderBy[0].Expr.Equals(measure.Args[0]);
 
     /// <summary>Builds the accumulator a measure asks for, or refuses the ones the engine has not got.</summary>
     /// <param name="measure">The IR measure.</param>
@@ -102,14 +112,15 @@ internal abstract class MeasureAccumulator : ArenaScratch
             case AggregateFunctionId.Listagg:
             case AggregateFunctionId.StringAgg:
                 return new ListAggAccumulator(
-                    resultType, argumentType ?? resultType, keyType, Separator(measure), descending, nullsFirst);
+                    resultType, argumentType ?? resultType, keyType, Separator(measure), descending, nullsFirst, OrdersRepeats(measure));
             case AggregateFunctionId.ArrayAgg:
                 return new ArrayAggAccumulator(
                     resultType,
                     argumentType ?? resultType.Element ?? resultType,
                     keyType,
                     descending,
-                    nullsFirst);
+                    nullsFirst,
+                    OrdersRepeats(measure));
             case AggregateFunctionId.Mode:
                 return new ModeAccumulator(resultType, argumentType ?? resultType);
             case AggregateFunctionId.Count:
