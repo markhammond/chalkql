@@ -882,15 +882,23 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     /// <summary>Goes on with the settings a statement leaves the connection with. It has no rows to give.</summary>
     private void Set(SessionSettings.Change change, TdsWriter writer, bool inProcedure)
     {
-        if (inProcedure)
+        if (inProcedure && change.Settings != _settings)
         {
-            // SQL Server puts such a setting back when the call ends, so it would limit nothing.
+            // SQL Server puts such a setting back when the call ends, so it would limit nothing. One that leaves
+            // things as they were, as USE does here with its one database, has nothing to put back.
             throw new TdsRefusal("A setting is a statement of its own here. Send it as text to run, and not as a prepared statement or one with parameters.");
         }
 
         Took(change);
         _settings = change.Settings;
-        writer.Done(TdsWriter.DoneFinal);
+        if (inProcedure)
+        {
+            writer.Done(TdsWriter.DoneMore, token: 0xFF);
+        }
+        else
+        {
+            writer.Done(TdsWriter.DoneFinal);
+        }
     }
 
     private async Task RunAsync(

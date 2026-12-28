@@ -384,6 +384,12 @@ public final class JdbcProbe {
           c.add("ok", "setCatalog to the same", show(connection.getCatalog()));
         });
         c.refused("setCatalog to another", "This server has one database, chalk", () -> connection.setCatalog("master"));
+        c.check("the database by a prepared statement", () -> {
+          try (PreparedStatement use = connection.prepareStatement("use chalk")) {
+            c.same("USE prepared gives a result set", false, use.execute());
+          }
+          c.same("getCatalog after USE prepared", "chalk", connection.getCatalog());
+        });
         c.check("setReadOnly", () -> {
           connection.setReadOnly(true);
           c.add("ok", "setReadOnly", show(connection.isReadOnly()));
