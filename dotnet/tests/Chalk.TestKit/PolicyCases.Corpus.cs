@@ -4594,49 +4594,6 @@ public static partial class PolicyCases
         },
         new PolicyBatteryCase
         {
-            Id = "154",
-            Group = "K",
-            Covers = "D156 — Enforcement.LOCAL",
-            File = "cases/154-members-local-enforcement-u2.sql",
-            Principal = "u2",
-            Source = PolicySourceProfile.AdoDuckDb,
-            Catalog = PolicyCatalog.Default with { Members = PolicyEntitlements.MembersLocal },
-            Compare = PolicyCompare.Ordered,
-            Expect = new PolicyExpectation
-            {
-                Rows =
-                [
-                    [1, 1, "T", "K", new DateOnly(1980, 1, 1), null, "2000"],
-                    [2, 1, "R", "O", new DateOnly(1991, 1, 1), null, "2000"],
-                    [3, 1, "P", "V", new DateOnly(1975, 1, 1), null, "3050"],
-                    [4, 1, "T", "L", new DateOnly(1988, 1, 1), null, "2000"],
-                    [10, 1, "R", "S", new DateOnly(1990, 1, 1), null, "3050"],
-                ],
-                Labels = new ColumnLabels(StringComparer.Ordinal)
-                {
-                    ["id"] = ReportedDisclosure.Full,
-                    ["org_id"] = ReportedDisclosure.Full,
-                    ["first_name"] = ReportedDisclosure.Masked,
-                    ["last_name"] = ReportedDisclosure.Masked,
-                    ["dob"] = ReportedDisclosure.Masked,
-                    ["national_id"] = ReportedDisclosure.Masked,
-                    ["postcode"] = ReportedDisclosure.Full,
-                },
-                Report = new TableReport(StringComparer.Ordinal)
-                {
-                    ["members"] = new() { Visibility = TableVisibility.Some, RowPredicatePushed = false },
-                },
-                Claims = new PolicyClaims
-                {
-                    RemoteQueryNotContains = ["org_id ="],
-                },
-            },
-            Notes = "Same rows as 149 and a different plan: the source receives a projected "
-                + "scan and the tenant set never appears in remote query text. The flag is "
-                + "false, honestly.",
-        },
-        new PolicyBatteryCase
-        {
             Id = "155",
             Group = "K",
             Covers = "§8 corpus 21; D199 PUSHDOWN_REQUIRED",

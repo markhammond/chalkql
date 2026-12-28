@@ -292,8 +292,8 @@ message TableEntitlement {
   // plan digest for every plan that touches the table, so a changed policy is a new plan by
   // construction and a cache can never serve a stale one (the plan cache keys on it).
   string descriptor_hash = 3;
-  // PUSHDOWN (the default) lets the predicate travel to a source that can take it; LOCAL fetches
-  // rows and filters in-process, so the tenant set never appears in a remote query's text.
+  // PUSHDOWN (the default) lets the predicate travel to a source that can take it; PUSHDOWN_REQUIRED
+  // refuses a plan that would evaluate it in-process.
   Enforcement enforcement = 4;
   // What a column not named in `columns` gets: FULL (the default) or NONE, which is deny-by-default
   // for a table whose columns may grow.
@@ -512,12 +512,14 @@ enum Disclosure {
 
 // Where a table's row predicate is evaluated.
 enum Enforcement {
+  // LOCAL, which fetched the rows and filtered them in-process. A client that still sends it is
+  // refused when it registers its catalog: any other reading would send the source a predicate the
+  // host had asked to keep.
+  reserved 2;
+  reserved "ENFORCEMENT_LOCAL";
   ENFORCEMENT_UNSPECIFIED = 0;
   // The predicate travels to a source that can take it, under the pushdown rules.
   ENFORCEMENT_PUSHDOWN = 1;
-  // Rows are fetched and filtered in-process. The tenant set never leaves the process, which is what
-  // a shared or query-logging source wants.
-  ENFORCEMENT_LOCAL = 2;
   // PUSHDOWN, and a plan in which a *remote* table's row predicate would be evaluated locally is
   // refused with POLICY naming the table and the conjunct or shape the source cannot take.
   // For a source holding every tenancy's rows, a silent full fetch is the worse failure.

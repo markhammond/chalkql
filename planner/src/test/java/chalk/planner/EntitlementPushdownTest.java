@@ -292,32 +292,6 @@ class EntitlementPushdownTest {
         .contains("SUBSTRING");
   }
 
-  // ------------------------------------------------------------------ LOCAL (D156)
-
-  /**
-   * Under {@code LOCAL} the source receives a projected scan and no predicate at all, so the tenant
-   * set never appears in remote query text — which is the point of the setting for a host that will
-   * not have its tenancies in another system's query log.
-   */
-  @Test
-  void local_enforcement_pushes_no_predicate_and_shows_no_tenant_set() throws Exception {
-    CatalogContext local =
-        TenancyCatalogs.remote(
-            Enforcement.ENFORCEMENT_LOCAL,
-            TestCatalogs.fullSqlCapabilities().build(),
-            /* pushMasks= */ false);
-    PlannerPipeline.Result result =
-        plan(local, "SELECT id FROM remote.members WHERE postcode = '2000'", TenancyCatalogs.manager(1, 2));
-
-    String sql = onlyRemote(result).getQueryText();
-    assertThat(sql).doesNotContain("WHERE");
-    assertThat(sql).doesNotContain("org_id\" IN");
-    assertThat(sql).doesNotContain(" 1");
-    // A projected scan, not the whole table: locality is about predicates, not about columns.
-    assertThat(sql).startsWith("SELECT ");
-    assertThat(result.pushedRowPredicates()).isEmpty();
-  }
-
   // ------------------------------------------------------------------ PUSHDOWN_REQUIRED (D199)
 
   /**
@@ -488,26 +462,6 @@ class EntitlementPushdownTest {
             "SELECT id FROM remote.members",
             manager);
 
-    assertThat(result.physicalPlanText()).doesNotContain("ChalkLookupJoin");
-    assertThat(result.pushedRowPredicates()).isEmpty();
-  }
-
-  /**
-   * And under {@code LOCAL} the list never leaves either: D156's barrier is a gate rule, so no
-   * predicate of the table is pushed whatever shape it has.
-   */
-  @Test
-  void a_list_above_the_ceiling_ships_no_key_set_under_local_enforcement() throws Exception {
-    RequestContext manager =
-        TenancyCatalogs.manager(1, 2).toBuilder().setFoldMaxRows(1).build();
-    PlannerPipeline.Result result =
-        plan(
-            TenancyCatalogs.remote(
-                Enforcement.ENFORCEMENT_LOCAL, TestCatalogs.fullSqlCapabilities().build(), false),
-            "SELECT id FROM remote.members",
-            manager);
-
-    assertThat(result.physicalPlanText()).doesNotContain("CHALK_KEY_SET");
     assertThat(result.physicalPlanText()).doesNotContain("ChalkLookupJoin");
     assertThat(result.pushedRowPredicates()).isEmpty();
   }

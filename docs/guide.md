@@ -1279,10 +1279,9 @@ await using var eu = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 ```
 
 Planning never reads the zone. A catalog that declares none is planned and sent exactly
-as before. What a source may learn about the *principal* is a separate question, decided
-per table (see [Entitlements](#entitlements--row-and-column-disclosure)).
-`Enforcement.Local` keeps a table's row filter, and the tenant set in it, out of the
-source's query.
+as before. A source does learn about the *principal*: a policy's row filter, and the tenants
+it names, are part of the query that source is sent (see
+[Entitlements](#entitlements--row-and-column-disclosure)).
 
 ### Partitioned tables
 
@@ -5069,7 +5068,6 @@ These settings apply per table or per source. The last one is set on a source bu
 | Setting | What it does |
 |---|---|
 | `Enforcement.Pushdown` (default) | The row predicate travels wherever the source can take it, and the report says whether it did. |
-| `Enforcement.Local` | No predicate of the table is pushed at all. The source receives a plain scan of the needed columns, and the tenant set never appears in another system's query log. |
 | `Enforcement.PushdownRequired` | The planner prefers a plan that pushes this table's row predicate, wherever one exists. A plan that would evaluate it locally is refused, naming the table, the source and the shape the source does not take. For a source holding every tenancy's rows, a silent full fetch is the worse failure. |
 | `TrustSourceRowLevelSecurity(RowLevelSecurityPreconditions)` on a source builder | The host trusts this source's own row-level security. The pass adds no row predicate for its tables, and **nothing else changes**: the column disclosures are still Chalk's. Chalk cannot check the claim, so the call states its three preconditions by name: the connection identifies the principal to the source; row-level security is enabled and forced on every entitled table; and the source's policies admit exactly the rows the entitlement would. A call that asserts fewer is refused, naming the ones it left out. |
 

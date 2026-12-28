@@ -147,25 +147,23 @@ public sealed class EntitlementsAdoTests(SharedSidecar sidecar, SharedPostgres p
     // ---------------------------------------------------------------- the options class (§6, §8)
 
     /// <summary>
-    /// The two enforcement loci agree on the rows and differ on what leaves the process: under
-    /// <c>LOCAL</c> no predicate of the table is pushed at all, so the tenant set never appears in
-    /// another system's query log.
+    /// An application built against 0.10 may still say <c>Enforcement.Local</c>, whose value was 2. It
+    /// asked that no predicate reach the source, so it is refused rather than read as the default.
     /// </summary>
-    [Fact]
-    public async Task Local_and_pushdown_agree_on_the_rows_and_differ_on_the_query()
+    [Theory]
+    [InlineData(2, "Enforcement.Local was removed in 0.11.0. Every setting there is now lets the table's row predicate reach its source")]
+    [InlineData(9, "the enforcement 9 is not one this version has")]
+    public async Task An_enforcement_this_version_does_not_have_is_refused(int value, string says)
     {
-        const string Sql = "SELECT id, first_name FROM members ORDER BY id";
-        var pushdown = Duck();
-        var local = Track(TenancyAdoFixture.CreateDuckDb(Enforcement.Local));
+        var fixture = Track(TenancyAdoFixture.CreateDuckDb((Enforcement)value));
 
-        Assert.Equal(
-            await RemoteRowsAsync(pushdown, Sql, TwoOrgManager),
-            await RemoteRowsAsync(local, Sql, TwoOrgManager));
+        var refused = await Assert.ThrowsAnyAsync<ChalkException>(async () =>
+        {
+            await using var engine = await RemoteEngineAsync(fixture);
+        });
 
-        var (report, text) = await PlanAsync(local, Sql, TwoOrgManager);
-        Assert.False(Assert.Single(report.Entitlements.Tables, t => t.Table == "members").RowPredicatePushed);
-        Assert.DoesNotContain("WHERE", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("IN (1, 2)", text, StringComparison.Ordinal);
+        Assert.Contains($"on warehouse.threads, {says}", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("Use Enforcement.Pushdown, the default", refused.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
