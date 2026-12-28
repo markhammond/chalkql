@@ -1787,7 +1787,7 @@ public final class EntitlementPass {
     if (folded != null && !folded.isAlwaysFalse() && !trusted) {
       own.addAll(RelOptUtilConjunctions.of(folded));
     }
-    List<RexNode> admitted = rawOnly(statementConjuncts, descriptor, entitlement, rowType, own);
+    List<RexNode> admitted = rawOnly(scan, statementConjuncts, descriptor, entitlement, rowType, own);
     List<RexNode> conjuncts = new ArrayList<>(admitted);
     conjuncts.addAll(own);
     RexSimplify underFilter =
@@ -1819,7 +1819,7 @@ public final class EntitlementPass {
     java.util.Set<Integer> declaredStatistical = new java.util.LinkedHashSet<>();
     for (int column = 0; column < rowType.getFieldCount(); column++) {
       DescriptorExpressions.Column entitled = descriptor.column(column);
-      Reachable names = reachable(entitled, entitlement, underFilter, conjuncts, constants);
+      Reachable names = reachable(scan, entitled, entitlement, underFilter, conjuncts, constants);
       reachable.add(names);
       Set<Disclosure> reachableNames = names.names(entitled);
       // The statistical opt-in (D203): where the rules would mask or restrict this column to a
@@ -1915,6 +1915,7 @@ public final class EntitlementPass {
    * would then look raw.
    */
   private List<RexNode> rawOnly(
+      TableScan scan,
       List<RexNode> statementConjuncts,
       DescriptorExpressions descriptor,
       TableEntitlement entitlement,
@@ -1932,7 +1933,7 @@ public final class EntitlementPass {
     for (int column = 0; column < rowType.getFieldCount(); column++) {
       DescriptorExpressions.Column entitled = descriptor.column(column);
       Set<Disclosure> names =
-          reachable(entitled, entitlement, underOwn, own, Map.of()).names(entitled);
+          reachable(scan, entitled, entitlement, underOwn, own, Map.of()).names(entitled);
       if (outcome(names) == Disclosed.FULL) {
         raw.set(column);
       } else if (withheldAsNull(names, entitled, rowType.getFieldList().get(column).getType())) {
@@ -3212,8 +3213,11 @@ public final class EntitlementPass {
    * put in its columns ({@link #constants}), and taken in that form only where that settles it: a
    * rule the constant decides is decided, and one it leaves open — a lookup of the constant, which
    * only the execution can answer — keeps the plan it had.
+   *
+   * <p>One still open is asked last what the optimiser will make of it ({@link #planned}).
    */
   private Reachable reachable(
+      TableScan scan,
       DescriptorExpressions.@Nullable Column entitled,
       TableEntitlement entitlement,
       RexSimplify underFilter,
@@ -3247,6 +3251,7 @@ public final class EntitlementPass {
           condition = settled;
         }
       }
+      condition = planned(scan, condition, conjuncts);
       // A rule whose folded condition is one an earlier rule's already folded to can never be the
       // first to match, as when a resource owner and an explicit owner rule both name the owner:
       // it is not reachable, and neither the sanitiser nor the explanation repeats it (F227).
@@ -3261,6 +3266,31 @@ public final class EntitlementPass {
       }
     }
     return new Reachable(rules, conditions, otherwise, otherwiseReachable);
+  }
+
+  /**
+   * TRUE or FALSE where the optimiser will find {@code condition} to be so, and otherwise the
+   * condition as it is. The simplifier works nothing out, so {@code @ctx.level + 1 = 5} is open to it,
+   * and the column was reported as disclosed for some rows. The optimiser then worked it out, the plan
+   * carried the column bare, and the client refused the plan for saying one thing and doing another.
+   */
+  private RexNode planned(TableScan scan, RexNode condition, List<RexNode> conjuncts) {
+    if (condition.isAlwaysTrue()
+        || condition.isAlwaysFalse()
+        || RexUtil.SubQueryFinder.find(condition) != null) {
+      return condition;
+    }
+    List<RexNode> given =
+        conjuncts.stream().filter(c -> RexUtil.SubQueryFinder.find(c) == null).toList();
+    List<RexNode> planned =
+        AsPlanned.conjuncts(
+            scan, condition, given, AsPlanned.present(scan, given), simplify);
+    if (planned.stream().allMatch(RexNode::isAlwaysTrue)) {
+      return rexBuilder.makeLiteral(true);
+    }
+    return planned.stream().anyMatch(RexNode::isAlwaysFalse)
+        ? rexBuilder.makeLiteral(false)
+        : condition;
   }
 
   /**
