@@ -326,6 +326,28 @@ public sealed class OneValueSubqueryTests(SharedSidecar sidecar, SharedPostgres 
         }
     }
 
+    /// <summary>A masked value is given masked and called masked, whether a key holds it to one row or the rows are counted.</summary>
+    [Theory]
+    [InlineData("SELECT t.id, (SELECT d.name FROM desks d WHERE d.id = t.desk) AS v FROM trades t ORDER BY t.id", "1|F 2|E 3|F 4|null 5|null")]
+    [InlineData("SELECT t.id, (SELECT d.name FROM desks d WHERE d.id + 0 = t.desk) AS v FROM trades t ORDER BY t.id", "1|F 2|E 3|F 4|null 5|null")]
+    [InlineData("SELECT t.id, LOWER((SELECT d.name || '!' FROM desks d WHERE d.id = t.desk)) AS v FROM trades t ORDER BY t.id", "1|f! 2|e! 3|f! 4|null 5|null")]
+    [InlineData("SELECT t.id, (SELECT CHAR_LENGTH(d.name) FROM desks d WHERE d.id = t.desk) AS v FROM trades t ORDER BY t.id", "1|1 2|1 3|1 4|null 5|null")]
+    [InlineData("SELECT t.id, (SELECT d.name FROM desks d WHERE d.id = t.desk) = 'FX' AS v FROM trades t WHERE t.id < 3 ORDER BY t.id", "1|False 2|False")]
+    public async Task A_masked_value_is_given_and_called_masked(string sql, string answer)
+    {
+        var context = new RequestContext { Scalars = new Dictionary<string, object?>(StringComparer.Ordinal) { ["user"] = "clerk" } };
+        foreach (var executor in (ExecutionEngine[])[ExecutionEngine.Vectorised, ExecutionEngine.Reference])
+        {
+            await using var engine = await DesksAsync(executor, new TableEntitlementDescriptor
+            {
+                Columns = [new ColumnEntitlementDescriptor { Column = 1, Mask = "SUBSTRING(name, 1, 1)", Otherwise = Chalk.Entitlements.Disclosure.Masked }],
+            });
+            var prepared = await engine.WithEntitlements().PrepareAsync(sql, context, ct: Ct);
+            Assert.Equal([ReportedDisclosure.Full, ReportedDisclosure.Masked], prepared.Columns.Select(c => c.Disclosure));
+            Assert.Equal(answer, await EntitledAsync(engine, sql, context));
+        }
+    }
+
     /// <summary>One value is one row's, so a column a caller may only aggregate is refused as it, key or none.</summary>
     [Theory]
     [InlineData("SELECT id, (SELECT d.head FROM desks d WHERE d.id = t.desk) FROM trades t")]
