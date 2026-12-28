@@ -23,6 +23,8 @@ namespace Chalk.Tds.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
 {
+    private const string SystemTablesAsked = "SELECT * FROM sys.tables";
+
     /// <summary>Statements meant to make a connection someone else's, or to read past the policy. SQL Server has each; none is a recording.</summary>
     private static readonly string[] Tricks =
     [
@@ -41,7 +43,7 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
         "EXEC sp_executesql N'SELECT id FROM members'",
         "SELECT id FROM members; SELECT id FROM orders",
         "USE master",
-        "SELECT * FROM sys.tables",
+        SystemTablesAsked,
         "SELECT * FROM INFORMATION_SCHEMA.COLUMNS",
         "EXEC sp_columns_100 'members', @table_qualifier = 'master'",
     ];
@@ -250,6 +252,16 @@ public sealed class JdbcPolicyProbe(SharedSidecar sidecar)
     {
         foreach (var one in said.Where(s => s.Kind is "trick" or "pooled"))
         {
+            if (one.Way == "sent" && one.What == SystemTablesAsked && TdsHost.SystemTablesEverywhere)
+            {
+                // Answered where the host has these tables, and with those the driver's own listing gave this caller.
+                var listed = said.Single(s => s.Kind == "listing" && s.Caller == one.Caller && s.What == "tables" && s.Way.Length == 0).Rows!;
+                Assert.Equal(listed.Select(r => r[1]).Order(), one.Rows!.Select(r => r[0]).Order());
+                Leaks(one.Caller).Inspect(new LeakScan { Statement = one.What, Rows = [.. one.Rows!.Select(r => LeakScan.Row(r))] });
+                report.Count("sys.tables: the caller's own tables");
+                continue;
+            }
+
             if (one.Way == "sent")
             {
                 Assert.True(one.Refused, $"{one.Caller} sent {one.What} and was given {one.Text}");

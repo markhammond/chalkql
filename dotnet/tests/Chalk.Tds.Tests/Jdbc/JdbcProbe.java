@@ -999,6 +999,82 @@ public final class JdbcProbe {
     catalog("getPseudoColumns", m -> listing(m.getPseudoColumns("chalk", "main", "%", "%"), "COLUMN_NAME"), List.of());
   }
 
+  /** SQL Server's own tables, as a tool that browses a database reads them. JdbcProbe.cs runs these only where the host has them. */
+  static void systemTables() {
+    CASES.put("system.server", c -> {
+      try (Connection connection = c.open(); Statement statement = connection.createStatement()) {
+        c.check("who and where", () -> {
+          try (ResultSet row = statement.executeQuery("SELECT db_name(), schema_name(), original_login(), @@VERSION, CAST(SERVERPROPERTY('EngineEdition') AS INT)")) {
+            row.next();
+            c.same("db_name", "chalk", row.getString(1));
+            c.same("schema_name", "main", row.getString(2));
+            c.same("original_login", "alice", row.getString(3));
+            c.same("version", true, row.getString(4).startsWith("Microsoft SQL Server 2022"));
+            c.same("edition", 3, row.getInt(5));
+          }
+        });
+      }
+    });
+    CASES.put("system.types", c -> {
+      try (Connection connection = c.open(); Statement statement = connection.createStatement()) {
+        c.check("sys.types", () -> {
+          try (ResultSet row = statement.executeQuery("SELECT * FROM sys.types WHERE is_user_defined = 0 AND name IN ('tinyint', 'nvarchar') ORDER BY name")) {
+            ResultSetMetaData shape = row.getMetaData();
+            c.same("type of system_type_id", "tinyint", shape.getColumnTypeName(2));
+            c.same("type of max_length", "smallint", shape.getColumnTypeName(6));
+            row.next();
+            // Above 127, which a signed byte would not hold.
+            c.same("nvarchar", 231, row.getInt("system_type_id"));
+            c.same("nvarchar as a short", (short) 231, row.getShort("system_type_id"));
+            c.same("nvarchar as an object", (short) 231, row.getObject("system_type_id"));
+            c.same("is_nullable", true, row.getBoolean("is_nullable"));
+            c.same("collation_name", null, row.getString("collation_name"));
+            row.next();
+            c.same("tinyint", 48, row.getInt("user_type_id"));
+          }
+        });
+      }
+    });
+    CASES.put("system.prepared", c -> {
+      try (Connection connection = c.open();
+          PreparedStatement find = connection.prepareStatement("SELECT object_id FROM chalk.sys.all_objects WHERE name = ? AND schema_id = SCHEMA_ID(?)");
+          PreparedStatement columns = connection.prepareStatement(
+              "SELECT c.*, t.name AS table_name FROM chalk.sys.all_columns c JOIN chalk.sys.all_objects t ON t.object_id = c.object_id WHERE t.object_id = ? ORDER BY c.column_id")) {
+        // Three times over, since the driver prepares a statement at its second run.
+        for (int again = 0; again < 3; again++) {
+          for (String table : List.of("currencies", "trades")) {
+            c.check(table, () -> {
+              find.setString(1, table);
+              find.setString(2, "main");
+              long id;
+              try (ResultSet row = find.executeQuery()) {
+                row.next();
+                id = row.getLong(1);
+              }
+              columns.setLong(1, id);
+              List<String> read = new ArrayList<>();
+              try (ResultSet row = columns.executeQuery()) {
+                while (row.next() && read.size() < 2) {
+                  read.add(row.getInt("column_id") + " " + row.getString("name") + " " + row.getString("table_name"));
+                }
+              }
+              c.same(table, table.equals("trades") ? List.of("1 Id trades", "2 Symbol trades") : List.of("1 Code currencies", "2 Name currencies"), read);
+            });
+          }
+        }
+        c.check("then a query", () -> c.same("the connection goes on", List.of(5), query(connection, "SELECT Id FROM trades WHERE Id = 5")));
+      }
+    });
+    CASES.put("system.refused", c -> {
+      try (Connection connection = c.open()) {
+        c.refused("a table there is not", "sys.dm_exec_sessions is not one of the sys tables", () -> query(connection, "SELECT * FROM sys.dm_exec_sessions"));
+        c.refused("with the host's own", "read them apart", () -> query(connection, "SELECT t.name FROM sys.tables t, trades"));
+        c.refused("an update", "UPDATE", () -> connection.createStatement().executeUpdate("UPDATE sys.tables SET name = 'x'"));
+        c.check("then a query", () -> c.same("the connection goes on", List.of(5), query(connection, "SELECT Id FROM trades WHERE Id = 5")));
+      }
+    });
+  }
+
   interface Listing {
     List<String> of(DatabaseMetaData meta) throws Exception;
   }
@@ -1026,6 +1102,7 @@ public final class JdbcProbe {
     types();
     parameters();
     catalog();
+    systemTables();
     System.setOut(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8));
     BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
     user = in.readLine();
