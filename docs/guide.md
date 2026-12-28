@@ -2143,15 +2143,16 @@ builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(1433, listen => 
 **It is not SQL Server.** It answers what its clients have been recorded asking, and refuses the rest by
 name. Statements are SQL Server's as Power Query writes them, and run in ChalkQL, through the
 [ADO.NET data source](#adonet-chalkql-as-a-data-source): one statement cache, and the same rules for
-parameters, stale plans and refusals. What was recorded came from Excel for Mac, and from version 13.6.3 of
-Microsoft's JDBC driver. Try your own steps in Excel on Windows before you rely on them.
+parameters, stale plans and refusals. What was recorded came from Excel for Mac, from version 13.6.3 of
+Microsoft's JDBC driver, and from DBeaver 26.0.1 over that driver. Try your own steps in Excel on Windows
+before you rely on them.
 
 **Every connection is encrypted.** The endpoint speaks TDS 7.4 and 8.0, and refuses a client that will not
 encrypt before it sends a login. TLS begins inside the protocol, so give the endpoint its certificate in
 `ChalkTdsOptions`, and do not call `UseHttps` on its port.
 
-**Nothing changes data.** Statements that would, transactions begun by name, bulk loads and batches of several
-statements are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
+**Nothing changes data.** Statements that would change rows or tables, transactions begun by name, bulk loads and
+batches of several statements are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
 
 ### Signing in
 
@@ -2355,6 +2356,28 @@ a semicolon.
 
 Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. Any other setting is refused by name. A
 pooled connection starts again without any.
+
+### From DBeaver
+
+DBeaver connects through Microsoft's JDBC driver, added to it as a driver of your own:
+
+1. In **Database → Driver Manager**, click **New**. Leave the driver type as *Generic*, and fill in:
+   - **Driver Name**: `ChalkQL`
+   - **Class Name**: `com.microsoft.sqlserver.jdbc.SQLServerDriver`
+   - **URL Template**: `jdbc:sqlserver://{host}[:{port}][;databaseName={database}]`
+2. On the **Libraries** tab, click **Add File** and choose the driver's jar.
+3. Make a connection with that driver, with your user name and a connection key as the password.
+4. Turn on **Read-only connection** in the toolbar. DBeaver then greys out its buttons that add and delete rows.
+
+**What works**: schemas, tables, columns with their types, keys, relations, indexes and the diagram; a table's data,
+with paging, row counts, filters and sorting; and queries in the SQL editor. **An edit is refused**, with or
+without step 4, and DBeaver shows why. The cell stays marked as unsaved until you cancel it.
+
+**What shows an error** is what ChalkQL has none of: the *Sequences*, *Synonyms* and *Table Triggers* folders, and
+a table's description when you open its properties. Close the box and carry on.
+
+**Use the driver above, and not DBeaver's own *SQL Server* connection.** That one reads SQL Server's `sys` tables as
+it connects. There are none here, so it stops.
 
 ### Behind a load balancer
 
