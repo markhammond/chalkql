@@ -103,6 +103,28 @@ public final class ChalkOperatorTable {
       };
 
   /**
+   * {@code $chalk$one_row(value, rows)}: the value of a sub-query that stands for one, given how many rows
+   * it has for this row of the outer query. NULL where it has none, and an error where it has more than
+   * one. The planner writes it above the sub-query's outer join, where it raises only for rows the
+   * statement asks for. Calcite moves an expression to the inner side of such a join only where it knows a
+   * NULL there makes the expression NULL, which it does not know of this. A statement cannot name it.
+   * Dynamic, as {@link #GUARDED} is, so that nothing evaluates it while planning.
+   */
+  public static final SqlFunction ONE_ROW =
+      new SqlFunction(
+          "$chalk$one_row",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0_FORCE_NULLABLE,
+          null,
+          OperandTypes.ANY_ANY,
+          SqlFunctionCategory.SYSTEM) {
+        @Override
+        public boolean isDynamicFunction() {
+          return true;
+        }
+      };
+
+  /**
    * {@code ILIKE} and {@code NOT ILIKE}, always (D316). Calcite keeps them in its POSTGRESQL library,
    * but Chalk defines what ILIKE means itself — LIKE with both sides folded as LOWER folds — so it is
    * not PostgreSQL's to lend, and asking for that library would bring every other PostgreSQL function

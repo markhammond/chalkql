@@ -95,10 +95,12 @@ public final class RuleSets {
         //    MARK_TO_SEMI_OR_ANTI_JOIN_RULE turns into the semi or anti join the query means (D43).
         //    Before joins existed the plain variants were enough, because anything that survived was
         //    rejected anyway.
-        CoreRules.FILTER_SUB_QUERY_TO_CORRELATE);
+        //    One that stands for a value is ChalkQL's own: Calcite's raises for a second row wherever the
+        //    inner table has one, and not only where the statement asks.
+        chalk.planner.plan.rules.OneValueSubQueryRule.FILTER);
     rules.add(
-        CoreRules.PROJECT_SUB_QUERY_TO_CORRELATE,
-        CoreRules.JOIN_SUB_QUERY_TO_CORRELATE,
+        chalk.planner.plan.rules.OneValueSubQueryRule.PROJECT,
+        chalk.planner.plan.rules.OneValueSubQueryRule.JOIN,
 
         // 2. Constant folding and the usual filter/project tidying. This is what turns
         //    `date '1998-12-01' - interval '90' day` into a literal (TPC-H Q1).

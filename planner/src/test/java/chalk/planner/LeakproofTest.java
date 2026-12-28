@@ -100,6 +100,11 @@ class LeakproofTest {
   }
 
   @Test
+  void the_one_value_of_a_sub_query_can_raise() {
+    assertThat(Leakproof.is(rex.makeCall(ChalkOperatorTable.ONE_ROW, column(integer, 0), number(1)))).isFalse();
+  }
+
+  @Test
   void a_refusal_names_the_outermost_call_that_can_raise() {
     RexNode divisor = rex.makeCall(SqlStdOperatorTable.MINUS, column(integer, 3), number(2));
     RexNode quotient = rex.makeCall(SqlStdOperatorTable.DIVIDE, number(10), divisor);

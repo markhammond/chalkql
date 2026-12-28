@@ -118,6 +118,8 @@ internal static class KernelRegistry
                 new FingerprintExpr(result, compile(call.Args[0]), compile(call.Args[1])),
             FunctionId.Present => new PresentExpr(result, compile(call.Args[0])),
 
+            FunctionId.OneRow => new OneRowExpr(result, compile(call.Args[0]), compile(call.Args[1])),
+
             _ => throw Unsupported(call.Function, call.Args),
         };
     }

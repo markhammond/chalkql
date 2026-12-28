@@ -203,6 +203,44 @@ public sealed class StandingViewMaintenanceTests(SharedSidecar sidecar)
         await AssertIsTheStatementAsync(desk.Engine, replica, Tripped);
     }
 
+    /// <summary>
+    /// A subquery that stands for one value fails the update that finds it a second row, and the view keeps what it
+    /// held. Two rows for a value no row asks about change nothing, and the view goes on once the second row is gone.
+    /// </summary>
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_second_row_of_a_subquery_fails_the_update_that_finds_it(ViewMaintenance maintenance)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        const string Sql = "SELECT f.book, (SELECT g.qty FROM fills g WHERE g.book = f.book) AS qty FROM fills f WHERE f.seq <= 3";
+        await using var desk = await DeskAsync();
+        await using var view = await desk.Engine.MaterializeAsync(Sql, Options(maintenance), Ct);
+        var replica = new Replica();
+        var cursor = ViewCursor.Start;
+        view.Drain(ref cursor, replica);
+        Assert.Equal([10L, 20L, 30L], replica.Rows.OrderBy(r => r.Key).Select(r => r.Value));
+
+        Fill[] apart = [.. FirstFills, new(4, 9, 1, Open.AddSeconds(3)), new(5, 9, 2, Open.AddSeconds(3))];
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", (IReadOnlyList<Fill>)apart), Ct);
+        var held = await view.UpdateAsync(Ct);
+        view.Drain(ref cursor, replica);
+        await AssertIsTheStatementAsync(desk.Engine, replica, Sql);
+
+        Fill[] twice = [.. apart, new(6, 2, 21, Open.AddSeconds(4))];
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", (IReadOnlyList<Fill>)twice), Ct);
+        var failed = await Assert.ThrowsAnyAsync<Exception>(async () => await view.UpdateAsync(Ct));
+        Assert.Contains("gave more than one row", failed.Message, StringComparison.Ordinal);
+        Assert.Equal(held, view.Version);
+
+        Fill[] mended = [new(1, 1, 11, Open), .. apart[1..]];
+        await desk.Engine.RefreshAsync(r => r.Replace(desk.Source, "fills", (IReadOnlyList<Fill>)mended), Ct);
+        await view.UpdateAsync(Ct);
+        view.Drain(ref cursor, replica);
+        Assert.Equal([11L, 20L, 30L], replica.Rows.OrderBy(r => r.Key).Select(r => r.Value));
+        await AssertIsTheStatementAsync(desk.Engine, replica, Sql);
+    }
+
     /// <summary>A Map that gives a new key the host key an unchanged row holds faults a maintained view too.</summary>
     [Fact]
     public async Task A_map_that_merges_a_new_key_into_a_held_one_faults_the_view()
