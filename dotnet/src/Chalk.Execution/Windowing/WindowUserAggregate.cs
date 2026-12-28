@@ -30,6 +30,10 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
     private readonly AggregateSpec<TState, TIn, TOut> _spec;
     private readonly int _valueColumn;
 
+    /// <summary>The frame's values and how often each is in it, where <c>DISTINCT</c> asks for each once.</summary>
+    private readonly LaneMultiset? _seen;
+    private readonly byte[] _scratch = new byte[16];
+
     /// <summary>
     /// A COMPOSITE result (D291, D294): the compiled writer of <c>Finish</c>'s record, and the column the
     /// frames' records are appended to as they are computed — in row order, which is the order the
@@ -51,11 +55,13 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
         ChalkType resultType,
         string name,
         AggregateSpec<TState, TIn, TOut> spec,
-        int valueColumn)
+        int valueColumn,
+        bool distinct)
         : base(resultType)
     {
         _spec = spec;
         _valueColumn = valueColumn;
+        _seen = distinct ? new LaneMultiset() : null;
         _input = new LaneFormat(inputType, $"the input of '{name}'");
         _result = new LaneFormat(resultType, $"the result of '{name}'");
         if (resultType.Kind == Ir.TypeKind.Composite)
@@ -102,7 +108,7 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
             return;
         }
 
-        var state = _spec.Init();
+        var state = Start();
         var low = start;
         var high = start - 1;
         for (var i = start; i < end; i++)
@@ -111,7 +117,7 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
             var hi = run.FrameHi[i];
             if (lo > hi)
             {
-                state = _spec.Init();
+                state = Start();
                 low = lo;
                 high = lo - 1;
                 Write(i, state);
@@ -120,7 +126,7 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
 
             if (low > high || lo > high || hi < low)
             {
-                state = _spec.Init();
+                state = Start();
                 for (var r = lo; r <= hi; r++)
                 {
                     AddRow(ref state, column, r);
@@ -149,7 +155,7 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
     {
         for (var i = start; i < end; i++)
         {
-            var state = _spec.Init();
+            var state = Start();
             var lo = run.FrameLo[i];
             var hi = run.FrameHi[i];
             for (var r = lo; r <= hi; r++)
@@ -164,9 +170,16 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
         }
     }
 
+    /// <summary>An empty frame's state.</summary>
+    private TState Start()
+    {
+        _seen?.Clear();
+        return _spec.Init();
+    }
+
     private void AddRow(ref TState state, WindowColumn column, int row)
     {
-        if (column.IsValid(row))
+        if (column.IsValid(row) && _seen?.Add(column.Lane(row, _scratch)) != false)
         {
             _spec.Add(ref state, LaneCodec.Read<TIn>(column.View, row, in _input));
         }
@@ -174,7 +187,7 @@ internal sealed class WindowUserAggregateEvaluator<TState, TIn, TOut> : WindowVa
 
     private void RemoveRow(ref TState state, WindowColumn column, int row)
     {
-        if (column.IsValid(row))
+        if (column.IsValid(row) && _seen?.Remove(column.Lane(row, _scratch)) != false)
         {
             _spec.Remove!(ref state, LaneCodec.Read<TIn>(column.View, row, in _input));
         }
@@ -209,23 +222,28 @@ internal sealed class WindowUserAggregateFactory : IHostAggregateVisitor<WindowC
     private readonly ChalkType _resultType;
     private readonly string _name;
     private readonly int _valueColumn;
+    private readonly bool _distinct;
 
-    public WindowUserAggregateFactory(ChalkType inputType, ChalkType resultType, string name, int valueColumn)
+    public WindowUserAggregateFactory(
+        ChalkType inputType, ChalkType resultType, string name, int valueColumn, bool distinct)
     {
         _inputType = inputType;
         _resultType = resultType;
         _name = name;
         _valueColumn = valueColumn;
+        _distinct = distinct;
     }
 
     public WindowCallEvaluator Visit<TState, TIn, TOut>(AggregateSpec<TState, TIn, TOut> spec)
         where TState : struct
         where TIn : allows ref struct =>
-        new WindowUserAggregateEvaluator<TState, TIn, TOut>(_inputType, _resultType, _name, spec, _valueColumn);
+        new WindowUserAggregateEvaluator<TState, TIn, TOut>(
+            _inputType, _resultType, _name, spec, _valueColumn, _distinct);
 
     public WindowCallEvaluator Visit<TState, TIn, TOut>(ArenaAggregateSpec<TState, TIn, TOut> spec)
         where TState : struct
         where TIn : allows ref struct
         where TOut : allows ref struct =>
-        new ArenaWindowUserAggregateEvaluator<TState, TIn, TOut>(_inputType, _resultType, _name, spec, _valueColumn);
+        new ArenaWindowUserAggregateEvaluator<TState, TIn, TOut>(
+            _inputType, _resultType, _name, spec, _valueColumn, _distinct);
 }

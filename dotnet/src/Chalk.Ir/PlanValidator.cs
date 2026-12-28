@@ -1312,15 +1312,18 @@ public static class PlanValidator
                 }
 
                 if (call.IgnoreNulls
-                    && call.FunctionCase != WindowCall.FunctionOneofCase.WindowFunction)
+                    && call.FunctionCase != WindowCall.FunctionOneofCase.WindowFunction
+                    && call.Aggregate != AggregateFunctionId.ArrayAgg)
                 {
                     throw Invalid(
                         "I-IR-11",
                         callPath,
-                        "ignore_nulls is only defined for the navigation functions");
+                        "ignore_nulls is only defined for the navigation functions and ARRAY_AGG");
                 }
 
-                if (call.Distinct && call.FunctionCase != WindowCall.FunctionOneofCase.Aggregate)
+                if (call.Distinct
+                    && call.FunctionCase != WindowCall.FunctionOneofCase.Aggregate
+                    && call.UserFunction.Length == 0)
                 {
                     throw Invalid("I-IR-11", callPath, "distinct is only defined for an aggregate call");
                 }

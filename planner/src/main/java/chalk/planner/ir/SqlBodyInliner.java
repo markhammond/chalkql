@@ -158,13 +158,27 @@ public final class SqlBodyInliner extends SqlShuttle {
       }
     }
 
+    org.apache.calcite.sql.SqlLiteral quantifier = rewrittenCall.getFunctionQuantifier();
     if (sqlBodied(rewrittenCall) != null) {
+      // The body is put where the call was, and has nowhere to say it. Written on each aggregate inside
+      // it would mean something else: SUM(DISTINCT x * x) adds -1 and 1 once, and they are two values.
+      if (quantifier != null
+          && quantifier.getValue() == org.apache.calcite.sql.SqlSelectKeyword.DISTINCT) {
+        throw new UnsupportedFeatureException(
+            ErrorCode.INVALID_FUNCTION,
+            "DISTINCT in a call of " + declaration.qualifiedName(),
+            declaration.qualifiedName()
+                + " has a SQL body, which cannot be told to take each value once. Call it over a query "
+                + "that has the distinct values.");
+      }
       substituted = true;
       return substitute(declaration, arguments);
     }
 
     SqlCall rebuilt =
-        rewrittenCall.getOperator().createCall(rewrittenCall.getParserPosition(), arguments);
+        rewrittenCall
+            .getOperator()
+            .createCall(quantifier, rewrittenCall.getParserPosition(), arguments.toArray(SqlNode[]::new));
     normalised.add(rebuilt);
     substituted = true;
     return rebuilt;

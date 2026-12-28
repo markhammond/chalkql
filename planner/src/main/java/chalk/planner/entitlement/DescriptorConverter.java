@@ -296,6 +296,7 @@ public final class DescriptorConverter {
         SqlValidatorUtil.newValidator(
             operatorTable, catalogReader, cluster.getTypeFactory(), validatorConfig);
 
+    chalk.planner.plan.ListOrders.writeOut(folded.node());
     SqlNode validated;
     try {
       validated =

@@ -1332,6 +1332,26 @@ public final class RelToIr {
    * single order key against {@code current ± offset}: an interval for a temporal key, and the key's
    * own kind for a numeric one.
    */
+  /**
+   * Over a window, {@code COUNT} and a {@code DISTINCT} aggregate look at one column. Given more, they
+   * would answer for the first alone.
+   */
+  private static void refuseSeveralValues(
+      org.apache.calcite.rel.core.Window.RexWinAggCall call, SqlAggFunction function) {
+    boolean counts = function.getKind() == SqlKind.COUNT;
+    boolean distinct = call.distinct && chalk.planner.plan.UserOperators.declarationOf(function) != null;
+    if (call.getOperands().size() > 1 && (counts || distinct)) {
+      String name = function.getName() + (call.distinct ? "(DISTINCT a, b)" : "(a, b)");
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_SQL,
+          name + " OVER (...)",
+          call.distinct
+              ? "Over a window, DISTINCT applies to one column."
+              : "Over a window, COUNT takes one column. Write COUNT(CASE WHEN a IS NOT NULL AND b IS NOT"
+                  + " NULL THEN 1 END).");
+    }
+  }
+
   private Type offsetType(
       org.apache.calcite.rel.core.Window.Group group, RelDataType inputRow) {
     if (group.isRows || group.orderKeys.getFieldCollations().size() != 1) {
@@ -1359,6 +1379,7 @@ public final class RelToIr {
   private WindowCall windowCall(
       org.apache.calcite.rel.core.Window.RexWinAggCall call, RelDataType inputRow, RelNode input) {
     SqlAggFunction function = (SqlAggFunction) call.getOperator();
+    refuseSeveralValues(call, function);
     Type resultType = types.toIr(call.getType());
     WindowCall.Builder ir =
         WindowCall.newBuilder()
@@ -1542,13 +1563,24 @@ public final class RelToIr {
       if (call.filterArg >= 0) {
         // Calcite's filterArg names a boolean column; the IR wants a predicate over the input row.
         measure.setFilter(
-            Expr.newBuilder()
-                .setType(Type.newBuilder().setKind(TypeKind.TYPE_KIND_BOOL))
-                .setCall(
+            truth(
+                ScalarCall.newBuilder()
+                    .setFunction(FunctionId.FUNCTION_ID_IS_TRUE)
+                    .addArgs(fieldRef(call.filterArg, inputRow))));
+      }
+      // ARRAY_AGG(x IGNORE NULLS) is ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL). It is the one aggregate
+      // that keeps a NULL, so the clause changes no other.
+      if (call.ignoreNulls() && call.getAggregation().getKind() == SqlKind.ARRAY_AGG) {
+        ScalarCall.Builder kept = ScalarCall.newBuilder().addArgs(fieldRef(call.getArgList().get(0), inputRow));
+        Expr present = truth(kept.setFunction(FunctionId.FUNCTION_ID_IS_NOT_NULL));
+        measure.setFilter(
+            measure.hasFilter()
+                ? truth(
                     ScalarCall.newBuilder()
-                        .setFunction(FunctionId.FUNCTION_ID_IS_TRUE)
-                        .addArgs(fieldRef(call.filterArg, inputRow)))
-                .build());
+                        .setFunction(FunctionId.FUNCTION_ID_AND)
+                        .addArgs(measure.getFilter())
+                        .addArgs(present))
+                : present);
       }
       // WITHIN GROUP (ORDER BY …), and ARRAY_AGG's own ORDER BY, which Calcite carries in the same
       // place (D57). The IR keeps it on the measure rather than requiring a Sort below, because it
@@ -1559,6 +1591,13 @@ public final class RelToIr {
       aggregate.addMeasures(measure);
     }
     return aggregate.build();
+  }
+
+  private static Expr truth(ScalarCall.Builder call) {
+    return Expr.newBuilder()
+        .setType(Type.newBuilder().setKind(TypeKind.TYPE_KIND_BOOL))
+        .setCall(call)
+        .build();
   }
 
   /**
