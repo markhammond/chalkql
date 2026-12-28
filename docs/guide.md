@@ -2551,7 +2551,7 @@ GROUP BY book
 - **Order:** ascending unless you write `DESC`. A row whose key is NULL comes last either way, unless you
   write `NULLS FIRST`. A statement's own `ORDER BY rank DESC` is different: it puts NULL first.
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
-  `ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
+  `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
 - **`DISTINCT`** keeps one of each value, and one NULL.
 - A group with no rows gives NULL.
 

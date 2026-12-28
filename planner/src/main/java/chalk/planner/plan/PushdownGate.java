@@ -1426,6 +1426,9 @@ public final class PushdownGate {
     if (call.isDistinct() && !supportsDistinct()) {
       return false;
     }
+    if (call.ignoreNulls() && id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_ARRAY_AGG) {
+      return false;
+    }
     if (ordersStrings(call, id, inputTypes)) {
       return false;
     }

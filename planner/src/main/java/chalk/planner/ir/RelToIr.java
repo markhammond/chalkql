@@ -1542,13 +1542,24 @@ public final class RelToIr {
       if (call.filterArg >= 0) {
         // Calcite's filterArg names a boolean column; the IR wants a predicate over the input row.
         measure.setFilter(
-            Expr.newBuilder()
-                .setType(Type.newBuilder().setKind(TypeKind.TYPE_KIND_BOOL))
-                .setCall(
+            truth(
+                ScalarCall.newBuilder()
+                    .setFunction(FunctionId.FUNCTION_ID_IS_TRUE)
+                    .addArgs(fieldRef(call.filterArg, inputRow))));
+      }
+      // ARRAY_AGG(x IGNORE NULLS) is ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL). It is the one aggregate
+      // that keeps a NULL, so the clause changes no other.
+      if (call.ignoreNulls() && call.getAggregation().getKind() == SqlKind.ARRAY_AGG) {
+        ScalarCall.Builder kept = ScalarCall.newBuilder().addArgs(fieldRef(call.getArgList().get(0), inputRow));
+        Expr present = truth(kept.setFunction(FunctionId.FUNCTION_ID_IS_NOT_NULL));
+        measure.setFilter(
+            measure.hasFilter()
+                ? truth(
                     ScalarCall.newBuilder()
-                        .setFunction(FunctionId.FUNCTION_ID_IS_TRUE)
-                        .addArgs(fieldRef(call.filterArg, inputRow)))
-                .build());
+                        .setFunction(FunctionId.FUNCTION_ID_AND)
+                        .addArgs(measure.getFilter())
+                        .addArgs(present))
+                : present);
       }
       // WITHIN GROUP (ORDER BY …), and ARRAY_AGG's own ORDER BY, which Calcite carries in the same
       // place (D57). The IR keeps it on the measure rather than requiring a Sort below, because it
@@ -1559,6 +1570,13 @@ public final class RelToIr {
       aggregate.addMeasures(measure);
     }
     return aggregate.build();
+  }
+
+  private static Expr truth(ScalarCall.Builder call) {
+    return Expr.newBuilder()
+        .setType(Type.newBuilder().setKind(TypeKind.TYPE_KIND_BOOL))
+        .setCall(call)
+        .build();
   }
 
   /**

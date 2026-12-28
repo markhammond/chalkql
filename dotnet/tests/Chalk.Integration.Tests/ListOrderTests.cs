@@ -76,6 +76,11 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
         { "SELECT ARRAY_AGG(text ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one,NULL]" },
         { "SELECT ARRAY_AGG(text ORDER BY id) FILTER (WHERE text IS NOT NULL) FROM notes WHERE book = 'A'", "[two,none,one]" },
 
+        { "SELECT ARRAY_AGG(text IGNORE NULLS ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one]" },
+        { "SELECT ARRAY_AGG(text RESPECT NULLS ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one,NULL]" },
+        { "SELECT ARRAY_AGG(DISTINCT rank IGNORE NULLS ORDER BY rank DESC) FROM notes", "[3,2,1]" },
+        { "SELECT book, ARRAY_AGG(text IGNORE NULLS) FROM notes WHERE id > 5 GROUP BY book", "B:[y] C:NULL" },
+
         // A group with only NULLs is a list of them, and one with no rows has no list. DISTINCT keeps one NULL.
         { "SELECT book, ARRAY_AGG(text ORDER BY id) FROM notes WHERE id > 5 GROUP BY book", "B:[y] C:[NULL,NULL]" },
         { "SELECT ARRAY_AGG(text), LISTAGG(text, ',') FROM notes WHERE id > 6", "[NULL,NULL]:NULL" },
