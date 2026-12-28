@@ -1179,7 +1179,9 @@ var source = OdbcSources.Builder("sales", "Driver={PostgreSQL};Servername=…;Da
   PostgreSQL's driver holds the whole result in memory before the first row. Keep it to the source that
   needs it: `statement_timeout` then limits each part and not the query, so set `QueryTimeout` too;
   PostgreSQL plans nothing in parallel; and a transaction stays open while you read.
-- **Install the driver, and unixODBC on Linux and macOS.** The package has neither.
+- **Build it yourself for now.** `Chalk.Sources.Odbc` isn't on NuGet yet: reference the project in
+  `dotnet/src/Chalk.Sources.Odbc`.
+- **Install the driver, and unixODBC on Linux and macOS.** The project has neither.
 
 ODBC's own types drop part of some values: a timestamp parameter keeps only milliseconds. The package
 writes each parameter's type into the SQL instead, `CAST(? AS TIMESTAMP)`, and sends its value as text.

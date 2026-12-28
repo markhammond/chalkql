@@ -23,13 +23,17 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL $(Version) leaves time limits to the connection pool that owns them, and says which limit stopped a query.
+      ChalkQL $(Version) fixes joins that could return rows a filter had left out, masked values that joins and standing views could show, and answers that were wrong with no error. Upgrade soon if you use access policies, or join an in-process table to a database.
 
-      - **Time limits:** SourceOptions.QueryTimeout is unset by default, so ChalkQL sets no CommandTimeout of its own and the limits your connection string or database sets apply. SourceTimeoutException.Limit says whether ChalkQL's limit or the connection's stopped a query, and WhileOpening says the time ran out opening a connection, as when a pool has none free. A cancelled caller always gets OperationCanceledException.
-      - **Exact decimal division in PostgreSQL:** a DECIMAL quotient, a grouped AVG's among them, is computed in PostgreSQL exactly and rounded once, as ChalkQL does. It was rounded at PostgreSQL's own scale, so it could fail or match other rows.
-      - **MySQL:** an integer SUM or AVG, ||, LIKE and FULL JOIN sent to MySQL now answer as ChalkQL does. They failed or answered differently.
-      - **Fixes:** an aggregate over a plan estimated near a cross product no longer fails sizing its hash table.
-      - **Compatibility:** QueryTimeout and SourceTimeoutException.Timeout are TimeSpan?; set QueryTimeout to 30 seconds to keep 0.9.0's limit. A time limit is recognised by its code, not its message: a driver whose timeouts carry neither a TimeoutException nor SQLSTATE 57014, such as MySqlConnector or SQL Server's, needs AdoProviderTraits.IsTimeout. ChalkQL.Sources and ChalkQL.EntityFrameworkCore require exactly this version.
+      - **Rows a filter left out:** a join between an in-process table and a database could return them, and rows an access policy hides.
+      - **Access policies:** a masked column could be read whole through a join between two sources, a standing view over a database, or a mask that casts to a length. A plan set with PreparedFor for one caller could run for the next. A plan could outlive the policy it was made under.
+      - **Right answers:** five or more joins read each column from its own table, LIKE over a descending index finds its rows, decimals are compared without rounding, months bound as an interval are months, a cast to VARCHAR(n) cuts a column as it cuts a constant, byte literals mean the same bytes everywhere, and a date, a zoned timestamp or a filter on a decimal no longer depends on which database computes it.
+      - **Ordinary SQL:** !=, %, COUNT(*) AS count, LENGTH, LEFT, RIGHT, IFNULL, NVL, IF, TRUNC, DATE_TRUNC, STRING_AGG and ARRAY_AGG need no function library. MAX_BY, MIN_BY, BOOL_OR and BOOL_AND are new. A subquery can stand for one value.
+      - **Parameters:** a parameter works in every clause, and in arithmetic, text functions and optional filters such as @x IS NULL OR col = @x. An optional filter has a plan for NULL and one for a value, so a database can use its index. A hinted list has one plan for any length.
+      - **Planning ends:** a LIKE on a join key that may be null in one table and not in the other could be planned for ever.
+      - **Oracle:** the new ChalkQL.Sources.Oracle package reads Oracle 18c and later.
+      - **Excel and Java:** the new ChalkQL.Tds package serves an engine over SQL Server's protocol.
+      - **Compatibility:** ADO.NET and EF Core plan for each caller's own context, where callers used to share a plan; CanonicalContext = context => context.Shape() shares them as before. DecimalPushdown replaces ApproximateDecimal, and Enforcement.Local is gone. Bytes beside text need a cast. A constant integer sum that overflows is an error. A host function named like a built-in one is refused. The other packages require exactly this version.
 
       Full release notes:
       https://github.com/markhammond/chalkql/releases/tag/v$(Version)
