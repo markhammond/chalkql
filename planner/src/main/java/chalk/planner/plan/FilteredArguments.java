@@ -3,6 +3,8 @@ package chalk.planner.plan;
 import chalk.planner.entitlement.Leakproof;
 import chalk.planner.plan.rel.ChalkHashAggregate;
 import chalk.planner.plan.rel.ChalkProject;
+import chalk.planner.plan.rel.SourceRels.SourceAggregate;
+import chalk.planner.plan.rel.SourceRels.SourceProject;
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -13,7 +15,9 @@ import org.apache.calcite.rel.RelCollation;
 import org.apache.calcite.rel.RelCollations;
 import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
+import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
+import org.apache.calcite.rel.core.Project;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.calcite.rex.RexBuilder;
@@ -31,8 +35,12 @@ import org.apache.calcite.sql.fun.SqlStdOperatorTable;
  * END}, which the executor evaluates for the rows that take the branch and no other. The filter
  * itself stays: it is what leaves the other rows out of the aggregate.
  *
- * <p>It runs on the finished plan, after the entitlement checks, and touches only what is evaluated
- * here: a database applies a {@code FILTER} by its own rules.
+ * <p>DuckDB plans the same projection and fails the same way, so what it is sent is guarded too
+ * (F536, {@link SourceDialects#evaluatesWhatAFilterLeavesOut}). Another database is sent the
+ * {@code FILTER} as it is.
+ *
+ * <p>It runs on the finished plan, after the entitlement checks: it adds nothing to what a node reads
+ * or a database is sent but the filter's own condition, which was there already.
  */
 final class FilteredArguments {
   private FilteredArguments() {}
@@ -46,13 +54,27 @@ final class FilteredArguments {
       inputs.add(next);
     }
     RelNode result = changed ? rel.copy(rel.getTraitSet(), inputs) : rel;
-    return result instanceof ChalkHashAggregate aggregate
-            && aggregate.getInput() instanceof ChalkProject project
-        ? guard(aggregate, project)
-        : result;
+    if (result instanceof ChalkHashAggregate aggregate
+        && aggregate.getInput() instanceof ChalkProject project) {
+      return guard(aggregate, project);
+    }
+    if (result instanceof SourceAggregate aggregate
+        && aggregate.getInput() instanceof SourceProject project
+        && sentGuarded(aggregate)) {
+      return guard(aggregate, project);
+    }
+    return result;
   }
 
-  private static RelNode guard(ChalkHashAggregate aggregate, ChalkProject project) {
+  /** Whether the database that runs {@code aggregate} needs its arguments guarded, and has a CASE. */
+  private static boolean sentGuarded(SourceAggregate aggregate) {
+    return aggregate.getConvention() instanceof SourceConvention source
+        && source.isSql()
+        && SourceDialects.evaluatesWhatAFilterLeavesOut(SourceDialects.of(source.profile()))
+        && (!source.capabilities().hasSupportsCase() || source.capabilities().getSupportsCase());
+  }
+
+  private static RelNode guard(Aggregate aggregate, Project project) {
     // What is read for every row: a column among these is evaluated for each of them as it is.
     BitSet everyRow = aggregate.getGroupSet().toBitSet();
     for (AggregateCall call : aggregate.getAggCallList()) {
@@ -97,13 +119,13 @@ final class FilteredArguments {
    * guards, which nothing else then evaluates, or after the rest where that place is taken.
    */
   private static final class Guarded {
-    private final ChalkProject project;
+    private final Project project;
     private final BitSet taken;
     private final RexBuilder rex;
     private final List<RexNode> expressions;
     private final Map<List<Integer>, Integer> places = new HashMap<>();
 
-    Guarded(ChalkProject project, BitSet everyRow) {
+    Guarded(Project project, BitSet everyRow) {
       this.project = project;
       this.taken = everyRow;
       this.rex = project.getCluster().getRexBuilder();

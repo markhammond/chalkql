@@ -2044,4 +2044,48 @@ class GeneratedSqlTest {
       assertThat(sql.replace("COUNT(*)", "COUNT(x)")).as(statement).doesNotContain("*");
     }
   }
+
+  /**
+   * DuckDB works out an aggregate's argument for the rows its FILTER leaves out too, so an argument that
+   * can raise is sent inside a CASE (F536). The others apply the filter first, and an argument that
+   * cannot raise needs no guard anywhere.
+   */
+  @Test
+  void an_argument_a_filter_guards_is_guarded_for_duckdb_too() {
+    String sql = "SELECT SUM(CAST(symbol AS INTEGER)) FILTER (WHERE volume > 100) AS s FROM db.bars";
+
+    assertThat(remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText())
+        .containsIgnoringWhitespaces(
+            "SUM(CASE WHEN \"volume\" > 100 THEN CAST(\"symbol\" AS INTEGER) ELSE NULL END)"
+                + " FILTER (WHERE \"volume\" > 100)");
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .containsIgnoringWhitespaces(
+              "SUM(CAST(\"symbol\" AS INTEGER)) FILTER (WHERE \"volume\" > 100)");
+    }
+    assertThat(
+            remoteQuery(
+                    TestCatalogs.duckDbProfile(),
+                    "SELECT SUM(volume) FILTER (WHERE symbol = 'A') AS s FROM db.bars")
+                .getQueryText())
+        .contains("FILTER")
+        .doesNotContain("CASE");
+  }
+
+  /** A host may say its source takes no CASE, and then it is sent none. */
+  @Test
+  void a_source_that_takes_no_case_is_sent_no_guard() {
+    SourceCapabilities capabilities =
+        TestCatalogs.fullSqlCapabilities().setSupportsCase(false).build();
+
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    TestCatalogs.duckDbProfile(),
+                    "SELECT SUM(CAST(symbol AS INTEGER)) FILTER (WHERE volume > 100) AS s FROM db.bars")
+                .getQueryText())
+        .contains("FILTER")
+        .doesNotContain("CASE");
+  }
 }
