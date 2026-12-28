@@ -1077,7 +1077,7 @@ public final class EntitlementPass {
       List<RexNode> converted =
           converter.convert(
               texts,
-              scan.getTable().getQualifiedName(),
+              chalk.planner.plan.rel.CalledRelOptTable.declaredName(scan.getTable()),
               resolvedFrom,
               table.schemaName() + "." + table.tableName());
       int childWidth = fullRowType(scan).getFieldCount();

@@ -25,9 +25,8 @@ namespace Chalk.Execution.Operators;
 /// <para>
 /// Finding the placeholder is a scan, not a search: a <c>?</c> inside a string literal or a quoted
 /// identifier is data, and the same care <c>AdoParameters.Rewrite</c> takes on the adapter's side is
-/// taken here. The planner refuses to emit a lookup whose subtree carries any other dynamic
-/// parameter, so in practice the key set is the only <c>?</c> there is — but the ordinal is honoured
-/// anyway, because a rule that only works by accident is one nobody can change.
+/// taken here. A lookup of a native query carries that query's own values as well
+/// (<see cref="QueryValues"/>), so the key set is found by its ordinal among the placeholders.
 /// </para>
 /// <para>
 /// Texts are cached by key count. A lookup makes many calls of exactly <c>max_keys_per_call</c> keys

@@ -57,6 +57,15 @@ internal sealed class AdoTableDefinition
         sql.Append(" FROM ");
         if (Descriptor.NativeQuery is { } query)
         {
+            if (query.Values.Count > 0)
+            {
+                // The planner reads one only through a query it writes, which carries the values.
+                throw new UnsupportedFeatureException(
+                    ChalkErrorCodes.UnsupportedSql,
+                    $"a plain scan of the native query '{Name}'",
+                    "Its text takes values, and a scan has none to give it.");
+            }
+
             AdoNativeQuery.AppendFrom(sql, query, Name, profile);
         }
         else

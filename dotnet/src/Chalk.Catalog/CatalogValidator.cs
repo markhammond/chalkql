@@ -1541,6 +1541,15 @@ public static class CatalogValidator
                     $"the parent table '{key.ParentTable}' is not in schema '{schema.Name}'");
             }
 
+            if (parent.NativeQuery is { Parameters.Count: > 0 })
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.InvalidForeignKey,
+                    keyPath,
+                    $"the parent '{parent.Name}' is a native query that takes arguments, so which rows it has "
+                    + "depends on the call");
+            }
+
             var seen = new HashSet<int>();
             for (var c = 0; c < key.Columns.Count; c++)
             {
@@ -1866,7 +1875,7 @@ public static class CatalogValidator
     /// <summary>What ChalkQL's own SQL depends on in a native query's text (D426).</summary>
     private static void ValidateNativeQuery(SchemaDescriptor schema, TableDescriptor table, string path)
     {
-        if (table.NativeQuery is not { } text)
+        if (table.NativeQuery is not { } query)
         {
             return;
         }
@@ -1875,17 +1884,73 @@ public static class CatalogValidator
             ? "it is a native query, which has no name at its source, and gives one"
             : schema.Kind != SourceKind.Remote
                 ? "it is a native query, and its source is not one SQL is sent to"
-                : string.IsNullOrWhiteSpace(text)
+                : query.Text.Count != query.Values.Count + 1
+                    ? $"its native query is in {query.Text.Count} pieces for {query.Values.Count} values; each goes between two"
+                : query.Text.All(string.IsNullOrWhiteSpace)
                     ? "its native query is empty"
-                    : text.AsSpan().ContainsAny('\u0001', '\u0002')
-                        ? "its native query holds a control character"
-                        : SentSql.Markers(text).Count > 0
-                            ? "its native query holds a '?' outside quotes and comments, which is read as a parameter"
-                            : null;
+                : query.Text.Any(piece => piece.AsSpan().ContainsAny('\u0001', '\u0002'))
+                    ? "its native query holds a control character"
+                : query.Text.Any(piece => SentSql.Markers(piece).Count > 0)
+                    ? "its native query holds a '?' outside quotes and comments, which is read as a parameter"
+                    : WrongValues(schema, table, query);
         if (wrong is not null)
         {
             throw new CatalogValidationException(ChalkErrorCodes.InvalidNativeQuery, path, wrong);
         }
+    }
+
+    /// <summary>What is wrong with the values a native query's text takes, or null.</summary>
+    private static string? WrongValues(SchemaDescriptor schema, TableDescriptor table, NativeQueryDescriptor query)
+    {
+        if (query.Values.Count > 0 && !schema.Capabilities.SupportsParameters)
+        {
+            return "its native query takes values, and its source's capabilities don't include parameters (SupportsParameters)";
+        }
+
+        foreach (var value in query.Values)
+        {
+            if (string.IsNullOrWhiteSpace(value.Name))
+            {
+                return "its native query takes a value with no name";
+            }
+
+            if (value.Type.Kind is TypeKind.Unspecified or TypeKind.List or TypeKind.Composite)
+            {
+                return $"its native query takes '{value.Name}' as {value.Type}, and each value is a single one";
+            }
+
+            if (value.Kind == NativeQueryValueKind.Parameter && !query.Parameters.Any(p => Is(p, value.Name)))
+            {
+                return $"its native query takes '{value.Name}', which is not one of its parameters";
+            }
+        }
+
+        for (var i = 0; i < query.Parameters.Count; i++)
+        {
+            var parameter = query.Parameters[i];
+            if (parameter.Optional)
+            {
+                return $"its native query's parameter '{parameter.Name}' is optional, and none may be";
+            }
+
+            if (query.Parameters.Take(i).Any(p => Is(p, parameter.Name)))
+            {
+                return $"its native query has two parameters called '{parameter.Name}'";
+            }
+
+            if (!query.Values.Any(v => v.Kind == NativeQueryValueKind.Parameter && Is(parameter, v.Name)))
+            {
+                return $"its native query's text doesn't use its parameter '{parameter.Name}'";
+            }
+        }
+
+        return query.Parameters.Count > 0
+            && schema.Functions.Any(f => string.Equals(f.Name, table.Name, StringComparison.OrdinalIgnoreCase))
+                ? "its native query takes arguments, and this schema has a function of its name"
+                : null;
+
+        static bool Is(ParameterDescriptor parameter, string name) =>
+            string.Equals(parameter.Name, name, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

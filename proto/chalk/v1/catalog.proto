@@ -209,6 +209,34 @@ enum Monotonicity {
   MONOTONICITY_STRICTLY_DECREASING = 5;
 }
 
+// A query in the source's own SQL, which ChalkQL never parses, and the values it takes.
+message NativeQuery {
+  // The text, cut at each place a value goes: one piece more than there are `values`. A query that
+  // takes none is one piece. The pieces are sent exactly as they are, with a placeholder at each cut.
+  repeated string text = 1;
+  // What goes at each cut, in the text's order. A value the text names twice is here twice.
+  repeated NativeQueryValue values = 2;
+  // What a statement passes, in call order. A query that has any is read as a call, `FROM name(…)`,
+  // and one that has none by its name. No parameter is optional.
+  repeated Parameter parameters = 3;
+}
+
+// One value a native query's text takes. It is bound when the statement runs, and is never written
+// into the text or the plan.
+message NativeQueryValue {
+  oneof kind {
+    // One of the query's `parameters`, by position.
+    uint32 parameter = 1;
+    // The scalar the request's context binds under this name.
+    string context_scalar = 2;
+    // The list the request's context binds under this name, in place of one placeholder: `IN (?)`
+    // becomes one placeholder for each of its values.
+    string context_list = 3;
+  }
+  // The value's type, or the type of each value in the list.
+  Type type = 4;
+}
+
 message Parameter {
   string name = 1;
   Type type = 2;
@@ -274,10 +302,10 @@ message Table {
   // as the source's own scan does. Empty = `name`.
   repeated string remote_name = 12;
 
-  // The table is a query, in the source's own SQL: SQL sent to the source reads the table from
-  // `(<native_query>)`, the text exactly as it is here. Never set beside `remote_name`. Empty = the
-  // table is one the source has.
-  string native_query = 13;
+  // The query this table is, in the source's own SQL, for a table the source does not have. SQL sent
+  // to the source reads it in brackets where a table's name would go: `FROM (<text>) AS "name"`. Set
+  // beside an empty `remote_name`, and only for a source SQL is sent to.
+  NativeQuery native_query = 13;
 }
 
 // Row and column disclosure for one table. The whole

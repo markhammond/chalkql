@@ -111,24 +111,66 @@ public final class CatalogValidator {
    * it is the client's to ask, since the client has the connection.
    */
   private static void validateNativeQuery(Table table, String path, Schema schema) {
-    String text = table.getNativeQuery();
-    if (text.isEmpty()) {
+    if (!table.hasNativeQuery()) {
       return;
     }
+    chalk.ir.v1.NativeQuery query = table.getNativeQuery();
+    String wrong = null;
     if (table.getRemoteNameCount() > 0) {
-      throw new InvalidCatalogException(
-          ErrorCode.INVALID_NATIVE_QUERY,
-          path, "the table is a native query, which has no name at its source, and gives one");
+      wrong = "the table is a native query, which has no name at its source, and gives one";
+    } else if (schema.getKind() != SourceKind.SOURCE_KIND_REMOTE) {
+      wrong = "the table is a native query, and its source is not one SQL is sent to";
+    } else if (query.getTextCount() != query.getValuesCount() + 1) {
+      wrong =
+          "the native query's text is in " + query.getTextCount() + " pieces for "
+              + query.getValuesCount() + " values; each value goes between two";
+    } else if (query.getTextList().stream().allMatch(String::isBlank)
+        || query.getTextList().stream()
+            .anyMatch(text -> text.indexOf('\u0001') >= 0 || text.indexOf('\u0002') >= 0)) {
+      wrong = "the native query is blank, or holds a control character";
+    } else if (query.getValuesCount() > 0 && !schema.getCapabilities().getSupportsParameters()) {
+      wrong = "the native query takes values, and its source takes no parameters";
+    } else if (query.getParametersCount() > 0
+        && schema.getFunctionsList().stream()
+            .anyMatch(function -> lower(function.getName()).equals(lower(table.getName())))) {
+      wrong = "the native query takes arguments, and this schema has a function of its name";
+    } else {
+      boolean[] used = new boolean[query.getParametersCount()];
+      for (chalk.ir.v1.NativeQueryValue value : query.getValuesList()) {
+        switch (value.getKindCase()) {
+          case PARAMETER -> {
+            if (value.getParameter() < 0 || value.getParameter() >= used.length) {
+              wrong = "a value of the native query is parameter " + value.getParameter() + " of " + used.length;
+            } else {
+              used[value.getParameter()] = true;
+            }
+          }
+          case CONTEXT_SCALAR, CONTEXT_LIST -> {
+            if (value.getContextScalar().isBlank() && value.getContextList().isBlank()) {
+              wrong = "a value of the native query names nothing in the context";
+            }
+          }
+          default -> wrong = "a value of the native query says nothing of where it comes from";
+        }
+        validateType(value.getType(), path + ".native_query.values");
+        if (value.getType().getKind() == TypeKind.TYPE_KIND_LIST
+            || value.getType().getKind() == TypeKind.TYPE_KIND_COMPOSITE) {
+          wrong = "a value of the native query is a " + value.getType().getKind() + ", and each is a single value";
+        }
+      }
+      Set<String> names = new HashSet<>();
+      for (int p = 0; p < used.length && wrong == null; p++) {
+        chalk.ir.v1.Parameter parameter = query.getParameters(p);
+        validateType(parameter.getType(), path + ".native_query.parameters[" + p + "]");
+        if (parameter.getName().isBlank() || !names.add(lower(parameter.getName()))) {
+          wrong = "a parameter of the native query has no name, or another's";
+        } else if (!used[p]) {
+          wrong = "the native query's text doesn't use its parameter '" + parameter.getName() + "'";
+        }
+      }
     }
-    if (schema.getKind() != SourceKind.SOURCE_KIND_REMOTE) {
-      throw new InvalidCatalogException(
-          ErrorCode.INVALID_NATIVE_QUERY,
-          path, "the table is a native query, and its source is not one SQL is sent to");
-    }
-    if (text.isBlank() || text.indexOf('\u0001') >= 0 || text.indexOf('\u0002') >= 0) {
-      throw new InvalidCatalogException(
-          ErrorCode.INVALID_NATIVE_QUERY,
-          path, "the native query is blank, or holds a control character");
+    if (wrong != null) {
+      throw new InvalidCatalogException(ErrorCode.INVALID_NATIVE_QUERY, path, wrong);
     }
   }
 
@@ -739,6 +781,13 @@ public final class CatalogValidator {
             keyPath,
             "the parent table '" + key.getParentTable() + "' is not in schema '"
                 + schema.getName() + "'");
+      }
+      if (parent.getNativeQuery().getParametersCount() > 0) {
+        throw new InvalidCatalogException(
+            ErrorCode.INVALID_FOREIGN_KEY,
+            keyPath,
+            "the parent '" + parent.getName() + "' is a native query that takes arguments, so which"
+                + " rows it has depends on the call");
       }
 
       Set<Integer> seen = new HashSet<>();

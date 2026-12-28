@@ -673,6 +673,15 @@ public static class PlanValidator
                     $"Read.projection has {rel.Read.Projection.Count} entries but the row type has {rel.RowType.Fields.Count} fields");
             }
 
+            if (rel.Read.Arguments.Count > 0)
+            {
+                throw Invalid(
+                    "I-IR-6",
+                    path,
+                    "Read.arguments is set outside a pushed plan: a scan has no values to give a native "
+                    + "query's text, which only the query sent to the source carries");
+            }
+
             if (rel.Read.Filter is not null && HoldsContextMembership(rel.Read.Filter))
             {
                 throw Invalid(

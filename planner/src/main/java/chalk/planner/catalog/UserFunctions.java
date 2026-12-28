@@ -3,6 +3,7 @@ package chalk.planner.catalog;
 import chalk.ir.v1.CatalogContext;
 import chalk.ir.v1.FunctionDescriptor;
 import chalk.ir.v1.Schema;
+import chalk.ir.v1.Table;
 import chalk.planner.ErrorCode;
 import chalk.planner.plan.UserOperators;
 import com.google.common.collect.ImmutableList;
@@ -43,6 +44,7 @@ public final class UserFunctions {
   private final Map<String, SqlOperator> byName;
   private final Map<SqlOperator, UserFunction> declarationOf;
   private final Map<String, UserFunction> byQualifiedName;
+  private final boolean anyNativeQuery;
   private final SqlOperatorTable operatorTable = new UserOperatorTable();
 
   private UserFunctions(
@@ -51,6 +53,7 @@ public final class UserFunctions {
       Map<SqlOperator, UserFunction> declarationOf,
       Map<String, UserFunction> byQualifiedName) {
     this.declarations = declarations;
+    this.anyNativeQuery = declarations.stream().anyMatch(UserFunction::isNativeQuery);
     this.byName = byName;
     this.declarationOf = declarationOf;
     this.byQualifiedName = byQualifiedName;
@@ -66,6 +69,11 @@ public final class UserFunctions {
     for (Schema schema : catalog.getSchemasList()) {
       for (FunctionDescriptor descriptor : schema.getFunctionsList()) {
         declarations.add(new UserFunction(schema, descriptor));
+      }
+      for (Table table : schema.getTablesList()) {
+        if (table.getNativeQuery().getParametersCount() > 0) {
+          declarations.add(UserFunction.ofNativeQuery(schema, table));
+        }
       }
     }
     if (declarations.isEmpty()) {
@@ -101,6 +109,11 @@ public final class UserFunctions {
 
   public List<UserFunction> declarations() {
     return declarations;
+  }
+
+  /** Whether any table of the catalog is a native query that takes arguments. */
+  public boolean anyNativeQuery() {
+    return anyNativeQuery;
   }
 
   /** The operator table to chain after the standard one and the request's libraries. */

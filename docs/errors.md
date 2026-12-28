@@ -165,11 +165,14 @@ A query registered with `AddNativeQuery` can't be used as a table. `Build()` say
 
 - **The database refused it.** ChalkQL sends the query in brackets inside a `SELECT`, so it must be
   one query and nothing else. `SHOW`, `CALL`, `EXEC` and a change to data can't be one.
-- **It holds a parameter**, such as `?`, `$1` or `@p0`. ChalkQL marks its own values that way.
+- **It holds a parameter it doesn't declare**, such as `?`, `$1`, `@p0` or `@ctx.desks`. ChalkQL marks its
+  own values that way.
+- **It declares a value its text doesn't use**, or its source takes no parameters.
 - **It leaves a quote or a comment open**, or closes a bracket it doesn't open.
 - **A column has no certain type**, has no name, or shares its name with another.
 
-**What to do:** Correct the query. For a column, name it with `AS` and cast it to the type you want, or
+**What to do:** Correct the query. Write a value as `@name` or `@ctx.name`, and declare it with `Parameter`,
+`Context` or `ContextList`. For a column, name it with `AS` and cast it to the type you want, or
 give `AddNativeQuery` the columns yourself. Write PostgreSQL's `?` operator as `jsonb_exists`.
 
 ### InvalidFunction
@@ -178,9 +181,11 @@ SQLSTATE `42P13` (invalid function definition).
 
 A user function whose declaration disagrees with itself: a table function with no row type, a
 property that only an aggregate has on a scalar function, a default on a required parameter, a
-SQL body that does not parse or names a parameter it does not declare.
+SQL body that does not parse or names a parameter it does not declare. Also a native query that
+takes arguments, read without them or given a column as one.
 
-**What to do:** Correct the function's declaration.
+**What to do:** Correct the function's declaration. Call a native query with constants, parameters or
+expressions over them, and join its rows on the rest.
 
 ### InvalidCapabilities
 
@@ -368,7 +373,8 @@ quoted: the message names what was bound and the CLR type bound to it.
 SQLSTATE `28000` (invalid authorization specification).
 
 A statement over a catalog that carries entitlements was prepared or run without an execution
-context, or a plan prepared for a shape was run without the values it needs.
+context, or a plan prepared for a shape was run without the values it needs. Also a statement that reads
+a native query whose text takes a value of the context, with no context or one that doesn't bind it.
 
 **What to do:** Bind the principal's context when preparing, or its values when executing.
 
@@ -378,7 +384,8 @@ SQLSTATE `22023` (invalid parameter value).
 
 A context the statement cannot use: a value with no type, a name bound twice, a list used as a
 table, a relation in an IN list, a name the statement reads that the context does not bind, rows
-with the wrong number of values.
+with the wrong number of values. Also a list for a native query that is longer than its source's
+`MaxInList`, or a single value where its text takes a list.
 
 **What to do:** Correct the context; the message names the value.
 

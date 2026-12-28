@@ -197,6 +197,6 @@ class LogicalDigestTest {
   void the_text_carries_each_nodes_row_type() {
     org.apache.calcite.rel.RelNode logical = new CorpusPlanner().logical("SELECT volume FROM bars");
 
-    assertThat(LogicalDigest.text(logical)).contains("BIGINT NOT NULL volume");
+    assertThat(LogicalDigest.text(logical, chalk.planner.entitlement.BoundContext.EMPTY)).contains("BIGINT NOT NULL volume");
   }
 }

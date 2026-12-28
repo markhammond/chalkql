@@ -231,6 +231,11 @@ public static class PlanWalker
                     yield return rel.Read.Filter;
                 }
 
+                foreach (var argument in rel.Read.Arguments)
+                {
+                    yield return argument;
+                }
+
                 break;
             case Rel.KindOneofCase.Filter:
                 yield return rel.Filter.Condition;
@@ -518,6 +523,7 @@ public static class PlanWalker
             case Expr.KindOneofCase.Param:
             case Expr.KindOneofCase.EnumArg:
             case Expr.KindOneofCase.KeySet:
+            case Expr.KindOneofCase.ContextList:
             case Expr.KindOneofCase.None:
             default:
                 break;

@@ -990,7 +990,7 @@ statements, views and policies wherever a table does.
 - **Write the text in your code.** Never build it from a caller's input. Keep secrets out of it: it
   shows in the plan, and in the error when the database refuses a statement.
 - **Write one query.** `SHOW`, `CALL`, `EXEC` and a change to data are refused where the database
-  won't take them in brackets. Parameters are refused.
+  won't take them in brackets. Declare each value it takes, as below: any other marker is refused.
 - **Give every column a name and a certain type.** `Build()` asks the database for them without
   reading a row, and refuses what it can't be sure of. Cast a computed `numeric`:
   `CAST(price * qty AS DECIMAL(18, 2))`. A refresh asks again.
@@ -1007,10 +1007,56 @@ statements, views and policies wherever a table does.
   query. PostgreSQL does for a plain query, and for `GROUP BY`, `DISTINCT ON` or a window's
   `PARTITION BY` when the filter is on their columns, but not past a `LIMIT`.
 
+**Pass it values** where a filter on top comes too late, as before a `LIMIT` or inside a total. Name each one
+in the text and declare it:
+
+```csharp
+.AddNativeQuery("latest_price", """
+    SELECT DISTINCT ON (symbol) symbol, price, traded_at
+    FROM trades
+    WHERE traded_at < @until
+    ORDER BY symbol, traded_at DESC
+    """,
+    table => table.Parameter("until", ChalkType.Timestamp()).UniqueKey("symbol"))
+```
+
+```sql
+SELECT p.symbol, p.price
+FROM latest_price(@close) p JOIN holdings h ON h.symbol = p.symbol
+```
+
+A query with a parameter is read as a call, with its arguments in the order you declare them. An argument is a
+constant, a parameter of the statement or an expression over them, and not a column: the query is sent
+once.
+
+- **Take the caller's own values from the context**, with `Context` for one value and `ContextList` for a
+  list. A statement can't choose or change these:
+
+  ```csharp
+  .AddNativeQuery("desk_total", """
+      SELECT CAST(SUM(qty) AS BIGINT) AS total
+      FROM trades
+      WHERE desk IN (@ctx.desks)
+      """,
+      table => table.ContextList("desks", ChalkType.String()).Public())
+  ```
+
+- **Bind the context in each request that reads it.** Without the value, the statement is refused, and never
+  run unfiltered. A tenancy policy binds names of its own; add yours with
+  `TenancyPrincipal.CustomLists` and `CustomScalars`.
+- **Write a list in brackets**, as in `IN (@ctx.desks)`. An empty one matches nothing, in `NOT IN` too. One
+  longer than the source's `MaxInList` is refused.
+- **Values are bound, never written into the text.** Still, don't let an argument name a file or a table, as
+  in DuckDB's `read_csv(@path)`: the caller chooses it.
+- **An `@name` you don't declare is the database's own**, such as a MySQL variable. An undeclared `@ctx.name`
+  is refused.
+
 **Give it a policy of its own.** The policies on the tables it reads don't reach it. In an engine that has
 any policy, a native query without one is refused with `MissingEntitlement`. Attach one by name, as to a
 table: a tenancy policy needs the query to return the tenant's column, or a foreign key that leads to
-it. Or call `Public()` to let every caller read all of it, also where the policy says `Unrestricted()`:
+it. Or call `Public()` to let every caller read all it returns, also where the policy says `Unrestricted()`.
+A query that filters on `@ctx` itself needs one of the two as well: ChalkQL doesn't read your text to see
+whether it filters.
 
 ```csharp
 .AddNativeQuery("trading_days", "SELECT DISTINCT day FROM trades", table => table.Public())

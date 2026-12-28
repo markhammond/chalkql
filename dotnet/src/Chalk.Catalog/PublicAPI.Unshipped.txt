@@ -306,6 +306,26 @@ Chalk.Catalog.NativeFunctionBody
 Chalk.Catalog.NativeFunctionBody.DialectName.get -> string?
 Chalk.Catalog.NativeFunctionBody.DialectName.init -> void
 Chalk.Catalog.NativeFunctionBody.NativeFunctionBody() -> void
+Chalk.Catalog.NativeQueryDescriptor
+Chalk.Catalog.NativeQueryDescriptor.NativeQueryDescriptor() -> void
+Chalk.Catalog.NativeQueryDescriptor.Parameters.get -> System.Collections.Generic.IReadOnlyList<Chalk.Catalog.ParameterDescriptor!>!
+Chalk.Catalog.NativeQueryDescriptor.Parameters.init -> void
+Chalk.Catalog.NativeQueryDescriptor.Text.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Catalog.NativeQueryDescriptor.Text.init -> void
+Chalk.Catalog.NativeQueryDescriptor.Values.get -> System.Collections.Generic.IReadOnlyList<Chalk.Catalog.NativeQueryValueDescriptor!>!
+Chalk.Catalog.NativeQueryDescriptor.Values.init -> void
+Chalk.Catalog.NativeQueryValueDescriptor
+Chalk.Catalog.NativeQueryValueDescriptor.Kind.get -> Chalk.Catalog.NativeQueryValueKind
+Chalk.Catalog.NativeQueryValueDescriptor.Kind.init -> void
+Chalk.Catalog.NativeQueryValueDescriptor.Name.get -> string!
+Chalk.Catalog.NativeQueryValueDescriptor.Name.init -> void
+Chalk.Catalog.NativeQueryValueDescriptor.NativeQueryValueDescriptor() -> void
+Chalk.Catalog.NativeQueryValueDescriptor.Type.get -> Chalk.Catalog.ChalkType
+Chalk.Catalog.NativeQueryValueDescriptor.Type.init -> void
+Chalk.Catalog.NativeQueryValueKind
+Chalk.Catalog.NativeQueryValueKind.Context = 1 -> Chalk.Catalog.NativeQueryValueKind
+Chalk.Catalog.NativeQueryValueKind.ContextList = 2 -> Chalk.Catalog.NativeQueryValueKind
+Chalk.Catalog.NativeQueryValueKind.Parameter = 0 -> Chalk.Catalog.NativeQueryValueKind
 Chalk.Catalog.ParameterDescriptor
 Chalk.Catalog.ParameterDescriptor.Default.get -> object?
 Chalk.Catalog.ParameterDescriptor.Default.init -> void
@@ -452,7 +472,7 @@ Chalk.Catalog.TableDescriptor.IsPublic.get -> bool
 Chalk.Catalog.TableDescriptor.IsPublic.init -> void
 Chalk.Catalog.TableDescriptor.Name.get -> string!
 Chalk.Catalog.TableDescriptor.Name.init -> void
-Chalk.Catalog.TableDescriptor.NativeQuery.get -> string?
+Chalk.Catalog.TableDescriptor.NativeQuery.get -> Chalk.Catalog.NativeQueryDescriptor?
 Chalk.Catalog.TableDescriptor.NativeQuery.init -> void
 Chalk.Catalog.TableDescriptor.Partitioning.get -> Chalk.Catalog.PartitioningDescriptor?
 Chalk.Catalog.TableDescriptor.Partitioning.init -> void

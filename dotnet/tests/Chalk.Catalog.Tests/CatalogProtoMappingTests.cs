@@ -73,7 +73,7 @@ public sealed class CatalogProtoMappingTests
                         new TableDescriptor
                         {
                             Name = "latest",
-                            NativeQuery = text,
+                            NativeQuery = new NativeQueryDescriptor { Text = [text] },
                             RemoteName = remoteName,
                             IsPublic = isPublic,
                             RowCount = -1,
@@ -93,8 +93,8 @@ public sealed class CatalogProtoMappingTests
 
         const string Text = "SELECT id -- isn't it?\nFROM trades";
         var sent = Of(Text).ToProto();
-        Assert.Equal(Text, sent.Schemas[0].Tables[0].NativeQuery);
-        Assert.Equal(Text, CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[0].NativeQuery);
+        Assert.Equal(Text, Assert.Single(sent.Schemas[0].Tables[0].NativeQuery.Text));
+        Assert.Equal(Text, Assert.Single(CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[0].NativeQuery!.Text));
         Assert.Null(CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[1].NativeQuery);
         CatalogValidator.Validate(Of(Text));
 
@@ -120,6 +120,127 @@ public sealed class CatalogProtoMappingTests
             ChalkErrorCodes.MissingEntitlement,
             Assert.Throws<CatalogValidationException>(void () => CatalogValidator.Validate(Of(Text, onOther: policy))).Code);
         CatalogValidator.Validate(Of(Text, onOther: policy, isPublic: true));
+    }
+
+    /// <summary>
+    /// The values a native query's text takes are carried by kind, name and type, a parameter by its place
+    /// among those a call passes; and each way they can disagree with the text or the source is refused.
+    /// </summary>
+    [Fact]
+    public void The_values_a_native_query_takes_are_carried_and_checked()
+    {
+        static NativeQueryValueDescriptor Value(NativeQueryValueKind kind, string name, ChalkType? type = null) =>
+            new() { Kind = kind, Name = name, Type = type ?? ChalkType.String(nullable: true) };
+
+        static ParameterDescriptor Passed(string name, bool optional = false) =>
+            new() { Name = name, Type = ChalkType.String(nullable: true), Optional = optional };
+
+        var takes = new SourceCapabilities { SupportsParameters = true };
+        CatalogContext Of(NativeQueryDescriptor query, bool takesParameters = true, string? function = null) => new()
+        {
+            ContextId = "demo",
+            Epoch = 1,
+            Schemas =
+            [
+                new SchemaDescriptor
+                {
+                    SourceId = "crm",
+                    Name = "crm",
+                    Kind = SourceKind.Remote,
+                    Dialect = "ansi",
+                    Capabilities = takesParameters ? takes : new SourceCapabilities(),
+                    Functions = function is null
+                        ? []
+                        :
+                        [
+                            new FunctionDescriptor
+                            {
+                                Name = function, Kind = FunctionKind.Scalar, ReturnType = ChalkType.Int32(),
+                                Body = new ClientFunctionBody(),
+                            },
+                        ],
+                    Tables =
+                    [
+                        new TableDescriptor
+                        {
+                            Name = "latest", NativeQuery = query, RowCount = -1,
+                            Columns = [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        static NativeQueryDescriptor Query(int pieces, NativeQueryValueDescriptor[] values, params ParameterDescriptor[] parameters) =>
+            new() { Text = [.. Enumerable.Repeat("SELECT 1", pieces)], Values = values, Parameters = parameters };
+
+        var query = Query(
+            5,
+            [
+                Value(NativeQueryValueKind.Parameter, "until"), Value(NativeQueryValueKind.Context, "region", ChalkType.Int64(nullable: true)),
+                Value(NativeQueryValueKind.ContextList, "desks"), Value(NativeQueryValueKind.Parameter, "since"),
+            ],
+            Passed("since"),
+            Passed("until"));
+        CatalogValidator.Validate(Of(query));
+        var sent = Of(query).ToProto();
+        Assert.Equal([1u, 0u], sent.Schemas[0].Tables[0].NativeQuery.Values
+            .Where(v => v.KindCase == Chalk.Ir.NativeQueryValue.KindOneofCase.Parameter).Select(v => v.Parameter));
+        var read = CatalogProtoMapping.FromProto(sent).Schemas[0].Tables[0].NativeQuery!;
+        Assert.Equal(query.Values.Select(v => (v.Kind, v.Name, v.Type)), read.Values.Select(v => (v.Kind, v.Name, v.Type)));
+        Assert.Equal(["since", "until"], read.Parameters.Select(v => v.Name));
+        Assert.False(CatalogChange.Between(Of(query), Of(read)).Structural);
+        Assert.True(CatalogChange.Between(
+            Of(query),
+            Of(new NativeQueryDescriptor { Text = query.Text, Values = [.. query.Values.Reverse()], Parameters = query.Parameters })).Structural);
+
+        var day = Value(NativeQueryValueKind.Parameter, "day");
+        foreach (var (wrong, because) in ((CatalogContext, string)[])
+            [
+                (Of(Query(1, [day], Passed("day"))), "in 1 pieces for 1 values"),
+                (Of(Query(2, [day], Passed("day")), takesParameters: false), "SupportsParameters"),
+                (Of(Query(2, [day])), "'day', which is not one of its parameters"),
+                (Of(Query(2, [day], Passed("day"), Passed("Day"))), "two parameters called 'Day'"),
+                (Of(Query(2, [day], Passed("day"), Passed("other"))), "doesn't use its parameter 'other'"),
+                (Of(Query(2, [day], Passed("day", optional: true))), "is optional"),
+                (Of(Query(2, [Value(NativeQueryValueKind.Context, " ")])), "a value with no name"),
+                (Of(Query(2, [Value(NativeQueryValueKind.Context, "k", ChalkType.List(ChalkType.Int32()))])), "each value is a single one"),
+                (Of(Query(2, [day], Passed("day")), function: "Latest"), "has a function of its name"),
+            ])
+        {
+            var refused = Assert.Throws<CatalogValidationException>(() => CatalogValidator.Validate(wrong));
+            Assert.Equal(ChalkErrorCodes.InvalidNativeQuery, refused.Code);
+            Assert.Contains(because, refused.Message, StringComparison.Ordinal);
+        }
+
+        // Which rows a call has depends on its arguments, so no key can point at them. The caller's own
+        // values are the same for a whole statement, so a key may point at a query that takes only those.
+        CatalogContext Referring(NativeQueryDescriptor parent)
+        {
+            var schema = Of(parent).Schemas[0];
+            var child = new TableDescriptor
+            {
+                Name = "child", RowCount = -1, Columns = schema.Tables[0].Columns,
+                ForeignKeys = [new ForeignKeyDescriptor { Columns = [0], ParentTable = "latest", ParentColumns = [0] }],
+            };
+            return new CatalogContext
+            {
+                ContextId = "demo", Epoch = 1,
+                Schemas =
+                [
+                    new SchemaDescriptor
+                    {
+                        SourceId = "crm", Name = "crm", Kind = SourceKind.Remote, Dialect = "ansi",
+                        Capabilities = takes, Tables = [.. schema.Tables, child],
+                    },
+                ],
+            };
+        }
+
+        CatalogValidator.Validate(Referring(Query(2, [Value(NativeQueryValueKind.Context, "region")])));
+        var key = Assert.Throws<CatalogValidationException>(() => CatalogValidator.Validate(Referring(query)));
+        Assert.Equal(ChalkErrorCodes.InvalidForeignKey, key.Code);
+        Assert.Contains("depends on the call", key.Message, StringComparison.Ordinal);
     }
 
     private static CatalogContext Sample() => new()

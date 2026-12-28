@@ -352,7 +352,7 @@ class CatalogAssemblyTest {
 
   @Test
   void a_native_query_that_cannot_be_sent_as_a_table_is_rejected_at_registration() {
-    Table query = TestCatalogs.region().toBuilder().setNativeQuery("SELECT 1").build();
+    Table query = TestCatalogs.region().toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText("SELECT 1")).build();
     CatalogContext remote =
         TestCatalogs.withRemote(
             "db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.duckDbProfile());
@@ -369,8 +369,8 @@ class CatalogAssemblyTest {
     for (CatalogContext refused :
         java.util.List.of(
             with.apply(query.toBuilder().addRemoteName("sales").build()),
-            with.apply(query.toBuilder().setNativeQuery(" ").build()),
-            with.apply(query.toBuilder().setNativeQuery("SELECT '\u0002'").build()),
+            with.apply(query.toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText(" ")).build()),
+            with.apply(query.toBuilder().setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText("SELECT '\u0002'")).build()),
             withOnlyTable(query))) {
       assertThatThrownBy(() -> new CatalogRegistry().register(refused))
           .isInstanceOf(InvalidCatalogException.class)

@@ -774,6 +774,12 @@ public final class RelToIr {
                     .setSchema(table.schemaName())
                     .setTable(table.tableName()));
     read.addAllProjection(scan.projection());
+    if (table.nativeQuery() != null) {
+      for (RexNode value :
+          NativeQuery.values(table, scan.getTable(), scan.getCluster().getTypeFactory())) {
+        read.addArguments(rex.convert(value));
+      }
+    }
     breadcrumbs(read, scan.getTable());
     correlation(read, scan.getTable());
     return read.build();
@@ -861,34 +867,33 @@ public final class RelToIr {
     if (convention.isSql()) {
       SourceSql.Generated generated = SourceSql.generate(pushed, convention, sendsLists);
       ir.setQueryText(generated.sql());
-      statementParameters(ir, generated, pushed, !keySets.isEmpty());
+      statementParameters(ir, generated, pushed, keySets);
     } else {
       for (RexDynamicParam parameter : dynamicParams(pushed)) {
         ir.addParameters(rex.convert(parameter));
       }
-    }
-
-    // A lookup subtree's key set is a placeholder like any other, and the last one: the rule appends
-    // its conjunct last so the `?` it writes is last in the generated SQL, and refuses a subtree
-    // that carries any other parameter, so in practice it is also the only one (ADR 0022). What
-    // goes in `parameters` is the *bare* key set — the executor binds a set of values into that one
-    // placeholder — while the pushed predicate keeps the `col IN (key set)` shape a source reads.
-    for (RexNode key : keySets) {
-      List<RexNode> columns = ((org.apache.calcite.rex.RexCall) key).getOperands();
-      if (columns.size() > 1) {
-        // A composite key set binds a whole *row* into its one placeholder, so the entry is the
-        // KeySetMatch itself: its columns carry their own types, in the order a bound row's values
-        // go, which is what the executor needs and a single type could not say (F50).
-        ir.addParameters(rex.convert(key));
-        continue;
-      }
-      ir.addParameters(
-          Expr.newBuilder()
-              .setType(types.toIr(columns.get(0).getType()))
-              .setKeySet(chalk.ir.v1.KeySetParam.newBuilder().setSlot(0))
-              .build());
+      keySets.forEach(key -> ir.addParameters(keySet(key)));
     }
     return ir.build();
+  }
+
+  /**
+   * A lookup subtree's key set, as an entry of {@code parameters}: the <em>bare</em> key set, since
+   * the executor binds a set of values into that one placeholder, while the pushed predicate keeps
+   * the {@code col IN (key set)} shape a source reads.
+   */
+  private Expr keySet(RexNode key) {
+    List<RexNode> columns = ((org.apache.calcite.rex.RexCall) key).getOperands();
+    if (columns.size() > 1) {
+      // A composite key set binds a whole *row* into its one placeholder, so the entry is the
+      // KeySetMatch itself: its columns carry their own types, in the order a bound row's values
+      // go, which is what the executor needs and a single type could not say (F50).
+      return rex.convert(key);
+    }
+    return Expr.newBuilder()
+        .setType(types.toIr(columns.get(0).getType()))
+        .setKeySet(chalk.ir.v1.KeySetParam.newBuilder().setSlot(0))
+        .build();
   }
 
   /**
@@ -904,24 +909,28 @@ public final class RelToIr {
    * to bind, and the value behind them happens to be the same.
    *
    * <p>A key set writes its placeholder through the same writer method as a parameter and cannot be
-   * told apart in the writer's record, so a subtree that carries one is handled the way it always
-   * was — its key sets are appended by the caller, in their own order — and a subtree that carries
-   * <em>both</em> is refused. The lookup rule already declines that shape (ADR 0022); this is the
-   * assertion that it did.
+   * told apart in the writer's record, so a subtree that carries <em>both</em> is refused. The lookup
+   * rule already declines that shape (ADR 0022); this is the assertion that it did. What a native
+   * query's text takes has an index of its own, so it may stand beside a key set, before it or after.
    */
   private void statementParameters(
-      RemoteQuery.Builder ir, SourceSql.Generated generated, RelNode pushed, boolean hasKeySets) {
+      RemoteQuery.Builder ir, SourceSql.Generated generated, RelNode pushed, List<RexNode> keySets) {
     Map<Integer, RexDynamicParam> byIndex = new HashMap<>();
     for (RexDynamicParam parameter : dynamicParams(pushed)) {
       byIndex.put(parameter.getIndex(), parameter);
     }
 
-    if (hasKeySets) {
+    if (!keySets.isEmpty()) {
       if (!byIndex.isEmpty()) {
         throw new IllegalStateException(
             "a pushed subtree carries both a key set and the statement's own parameters "
                 + byIndex.keySet()
                 + "; the two write the same placeholder and nothing can say which `?` is which");
+      }
+      java.util.Iterator<RexNode> keys = keySets.iterator();
+      for (int index : generated.placeholders()) {
+        RexNode value = generated.derived().get(index);
+        ir.addParameters(value == null ? keySet(keys.next()) : rex.convert(value));
       }
       return;
     }
@@ -984,6 +993,13 @@ public final class RelToIr {
 
   private Read read(ChalkTableScan scan) {
     ChalkTable table = scan.chalkTable();
+    if (table.nativeQuery() != null && table.nativeQuery().getValuesCount() > 0) {
+      // Only a query sent to the source carries values (NativeQuery.values); a scan has nowhere for them.
+      throw new chalk.planner.UnsupportedFeatureException(
+          chalk.planner.ErrorCode.UNSUPPORTED_SQL,
+          "reading the native query '" + table.schemaName() + "." + table.tableName() + "' as a plain scan",
+          "Its text takes values, which are sent with a query, and this request turns pushdown off.");
+    }
     Read.Builder read =
         Read.newBuilder()
             .setTable(

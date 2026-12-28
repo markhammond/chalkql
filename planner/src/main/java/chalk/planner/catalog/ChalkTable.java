@@ -118,8 +118,8 @@ public final class ChalkTable extends AbstractTable implements ScannableTable, T
   }
 
   /** The query this table is, in the source's own SQL, or null for a table the source has. */
-  public @Nullable String nativeQuery() {
-    return descriptor.getNativeQuery().isEmpty() ? null : descriptor.getNativeQuery();
+  public chalk.ir.v1.@Nullable NativeQuery nativeQuery() {
+    return descriptor.hasNativeQuery() ? descriptor.getNativeQuery() : null;
   }
 
   /** The declared indexes, in declaration order. Empty for a table that declares none. */

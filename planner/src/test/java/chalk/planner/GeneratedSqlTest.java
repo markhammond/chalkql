@@ -172,7 +172,7 @@ class GeneratedSqlTest {
             .orElseThrow();
     db.getTablesBuilderList().stream()
         .filter(table -> table.getName().equals("bars"))
-        .forEach(table -> table.setNativeQuery(text));
+        .forEach(table -> table.setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText(text)));
     try (PlannerPipeline pipeline =
         PlannerPipeline.create(new CatalogRegistry().register(context.build()), PushdownPolicy.full())) {
       PlannerPipeline.Result result = pipeline.plan(sql, false);

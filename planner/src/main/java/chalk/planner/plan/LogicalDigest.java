@@ -36,9 +36,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 public final class LogicalDigest {
   private LogicalDigest() {}
 
-  /** The digest of {@code rel} and everything under it. */
-  public static long of(RelNode rel) {
-    byte[] bytes = text(rel).getBytes(StandardCharsets.UTF_8);
+  /**
+   * The digest of {@code rel} and everything under it. {@code context} is the request's, read only for
+   * what a native query's text takes from it: a policy's values are in the tree already.
+   */
+  public static long of(RelNode rel, chalk.planner.entitlement.BoundContext context) {
+    byte[] bytes = text(rel, context).getBytes(StandardCharsets.UTF_8);
     try {
       byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
       return ByteBuffer.wrap(hash, 0, 8).order(ByteOrder.LITTLE_ENDIAN).getLong();
@@ -48,13 +51,14 @@ public final class LogicalDigest {
   }
 
   /** The text the digest is taken over; for a test that wants to see what moved. */
-  public static String text(RelNode rel) {
+  public static String text(RelNode rel, chalk.planner.entitlement.BoundContext context) {
     StringBuilder text = new StringBuilder();
-    write(rel, text);
+    write(rel, context, text);
     return text.toString();
   }
 
-  private static void write(RelNode rel, StringBuilder text) {
+  private static void write(
+      RelNode rel, chalk.planner.entitlement.BoundContext context, StringBuilder text) {
     Terms terms = new Terms();
     rel.explain(terms);
 
@@ -69,10 +73,47 @@ public final class LogicalDigest {
       field(value(term.right), text);
     }
     field(rel.getRowType().getFullTypeString(), text);
+    if (rel instanceof org.apache.calcite.rel.core.TableScan scan) {
+      values(scan, context, text);
+    }
     for (RelNode input : rel.getInputs()) {
-      write(input, text);
+      write(input, context, text);
     }
     text.append(')');
+  }
+
+  /** What a native query's text is sent with, which its scan doesn't say: another value, another result. */
+  private static void values(
+      org.apache.calcite.rel.core.TableScan scan,
+      chalk.planner.entitlement.BoundContext context,
+      StringBuilder text) {
+    List<org.apache.calcite.rex.RexNode> arguments =
+        chalk.planner.plan.rel.CalledRelOptTable.argumentsOf(scan.getTable());
+    if (arguments != null) {
+      field("arguments", text);
+      field(arguments.toString(), text);
+    }
+    chalk.planner.catalog.ChalkTable table =
+        scan.getTable().unwrap(chalk.planner.catalog.ChalkTable.class);
+    if (table == null || table.nativeQuery() == null) {
+      return;
+    }
+    for (chalk.ir.v1.NativeQueryValue value : table.nativeQuery().getValuesList()) {
+      String name =
+          value.hasContextList() ? value.getContextList() : value.getContextScalar();
+      if (name.isEmpty()) {
+        continue;
+      }
+      field("@ctx." + name, text);
+      if (context.isShape(name)) {
+        continue;
+      }
+      if (value.hasContextList()) {
+        field(String.valueOf(context.relation(name).rows()), text);
+      } else {
+        field(String.valueOf(context.scalar(name)), text);
+      }
+    }
   }
 
   /** One string, its length first, so that no value can read as the structure around it. */

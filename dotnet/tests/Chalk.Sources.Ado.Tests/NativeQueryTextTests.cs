@@ -42,13 +42,13 @@ public sealed class NativeQueryTextTests
     [InlineData("ansi", "SELECT @total AS id")]
     [InlineData("ansi", "SELECT (1 + (2)) AS id, ')' AS s")]
     public void Text_that_only_looks_like_a_marker_is_taken_as_written(string dialect, string sql) =>
-        Assert.Equal(sql, Assert.Single(Build(dialect, sql).DescribeSchema().Tables).NativeQuery);
+        Assert.Equal([sql], Query(Build(dialect, sql)).Text);
 
     /// <summary>The space around it and a closing semicolon go. The dialect can be named after the query.</summary>
     [Fact]
     public void A_closing_semicolon_is_left_out()
     {
-        Assert.Equal("SELECT ';' AS id", Assert.Single(Build("ansi", "\n  SELECT ';' AS id ; \n").DescribeSchema().Tables).NativeQuery);
+        Assert.Equal(["SELECT ';' AS id"], Query(Build("ansi", "\n  SELECT ';' AS id ; \n")).Text);
 
         var later = new AdoSourceBuilder("s", new FakeProvider().Connect, "main")
             .AddNativeQuery("q", "SELECT 1 AS id WHERE 1 = $1", Columns)
@@ -72,16 +72,87 @@ public sealed class NativeQueryTextTests
         Assert.Throws<ArgumentException>(() => new AdoSourceBuilder("s", new FakeProvider().Connect, "main").AddNativeQuery("q", "SELECT 1", []));
     }
 
-    private static AdoSource Build(string dialect, string sql) =>
+    /// <summary>
+    /// The text is cut at each value it declares, and nowhere else: not in quotes or comments, not at a
+    /// name that only begins as one, and not at the database's own variables.
+    /// </summary>
+    [Fact]
+    public void Text_is_cut_where_each_value_goes()
+    {
+        var query = Query(Build(
+            "postgresql",
+            "SELECT '@day' AS id, @days, @other -- @day\nFROM t WHERE d>=@day AND d<=@DAY::date + 1 AND k IN (@ctx.desks) AND r = @ctx.region",
+            t => t.Parameter("least", ChalkType.Int64()).Parameter("day", ChalkType.Date())
+                .Context("region", ChalkType.String()).ContextList("desks", ChalkType.String()),
+            also: " AND q > @least"));
+
+        Assert.Equal(
+            [
+                "SELECT '@day' AS id, @days, @other -- @day\nFROM t WHERE d>=", " AND d<=", "::date + 1 AND k IN (",
+                ") AND r = ", " AND q > ", "",
+            ],
+            query.Text);
+        Assert.Equal(
+            [
+                (NativeQueryValueKind.Parameter, "day", TypeKind.Date), (NativeQueryValueKind.Parameter, "day", TypeKind.Date),
+                (NativeQueryValueKind.ContextList, "desks", TypeKind.String), (NativeQueryValueKind.Context, "region", TypeKind.String),
+                (NativeQueryValueKind.Parameter, "least", TypeKind.I64),
+            ],
+            query.Values.Select(v => (v.Kind, v.Name, v.Type.Kind)));
+
+        // A call passes them in the order they are declared, not the order the text says them.
+        Assert.Equal(["least", "day"], query.Parameters.Select(p => p.Name));
+        Assert.All(query.Parameters, p => Assert.True(p.Type.Nullable));
+    }
+
+    /// <summary>A name in the text and a name declared answer each other, or <c>Build()</c> says which doesn't.</summary>
+    [Theory]
+    [InlineData("SELECT 1 AS id WHERE 1 = @ctx.region", "reads @ctx.region, which isn't declared")]
+    [InlineData("SELECT 1 AS id WHERE 1 = @ctx.Desk", "reads @ctx.Desk, which isn't declared")]
+    [InlineData("SELECT 1 AS id WHERE d = @day AND k = @desk", "doesn't say @ctx.desk")]
+    [InlineData("SELECT '@day' AS id WHERE k = @ctx.desk -- @day", "doesn't say @day")]
+    [InlineData("SELECT 1 AS id WHERE d = @days AND k = @ctx.desk", "doesn't say @day")]
+    public void A_value_the_text_and_the_host_disagree_on_is_refused(string sql, string because)
+    {
+        var refused = Assert.Throws<CatalogValidationException>(() => Build(
+            "postgresql", sql, t => t.Parameter("day", ChalkType.Date()).Context("desk", ChalkType.String())));
+        Assert.Equal(ChalkErrorCodes.InvalidNativeQuery, refused.Code);
+        Assert.Contains(because, refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>What can't be declared at all, refused where it is written.</summary>
+    [Fact]
+    public void A_value_is_declared_once_by_a_name_the_text_can_hold_and_on_a_native_query()
+    {
+        static void Declare(Action<AdoTableBuilder> values) => Build("ansi", "SELECT 1 AS id WHERE 1 = @day", values);
+
+        Assert.Contains("with no '@'", Assert.Throws<ArgumentException>(() => Declare(t => t.Parameter("@day", ChalkType.Date()))).Message, StringComparison.Ordinal);
+        Assert.Contains("'Day' twice", Assert.Throws<ArgumentException>(
+            () => Declare(t => t.Parameter("day", ChalkType.Date()).Parameter("Day", ChalkType.Date()))).Message, StringComparison.Ordinal);
+        Assert.Contains("'desk' twice", Assert.Throws<ArgumentException>(
+            () => Declare(t => t.Context("desk", ChalkType.String()).ContextList("desk", ChalkType.String()))).Message, StringComparison.Ordinal);
+        Assert.Contains("AddNativeQuery", Assert.Throws<InvalidOperationException>(
+            () => new AdoSourceBuilder("s", new FakeProvider().Connect, "main")
+                .AddTable("t", Columns, "t", t => t.Parameter("day", ChalkType.Date())).Build()).Message, StringComparison.Ordinal);
+        Assert.Contains("a single one", Assert.Throws<CatalogValidationException>(
+            () => Declare(t => t.Parameter("day", ChalkType.List(ChalkType.Date())))).Message, StringComparison.Ordinal);
+    }
+
+    private static NativeQueryDescriptor Query(AdoSource source) => Assert.Single(source.DescribeSchema().Tables).NativeQuery!;
+
+    private static AdoSource Build(string dialect, string sql, Action<AdoTableBuilder>? configure = null, string also = "") =>
         new AdoSourceBuilder("s", new FakeProvider().Connect, "main")
-            .Dialect(dialect switch
-            {
-                "duckdb" => DialectProfiles.DuckDb,
-                "sqlite" => DialectProfiles.Sqlite,
-                "postgresql" => DialectProfiles.PostgreSql,
-                "oracle" => DialectProfiles.Oracle,
-                _ => DialectProfiles.Ansi,
-            })
-            .AddNativeQuery("q", sql, Columns)
+            .Dialect(Profile(dialect))
+            .Capabilities(AdoCapabilities.For(Profile(dialect)))
+            .AddNativeQuery("q", sql + also, Columns, configure)
             .Build();
+
+    private static DialectProfileDescriptor Profile(string dialect) => dialect switch
+    {
+        "duckdb" => DialectProfiles.DuckDb,
+        "sqlite" => DialectProfiles.Sqlite,
+        "postgresql" => DialectProfiles.PostgreSql,
+        "oracle" => DialectProfiles.Oracle,
+        _ => DialectProfiles.Ansi,
+    };
 }

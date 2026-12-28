@@ -18,17 +18,46 @@ internal static partial class AdoNativeQuery
     /// The query as a <c>FROM</c> reads it: the text in brackets, then the name. The line break ends a
     /// comment on the last line. No <c>AS</c>, which Oracle doesn't take before a table's name.
     /// </summary>
-    public static void AppendFrom(StringBuilder sql, string text, string name, DialectProfileDescriptor profile)
+    public static void AppendFrom(StringBuilder sql, NativeQueryDescriptor query, string name, DialectProfileDescriptor profile)
     {
-        sql.Append('(').Append(text).Append("\n) ");
+        sql.Append('(').Append(query.Joined(v => v.Kind == NativeQueryValueKind.ContextList ? "?, ?" : "?")).Append("\n) ");
         AdoQuoting.AppendIdentifier(sql, name, profile);
     }
 
     /// <summary>
-    /// The text without a closing semicolon, once it is known to hold no parameter. ChalkQL and the
-    /// driver put values where a marker is, so one in the text would take a value meant for another.
+    /// A command that asks about the query and not for its rows: each value a NULL of its type, and each
+    /// list two, so that one written where a single value goes is refused now, not when it first has two.
     /// </summary>
-    public static string Checked(string name, string sql, DialectProfileDescriptor profile)
+    /// <param name="sql">The SQL, with the query in it as <see cref="AppendFrom"/> writes it, once.</param>
+    private static DbCommand Asking(
+        DbConnection connection, string sql, NativeQueryDescriptor query, DialectProfileDescriptor profile)
+    {
+        ChalkType[] types =
+        [
+            .. query.Values.SelectMany(v =>
+                Enumerable.Repeat(v.Type.WithNullable(true), v.Kind == NativeQueryValueKind.ContextList ? 2 : 1)),
+        ];
+        var command = connection.CreateCommand();
+        if (types.Length == 0)
+        {
+            command.CommandText = sql;
+            return command;
+        }
+
+        var (text, names) = AdoParameters.Rewrite(sql, profile.ParameterPlaceholder);
+        command.CommandText = text;
+        AdoParameters.Bind(command, names, new object?[types.Length], types);
+        return command;
+    }
+
+    /// <summary>
+    /// The text without a closing semicolon, cut where each value goes, once it is known to hold no
+    /// other parameter. ChalkQL and the driver put values where a marker is, so one in the text would
+    /// take a value meant for another.
+    /// </summary>
+    /// <param name="declared">The values the host says the text takes.</param>
+    public static NativeQueryDescriptor Checked(
+        string name, string sql, IReadOnlyList<NativeQueryValueDescriptor> declared, DialectProfileDescriptor profile)
     {
         var text = sql.Trim();
         if (text.EndsWith(';'))
@@ -36,6 +65,9 @@ internal static partial class AdoNativeQuery
             text = text[..^1].TrimEnd();
         }
 
+        List<string> pieces = [];
+        List<NativeQueryValueDescriptor> values = [];
+        var from = 0;
         var ended = true;
         var open = 0;
         for (var i = 0; i < text.Length && ended;)
@@ -57,30 +89,131 @@ internal static partial class AdoNativeQuery
             {
                 throw Refuse(
                     name,
-                    "it holds a '?' outside quotes and comments, which is read as a parameter, and a native "
-                    + "query takes none. Write an operator spelled with '?' as its function: "
-                    + "jsonb_exists(doc, 'key') for PostgreSQL's doc ? 'key'.");
+                    "it holds a '?' outside quotes and comments, which is read as a parameter. Write a value the "
+                    + "statement passes as @name, and declare it with Parameter. Write an operator spelled with '?' "
+                    + "as its function: jsonb_exists(doc, 'key') for PostgreSQL's doc ? 'key'.");
             }
 
-            if (Marker(profile).Match(text, i) is { Success: true } marker && marker.Index == i
-                && (i == 0 || !IsPartOfName(text[i - 1])))
+            if (i == 0 || !IsPartOfName(text[i - 1]))
             {
-                throw Refuse(
-                    name,
-                    $"it holds '{marker.Value}', which is how ChalkQL's own values are marked for this "
-                    + "database, and a native query takes none. Write the value itself.");
+                if (ValueAt(name, text, i, declared) is { } value)
+                {
+                    pieces.Add(text[from..i]);
+                    values.Add(value.Value);
+                    from = i += value.Length;
+                    continue;
+                }
+
+                if (Marker(profile).Match(text, i) is { Success: true } marker && marker.Index == i)
+                {
+                    throw Refuse(
+                        name,
+                        $"it holds '{marker.Value}', which is how ChalkQL's own values are marked for this "
+                        + "database. Give a value the statement passes another name, and declare it with Parameter.");
+                }
             }
 
             i++;
         }
 
-        return ended
-            ? text
-            : throw Refuse(
+        if (!ended)
+        {
+            throw Refuse(
                 name,
                 "it leaves a quote or a comment open, as ChalkQL reads it. Write a quote inside quoted text "
                 + "twice (''), not after a backslash, and begin a comment with -- or /*.");
+        }
+
+        if (declared.FirstOrDefault(v => !values.Contains(v)) is { } unused)
+        {
+            throw Refuse(
+                name,
+                $"it is declared to take {Written(unused)}, and its text doesn't say {Written(unused)} outside quotes "
+                + "and comments.");
+        }
+
+        pieces.Add(text[from..]);
+        return new NativeQueryDescriptor
+        {
+            Text = pieces,
+            Values = values,
+            Parameters =
+            [
+                .. declared
+                    .Where(v => v.Kind == NativeQueryValueKind.Parameter)
+                    .Select(v => new ParameterDescriptor { Name = v.Name, Type = v.Type }),
+            ],
+        };
     }
+
+    /// <summary>
+    /// The value named at <paramref name="start"/> and how much of the text names it: <c>@day</c> where
+    /// it is declared, and <c>@ctx.desks</c>, which must be. Any other <c>@name</c> is the database's own.
+    /// </summary>
+    private static (NativeQueryValueDescriptor Value, int Length)? ValueAt(
+        string name, string text, int start, IReadOnlyList<NativeQueryValueDescriptor> declared)
+    {
+        if (text[start] != '@')
+        {
+            return null;
+        }
+
+        var context = text.AsSpan(start).StartsWith(Context, StringComparison.OrdinalIgnoreCase);
+        var from = start + (context ? Context.Length : 1);
+        var end = from;
+        while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_'))
+        {
+            end++;
+        }
+
+        var word = text[from..end];
+        var value = declared.FirstOrDefault(v =>
+            context == (v.Kind != NativeQueryValueKind.Parameter)
+            && string.Equals(v.Name, word, context ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase));
+        if (value is null && context)
+        {
+            throw Refuse(
+                name,
+                $"it reads @ctx.{word}, which isn't declared. Declare it with Context(\"{word}\", …), or with "
+                + $"ContextList(\"{word}\", …) where it is a list.");
+        }
+
+        return value is null ? null : (value, end - start);
+    }
+
+    /// <summary>The first <c>@name</c> of the text that isn't one of its values, as the host may have meant it to be.</summary>
+    private static string? Undeclared(NativeQueryDescriptor query)
+    {
+        foreach (var piece in query.Text)
+        {
+            for (var i = 0; i < piece.Length;)
+            {
+                var past = SentSql.Skip(piece, i, out _);
+                if (past > i)
+                {
+                    i = past;
+                    continue;
+                }
+
+                if (piece[i] == '@' && (i == 0 || !IsPartOfName(piece[i - 1])) && Name().Match(piece, i) is { Success: true } name)
+                {
+                    return name.Value;
+                }
+
+                i++;
+            }
+        }
+
+        return null;
+    }
+
+    [GeneratedRegex(@"\G@[A-Za-z_]\w*")]
+    private static partial Regex Name();
+
+    private const string Context = "@ctx.";
+
+    private static string Written(NativeQueryValueDescriptor value) =>
+        (value.Kind == NativeQueryValueKind.Parameter ? "@" : Context) + value.Name;
 
     private static bool IsPartOfName(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' or '@' or ':';
 
@@ -120,20 +253,20 @@ internal static partial class AdoNativeQuery
     /// query for it, and PostgreSQL then lets a stray <c>$1</c> by.
     /// </remarks>
     public static IReadOnlyList<ColumnDescriptor> Describe(
-        DbConnection connection, string name, string text, DialectProfileDescriptor profile)
+        DbConnection connection, string name, NativeQueryDescriptor query, DialectProfileDescriptor profile)
     {
         var from = new StringBuilder(" FROM ");
-        AppendFrom(from, text, name, profile);
+        AppendFrom(from, query, name, profile);
 
         IReadOnlyList<Described> described;
         HashSet<string> differing;
         try
         {
             described = Is(profile, "duckdb")
-                ? FromDuckDb(connection, "DESCRIBE SELECT *" + from)
-                : FromReader(connection, "SELECT *" + from + NoRows(profile), profile);
+                ? FromDuckDb(connection, "DESCRIBE SELECT *" + from, query, profile)
+                : FromReader(connection, "SELECT *" + from + NoRows(profile), query, profile);
             differing = AdoDiscovery.IsPostgres(profile)
-                ? PostgresCollationsApart(connection, described, from.ToString(), profile)
+                ? PostgresCollationsApart(connection, described, from.ToString(), query, profile)
                 : [];
         }
         catch (Exception failure) when (failure is DbException or InvalidOperationException or NotSupportedException)
@@ -142,7 +275,10 @@ internal static partial class AdoNativeQuery
                 ChalkErrorCodes.InvalidNativeQuery,
                 $"native query '{name}'",
                 $"the database refused it: {failure.Message.TrimEnd().TrimEnd('.')}. ChalkQL sends it in brackets inside a "
-                + "SELECT, so it must be one query and nothing else: SHOW, CALL, EXEC and a change to data can't be.",
+                + "SELECT, so it must be one query and nothing else: SHOW, CALL, EXEC and a change to data can't be."
+                + (Undeclared(query) is { } word
+                    ? $" It names {word}, which isn't declared: if a statement passes it, declare it with Parameter."
+                    : string.Empty),
                 failure);
         }
 
@@ -203,11 +339,11 @@ internal static partial class AdoNativeQuery
     /// DuckDB's own description, which runs nothing and is exact. Its .NET driver gives a DECIMAL no
     /// scale when there are no rows, and its ODBC driver calls one an <c>INT64</c>.
     /// </summary>
-    private static List<Described> FromDuckDb(DbConnection connection, string sql)
+    private static List<Described> FromDuckDb(
+        DbConnection connection, string sql, NativeQueryDescriptor query, DialectProfileDescriptor profile)
     {
         List<Described> columns = [];
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
+        using var command = Asking(connection, sql, query, profile);
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -219,11 +355,11 @@ internal static partial class AdoNativeQuery
         return columns;
     }
 
-    private static List<Described> FromReader(DbConnection connection, string sql, DialectProfileDescriptor profile)
+    private static List<Described> FromReader(
+        DbConnection connection, string sql, NativeQueryDescriptor query, DialectProfileDescriptor profile)
     {
         List<Described> columns = [];
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
+        using var command = Asking(connection, sql, query, profile);
         using var reader = command.ExecuteReader();
         var schema = reader.GetSchemaTable();
         for (var i = 0; i < reader.FieldCount; i++)
@@ -293,7 +429,11 @@ internal static partial class AdoNativeQuery
     /// in ChalkQL, as it does for a discovered table's.
     /// </summary>
     private static HashSet<string> PostgresCollationsApart(
-        DbConnection connection, IReadOnlyList<Described> columns, string from, DialectProfileDescriptor profile)
+        DbConnection connection,
+        IReadOnlyList<Described> columns,
+        string from,
+        NativeQueryDescriptor query,
+        DialectProfileDescriptor profile)
     {
         HashSet<string> apart = new(StringComparer.OrdinalIgnoreCase);
         List<string> text = [];
@@ -331,8 +471,7 @@ internal static partial class AdoNativeQuery
         }
 
         sql.Append(" FROM (SELECT 1) AS chalk_row LEFT JOIN (SELECT *").Append(from).Append(") AS chalk_query ON false");
-        using var command = connection.CreateCommand();
-        command.CommandText = sql.ToString();
+        using var command = Asking(connection, sql.ToString(), query, profile);
         using var reader = command.ExecuteReader();
         if (reader.Read())
         {

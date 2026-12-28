@@ -288,7 +288,7 @@ public final class DescriptorExpressions {
     List<RexNode> converted =
         converter.convert(
             exprs,
-            relOptTable.getQualifiedName(),
+            chalk.planner.plan.rel.CalledRelOptTable.declaredName(relOptTable),
             parents,
             table.schemaName() + "." + table.tableName());
 

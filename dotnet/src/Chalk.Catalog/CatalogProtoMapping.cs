@@ -235,6 +235,62 @@ internal static class CatalogProtoMapping
         return message;
     }
 
+    private static NativeQuery ToProto(NativeQueryDescriptor query)
+    {
+        var message = new NativeQuery();
+        message.Text.AddRange(query.Text);
+        message.Parameters.AddRange(query.Parameters.Select(ToProto));
+        foreach (var value in query.Values)
+        {
+            var written = new Chalk.Ir.NativeQueryValue { Type = value.Type.ToProto() };
+            switch (value.Kind)
+            {
+                case NativeQueryValueKind.Context:
+                    written.ContextScalar = value.Name;
+                    break;
+                case NativeQueryValueKind.ContextList:
+                    written.ContextList = value.Name;
+                    break;
+                default:
+                    // The validator has refused one that names no parameter.
+                    written.Parameter = (uint)query.Parameters.TakeWhile(p => !Named(p, value)).Count();
+                    break;
+            }
+
+            message.Values.Add(written);
+        }
+
+        return message;
+
+        static bool Named(ParameterDescriptor parameter, NativeQueryValueDescriptor value) =>
+            string.Equals(parameter.Name, value.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static NativeQueryDescriptor FromProto(NativeQuery message) => new()
+    {
+        Text = [.. message.Text],
+        Parameters = [.. message.Parameters.Select(FromProto)],
+        Values =
+        [
+            .. message.Values.Select(v => new NativeQueryValueDescriptor
+            {
+                Kind = v.KindCase switch
+                {
+                    Chalk.Ir.NativeQueryValue.KindOneofCase.ContextScalar => NativeQueryValueKind.Context,
+                    Chalk.Ir.NativeQueryValue.KindOneofCase.ContextList => NativeQueryValueKind.ContextList,
+                    _ => NativeQueryValueKind.Parameter,
+                },
+                Name = v.KindCase switch
+                {
+                    Chalk.Ir.NativeQueryValue.KindOneofCase.ContextScalar => v.ContextScalar,
+                    Chalk.Ir.NativeQueryValue.KindOneofCase.ContextList => v.ContextList,
+                    _ => message.Parameters[(int)v.Parameter].Name,
+                },
+                Type = ChalkType.FromProto(v.Type),
+            }),
+        ],
+    };
+
     private static FunctionDescriptor FromProto(IrFunctionDescriptor message) => new()
     {
         Name = message.Name,
@@ -345,7 +401,7 @@ internal static class CatalogProtoMapping
 
         if (table.NativeQuery is { } nativeQuery)
         {
-            message.NativeQuery = nativeQuery;
+            message.NativeQuery = ToProto(nativeQuery);
         }
 
         message.Columns.AddRange(table.Columns.Select(c => new Column
@@ -535,7 +591,7 @@ internal static class CatalogProtoMapping
     {
         Name = message.Name,
         RemoteName = message.RemoteName.Count == 0 ? null : string.Join('.', message.RemoteName),
-        NativeQuery = message.NativeQuery.Length == 0 ? null : message.NativeQuery,
+        NativeQuery = message.NativeQuery is null ? null : FromProto(message.NativeQuery),
         RowCount = message.RowCount,
         RowCountKind = message.RowCountKind,
         CostProfile = FromProto(message.CostProfile),

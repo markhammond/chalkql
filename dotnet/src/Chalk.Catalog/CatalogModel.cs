@@ -273,10 +273,10 @@ public sealed class TableDescriptor
 
     /// <summary>
     /// The query this table is, in the source's own SQL, or null for a table the source has. SQL sent
-    /// to the source reads the table from the text in brackets, exactly as it is here. Never set
-    /// beside <see cref="RemoteName"/>.
+    /// to the source reads the table from the text in brackets. Never set beside
+    /// <see cref="RemoteName"/>.
     /// </summary>
-    public string? NativeQuery { get; init; }
+    public NativeQueryDescriptor? NativeQuery { get; init; }
 
     public required IReadOnlyList<ColumnDescriptor> Columns { get; init; }
 

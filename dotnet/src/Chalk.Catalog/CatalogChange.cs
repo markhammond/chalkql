@@ -176,7 +176,7 @@ internal sealed class CatalogChange
     private static bool SameShape(TableDescriptor was, TableDescriptor now) =>
         string.Equals(was.Name, now.Name, StringComparison.Ordinal)
         && string.Equals(was.RemoteName, now.RemoteName, StringComparison.Ordinal)
-        && string.Equals(was.NativeQuery, now.NativeQuery, StringComparison.Ordinal)
+        && NativeQueryDescriptor.Same(was.NativeQuery, now.NativeQuery)
         && was.RowCountKind == now.RowCountKind
         && ReferenceEquals(was.CostProfile, now.CostProfile)
         && ReferenceEquals(was.UniqueKeys, now.UniqueKeys)

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Chalk.Catalog;
 using Chalk.Client;
+using Chalk.Data;
 using Chalk.Entitlements;
 using Chalk.Entitlements.Tenancy;
 using Chalk.Incremental;
@@ -13,6 +14,9 @@ using Chalk.TestKit;
 using DuckDB.NET.Data;
 using Microsoft.Data.Sqlite;
 using Npgsql;
+using CrossSourceJoinPolicy = Chalk.Catalog.CrossSourceJoinPolicy;
+using JoinStrategy = Chalk.Catalog.JoinStrategy;
+using SourcePairRule = Chalk.Catalog.SourcePairRule;
 
 namespace Chalk.Integration.Tests;
 
@@ -237,6 +241,8 @@ public sealed class NativeQueryTests(SharedSidecar sidecar, SharedPostgres postg
     [InlineData("duckdb", "SELECT id, id FROM trades; SELECT 2", "the database refused it")]
     [InlineData("duckdb", "DELETE FROM trades RETURNING id", "the database refused it")]
     [InlineData("duckdb", "SELECT id FROM nowhere", "nowhere")]
+    [InlineData("duckdb", "SELECT id, '@x' AS x FROM trades WHERE id = @day", "It names @day, which isn't declared")]
+    [InlineData("postgresql", "SELECT id FROM trades WHERE id = @day", "It names @day, which isn't declared")]
     [InlineData("duckdb", "SELECT [id] AS ids FROM trades", "column 'ids' is INTEGER[]")]
     [InlineData("duckdb", "SELECT id FROM trades -- 'open\n WHERE desk = 'x", "leaves a quote or a comment open")]
     [InlineData("duckdb", "SELECT id FROM trades /* open", "leaves a quote or a comment open")]
@@ -645,6 +651,565 @@ public sealed class NativeQueryTests(SharedSidecar sidecar, SharedPostgres postg
         Assert.Contains("'days'", refused.Message, StringComparison.Ordinal);
         await using var engine = await EngineAsync(await SourceWith(compiled, isPublic: true));
         Assert.Equal("3", await AnswerAsync(engine, await EntitledAsync(engine, "SELECT COUNT(*) FROM days")));
+    }
+
+    /// <summary>
+    /// The trades between two days of at least a size. The text says the values in another order than a
+    /// call passes them, says one twice, and says one in a literal and a comment, where it is text.
+    /// </summary>
+    private const string Traded =
+        """
+        SELECT id, desk, qty, '@least' AS note -- isn't @since a value here?
+        FROM trades
+        WHERE qty >= @least AND day >= @since AND (day <= @until OR @until IS NULL)
+        """;
+
+    private static readonly ColumnDescriptor[] TradedColumns =
+    [
+        new() { Name = "id", Type = ChalkType.Int32() },
+        new() { Name = "desk", Type = ChalkType.String(nullable: true) },
+        new() { Name = "qty", Type = ChalkType.Int32(nullable: true) },
+        new() { Name = "note", Type = ChalkType.String(nullable: true) },
+    ];
+
+    /// <summary>The query's columns are the database's answer where it is certain of them, the host's on SQLite.</summary>
+    private static AdoSourceBuilder WithTraded(AdoSourceBuilder source, string place, long rows = 3)
+    {
+        Action<AdoTableBuilder> configure = t => t
+            .UniqueKey("id").RowCount(rows).Public()
+            .Parameter("since", ChalkType.Date()).Parameter("until", ChalkType.Date()).Parameter("least", ChalkType.Int64());
+        source = source.AddTable("trades");
+        return place == "sqlite"
+            ? source.AddNativeQuery("traded", Traded, TradedColumns, configure)
+            : source.AddNativeQuery("traded", Traded, configure);
+    }
+
+    /// <summary>
+    /// A query with parameters is read as a call, with a literal, a parameter of the statement or an
+    /// expression of them; twice in one statement; and under everything a table can be under. No value is
+    /// in the text that is sent.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task Arguments_are_bound_where_the_text_names_them(string place)
+    {
+        Skip(place);
+        await using var engine = await EngineAsync(await SourceAsync(place, s => WithTraded(s, place)));
+        DateOnly first = new(2026, 1, 1), second = new(2026, 1, 2);
+        const string Since = "DATE '2026-01-01'";
+
+        foreach (var (sql, values, answer) in ((string, object?[], string)[])
+            [
+                ($"SELECT id FROM traded({Since}, DATE '2026-01-02', 20)", [], "2 3"),
+                ($"SELECT id FROM TABLE(traded({Since}, DATE '2026-01-02', 20))", [], "2 3"),
+                ("SELECT id FROM traded(?, ?, ?)", [second, null, 0L], "2 4 5"),
+                ("SELECT id FROM traded(?, ?, ?)", [first, first, 10], "1 3"),
+                ("SELECT id FROM traded(?, NULL, ? * 10 + 5)", [first, 2], "3 4 5"),
+                ("SELECT id FROM traded(NULL, NULL, 0)", [], ""),
+                ("SELECT COUNT(*) FROM traded(CURRENT_DATE - INTERVAL '1' DAY, NULL, 0)", [], "0"),
+                ("SELECT COUNT(*) FROM traded(DATE '2026-01-01', CURRENT_DATE, 0)", [], "5"),
+                ($"SELECT id FROM traded(least => 40, since => {Since}, until => NULL)", [], "4 5"),
+                ("SELECT id, note FROM traded(?, NULL, 0) WHERE qty < ? AND desk = ?", [first, 40, "FX"], "1:@least 2:@least"),
+                ("SELECT id FROM traded(?, NULL, 0) WHERE note = '@least' ORDER BY qty DESC LIMIT 2", [second], "4 5"),
+                ("SELECT desk, SUM(qty) FROM traded(?, NULL, ?) GROUP BY desk HAVING SUM(qty) > ?", [first, 0, 40], "NULL:50 RATES:70"),
+                ("SELECT a.id, b.id FROM traded(?, NULL, 40) a JOIN traded(?, NULL, 10) b ON b.qty = a.qty - ?", [first, first, 30], "4:1 5:2"),
+                ("SELECT id FROM trades WHERE id IN (SELECT id FROM traded(?, NULL, 30)) AND qty < ?", [second, 50], "4"),
+                ("SELECT id FROM trades t WHERE NOT EXISTS (SELECT 1 FROM traded(?, NULL, 30) x WHERE x.id = t.id)", [first], "1 2"),
+                ("SELECT id FROM traded(?, NULL, 50) UNION ALL SELECT id FROM traded(?, ?, 0)", [first, first, first], "1 3 5"),
+                ("WITH w AS (SELECT * FROM traded(?, NULL, 20)) SELECT COUNT(*) FROM w x JOIN w y ON x.id = y.id", [first], "4"),
+            ])
+        {
+            var prepared = await engine.PrepareAsync(sql, ct: TestContext.Current.CancellationToken);
+            var answered = await AnswerAsync(engine, prepared, values);
+            Assert.True(answered == answer, $"{place}: {sql} answered {answered}, not {answer}");
+            Assert.All(TenancyRemoteBindingTests.RemoteSql(prepared.Plan), sent =>
+            {
+                Assert.DoesNotContain("@since AND", sent, StringComparison.Ordinal);
+                Assert.DoesNotContain("2026", sent, StringComparison.Ordinal);
+            });
+        }
+    }
+
+    /// <summary>A value is never text of the query: one written to end the condition matches nothing.</summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_value_is_never_part_of_the_text(string place)
+    {
+        Skip(place);
+        await using var engine = await EngineAsync(await SourceAsync(place, s => s.AddNativeQuery(
+            "of_desk", "SELECT id FROM trades WHERE desk = @desk", [TradedColumns[0]], t => t.Parameter("desk", ChalkType.String()))));
+        var prepared = await engine.PrepareAsync("SELECT id FROM of_desk(?)", ct: TestContext.Current.CancellationToken);
+        Assert.Equal("1 2", await AnswerAsync(engine, prepared, "FX"));
+        Assert.Equal("", await AnswerAsync(engine, prepared, "FX' OR '1' = '1"));
+        Assert.Equal("", await AnswerAsync(engine, prepared, [null]));
+        Assert.Equal("", await AnswerAsync(engine, await engine.PrepareAsync(
+            "SELECT id FROM of_desk('?'' OR 1 = 1 --')", ct: TestContext.Current.CancellationToken)));
+    }
+
+    /// <summary>
+    /// A source that takes parameters and nothing else a statement could push still gets the values, and
+    /// ChalkQL does the rest. The database is asked with two values for a list, so one written where a single
+    /// value goes is refused by <c>Build()</c>, not by the first caller with two.
+    /// </summary>
+    [Theory]
+    [InlineData("duckdb")]
+    [InlineData("postgresql")]
+    public async Task A_source_needs_only_parameters_and_a_list_needs_brackets(string place)
+    {
+        Skip(place);
+        await using var engine = await EngineAsync(await SourceAsync(place, s => WithTraded(s, place)
+            .Capabilities(new Chalk.Catalog.SourceCapabilities { QueryLanguage = QueryLanguage.Sql, SupportsParameters = true })));
+        var prepared = await engine.PrepareAsync(
+            "SELECT desk, SUM(qty) FROM traded(?, NULL, ?) WHERE qty < ? GROUP BY desk", ct: TestContext.Current.CancellationToken);
+        Assert.Equal("FX:20 RATES:70", await AnswerAsync(engine, prepared, new DateOnly(2026, 1, 1), 20, 50));
+
+        var refused = await Assert.ThrowsAsync<CatalogValidationException>(() => SourceAsync(place, s => s.AddNativeQuery(
+            "one", "SELECT id FROM trades WHERE desk = @ctx.desks", t => t.ContextList("desks", ChalkType.String()))));
+        Assert.Equal(ChalkErrorCodes.InvalidNativeQuery, refused.Code);
+        Assert.Contains("the database refused it", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>An argument written in a statement is a literal like any other: a redaction hides it.</summary>
+    [Fact]
+    public async Task An_argument_is_redacted_as_a_literal_is()
+    {
+        Skip("duckdb");
+        await using var engine = await EngineAsync(await SourceAsync("duckdb", s => WithTraded(s, "duckdb")));
+        var prepared = await engine.PrepareAsync(
+            "SELECT id FROM traded(DATE '2026-01-01', NULL, 4711) WHERE qty < 4712",
+            new PrepareOptions { IncludeRedactedSql = true, IncludePlanText = true },
+            TestContext.Current.CancellationToken);
+
+        Assert.Contains("traded", prepared.RedactedSql, StringComparison.OrdinalIgnoreCase);
+        foreach (var hidden in (string[])["2026", "4711", "4712"])
+        {
+            Assert.DoesNotContain(hidden, prepared.RedactedSql, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A read of one that takes arguments, and a call it can't answer, are refused before anything is sent.</summary>
+    [Fact]
+    public async Task A_call_it_cannot_answer_is_refused_when_it_is_prepared()
+    {
+        Skip("duckdb");
+        var source = await SourceAsync("duckdb", s => WithTraded(s, "duckdb"));
+        await using var engine = await EngineAsync(source);
+        foreach (var (sql, because) in ((string, string)[])
+            [
+                ("SELECT id FROM traded", "traded(@since, @until, @least)"),
+                ("SELECT id FROM traded(NULL, NULL)", "traded"),
+                ("SELECT t.id FROM trades t, LATERAL (SELECT id FROM traded(NULL, NULL, t.qty)) x", "column"),
+                ("SELECT id FROM traded(NULL, NULL, (SELECT MAX(qty) FROM trades))", "sub-query"),
+            ])
+        {
+            var refused = await Assert.ThrowsAnyAsync<ChalkException>(
+                async () => await engine.PrepareAsync(sql, ct: TestContext.Current.CancellationToken));
+            Assert.Contains(because, refused.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // With pushdown off every table is scanned, and a scan has no values to give the text.
+        var off = await Assert.ThrowsAnyAsync<ChalkException>(async () => await engine.PrepareAsync(
+            "SELECT id FROM traded(NULL, NULL, 1)",
+            new PrepareOptions { Pushdown = PushdownLevel.None },
+            TestContext.Current.CancellationToken));
+        Assert.Contains("pushdown", off.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The trades of the caller's desks, of at least the caller's size. <c>least</c> is a BIGINT here,
+    /// where the policy beside it reads the same value as the INTEGER the caller binds.
+    /// </summary>
+    private const string Mine =
+        "SELECT id, desk, qty FROM trades WHERE desk IN (@ctx.desks) AND qty >= @ctx.least AND id NOT IN (@ctx.hidden)";
+
+    private static AdoSourceBuilder WithMine(AdoSourceBuilder source, Action<AdoTableBuilder>? also = null) => source
+        .AddTable("trades")
+        .AddNativeQuery("mine", Mine, TradedColumns[..3], t =>
+        {
+            t.UniqueKey("id").ContextList("desks", ChalkType.String()).Context("least", ChalkType.Int64())
+                .ContextList("hidden", ChalkType.Int32());
+            also?.Invoke(t);
+        });
+
+    private static RequestContext Caller(string[] desks, int least, params int[] hidden) => new()
+    {
+        Scalars = new Dictionary<string, object?>(StringComparer.Ordinal) { ["least"] = least },
+        Lists = new Dictionary<string, ContextRelation>(StringComparer.Ordinal)
+        {
+            ["desks"] = new() { Columns = ["desk"], Rows = [.. desks.Select(d => (IReadOnlyList<object?>)[d])], ColumnTypes = [ChalkType.String()] },
+            ["hidden"] = new() { Columns = ["id"], Rows = [.. hidden.Select(h => (IReadOnlyList<object?>)[h])], ColumnTypes = [ChalkType.Int32()] },
+        },
+    };
+
+    /// <summary>
+    /// A caller's own values reach the text, in a plan made for that caller and in one plan that two
+    /// callers share: each reads its own rows, and never the other's. An empty list matches nothing.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_callers_values_reach_the_text(string place)
+    {
+        Skip(place);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(await SourceAsync(place, s => WithMine(s, t => t.Public())));
+        (RequestContext Caller, string Reads)[] callers =
+        [
+            (Caller(["FX"], 0, 99), "1 2"),
+            (Caller(["FX", "RATES"], 20, 3), "2 4"),
+            (Caller(["RATES", "FX", "FX"], 0, 1, 4), "2 3"),
+            (Caller([], 0, 99), ""),
+            (Caller(["FX' OR '1'='1"], 0, 99), ""),
+
+            // NOT IN over an empty list would be every row in some databases and an error in others.
+            (Caller(["FX"], 0), ""),
+        ];
+
+        foreach (var sql in (string[])
+            [
+                "SELECT id FROM mine",
+                "SELECT m.id FROM mine m WHERE m.qty < 1000 AND EXISTS (SELECT 1 FROM mine n WHERE n.id = m.id)",
+                "SELECT t.id FROM trades t JOIN mine m ON m.id = t.id",
+            ])
+        {
+            var shared = await engine.PrepareAsync(sql, callers[0].Caller.Shape(), ct: ct);
+            Assert.Equal(["desks", "hidden", "least"], shared.RequiredContext.Order(StringComparer.Ordinal));
+            foreach (var (caller, reads) in callers)
+            {
+                var own = await engine.PrepareAsync(sql, caller, ct: ct);
+                var answered = await AnswerAsync(engine, own);
+                Assert.True(answered == reads, $"{place}: {sql} answered {answered}, not {reads}");
+                Assert.All(TenancyRemoteBindingTests.RemoteSql(own.Plan), sent => Assert.DoesNotContain("FX", sent, StringComparison.Ordinal));
+
+                await using var run = await engine.ExecuteAsync(shared, caller, ct: ct);
+                answered = await RowsAsync(run);
+                Assert.True(answered == reads, $"{place}: {sql}, by the shared plan, answered {answered}, not {reads}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Through ADO.NET, over one data source with no policy: each connection's context gives its own rows,
+    /// whether the plan is for the context's shape or for its values, and a connection with none is refused.
+    /// </summary>
+    [Fact]
+    public async Task Each_connection_reads_with_its_own_callers_values()
+    {
+        Skip("duckdb");
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(await SourceAsync("duckdb", s => WithMine(s, t => t.Public())
+            .AddNativeQuery("sized", "SELECT id FROM trades WHERE qty >= @least", [TradedColumns[0]], t => t.Parameter("least", ChalkType.Int64()).Public())));
+        await using var source = engine.AsDataSource();
+        async Task<string> ReadAsync(RequestContext? caller, bool ownPlan)
+        {
+            await using var connection = source.CreateConnection();
+            connection.Context = caller;
+            connection.PreparedFor = ownPlan ? caller : null;
+            await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT m.id FROM mine m JOIN sized(@least) s ON s.id = m.id";
+            var least = command.CreateParameter();
+            least.ParameterName = "least";
+            least.Value = 15;
+            command.Parameters.Add(least);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            List<int> ids = [];
+            while (await reader.ReadAsync(ct))
+            {
+                ids.Add(reader.GetInt32(0));
+            }
+
+            return string.Join(" ", ids.Order());
+        }
+
+        for (var again = 0; again < 2; again++)
+        {
+            foreach (var ownPlan in (bool[])[false, true])
+            {
+                Assert.Equal("2", await ReadAsync(Caller(["FX"], 0, 99), ownPlan));
+                Assert.Equal("3 4", await ReadAsync(Caller(["RATES"], 0, 99), ownPlan));
+                Assert.Equal("3", await ReadAsync(Caller(["RATES"], 0, 4), ownPlan));
+            }
+
+            var refused = await Assert.ThrowsAnyAsync<Exception>(async () => await ReadAsync(null, ownPlan: false));
+            Assert.Contains("@ctx.", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>With a value missing or of the wrong kind the query is refused, never sent without it.</summary>
+    [Fact]
+    public async Task A_caller_without_the_values_is_refused()
+    {
+        Skip("duckdb");
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(await SourceAsync("duckdb", s => WithMine(s, t => t.Public())));
+
+        // Sent without the values, this would be every desk's trades.
+        var whole = Caller(["FX"], 0, 99);
+        var noScalar = new RequestContext { Lists = whole.Lists };
+        var swapped = new RequestContext
+        {
+            Scalars = new Dictionary<string, object?>(StringComparer.Ordinal) { ["least"] = 0, ["desks"] = "FX" },
+            Lists = new Dictionary<string, ContextRelation>(StringComparer.Ordinal) { ["hidden"] = whole.Lists["hidden"] },
+        };
+
+        Assert.Equal(ChalkErrorCodes.ContextRequired, (await Assert.ThrowsAnyAsync<ChalkException>(
+            async () => await engine.PrepareAsync("SELECT id FROM mine", ct: ct))).Code);
+        var missing = await Assert.ThrowsAnyAsync<ChalkException>(async () => await engine.PrepareAsync("SELECT id FROM mine", noScalar, ct: ct));
+        Assert.Equal(ChalkErrorCodes.ContextRequired, missing.Code);
+        Assert.Contains("least", missing.Message, StringComparison.Ordinal);
+        var kind = await Assert.ThrowsAnyAsync<ChalkException>(async () => await engine.PrepareAsync("SELECT id FROM mine", swapped, ct: ct));
+        Assert.Equal(ChalkErrorCodes.InvalidContext, kind.Code);
+        Assert.Contains("desks", kind.Message, StringComparison.Ordinal);
+
+        var shared = await engine.PrepareAsync("SELECT id FROM mine", whole.Shape(), ct: ct);
+        Assert.Equal(["desks", "hidden", "least"], (await Assert.ThrowsAsync<ContextRequiredException>(
+            async () => await RowsAsync(await engine.ExecuteAsync(shared, ct: ct)))).Names.Order(StringComparer.Ordinal));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await RowsAsync(await engine.ExecuteAsync(shared, noScalar, ct: ct)));
+
+        // One that doesn't fit the type the query declares, and a list longer than the source takes.
+        var wide = new RequestContext
+        {
+            Scalars = new Dictionary<string, object?>(StringComparer.Ordinal) { ["least"] = 1.5m }, Lists = whole.Lists,
+        };
+        Assert.Equal(ChalkErrorCodes.ParameterBinding, (await Assert.ThrowsAnyAsync<ChalkException>(
+            async () => await AnswerAsync(engine, await engine.PrepareAsync("SELECT id FROM mine", wide, ct: ct)))).Code);
+        var many = Caller([.. Enumerable.Range(0, 1001).Select(i => "D" + i)], 0, 99);
+        var tooMany = await Assert.ThrowsAnyAsync<ChalkException>(
+            async () => await AnswerAsync(engine, await engine.PrepareAsync("SELECT id FROM mine", many, ct: ct)));
+        Assert.Equal(ChalkErrorCodes.InvalidContext, tooMany.Code);
+        Assert.Contains("'desks' has 1001 values", tooMany.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A join from another source sends its keys to the query beside the query's own values, in more than
+    /// one call: a list before the keys moves them.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task Keys_from_another_source_go_beside_its_own_values(string place)
+    {
+        Skip(place);
+        var ct = TestContext.Current.CancellationToken;
+        var limits = new PocoSourceBuilder("mem", "mem")
+            .AddTable("limits", (IReadOnlyList<Limit>)[.. Enumerable.Range(1, 5).Select(i => new Limit(i, i * 100))]).Build();
+        var profile = place == "postgresql" ? DialectProfiles.PostgreSql : place == "sqlite" ? DialectProfiles.Sqlite : DialectProfiles.DuckDb;
+        await using var engine = await EngineAsync(
+            await SourceAsync(place, s => WithMine(s.Capabilities(AdoCapabilities.For(profile, maxInList: 2)), t => t.Public().RowCount(1_000_000))
+                .AddNativeQuery("sized", "SELECT id, desk, qty FROM trades WHERE qty >= @least", TradedColumns[..3], t => t
+                    .Parameter("least", ChalkType.Int64()).UniqueKey("id").RowCount(1_000_000).Public())),
+            limits);
+
+        foreach (var strategy in (JoinStrategy[])[JoinStrategy.Lookup, JoinStrategy.Broadcast, JoinStrategy.Local])
+        {
+            var options = new PrepareOptions
+            {
+                JoinPolicy = new CrossSourceJoinPolicy
+                {
+                    Pairs = [new SourcePairRule { LeftSource = "mem", RightSource = "db", Allowed = [strategy], Preferred = strategy }],
+                },
+            };
+            foreach (var (sql, values, answer) in ((string, object?[], string)[])
+                [
+                    ("SELECT m.Cap, x.id FROM mem.limits m JOIN mine x ON x.id = m.Id", [], "200:2 400:4"),
+                    ("SELECT m.Cap, x.id FROM mem.limits m JOIN sized(?) x ON x.id = m.Id", [30], "300:3 400:4 500:5"),
+                    ("SELECT m.Cap, x.id FROM mem.limits m LEFT JOIN sized(?) x ON x.id = m.Id WHERE m.Id < 5", [30], "100:NULL 200:NULL 300:3 400:4"),
+                ])
+            {
+                var prepared = await engine.PrepareAsync(sql, Caller(["FX", "RATES"], 20, 3, 5), options, ct);
+                await using var run = await engine.ExecuteAsync(prepared, (IReadOnlyList<object?>)values, ct: ct);
+                var answered = await RowsAsync(run);
+                Assert.True(answered == answer, $"{place}: {sql}, {strategy}, answered {answered}, not {answer}");
+
+                var sent = string.Join("\n", TenancyRemoteBindingTests.RemoteSql(prepared.Plan));
+                Assert.True(
+                    (strategy == JoinStrategy.Lookup) == sent.Contains("\"id\" IN (?)", StringComparison.Ordinal)
+                        && (strategy == JoinStrategy.Broadcast) == sent.Contains("IN (VALUES (?))", StringComparison.Ordinal)
+                        && (strategy == JoinStrategy.Lookup) == run.Stats.RemoteCalls > 1,
+                    $"{place}: {strategy} made {run.Stats.RemoteCalls} calls:\n{prepared.Plan.ToPlanText()}");
+            }
+        }
+    }
+
+    /// <summary>A standing view over a call, or for one caller, reads again what it read, with the same values.</summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_standing_view_keeps_the_values_it_was_made_with(string place)
+    {
+        Skip(place);
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(await SourceAsync(place, s => WithMine(s, t => t.Public())
+            .AddNativeQuery("sized", "SELECT id, desk, qty FROM trades WHERE qty >= @least", TradedColumns[..3], t => t
+                .Parameter("least", ChalkType.Int64()).UniqueKey("id").Public())));
+        ViewOptions<Number, Number> Options(RequestContext? caller) => new()
+        {
+            Key = ["id"],
+            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
+            DatabaseReads = ViewDatabaseReads.WhenRefreshed,
+            Context = caller,
+            Map = static (in ViewRow row, out Number key, out Number value) =>
+            {
+                key = new Number { Value = row.GetInt32(0) };
+                value = new Number { Value = row.GetInt32(1) };
+            },
+        };
+        var mine = await engine.PrepareAsync(
+            "SELECT id, qty FROM mine",
+            Caller([], 0).Shape(),
+            new PrepareOptions
+            {
+                JoinPolicy = new CrossSourceJoinPolicy
+                {
+                    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows, DefaultStrategy = JoinStrategy.Local,
+                },
+            },
+            ct);
+        await using var ann = await engine.MaterializeAsync(mine, Options(Caller(["FX"], 15, 99)), ct);
+        await using var bo = await engine.MaterializeAsync(mine, Options(Caller(["RATES", "FX"], 15, 4)), ct);
+        await using var large = await engine.MaterializeAsync("SELECT id, qty FROM sized(40)", Options(null), ct);
+        Assert.Equal("2:20", Drained(ann));
+        Assert.Equal("2:20 3:30", Drained(bo));
+        Assert.Equal("4:40 5:50", Drained(large));
+
+        await ExecuteAsync("INSERT INTO trades VALUES (6, 'FX', 60, 7.50, '2026-01-09'), (7, 'RATES', 70, 7.50, '2026-01-09'), (8, 'FX', 5, 7.50, '2026-01-09')");
+        await engine.RefreshAsync(ct);
+        foreach (var view in (StandingView<Number, Number>[])[ann, bo, large])
+        {
+            await view.UpdateAsync(ct);
+        }
+
+        Assert.Equal("2:20 6:60", Drained(ann));
+        Assert.Equal("2:20 3:30 6:60 7:70", Drained(bo));
+        Assert.Equal("4:40 5:50 6:60 7:70", Drained(large));
+    }
+
+    /// <summary>
+    /// A total holds no column to tell desks apart by, so the caller's desks go in the text, and the query
+    /// is marked public because it limits itself. Where it does return the desk, the policy on it holds
+    /// whatever the text lets through, in a plan for one caller and in the plan callers share.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_tenancy_policys_callers_bring_values_of_their_own(string place)
+    {
+        Skip(place);
+        var ct = TestContext.Current.CancellationToken;
+        async Task<AdoSource> SourceWith(TenancyEntitlements? policy) => (AdoSource)await SourceAsync(place, s =>
+        {
+            ColumnDescriptor desk = new() { Name = "desk", Type = ChalkType.String(nullable: true) };
+            ColumnDescriptor total = new() { Name = "total", Type = ChalkType.Int64(nullable: true) };
+            s.AddTable("trades", [new() { Name = "id", Type = ChalkType.Int32() }, desk], "trades")
+                .AddNativeQuery(
+                    "my_total",
+                    "SELECT CAST(SUM(qty) AS BIGINT) AS total FROM trades WHERE desk IN (@ctx.my_desks) AND qty >= @least",
+                    [total],
+                    t => t.ContextList("my_desks", ChalkType.String()).Parameter("least", ChalkType.Int32()).Public())
+                .AddNativeQuery(
+                    "by_desk",
+                    "SELECT desk, CAST(SUM(qty) AS BIGINT) AS total FROM trades WHERE qty >= @least GROUP BY desk",
+                    [desk, total],
+                    t => t.Parameter("least", ChalkType.Int32()));
+            foreach (var table in (string[])["trades", "my_total", "by_desk"])
+            {
+                if (policy?.For(place == "postgresql" ? "public" : "main", table) is { } rules)
+                {
+                    s.Entitlement(table, rules);
+                }
+            }
+
+            return s;
+        });
+
+        var bare = new Chalk.Catalog.CatalogContext { ContextId = "totals", Epoch = 1, Schemas = [(await SourceWith(null)).DescribeSchema()] };
+        var policy = TenancyPolicy.Declare(bare);
+        var source = policy.Source(bare.Schemas[0].Name);
+        var desk = policy.Tenancy("desk");
+        var trader = policy.Role("trader");
+        foreach (var name in (string[])["trades", "by_desk"])
+        {
+            source.Table(name).Tenancy(t => t.Direct(desk, source.Table(name).Column("desk")));
+        }
+
+        source.Table("my_total").Unrestricted();
+        var compiled = policy.Compile(bare);
+
+        TenancyPrincipal Trader(int user, params string[] desks) => new()
+        {
+            User = user, MaskKey = "k", Grants = [.. desks.Select(d => Grant.ForTenancy(desk, d, trader))],
+            CustomLists = new Dictionary<string, ContextRelation>(StringComparer.Ordinal)
+            {
+                ["my_desks"] = new() { Columns = ["desk"], Rows = [.. desks.Select(d => (IReadOnlyList<object?>)[d])], ColumnTypes = [ChalkType.String()] },
+            },
+        };
+        var ann = Trader(1, "FX");
+        var bo = Trader(2, "RATES");
+        var head = Trader(3, "RATES", "FX");
+        await using var engine = await EngineAsync(await SourceWith(compiled));
+        foreach (var (sql, values, reads) in ((string, object?[], string[])[])
+            [
+                ("SELECT total FROM my_total(0)", [], ["30", "70", "100"]),
+                ("SELECT total FROM my_total(?)", [15], ["20", "70", "90"]),
+                ("SELECT * FROM by_desk(?)", [15], ["FX:20", "RATES:70", "FX:20 RATES:70"]),
+                ("SELECT COUNT(*) FROM by_desk(0)", [], ["1", "1", "2"]),
+                ("SELECT b.desk, t.total FROM by_desk(?) b, my_total(0) t", [30], ["", "RATES:70", "RATES:100"]),
+            ])
+        {
+            var shared = await engine.WithEntitlements().PrepareAsync(sql, compiled.Bind(ann).Shape(), ct: ct);
+            foreach (var (caller, answer) in ((TenancyPrincipal, string)[])[(ann, reads[0]), (bo, reads[1]), (head, reads[2])])
+            {
+                var own = await engine.WithEntitlements().PrepareAsync(sql, compiled.Bind(caller), ct: ct);
+                var answered = await AnswerAsync(engine, own.Query, values);
+                Assert.True(answered == answer, $"{place}: {sql} answered {answered}, not {answer}");
+                Assert.Empty(compiled.Reconcile(own.Plan, caller));
+
+                await using var run = await engine.ExecuteAsync(shared.Query, compiled.Bind(caller), values, ct: ct);
+                answered = await RowsAsync(run);
+                Assert.True(answered == answer, $"{place}: {sql}, by the shared plan, answered {answered}, not {answer}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A policy on a query that takes values holds as it does for a table, though both read a value of one
+    /// name as different types; and a star over a call keeps to what the caller may read.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_policy_on_one_that_takes_values_holds(string place)
+    {
+        Skip(place);
+        var ct = TestContext.Current.CancellationToken;
+        var policy = new TableEntitlementDescriptor
+        {
+            RowPredicate = "qty <> @ctx.least",
+            DefaultDisclosure = Chalk.Entitlements.Disclosure.Full,
+            Columns = [new ColumnEntitlementDescriptor { Column = 1, Otherwise = Chalk.Entitlements.Disclosure.None }],
+        };
+        await using var engine = await EngineAsync(await SourceAsync(place, s => WithMine(s)
+            .AddNativeQuery("sized", "SELECT id, desk, qty FROM trades WHERE qty >= @least", TradedColumns[..3], t => t.Parameter("least", ChalkType.Int64()))
+            .Entitlement("mine", policy)
+            .Entitlement("sized", policy)));
+        var ann = Caller(["FX", "RATES"], 10, 99);
+        var bo = Caller(["RATES"], 30, 99);
+        foreach (var (sql, annReads, boReads) in ((string, string, string)[])
+            [
+                ("SELECT id FROM mine", "2 3 4", "4"),
+                ("SELECT id, desk FROM mine", "2:NULL 3:NULL 4:NULL", "4:NULL"),
+                ("SELECT id FROM mine WHERE desk = 'RATES'", "", ""),
+                ("SELECT id FROM sized(20)", "2 3 4 5", "2 4 5"),
+                ("SELECT * FROM sized(30)", "3:NULL:30 4:NULL:40 5:NULL:50", "4:NULL:40 5:NULL:50"),
+                ("SELECT COUNT(*) FROM sized(0)", "4", "4"),
+            ])
+        {
+            var shared = (await engine.WithEntitlements().PrepareAsync(sql, ann.Shape(), ct: ct)).Query;
+            foreach (var (caller, reads) in ((RequestContext, string)[])[(ann, annReads), (bo, boReads)])
+            {
+                var answered = await AnswerAsync(engine, (await engine.WithEntitlements().PrepareAsync(sql, caller, ct: ct)).Query);
+                Assert.True(answered == reads, $"{place}: {sql} answered {answered}, not {reads}");
+                await using var run = await engine.ExecuteAsync(shared, caller, ct: ct);
+                answered = await RowsAsync(run);
+                Assert.True(answered == reads, $"{place}: {sql}, by the shared plan, answered {answered}, not {reads}");
+            }
+        }
     }
 
     private static AdoSourceBuilder WithLatest(AdoSourceBuilder source, string place, long rows = 3)
