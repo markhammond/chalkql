@@ -1167,7 +1167,8 @@ var source = OdbcSources.Builder("sales", "Driver={PostgreSQL};Servername=…;Da
 ```
 
 - **Keep the session in UTC.** ODBC gives a zoned timestamp without its zone. `Build()` checks, and
-  refuses a session in another zone. For PostgreSQL, add `ConnSettings={SET TIME ZONE 'UTC'}`.
+  refuses a session in another zone. For PostgreSQL, add `ConnSettings={SET TIME ZONE 'UTC'}`. For
+  DuckDB, start the process with `TZ=UTC`: its driver uses the machine's zone, not the session's.
 - **Set time limits on the connection or the pool, as elsewhere.** ChalkQL turns off the provider's own
   30 seconds, which PostgreSQL's driver would otherwise set over the server's `statement_timeout`.
 - **Read a large PostgreSQL result in parts.** Add `UseDeclareFetch=1;Fetch=10000`. Without it,

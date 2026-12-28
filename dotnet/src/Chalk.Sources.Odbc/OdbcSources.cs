@@ -35,7 +35,7 @@ public static class OdbcSources
     /// <param name="connectionString">
     /// An ODBC connection string, passed to every connection the source opens. It must leave the session
     /// in UTC, which <c>Build()</c> checks: ODBC gives a zoned timestamp in the session's zone and doesn't
-    /// say which.
+    /// say which. DuckDB's driver uses the machine's zone instead, so start the process with <c>TZ=UTC</c>.
     /// </param>
     /// <param name="profile">The database's dialect, such as <see cref="DialectProfiles.PostgreSql"/>.</param>
     /// <param name="schemaName">The SQL schema ChalkQL addresses these tables in.</param>

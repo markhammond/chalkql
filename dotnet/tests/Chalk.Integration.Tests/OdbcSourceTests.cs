@@ -20,7 +20,8 @@ namespace Chalk.Integration.Tests;
 /// <summary>
 /// A database behind its ODBC driver, read through <see cref="OdbcSources"/>, beside the same tables
 /// through the database's own .NET driver. Skipped unless <c>CHALK_TEST_POSTGRES_ODBC</c> or
-/// <c>CHALK_TEST_DUCKDB_ODBC</c> names the driver, as <c>odbcinst.ini</c> has it, or its path.
+/// <c>CHALK_TEST_DUCKDB_ODBC</c> names the driver, as <c>odbcinst.ini</c> has it, or its path. DuckDB's
+/// also needs <c>TZ=UTC</c> where the machine is in another zone.
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class OdbcSourceTests(SharedSidecar sidecar, SharedPostgres postgres)
@@ -129,6 +130,21 @@ public sealed class OdbcSourceTests(SharedSidecar sidecar, SharedPostgres postgr
             () => Source(Db.PostgreSql, odbc: true, settings: $";ConnSettings={{SET TIME ZONE '{zone}'}}"));
 
         Assert.Contains($"it isn't in UTC: noon UTC arrives as {noon}", refusal.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// DuckDB's driver gives a zoned timestamp in the machine's zone, whatever the session's, so the refusal
+    /// names what helps: the process's own zone.
+    /// </summary>
+    [Fact]
+    public void Duckdb_outside_utc_is_refused_naming_the_process_s_zone()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Driver(Db.DuckDb)), $"set {Variable(Db.DuckDb)} to the ODBC driver's name");
+        Assert.SkipWhen(MachineIsInUtc, "this machine, or TZ, is in UTC");
+
+        var refusal = Assert.Throws<CatalogValidationException>(() => Source(Db.DuckDb, odbc: true));
+
+        Assert.Contains("TZ=UTC", refusal.Message, StringComparison.Ordinal);
     }
 
     /// <summary>Keys looked up from another source reach the database typed, not as text.</summary>
@@ -291,12 +307,17 @@ public sealed class OdbcSourceTests(SharedSidecar sidecar, SharedPostgres postgr
 
     public static TheoryData<Db> Databases() => [Db.PostgreSql, Db.DuckDb];
 
-    private static string? Driver(Db db) => Environment.GetEnvironmentVariable(
-        db == Db.PostgreSql ? "CHALK_TEST_POSTGRES_ODBC" : "CHALK_TEST_DUCKDB_ODBC");
+    private static string Variable(Db db) => db == Db.PostgreSql ? "CHALK_TEST_POSTGRES_ODBC" : "CHALK_TEST_DUCKDB_ODBC";
+
+    private static string? Driver(Db db) => Environment.GetEnvironmentVariable(Variable(db));
+
+    private static bool MachineIsInUtc => new[] { 1, 7 }.All(month =>
+        TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, month, 15, 12, 0, 0, DateTimeKind.Utc)) == TimeSpan.Zero);
 
     private void Skip(Db db)
     {
-        Assert.SkipWhen(string.IsNullOrEmpty(Driver(db)), $"set CHALK_TEST_{db.ToString().ToUpperInvariant()}_ODBC to the ODBC driver's name");
+        Assert.SkipWhen(string.IsNullOrEmpty(Driver(db)), $"set {Variable(db)} to the ODBC driver's name");
+        Assert.SkipWhen(db == Db.DuckDb && !MachineIsInUtc, "start the run with TZ=UTC: DuckDB's ODBC driver uses the machine's time zone");
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         Assert.SkipWhen(db == Db.PostgreSql && postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
     }

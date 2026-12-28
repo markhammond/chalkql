@@ -8,9 +8,11 @@ namespace Chalk.Sources.Odbc;
 internal static class OdbcSession
 {
     /// <summary>
-    /// Refuses a session that isn't in UTC. ODBC's timestamp has no zone, so a zoned one arrives in the
-    /// session's and would be read as another instant. Asked in January and July, since a zone may agree
-    /// with UTC in one. A database that has no such type can't be asked, and isn't refused.
+    /// Refuses a session whose zoned timestamps don't arrive in UTC. ODBC's timestamp has no zone, so one
+    /// arrives in the session's, or in the machine's from DuckDB's driver, which doesn't look at the
+    /// session's (measured with 1.5.5.0), and would be read as another instant. As text it has no zone
+    /// either. Asked in January and July, since a zone may agree with UTC in one. A database that has no
+    /// such type can't be asked, and isn't refused.
     /// </summary>
     public static DialectProfileDescriptor Check(DbConnection connection, DialectProfileDescriptor profile)
     {
@@ -36,8 +38,12 @@ internal static class OdbcSession
                     "it isn't in UTC: noon UTC arrives as "
                     + ((DateTime)noon).ToString("HH:mm", CultureInfo.InvariantCulture)
                     + ". ODBC gives a zoned timestamp without its zone, so ChalkQL would read another "
-                    + "instant. Set the session's time zone to UTC, in the connection string where the "
-                    + "driver takes it.");
+                    + "instant. "
+                    + (profile.Dialect.Equals("duckdb", StringComparison.OrdinalIgnoreCase)
+                        ? "DuckDB's driver uses the machine's time zone, whatever the session's: run this "
+                            + "process in UTC, with TZ=UTC in its environment."
+                        : "Set the session's time zone to UTC, in the connection string where the driver "
+                            + "takes it."));
             }
         }
 
