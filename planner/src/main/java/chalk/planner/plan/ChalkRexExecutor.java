@@ -6,6 +6,7 @@ import org.apache.calcite.plan.Strong;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexExecutor;
+import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexUtil;
@@ -113,8 +114,8 @@ public final class ChalkRexExecutor implements RexExecutor {
     if (written.getType().isNullable() || !value.getType().isNullable()) {
       return value;
     }
-    if (value == asked) {
-      return written; // It has no value here.
+    if (value == asked && !(asked instanceof RexLiteral)) {
+      return written; // It has no value here. A literal, such as a NULL folded before, is its own.
     }
     RexNode bare =
         RexUtil.isNullabilityCast(rexBuilder.getTypeFactory(), value)

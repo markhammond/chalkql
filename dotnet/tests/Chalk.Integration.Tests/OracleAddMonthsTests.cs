@@ -146,6 +146,26 @@ public sealed class OracleAddMonthsTests(SharedSidecar sidecar, SharedPostgres p
             await RowsAsync(engine, "SELECT ADD_MONTHS(DATE '2026-01-15', 1.9), ADD_MONTHS(DATE '2026-01-15', -1.9)"));
     }
 
+    /// <summary>No date and no count give no date, also where the filter tells the planner that there is none.</summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_null_stays_null_where_a_filter_says_so(string place)
+    {
+        await using var engine = await EngineAsync(place);
+        foreach (var (isNull, row) in new[] { ("day", 11), ("months", 10) })
+        {
+            const string Value = "CASE WHEN COALESCE(ADD_MONTHS(day, months), DATE '2026-01-01' + id * INTERVAL '1' DAY) < DATE '1980-01-01' THEN 'moved' ELSE 'other' END";
+            foreach (var sql in new[]
+            {
+                $"SELECT id, {Value}, ADD_MONTHS(day, months) FROM deals WHERE {isNull} IS NULL",
+                $"SELECT id, v, s FROM (SELECT DISTINCT id, {isNull}, {Value} AS v, ADD_MONTHS(day, months) AS s FROM deals) d WHERE {isNull} IS NULL",
+            })
+            {
+                Assert.Equal((sql, $"{row}|other|null"), (sql, string.Join("  ", await RowsAsync(engine, sql))));
+            }
+        }
+    }
+
     /// <summary>
     /// The last day there is, which often stands for "no end", and the first year. Nothing on the way to an
     /// answer is a date outside them.

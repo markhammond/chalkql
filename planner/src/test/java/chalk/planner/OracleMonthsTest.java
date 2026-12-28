@@ -10,12 +10,27 @@ import chalk.planner.catalog.CatalogRegistry;
 import chalk.planner.catalog.RegisteredCatalog;
 import chalk.planner.ir.IrVersionGate;
 import chalk.planner.ir.RelToIr;
+import chalk.planner.plan.ChalkRexExecutor;
+import chalk.planner.plan.OracleMonths;
 import chalk.planner.plan.PlannerPipeline;
 import chalk.planner.plan.PushdownPolicy;
 import chalk.planner.plan.SqlConfigs;
+import chalk.planner.types.ChalkTypeSystem;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.calcite.avatica.util.TimeUnit;
+import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
+import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexBuilder;
+import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.fun.SqlLibrary;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
+import org.apache.calcite.sql.parser.SqlParserPos;
+import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.util.DateString;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -137,6 +152,44 @@ class OracleMonthsTest {
     assertThatThrownBy(() -> plan("SELECT ADD_MONTHS(TIME '10:00:00', 1) FROM db.bars", SqlLibrary.ORACLE))
         .rootCause()
         .hasMessageContaining("ADD_MONTHS");
+  }
+
+  /**
+   * The optimiser marks a value as never NULL where it stands under a {@code COALESCE}, and a filter may
+   * then put a NULL in its place. A month added to one is NULL, not a month after 1 January 1970.
+   */
+  @Test
+  void a_month_and_a_constant_null_is_null() {
+    RexBuilder rex = new RexBuilder(new JavaTypeFactoryImpl(ChalkTypeSystem.INSTANCE));
+    RelDataType date = rex.getTypeFactory().createSqlType(SqlTypeName.DATE);
+    RelDataType integer = rex.getTypeFactory().createSqlType(SqlTypeName.INTEGER);
+    RexNode noDate = rex.makeAbstractCast(date, rex.makeNullLiteral(date), false);
+    RexNode noCount = rex.makeAbstractCast(integer, rex.makeNullLiteral(integer), false);
+    RexNode day = rex.makeDateLiteral(new DateString("2026-01-31"));
+    RexNode one = rex.makeExactLiteral(BigDecimal.ONE, integer);
+    RexNode month =
+        rex.makeIntervalLiteral(
+            BigDecimal.ONE, new SqlIntervalQualifier(TimeUnit.MONTH, null, SqlParserPos.ZERO));
+
+    for (RexNode sum :
+        List.of(
+            rex.makeCall(date, SqlStdOperatorTable.DATETIME_PLUS, List.of(noDate, month)),
+            rex.makeCall(date, SqlStdOperatorTable.MINUS_DATE, List.of(noDate, month)),
+            rex.makeCall(
+                date,
+                SqlStdOperatorTable.DATETIME_PLUS,
+                List.of(day, rex.makeCall(month.getType(), SqlStdOperatorTable.MULTIPLY, List.of(noCount, month)))),
+            rex.makeCall(date, OracleMonths.ADD_MONTHS, List.of(noDate, one)),
+            rex.makeCall(date, OracleMonths.ADD_MONTHS, List.of(day, noCount)))) {
+      for (RexNode expression : List.of(sum, rex.makeCall(SqlStdOperatorTable.LESS_THAN, sum, day))) {
+        List<RexNode> values = new ArrayList<>();
+        new ChalkRexExecutor(RexUtil.EXECUTOR).reduce(rex, List.of(expression), values);
+
+        assertThat(values).hasSize(1);
+        assertThat(RexUtil.isNullLiteral(values.get(0), true)).as("%s is %s", expression, values.get(0)).isTrue();
+        assertThat(values.get(0).getType()).isEqualTo(expression.getType());
+      }
+    }
   }
 
   // ---- the scaffolding ----
