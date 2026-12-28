@@ -97,6 +97,45 @@ class OrdinarySqlTest {
         .doesNotContain("ANY_VALUE(");
   }
 
+  /**
+   * F506. In {@code DATE_TRUNC('month', day)} the unit is the text, so {@code day} is a column. The
+   * parser took it for BigQuery's unit, which comes last, and quotes did not help.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "SELECT DATE_TRUNC('month', day) AS m FROM (SELECT ts AS day FROM db.bars) AS b",
+        "SELECT DATE_TRUNC('month', \"day\") AS m FROM (SELECT ts AS day FROM db.bars) AS b",
+        "SELECT DATE_TRUNC('month', b.day) AS m FROM (SELECT ts AS day FROM db.bars) AS b",
+        "SELECT DATE_TRUNC('month', Day) AS m FROM (SELECT ts AS day FROM db.bars) AS b",
+        "SELECT DATE_TRUNC('month', month) AS m FROM (SELECT ts AS month FROM db.bars) AS b",
+        "SELECT date_trunc ( 'month' ,\n epoch ) AS m FROM (SELECT ts AS epoch FROM db.bars) AS b",
+      })
+  void a_column_named_for_a_unit_is_truncated(String sql) {
+    assertThat(numberless(sql)).isEqualTo(numberless("SELECT DATE_TRUNC('month', ts) AS m FROM db.bars"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"day", "\"day\"", "b.day", "epoch"})
+  void a_column_named_for_a_unit_is_moved_and_truncated(String column) {
+    String name = column.contains("epoch") ? "epoch" : "day";
+    assertThat(
+            numberless("SELECT DATE_TRUNC('month', " + column + " + INTERVAL '1' DAY) AS m FROM (SELECT ts AS "
+                + name + " FROM db.bars) AS b"))
+        .isEqualTo(numberless("SELECT DATE_TRUNC('month', ts + INTERVAL '1' DAY) AS m FROM db.bars"));
+  }
+
+  /** A unit that comes last is still a unit, and a name that is none is refused as a name. */
+  @Test
+  void a_unit_that_names_no_column_is_said_to_name_none() {
+    assertThatThrownBy(() -> plan("SELECT DATE_TRUNC('month', day) FROM db.bars"))
+        .hasStackTraceContaining("Column 'day' not found");
+    assertThatThrownBy(() -> plan("SELECT DATE_TRUNC('month', day + INTERVAL '1' DAY) FROM db.bars"))
+        .hasStackTraceContaining("quote it as \"day\"");
+    assertThatThrownBy(() -> plan("SELECT DATE_TRUNC(ts, DAY) FROM db.bars"))
+        .hasStackTraceContaining("Cannot apply 'DATE_TRUNC'");
+  }
+
   @Test
   void a_unit_that_is_no_unit_is_refused_by_name() {
     assertThatThrownBy(() -> plan("SELECT DATE_TRUNC('fortnight', DATE '2024-01-01') AS d FROM db.customer"))
@@ -113,6 +152,11 @@ class OrdinarySqlTest {
 
   private static String measure(String sql) {
     return ir(sql).getRoot().toString();
+  }
+
+  /** The plan without the number Calcite gives each node, which differs from one plan to the next. */
+  private static String numberless(String sql) {
+    return plan(sql).replaceAll(", id = \\d+", "");
   }
 
   private static String plan(String sql) {

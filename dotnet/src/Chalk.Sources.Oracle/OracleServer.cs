@@ -45,7 +45,8 @@ internal sealed class OracleServer
     /// <summary>
     /// ODP.NET's own type, where the <see cref="System.Data.DbType"/> ChalkQL set would not keep the
     /// value: a <c>double</c> as <c>BINARY_DOUBLE</c> and a <c>float</c> as <c>BINARY_FLOAT</c>,
-    /// since ODP.NET would round them to a NUMBER of 15 digits, and before 23ai a boolean as 0 or 1,
+    /// since ODP.NET would round them to a NUMBER of 15 digits, a <c>TimeSpan</c> as <c>INTERVAL DAY TO
+    /// SECOND</c>, which it does not bind without being told, and before 23ai a boolean as 0 or 1,
     /// a <c>NUMBER(1)</c>'s values, since the server has no <c>BOOLEAN</c> to bind.
     /// </summary>
     public void Configure(DbParameter parameter, ChalkType type)
@@ -62,6 +63,9 @@ internal sealed class OracleServer
                 break;
             case TypeKind.Fp32:
                 oracle.OracleDbType = OracleDbType.BinaryFloat;
+                break;
+            case TypeKind.IntervalDay:
+                oracle.OracleDbType = OracleDbType.IntervalDS;
                 break;
             case TypeKind.Bool when !_hasBoolean:
                 oracle.OracleDbType = OracleDbType.Int16;

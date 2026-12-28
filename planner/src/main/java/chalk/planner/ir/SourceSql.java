@@ -39,6 +39,7 @@ import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.SqlWriterConfig;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.util.SqlString;
@@ -390,12 +391,22 @@ public final class SourceSql {
       // A guarded rule condition (F302) is written as the condition: the guard is the client's, and
       // the gate sent only a condition that cannot raise.
       RelNode unguarded = substitute(pushed, rel -> new Unguarded());
+      // F501: a parameter that is an interval, written so that the database reads it as one.
+      RelNode intervals =
+          SourceDialects.takesIntervalParameters(dialect)
+              ? substitute(
+                  unguarded,
+                  rel -> new IntervalParameters(
+                      rel.getCluster().getRexBuilder(),
+                      SourceDialects.castsIntervalParameters(dialect),
+                      SourceDialects.castsMovedParameters(dialect)))
+              : unguarded;
       SqlOperator integerDivision = SourceDialects.integerDivision(dialect);
       RelNode divided =
           integerDivision == null
-              ? unguarded
+              ? intervals
               : substitute(
-                  unguarded,
+                  intervals,
                   rel -> new IntegerDivision(integerDivision, rel.getCluster().getRexBuilder()));
       // F340, F377: a DECIMAL result cast into its declared scale, and a division by such a constant
       // multiplied by its reciprocal. Before the exact division, which writes every other.
@@ -926,6 +937,76 @@ public final class SourceSql {
                 rexBuilder.makeExactLiteral(java.math.BigDecimal.ONE, integer),
                 rexBuilder.makeExactLiteral(java.math.BigDecimal.ZERO, integer)));
         return rexBuilder.makeDynamicParam(integer, index);
+      }
+    }
+
+    /**
+     * A year-month interval parameter as so many months, {@code ? * INTERVAL '1' MONTH} (F501): it is
+     * bound as a plain number, which beside a date a database reads as days. A day-time one is bound as
+     * an interval, and is cast to one where the dialect has to be told. So is a date or a timestamp an
+     * interval moves.
+     */
+    private static final class IntervalParameters extends RexShuttle {
+      private final RexBuilder rexBuilder;
+      private final boolean cast;
+      private final boolean castMoved;
+
+      IntervalParameters(RexBuilder rexBuilder, boolean cast, boolean castMoved) {
+        this.rexBuilder = rexBuilder;
+        this.cast = cast;
+        this.castMoved = castMoved;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        RexNode visited = super.visitCall(call);
+        if (!castMoved
+            || !(visited instanceof RexCall moved)
+            || (moved.getKind() != SqlKind.PLUS && moved.getKind() != SqlKind.MINUS)
+            || moved.getOperands().stream().noneMatch(o -> SqlTypeUtil.isInterval(o.getType()))) {
+          return visited;
+        }
+        List<RexNode> operands = new ArrayList<>();
+        for (RexNode operand : moved.getOperands()) {
+          operands.add(
+              operand instanceof org.apache.calcite.rex.RexDynamicParam && isDateOrWallClock(operand)
+                  ? rexBuilder.makeAbstractCast(operand.getType(), operand, false)
+                  : operand);
+        }
+        return moved.clone(moved.getType(), operands);
+      }
+
+      /** An instant is written with its time zone, and so with its type, already (F426). */
+      private static boolean isDateOrWallClock(RexNode node) {
+        SqlTypeName type = node.getType().getSqlTypeName();
+        return type == SqlTypeName.DATE || type == SqlTypeName.TIMESTAMP;
+      }
+
+      @Override
+      public RexNode visitDynamicParam(org.apache.calcite.rex.RexDynamicParam parameter) {
+        org.apache.calcite.rel.type.RelDataType type = parameter.getType();
+        if (SqlTypeName.YEAR_INTERVAL_TYPES.contains(type.getSqlTypeName())) {
+          org.apache.calcite.rel.type.RelDataTypeFactory types = rexBuilder.getTypeFactory();
+          org.apache.calcite.rel.type.RelDataType integer =
+              types.createTypeWithNullability(
+                  types.createSqlType(SqlTypeName.INTEGER), type.isNullable());
+          RexNode months = rexBuilder.makeDynamicParam(integer, parameter.getIndex());
+          return rexBuilder.makeCall(
+              type,
+              SqlStdOperatorTable.MULTIPLY,
+              List.of(
+                  cast ? rexBuilder.makeAbstractCast(integer, months, false) : months,
+                  rexBuilder.makeIntervalLiteral(
+                      java.math.BigDecimal.ONE,
+                      new org.apache.calcite.sql.SqlIntervalQualifier(
+                          org.apache.calcite.avatica.util.TimeUnit.MONTH,
+                          null,
+                          org.apache.calcite.sql.parser.SqlParserPos.ZERO))));
+        }
+        return cast && SqlTypeName.DAY_INTERVAL_TYPES.contains(type.getSqlTypeName())
+            ? rexBuilder.makeCall(
+                type, chalk.planner.plan.ChalkSqlDialects.INTERVAL_PARAMETER, List.of(parameter))
+            : parameter;
       }
     }
 

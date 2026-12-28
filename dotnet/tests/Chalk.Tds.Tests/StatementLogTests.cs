@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using static Chalk.Tds.Tests.Desk;
 
@@ -131,11 +132,16 @@ public sealed class StatementLogTests(SharedSidecar sidecar)
     /// <summary>The statement in a line, after its time, which differs.</summary>
     private static string Text(string line) => line[(line.IndexOf(" ms: ", StringComparison.Ordinal) + 5)..];
 
+    /// <summary>
+    /// The log holds none of these values. A pseudonym is left out of the search: it is eight hexadecimal digits that
+    /// differ from run to run, and now and then hold four of a value's by chance.
+    /// </summary>
     private static void AssertHolds(TdsHost host, string[] none)
     {
+        var log = Regex.Replace(host.Log.All, "REDACTED-[0-9a-f]{8}(?![0-9a-f])", "REDACTED");
         foreach (var value in none)
         {
-            Assert.DoesNotContain(value, host.Log.All, StringComparison.Ordinal);
+            Assert.DoesNotContain(value, log, StringComparison.Ordinal);
         }
     }
 }

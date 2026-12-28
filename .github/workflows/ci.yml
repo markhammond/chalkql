@@ -25,6 +25,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: bufbuild/buf-setup-action@v1
+        with:
+          # Without it the action asks GitHub for buf's releases as anyone may, and is often refused.
+          github_token: ${{ github.token }}
       - name: buf lint
         run: buf lint
         working-directory: proto

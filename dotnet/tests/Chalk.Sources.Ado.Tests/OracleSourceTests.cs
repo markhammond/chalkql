@@ -187,6 +187,16 @@ public sealed class OracleSourceTests
         Assert.Contains("older than 18c", refusal.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>A length of time is bound as one, and a count of months as a number.</summary>
+    [Fact]
+    public void An_interval_is_bound_in_its_own_type()
+    {
+        var server = new OracleServer();
+
+        Assert.Equal(OracleDbType.IntervalDS, Bound(server, TimeSpan.FromHours(-25), ChalkType.IntervalDay()).OracleDbType);
+        Assert.Equal(OracleDbType.Int32, Bound(server, 13, ChalkType.IntervalYear()).OracleDbType);
+    }
+
     /// <summary>The builder has Oracle's profile and capabilities and opens nothing until it is built.</summary>
     [Fact]
     public void The_builder_is_oracle_s_and_connects_only_at_build()

@@ -141,6 +141,8 @@ public static class AdoTypeMapping
         TypeKind.Timestamp => DbType.DateTime2,
         TypeKind.TimestampTz => DbType.DateTimeOffset,
         TypeKind.Uuid => DbType.Guid,
+        // A count of months, which the SQL multiplies by a month (F501).
+        TypeKind.IntervalYear => DbType.Int32,
         _ => DbType.Object,
     };
 

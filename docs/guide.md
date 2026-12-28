@@ -1079,7 +1079,8 @@ A host that already registers DuckDB through `AdoSourceBuilder` can add the read
 keeps the `DbDataReader` path it has today, and must set the type of two kinds of parameter.
 DuckDB.NET sends a `decimal` and a `DateTime` as text for the `DbType` that names them. DuckDB
 then refuses `price * @x`, and finds no row where `price + @x = 0.30` though there is one.
-`Chalk.Sources.DuckDb` sets these for you:
+DuckDB.NET also throws for a `TimeSpan` below zero, so that one goes as text, which the SQL casts.
+`Chalk.Sources.DuckDb` does all three for you:
 
 ```csharp
 .Provider(new AdoProviderTraits
@@ -1093,6 +1094,13 @@ then refuses `price * @x`, and finds no row where `price + @x = 0.30` though the
         else if (parameter.Value is DateTime)
         {
             parameter.DbType = DbType.DateTime;
+        }
+        else if (parameter.Value is TimeSpan span && span < TimeSpan.Zero)
+        {
+            // A span can be negative: end - start, or two hours back. DuckDB.NET cannot send one.
+            parameter.DbType = DbType.String;
+            parameter.Value = string.Create(
+                CultureInfo.InvariantCulture, $"{span.Ticks / TimeSpan.TicksPerMicrosecond} microseconds");
         }
     },
 })
@@ -1530,6 +1538,15 @@ the other is: write a `CAST` around one of them.
 
 A parameter moved by an interval is a date or a time, as what it is compared with is. The interval
 may be a number of them: in `day >= @to - CAST(@n AS INTEGER) * INTERVAL '1' DAY`, `@to` is a `DATE`.
+So is one in `DATE_TRUNC`, `FLOOR(@x TO DAY)` or `TIMESTAMPADD`, as in
+`at_time >= DATE_TRUNC('month', @now)`. In `TIMESTAMPDIFF(HOUR, @from, at_time)`, `@from` takes
+`at_time`'s type. Where nothing beside it is a date, as in `EXTRACT(HOUR FROM @x) = 9`, say which it
+is: `EXTRACT(HOUR FROM CAST(@x AS TIMESTAMP)) = 9`.
+
+A parameter can be the interval itself. Declare its type, `ChalkType.IntervalDay()` for a `TimeSpan`
+or `ChalkType.IntervalYear()` for an `int` of months, or write it: `day + CAST(@n AS INTERVAL MONTH)`.
+Both work over every source. Oracle raises ORA-01839 for a day the month has not, such as 31 March less
+a month, where every other source gives the month's last day.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
@@ -1860,7 +1877,8 @@ Plans for grants nobody has any more are never used again, and are the first dro
 
 One connection can choose for itself: set `connection.PreparedFor` to a form of its context (see
 [Binding the context](#binding-the-context)). It is held to the same check, so a form left from another
-caller is refused, and so is one left after `connection.Context` is cleared.
+caller is refused, and so is one left after `connection.Context` is cleared. Set it again with each change
+of `Context`, or to null.
 
 **What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes
 data; transactions, since ChalkQL cannot yet hold one version of the tables across commands, and
@@ -2561,6 +2579,8 @@ rename anything to suit it:
   the statement uses it. `SELECT YEAR(ts) AS year, SUM(qty) AS value FROM trades GROUP BY
   YEAR(ts) ORDER BY year` needs no quotes, and its columns are called `year` and `value`.
 - **A reserved word that names nothing** is refused, saying so and how to quote it.
+- **A column named for a unit of time**, such as `day` or `month`, is that column in
+  `DATE_TRUNC('month', day)`: the unit is the text before it.
 - **A word SQL reads as a function without parentheses** (`USER`, `CURRENT_USER`,
   `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `LOCALTIME` and their kin) is the function wherever
   it is written unquoted, so it never reaches a column of the same name. Where such a
