@@ -2,11 +2,13 @@ package chalk.planner.plan;
 
 import java.util.List;
 import java.util.Map;
+import org.apache.calcite.plan.Strong;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexExecutor;
 import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
+import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.rex.RexVisitorImpl;
 import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -43,6 +45,12 @@ import org.apache.calcite.sql.type.SqlTypeName;
  * does, so {@code 2147483647 + 1} folded to -2147483648 where the same over a column is an error. It
  * is evaluated here with Calcite's checked operators, and what they raise on is left unreduced.
  *
+ * <p>A NULL is folded as NULL, whatever the expression around it is marked. {@code COALESCE(b, a) < 2}
+ * is rewritten with a {@code b} that is never NULL, and where the statement says {@code b IS NULL} the
+ * NULL is then put in its place. Calcite's evaluation takes the mark at its word and reads such a NULL
+ * as 0, so {@code NULL < 2} folded to TRUE: rows had values they should not, and a policy's rule that
+ * did not hold disclosed its column. Here the mark is taken off first ({@link NullsSeen}).
+ *
  * <p>A timestamp and an interval are folded by {@link ChalkDatetimes}, to the digit: Calcite evaluates
  * both as whole milliseconds.
  */
@@ -61,7 +69,7 @@ public final class ChalkRexExecutor implements RexExecutor {
     // Calcite's evaluation compares a row with a NULL in it as no SQL row comparison does, and
     // (NULL, 3) > ('M', 0), which is unknown, came out TRUE.
     List<RexNode> rounded = new java.util.ArrayList<>(constExps.size());
-    for (RexNode expression : constExps) {
+    for (RexNode expression : new NullsSeen(rexBuilder).visitList(constExps)) {
       // A timestamp moved by an interval is folded to the digit (F425), a cast between bytes and text as
       // UTF-8 (D416), and then a cut to a length by Chalk's own count of characters (F465).
       RexNode moved = ChalkDatetimes.fold(rexBuilder, ChalkRounding.fold(rexBuilder, expression));
@@ -86,7 +94,60 @@ public final class ChalkRexExecutor implements RexExecutor {
     evaluate(rexBuilder, reducible, reduced);
     int next = 0;
     for (int i = 0; i < constExps.size(); i++) {
-      reducedValues.add(keptAsWritten(rounded.get(i)) ? constExps.get(i) : reduced.get(next++));
+      RexNode written = constExps.get(i);
+      RexNode asked = rounded.get(i);
+      reducedValues.add(
+          keptAsWritten(asked) ? written : marked(rexBuilder, written, asked, reduced.get(next++)));
+    }
+  }
+
+  /**
+   * {@code value} with the type of {@code written}, which may be marked never NULL where {@code asked},
+   * the expression evaluated for it, was not. A NULL keeps the mark, as a cast, so that it can stand
+   * where {@code written} stood; what reads it next reads a NULL.
+   */
+  private static RexNode marked(
+      RexBuilder rexBuilder, RexNode written, RexNode asked, RexNode value) {
+    if (written.getType().isNullable() || !value.getType().isNullable()) {
+      return value;
+    }
+    if (value == asked) {
+      return written; // It has no value here.
+    }
+    RexNode bare =
+        RexUtil.isNullabilityCast(rexBuilder.getTypeFactory(), value)
+            ? ((RexCall) value).getOperands().get(0)
+            : value;
+    return RexUtil.isNullLiteral(bare, /* allowCast= */ true)
+        ? rexBuilder.makeAbstractCast(written.getType(), bare, /* safe= */ false)
+        : bare;
+  }
+
+  /**
+   * An expression with every call and cast over what may be NULL marked as one that may be NULL
+   * itself, but for those that never are, such as {@code IS NULL}. To mark too many costs nothing: a
+   * value that is not NULL gets its own type back ({@link #marked}).
+   */
+  private static final class NullsSeen extends RexShuttle {
+    private final RexBuilder rexBuilder;
+
+    NullsSeen(RexBuilder rexBuilder) {
+      this.rexBuilder = rexBuilder;
+    }
+
+    @Override
+    public RexNode visitCall(RexCall call) {
+      RexNode visited = super.visitCall(call);
+      if (!(visited instanceof RexCall inner)
+          || inner.getType().isNullable()
+          || inner.getType().isStruct()
+          || inner.getOperands().stream().noneMatch(operand -> operand.getType().isNullable())
+          || Strong.policy(inner) == Strong.Policy.NOT_NULL) {
+        return visited;
+      }
+      return inner.clone(
+          rexBuilder.getTypeFactory().createTypeWithNullability(inner.getType(), true),
+          inner.getOperands());
     }
   }
 
