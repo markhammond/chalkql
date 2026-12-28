@@ -64,3 +64,12 @@ Carol, who has no desk.
 - [ ] Build each step in the corpus's table in Excel's Power Query editor. The server's log, under
       `Chalk.Tds.Statements`, shows one statement for each step that folds.
 - [ ] A step the endpoint refuses by name: record the message and the statement, and add it to the corpus.
+- [ ] **Steps not recorded yet, where an answer turns on SQL Server's own rules.** Add each statement to the
+      corpus, and compare its rows with the same step run by Excel over a table it has loaded:
+  - `Price` changed to a whole number (`Int64.Type`). The endpoint cuts a fraction where it is sent a cast.
+  - `Note`, which has blanks, sorted each way. The endpoint puts blanks first ascending and last descending.
+  - A text filter for `[`, `%` and `_`, with *contains* and with *begins with*. Excel has to mark each as the
+    character it is.
+  - A text filter that ignores case (`Comparer.OrdinalIgnoreCase`), and one written in the wrong case. The
+    endpoint compares text by case.
+  - A date and a date and time changed to text. The endpoint reads the styles of `CONVERT` the guide lists.

@@ -675,6 +675,7 @@ public final class PlannerPipeline implements AutoCloseable {
       RelRoot root,
       RelDataType parameterRowType,
       chalk.planner.entitlement.StarProvenance stars,
+      List<Integer> setPatternParameters,
       org.apache.calcite.rel.metadata.RelMetadataProvider metadataProvider,
       long parseMicros,
       long validateMicros,
@@ -745,6 +746,10 @@ public final class PlannerPipeline implements AutoCloseable {
     // under BABEL a CREATE TABLE or a BEGIN. Refused here by name (D259, F407, ADR 0039 §2).
     QueriesOnly.check(parsed);
 
+    // Read before a function's body is put in its place: a body is ChalkQL's SQL, patterns and all.
+    List<Integer> setPatternParameters =
+        dialect == StatementDialect.SQL_SERVER ? SqlServerPatterns.parameters(parsed) : List.of();
+
     long t1 = System.nanoTime();
     // The star policy and the star provenance, on the parse tree and before validation (§3.11,
     // D160). Before, and not merely early: the validator expands a select list *in place*, so after
@@ -789,6 +794,9 @@ public final class PlannerPipeline implements AutoCloseable {
       throw e;
     }
     RelDataType parameterRowType = planner.getParameterRowType();
+    if (dialect == StatementDialect.SQL_SERVER) {
+      SqlServerConversions.checkSettled(validated);
+    }
 
     // The one LATERAL shape the general decorrelator gets wrong, refused here and not later: it is a
     // question about the statement's own text, and `Planner.rel` decorrelates unconditionally, so
@@ -814,6 +822,9 @@ public final class PlannerPipeline implements AutoCloseable {
 
     long t2 = System.nanoTime();
     RelRoot converted = convert(sql, validated);
+    if (dialect == StatementDialect.SQL_SERVER) {
+      converted = SqlServerOrders.asDeclared(converted);
+    }
     RelRoot root =
         converted.withRel(SameParameters.unify(converted.rel, parameterRowType, parameterSameAs));
     long t3 = System.nanoTime();
@@ -822,6 +833,7 @@ public final class PlannerPipeline implements AutoCloseable {
         root,
         parameterRowType,
         stars,
+        setPatternParameters,
         // What conversion left in force, so that a narrowing starts the pass from the same state a
         // fresh conversion would (D233). Calcite keeps the handler provider in a *thread* local that
         // conversion sets; a narrowing runs on whichever thread the call arrived on and would

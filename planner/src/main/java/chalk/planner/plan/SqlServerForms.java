@@ -12,15 +12,21 @@ import org.apache.calcite.sql.SqlBinaryOperator;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlCharStringLiteral;
 import org.apache.calcite.sql.SqlDataTypeSpec;
+import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlIdentifier;
 import org.apache.calcite.sql.SqlIntervalQualifier;
+import org.apache.calcite.sql.SqlJdbcDataTypeName;
+import org.apache.calcite.sql.SqlJdbcFunctionCall;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
+import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlUnpivot;
 import org.apache.calcite.sql.SqlUnresolvedFunction;
+import org.apache.calcite.sql.SqlWindow;
+import org.apache.calcite.sql.fun.SqlCastFunction;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlMonotonicBinaryOperator;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -36,9 +42,13 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 /**
  * SQL Server's own functions, each written as the expression of ChalkQL's that it stands for, on the
  * parse tree and before anything else reads it. So a policy, the redactor and the pushdown rules meet
- * nothing they have not met before, and the executors need nothing of their own.
+ * nothing they have not met before. The executors need one thing of their own: a pattern that a parameter
+ * brings is not known here, so they refuse one with a set in it ({@link SqlServerPatterns}).
  *
- * <p>The ones here are those Excel was recorded sending ({@code corpus/excel-sqlserver}), with the
+ * <p>What ChalkQL also has and answers otherwise is given SQL Server's meaning here too: a set in a
+ * pattern, a number made whole ({@link SqlServerConversions}), and where NULL goes in an order.
+ *
+ * <p>The functions here are those Excel was recorded sending ({@code corpus/excel-sqlserver}), with the
  * other names SQL Server gives the same date parts. A function that is not here is refused by name,
  * by the validator or by this class: never read as something near it.
  */
@@ -118,14 +128,102 @@ final class SqlServerForms extends SqlShuttle {
     }
 
     if (visited.getOperator() == SqlLibraryOperators.MSSQL_CONVERT) {
-      return converted(visited);
+      return SqlServerConversions.read(converted(visited));
     }
 
-    return visited.getOperator() instanceof SqlUnresolvedFunction ? function(visited) : visited;
+    if (visited.getOperator() instanceof SqlCastFunction) {
+      return SqlServerConversions.read(visited);
+    }
+
+    if (visited.getOperator() instanceof SqlJdbcFunctionCall
+        && visited.getOperator().getName().equalsIgnoreCase("{fn CONVERT}")) {
+      return SqlServerConversions.read(escaped(visited));
+    }
+
+    if (SqlServerPatterns.isLike(visited)) {
+      return SqlServerPatterns.read(visited, call.operand(1));
+    }
+
+    return visited.getOperator() instanceof SqlUnresolvedFunction ? function(visited) : nullsLowest(visited);
+  }
+
+  /** <code>{fn CONVERT(value, SQL_INTEGER)}</code>, as a driver's escapes write it, as the {@code CAST} it is. */
+  private static SqlCall escaped(SqlCall convert) {
+    SqlJdbcDataTypeName type = ((SqlLiteral) convert.operand(1)).getValueAs(SqlJdbcDataTypeName.class);
+    return SqlStdOperatorTable.CAST.createCall(
+        convert.getParserPosition(),
+        convert.operand(0),
+        type.createDataType(convert.operand(1).getParserPosition()));
+  }
+
+  /** {@code call} with NULL before every value in each order it writes, where SQL Server has it. */
+  private static SqlNode nullsLowest(SqlCall call) {
+    if (call instanceof SqlOrderBy ordered) {
+      return new SqlOrderBy(
+          ordered.getParserPosition(), ordered.query, nullsLowest(ordered.orderList), ordered.offset, ordered.fetch);
+    }
+
+    if (call instanceof SqlWindow window) {
+      window.setOrderList(nullsLowest(window.getOrderList()));
+    }
+    return call;
+  }
+
+  /** NULL is the lowest value to SQL Server: first in an ascending order, and last in a descending one. */
+  private static SqlNodeList nullsLowest(SqlNodeList order) {
+    List<SqlNode> keys = new ArrayList<>();
+    for (SqlNode key : order) {
+      SqlParserPos at = key.getParserPosition();
+      keys.add(
+          switch (key.getKind()) {
+            case NULLS_FIRST, NULLS_LAST -> key;
+            case DESCENDING -> SqlStdOperatorTable.NULLS_LAST.createCall(at, key);
+            default -> SqlStdOperatorTable.NULLS_FIRST.createCall(at, key);
+          });
+    }
+    return new SqlNodeList(keys, order.getParserPosition());
+  }
+
+  /** {@code node} again in nodes of its own, for an expression that stands in two places. */
+  static SqlNode copy(SqlNode node) {
+    SqlNode copy =
+        node.accept(
+            new SqlShuttle() {
+              @Override
+              public SqlNode visit(SqlIdentifier name) {
+                return name.clone(name.getParserPosition());
+              }
+
+              @Override
+              public SqlNode visit(SqlLiteral literal) {
+                return literal.clone(literal.getParserPosition());
+              }
+
+              @Override
+              public SqlNode visit(SqlDynamicParam parameter) {
+                return parameter.clone(parameter.getParserPosition());
+              }
+
+              @Override
+              public SqlNode visit(SqlDataTypeSpec type) {
+                return type.clone(type.getParserPosition());
+              }
+
+              @Override
+              public @Nullable SqlNode visit(SqlCall call) {
+                if (call instanceof SqlPivot || call instanceof SqlUnpivot) {
+                  return pivoted(call, this);
+                }
+                CallCopyingArgHandler copied = new CallCopyingArgHandler(call, true);
+                call.getOperator().acceptCall(this, call, false, copied);
+                return copied.result();
+              }
+            });
+    return copy == null ? node : copy;
   }
 
   /** {@code CONVERT(datetime2, x)}, with the seven digits SQL Server keeps when none are written. */
-  private static SqlNode converted(SqlCall call) {
+  private static SqlCall converted(SqlCall call) {
     if (!(call.operand(0) instanceof SqlDataTypeSpec type
         && type.getTypeNameSpec() instanceof SqlBasicTypeNameSpec name
         && name.getTypeName().getSimple().equals(SqlTypeName.TIMESTAMP.name())

@@ -509,6 +509,24 @@ public final class JdbcProbe {
         c.check("{oj}", () -> c.same("{oj … LEFT OUTER JOIN …}", List.of(5), query(connection, "SELECT a.Id FROM {oj trades a LEFT OUTER JOIN trades b ON a.Id = b.Id} WHERE a.Id = 5")));
       }
     });
+    CASES.put("statement.answers", c -> {
+      try (Connection connection = c.open()) {
+        c.check("LIKE with a set", () -> c.same("LIKE '[JG]%'", List.of(1, 2), query(connection, "SELECT Id FROM trades WHERE Symbol LIKE '[JG]%' AND Id < 4 ORDER BY Id")));
+        c.check("LIKE with a set left out", () -> c.same("LIKE '[^JG]%'", List.of(3), query(connection, "SELECT Id FROM trades WHERE Symbol LIKE '[^JG]%' AND Id < 4")));
+        c.check("LIKE ?", () -> c.same("LIKE ?", List.of(1), bound(connection, "SELECT Id FROM trades WHERE Symbol LIKE ? AND Id < 4", s -> s.setString(1, "J%"))));
+        c.check("LIKE ? within CONCAT", () -> c.same("LOWER(…) LIKE LOWER(CONCAT('%', ?, '%'))", List.of(1, 2), bound(connection,
+            "SELECT Id FROM trades WHERE LOWER(Symbol) LIKE LOWER(CONCAT('%', ?, '%')) AND Id < 4 ORDER BY Id", s -> s.setString(1, "P"))));
+        c.refused("a set bound to LIKE ?", "begins a set of characters", () -> bound(connection, "SELECT Id FROM trades WHERE Symbol LIKE ?", s -> s.setString(1, "[JG]%")));
+        c.check("CAST to int", () -> c.same("CAST(2.7 AS int), CAST(-2.7 AS int)", List.of(2, -2),
+            query(connection, "SELECT CAST(CASE WHEN Id = 1 THEN 2.7 ELSE -2.7 END AS int) FROM trades WHERE Id < 3 ORDER BY Id")));
+        c.check("{fn CONVERT} to an int", () -> c.same("{fn CONVERT(Price + 1.5, SQL_INTEGER)}", List.of(3), query(connection, "SELECT {fn CONVERT(Price + 1.5, SQL_INTEGER)} FROM trades WHERE Id = 1")));
+        c.refused("CAST(? AS int) of a BigDecimal", "an integer type holds no fraction", () -> bound(connection, "SELECT CAST(? AS int)", s -> s.setBigDecimal(1, new BigDecimal("2.7"))));
+        c.check("NULL first", () -> c.same("ORDER BY a column with NULL", true, query(connection, "SELECT TOP 1 Note FROM trades ORDER BY Note").contains(null)));
+        c.check("NULL last", () -> c.same("ORDER BY it DESC", false, query(connection, "SELECT TOP 1 Note FROM trades ORDER BY Note DESC").contains(null)));
+        c.check("CONVERT with a style", () -> c.same("CONVERT(varchar(10), Day, 101)", List.of("12/02/2026"), query(connection, "SELECT CONVERT(varchar(10), Day, 101) FROM trades WHERE Id = 1")));
+        c.refused("CONVERT with another style", "not with the style 100", () -> query(connection, "SELECT CONVERT(varchar(20), Day, 100) FROM trades WHERE Id = 1"));
+      }
+    });
     CASES.put("statement.limits", c -> {
       try (Connection connection = c.open()) {
         c.check("setMaxRows", () -> {

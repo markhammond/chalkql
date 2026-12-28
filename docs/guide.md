@@ -2287,6 +2287,33 @@ it with a policy's values in it, is replaced by the code and a correlation id, a
 their values replaced by pseudonyms (see [Logging a statement safely](#logging-a-statement-safely)). Set
 `IncludeRedactedSql = false` in the data source's prepare options to leave the text out.
 
+### Where answers follow SQL Server
+
+Clients of this endpoint write SQL Server's SQL. Where ChalkQL's own SQL would answer otherwise, they are given
+SQL Server's answer, in process and from every database:
+
+| SQL | What it means here |
+|---|---|
+| `LIKE '[JG]%'` | `[` begins a set of characters: `[JG]`, `[A-F]`, `[^A]` for any but `A`, and `[%]` for a percent sign |
+| `LIKE @p` | A value that holds a `[` is refused, escaped or not. Write a pattern with a set out in the statement |
+| `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
+| `ORDER BY` | `NULL` comes first when ascending, and last when descending |
+| `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
+
+What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between
+two `%` signs, and a pattern taken from a column.
+
+**Two answers stay ChalkQL's:**
+
+- **Text is compared as it is written.** `'jpy' = 'JPY'` is false, and so is `'JPY ' = 'JPY'`, in a filter, a
+  `LIKE`, a join and a group. Most SQL Servers ignore case, and none counts spaces at the end in an `=`. To
+  ignore case, write `LOWER(Symbol) = 'jpy'`.
+- **An average keeps its fraction.** `AVG` of 1 and 2 is 1.5, where SQL Server gives 1 for whole numbers. For
+  its answer, write `CAST(AVG(Lots) AS int)`.
+
+This is for a client's statement alone. A policy's rules, the functions you register and SQL that reaches
+ChalkQL any other way mean what they do in the rest of this guide.
+
 ### From Java
 
 Microsoft's JDBC driver connects as it does to SQL Server, with a connection key as the password:

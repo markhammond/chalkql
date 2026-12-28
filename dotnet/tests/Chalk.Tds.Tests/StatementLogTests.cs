@@ -75,6 +75,30 @@ public sealed class StatementLogTests(SharedSidecar sidecar)
         AssertHolds(host, none: ["C0FFEE", "c0ffee", "\u2605", "9733", "ACME", "4711", "BOLT", "0815", "90210", "KESTREL", "31337", "2031"]);
     }
 
+    /// <summary>Nor is a pattern's set, or a value bound to one, in a statement that runs or one that is refused.</summary>
+    [Fact]
+    public async Task A_pattern_with_a_set_is_replaced_too()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        await TdsHost.QueryAsync(
+            connection,
+            "select convert(varchar(10), [Day], 101) as [d], cast([Price] as int) as [p] from [main].[trades] where [Symbol] like 'ACME[QZ]%' order by [Note]");
+        await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, "select [Id] from [main].[trades] where [Symbol] like 'BOLT[QZ'"));
+        await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(connection, "select [Id] from [main].[trades] where [Symbol] like @symbol", ("@symbol", "KESTREL[QZ]")));
+
+        var lines = Lines(host);
+        Assert.Equal(3, lines.Count);
+        Assert.Contains("ran a statement", lines[0], StringComparison.Ordinal);
+        Assert.Contains("failed with SqlSyntax", lines[1], StringComparison.Ordinal);
+        Assert.Contains("failed with ParameterBinding", lines[2], StringComparison.Ordinal);
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", lines));
+        AssertHolds(host, none: ["ACME", "BOLT", "KESTREL", "[QZ", "QZ]"]);
+    }
+
     private static List<string> Lines(TdsHost host) => [.. host.Log.Lines.Where(l => l.Category == Category).Select(l => l.Text)];
 
     /// <summary>The statement in a line, after its time, which differs.</summary>

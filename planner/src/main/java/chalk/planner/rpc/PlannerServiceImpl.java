@@ -476,7 +476,12 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
                         .getDisabledCapabilitiesList()
                         .contains(chalk.planner.rpc.v1.DisabledCapability.DISABLED_CAPABILITY_IN_LIST));
             Plan plan =
-                toIr.toPlan(result.physical(), parameterRowType, catalog.contextId(), catalog.epoch());
+                toIr.toPlan(
+                    result.physical(),
+                    parameterRowType,
+                    catalog.contextId(),
+                    catalog.epoch(),
+                    front.setPatternParameters());
             long irMicros = (System.nanoTime() - convertStart) / 1_000L;
 
             PlanningStats.Builder stats =

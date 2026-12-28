@@ -13,7 +13,9 @@ import chalk.planner.plan.PlannerPipeline;
 import chalk.planner.plan.PushdownPolicy;
 import chalk.planner.plan.StatementDialect;
 import java.util.List;
+import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.sql.fun.SqlLibrary;
+import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +27,9 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 class SqlServerStatementTest {
   private static final CorpusPlanner CORPUS = new CorpusPlanner();
+
+  /** One table with a column of every type. */
+  private static final RegisteredCatalog TYPES = new CatalogRegistry().register(TestCatalogs.allTypes());
 
   private static String plan(
       RegisteredCatalog catalog, String sql, StatementDialect dialect, chalk.planner.rpc.v1.RequestContext context)
@@ -45,8 +50,12 @@ class SqlServerStatementTest {
   }
 
   private static void same(String sqlServer, String chalkql) throws Exception {
-    assertThat(plan(CORPUS.catalog(), sqlServer, StatementDialect.SQL_SERVER, null))
-        .isEqualTo(plan(CORPUS.catalog(), chalkql, StatementDialect.CHALKQL, null));
+    same(CORPUS.catalog(), sqlServer, chalkql);
+  }
+
+  private static void same(RegisteredCatalog catalog, String sqlServer, String chalkql) throws Exception {
+    assertThat(plan(catalog, sqlServer, StatementDialect.SQL_SERVER, null))
+        .isEqualTo(plan(catalog, chalkql, StatementDialect.CHALKQL, null));
   }
 
   @Test
@@ -104,6 +113,246 @@ class SqlServerStatementTest {
           """)
   void a_function_plans_as_chalkqls_own(String sqlServer, String chalkql) throws Exception {
     same("select " + sqlServer + " as [v] from [orders]", "SELECT " + chalkql.replace("\\t", "\t") + " AS v FROM orders");
+  }
+
+  /** {@code [} begins a set of characters in SQL Server's patterns, and is a character in ChalkQL's. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          [o_clerk] like 'J[AO]%' ; o_clerk LIKE 'JA%' OR o_clerk LIKE 'JO%'
+          [o_clerk] not like 'J[AO]%' ; NOT (o_clerk LIKE 'JA%' OR o_clerk LIKE 'JO%')
+          [o_clerk] ilike '[JG]%' ; o_clerk ILIKE 'G%' OR o_clerk ILIKE 'J%'
+          [o_clerk] not ilike '[^A]%' ; NOT (o_clerk ILIKE '_%' AND NOT o_clerk ILIKE 'A%')
+          [o_clerk] like '[A-C]' ; o_clerk LIKE 'A' OR o_clerk LIKE 'B' OR o_clerk LIKE 'C'
+          [o_clerk] like '[AB][XY]' ; o_clerk LIKE 'AX' OR o_clerk LIKE 'AY' OR o_clerk LIKE 'BX' OR o_clerk LIKE 'BY'
+          [o_clerk] like 'J[^AO]Y' ; o_clerk LIKE 'J_Y' AND NOT (o_clerk LIKE 'JAY' OR o_clerk LIKE 'JOY')
+          [o_clerk] like '%[^X]' ; o_clerk LIKE '%_' AND NOT o_clerk LIKE '%X'
+          [o_clerk] like '%[%]%' ; o_clerk LIKE '%!%%' ESCAPE '!'
+          [o_clerk] like 'a[_]b!%' ; o_clerk LIKE 'a!_b!!%' ESCAPE '!'
+          [o_clerk] like '[[]x]%' ; o_clerk LIKE '[x]%'
+          [o_clerk] like '[-a]' ; o_clerk LIKE '-' OR o_clerk LIKE 'a'
+          [o_clerk] like 'a^b]%' ; o_clerk LIKE 'a^b]%'
+          [o_clerk] like 'a\\[b\\%%' escape '\\' ; o_clerk LIKE 'a[b!%%' ESCAPE '!'
+          [o_clerk] like 'a!%%' escape '!' ; o_clerk LIKE 'a!%%' ESCAPE '!'
+          [o_clerk] like '%' + '[JG]' ; o_clerk LIKE '%G' OR o_clerk LIKE '%J'
+          [o_clerk] like N'[JG]%' ; o_clerk LIKE 'G%' OR o_clerk LIKE 'J%'
+          [o_clerk] + 'x' like '[JG]%' ; o_clerk || 'x' LIKE 'G%' OR o_clerk || 'x' LIKE 'J%'
+          """)
+  void a_set_of_characters_plans_as_the_patterns_it_stands_for(String sqlServer, String chalkql) throws Exception {
+    same("select [o_orderkey] from [orders] where " + sqlServer, "SELECT o_orderkey FROM orders WHERE " + chalkql);
+  }
+
+  /** A number loses its fraction on the way to a whole one, and is rounded on the way to any other. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          cast([o_totalprice] as int) ; CAST(TRUNCATE(o_totalprice) AS INTEGER)
+          convert(bigint, [o_totalprice]) ; CAST(TRUNCATE(o_totalprice) AS BIGINT)
+          cast([o_totalprice] / 3E0 as smallint) ; CAST(TRUNCATE(o_totalprice / 3E0) AS SMALLINT)
+          {fn convert([o_totalprice], SQL_INTEGER)} ; CAST(TRUNCATE(o_totalprice) AS INTEGER)
+          {fn convert([o_totalprice] + 1, SQL_BIGINT)} ; CAST(TRUNCATE(o_totalprice + 1) AS BIGINT)
+          {fn convert([o_orderkey], SQL_VARCHAR)} ; CAST(o_orderkey AS VARCHAR)
+          cast([o_orderkey] as int) ; CAST(o_orderkey AS INTEGER)
+          cast([o_clerk] as int) ; CAST(o_clerk AS INTEGER)
+          cast([o_totalprice] as decimal(10, 1)) ; CAST(o_totalprice AS DECIMAL(10, 1))
+          """)
+  void a_cast_to_a_whole_number_plans_as_a_cast_of_what_is_left(String sqlServer, String chalkql) throws Exception {
+    same("select " + sqlServer + " as [v] from [orders]", "SELECT " + chalkql + " AS v FROM orders");
+  }
+
+  /** Which conversions lose a fraction is a matter of the type converted. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          cast([c_fp32] as int) ; CAST(TRUNCATE(c_fp32) AS INTEGER)
+          cast([c_fp64] as tinyint) ; CAST(TRUNCATE(c_fp64) AS TINYINT)
+          cast([c_decimal] as bigint) ; CAST(TRUNCATE(c_decimal) AS BIGINT)
+          try_cast([c_fp64] as int) ; TRY_CAST(TRUNCATE(c_fp64) AS INTEGER)
+          cast([c_nullable_string] as int) ; CAST(c_nullable_string AS INTEGER)
+          cast([c_fp64] as decimal(10, 2)) ; CAST(c_fp64 AS DECIMAL(10, 2))
+          cast(-[c_decimal] as int) ; CAST(TRUNCATE(-c_decimal) AS INTEGER)
+          """)
+  void a_whole_number_is_what_is_left_of_a_number(String sqlServer, String chalkql) throws Exception {
+    same(TYPES, "select " + sqlServer + " as [v] from [all_types]", "SELECT " + chalkql + " AS v FROM all_types");
+  }
+
+  @Test
+  void a_cast_to_a_whole_number_is_one_expression_in_every_clause() throws Exception {
+    same(
+        "select cast([o_totalprice] as int) as [v], count(1) as [n] from [orders] where cast([o_totalprice] as int) > 3"
+            + " group by cast([o_totalprice] as int) having max(cast([o_totalprice] as int)) > 4"
+            + " order by cast([o_totalprice] as int)",
+        "SELECT CAST(TRUNCATE(o_totalprice) AS INTEGER) AS v, COUNT(1) AS n FROM orders"
+            + " WHERE CAST(TRUNCATE(o_totalprice) AS INTEGER) > 3 GROUP BY CAST(TRUNCATE(o_totalprice) AS INTEGER)"
+            + " HAVING MAX(CAST(TRUNCATE(o_totalprice) AS INTEGER)) > 4"
+            + " ORDER BY CAST(TRUNCATE(o_totalprice) AS INTEGER)");
+  }
+
+  /** The styles that write a date in digits, and those that write a time with it or alone. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          convert(varchar(10), [o_orderdate], 101) ; CAST(SUBSTRING(D, 6, 2) || '/' || SUBSTRING(D, 9, 2) || '/' || SUBSTRING(D, 1, 4) AS VARCHAR(10))
+          convert(varchar(10), [o_orderdate], 104) ; CAST(SUBSTRING(D, 9, 2) || '.' || SUBSTRING(D, 6, 2) || '.' || SUBSTRING(D, 1, 4) AS VARCHAR(10))
+          convert(varchar(8), [o_orderdate], 112) ; CAST(SUBSTRING(D, 1, 4) || SUBSTRING(D, 6, 2) || SUBSTRING(D, 9, 2) AS VARCHAR(8))
+          convert(nvarchar(max), [o_orderdate], 23) ; CAST(SUBSTRING(D, 1, 4) || '-' || SUBSTRING(D, 6, 2) || '-' || SUBSTRING(D, 9, 2) AS VARCHAR)
+          convert(varchar(10), [o_orderdate], 120) ; CAST(D AS VARCHAR(10))
+          convert(varchar(10), [o_orderdate], 0) ; CAST(o_orderdate AS VARCHAR(10))
+          convert(date, [o_orderdate], 103) ; CAST(o_orderdate AS DATE)
+          convert(date, [o_clerk], 103) ; CAST(SUBSTRING(o_clerk, 7, 4) || '-' || SUBSTRING(o_clerk, 4, 2) || '-' || SUBSTRING(o_clerk, 1, 2) || SUBSTRING(o_clerk, 11) AS DATE)
+          """)
+  void a_style_plans_as_the_text_it_writes(String sqlServer, String chalkql) throws Exception {
+    same(
+        "select " + sqlServer + " as [v] from [orders]",
+        "SELECT " + chalkql.replace("D", "CAST(o_orderdate AS VARCHAR)").replace("CAST(o_orderdate AS VARCHAR)ATE", "DATE")
+            + " AS v FROM orders");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          convert(varchar(10), [c_timestamp], 101) ; CAST(SUBSTRING(T, 6, 2) || '/' || SUBSTRING(T, 9, 2) || '/' || SUBSTRING(T, 1, 4) AS VARCHAR(10))
+          convert(varchar(19), [c_timestamp], 120) ; CAST(SUBSTRING(T, 1, 19) AS VARCHAR(19))
+          convert(varchar(5), [c_timestamp], 108) ; CAST(SUBSTRING(T, 12, 8) AS VARCHAR(5))
+          convert(varchar(27), [c_timestamp], 121) ; CAST(SUBSTRING(T || CASE WHEN CHAR_LENGTH(T) = 19 THEN '.' ELSE '' END || '0000000', 1, 27) AS VARCHAR(27))
+          convert(varchar(27), [c_timestamp], 126) ; CAST(CASE WHEN CHAR_LENGTH(T) = 19 THEN SUBSTRING(T, 1, 10) || 'T' || SUBSTRING(T, 12, 8) ELSE SUBSTRING(T, 1, 10) || 'T' || SUBSTRING(T || CASE WHEN CHAR_LENGTH(T) = 19 THEN '.' ELSE '' END || '0000000', 12, 16) END AS VARCHAR(27))
+          convert(varchar(8), [c_time], 108) ; CAST(SUBSTRING(CAST(c_time AS VARCHAR), 1, 8) AS VARCHAR(8))
+          convert(date, [c_timestamp], 101) ; CAST(c_timestamp AS DATE)
+          convert(int, [c_decimal], 101) ; CAST(TRUNCATE(c_decimal) AS INTEGER)
+          """)
+  void a_style_of_a_time_plans_as_the_text_it_writes(String sqlServer, String chalkql) throws Exception {
+    same(
+        TYPES,
+        "select " + sqlServer + " as [v] from [all_types]",
+        "SELECT " + chalkql.replaceAll("\\bT\\b(?!')", "CAST(c_timestamp AS VARCHAR)") + " AS v FROM all_types");
+  }
+
+  /** What is not read is refused by name, where it stands, and never read as something near it. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          select 1 as [v] from [all_types] where [c_string] like '%[^0-9]%' ; [^ between two % signs
+          select 1 as [v] from [all_types] where [c_string] like 'a[bc' ; a [ with no ] after it
+          select 1 as [v] from [all_types] where [c_string] like 'a[]' ; a set of no characters
+          select 1 as [v] from [all_types] where [c_string] like 'a[^]' ; a set of no characters
+          select 1 as [v] from [all_types] where [c_string] like '[z-a]%' ; a range of characters that does not run
+          select 1 as [v] from [all_types] where [c_string] like '[a-]%' ; a range of characters that does not run
+          select 1 as [v] from [all_types] where [c_string] like '[!-~]%' ; ranges of up to 64 characters
+          select 1 as [v] from [all_types] where [c_string] like '[A-Z][0-9]%' ; sets that stand for up to 64 patterns
+          select 1 as [v] from [all_types] where [c_string] like '[a!%]' escape '!' ; its escape character within a set
+          select 1 as [v] from [all_types] where [c_string] like 'a[b]!' escape '!' ; ends with its escape character
+          select 1 as [v] from [all_types] where [c_string] like [c_nullable_string] ; what a row or another function gives
+          select 1 as [v] from [all_types] where [c_string] like '%' + [c_nullable_string] ; what a row or another function gives
+          select 1 as [v] from [all_types] where [c_string] like '%[' + ? + ']%' ; only where the whole pattern is written out
+          select convert(varchar(10), [c_date], 100) as [v] from [all_types] ; not with the style 100
+          select convert(varchar(10), [c_date], null) as [v] from [all_types] ; each written out as a number
+          select convert(varchar(10), [c_date], 108) as [v] from [all_types] ; converts DATE as a text with the style 108
+          select convert(varchar(10), [c_i32], 101) as [v] from [all_types] ; converts INTEGER as a text with the style 101
+          select convert(date, [c_string], 126) as [v] from [all_types] ; converts a text as DATE with the style 126
+          """)
+  void what_is_not_read_is_refused_by_name(String sql, String because) {
+    assertThatThrownBy(() -> plan(TYPES, sql, StatementDialect.SQL_SERVER, null))
+        .hasStackTraceContaining(because)
+        .satisfies(refusal -> assertThat(column(refusal)).isGreaterThan(1));
+  }
+
+  /** The column a refusal points at, or 0. */
+  private static int column(Throwable refusal) {
+    for (Throwable cause = refusal; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SqlParseException parse && parse.getPos() != null) {
+        return parse.getPos().getColumnNum();
+      }
+      if (cause instanceof CalciteContextException positioned) {
+        return positioned.getPosColumn();
+      }
+    }
+    return 0;
+  }
+
+  /** The parameters a statement makes its own patterns of are named, and no others. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          select 1 as [v] from [all_types] where [c_i32] = ? and [c_string] like ? ; [1]
+          select 1 as [v] from [all_types] where [c_string] not like '%' + ? + upper(concat(?, 'x')) and [c_i32] = ? ; [0, 1]
+          select 1 as [v] from [all_types] where [c_string] + ? like 'x%' ; []
+          select 1 as [v] from (select [c_string] from [all_types] where [c_string] like ?) as [t] where [t].[c_string] = ? ; [0]
+          """)
+  void the_parameters_a_pattern_is_made_of_are_named(String sql, String expected) throws Exception {
+    for (StatementDialect dialect : StatementDialect.values()) {
+      try (PlannerPipeline pipeline =
+          PlannerPipeline.create(
+              TYPES,
+              PushdownPolicy.full(),
+              SqlConformanceEnum.SQL_SERVER_2008,
+              dialect,
+              List.of(SqlLibrary.MSSQL),
+              JoinPolicy.DEFAULT,
+              BoundContext.EMPTY,
+              PolicyOptions.DEFAULTS)) {
+        String written = dialect == StatementDialect.SQL_SERVER ? sql : sql.replaceAll("[\\[\\]]", "").replace("+", "||");
+        assertThat(pipeline.front(written).setPatternParameters())
+            .hasToString(dialect == StatementDialect.SQL_SERVER ? expected : "[]");
+      }
+    }
+  }
+
+  /** NULL is the lowest value to SQL Server and the highest to ChalkQL. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          select [c_i32] from [all_types] order by [c_nullable_string], [c_string] desc ; SELECT c_i32 FROM all_types ORDER BY c_nullable_string NULLS FIRST, c_string DESC
+          select [c_nullable_string] as [c] from [all_types] order by 1 desc ; SELECT c_nullable_string AS c FROM all_types ORDER BY 1 DESC NULLS LAST
+          select [c_nullable_string] as [c] from [all_types] order by [c] ; SELECT c_nullable_string AS c FROM all_types ORDER BY c NULLS FIRST
+          select top 3 [c_i32] from [all_types] order by [c_nullable_string] ; SELECT c_i32 FROM all_types ORDER BY c_nullable_string NULLS FIRST LIMIT 3
+          select distinct [c_nullable_string] from [all_types] order by [c_nullable_string] ; SELECT DISTINCT c_nullable_string FROM all_types ORDER BY c_nullable_string NULLS FIRST
+          select [c_nullable_string] from [all_types] union select [c_string] from [all_types] order by 1 ; SELECT c_nullable_string FROM all_types UNION SELECT c_string FROM all_types ORDER BY 1 NULLS FIRST
+          select row_number() over (partition by [c_string] order by [c_nullable_string] desc) as [n] from [all_types] ; SELECT ROW_NUMBER() OVER (PARTITION BY c_string ORDER BY c_nullable_string DESC NULLS LAST) AS n FROM all_types
+          select row_number() over [w] as [n] from [all_types] window [w] as (order by [c_nullable_string]) ; SELECT ROW_NUMBER() OVER w AS n FROM all_types WINDOW w AS (ORDER BY c_nullable_string NULLS FIRST)
+          select [c_i32] from [all_types] order by [c_nullable_string] nulls last ; SELECT c_i32 FROM all_types ORDER BY c_nullable_string NULLS LAST
+          """)
+  void an_order_plans_with_null_as_its_lowest_value(String sqlServer, String chalkql) throws Exception {
+    same(TYPES, sqlServer, chalkql);
+  }
+
+  /** Where a key is never NULL the order is the one an index and a table's own order have, and is read off them. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          select [o_orderkey] from [orders] order by [o_orderkey] ; SELECT o_orderkey FROM orders ORDER BY o_orderkey
+          select [o_orderkey] from [orders] order by [o_custkey] desc ; SELECT o_orderkey FROM orders ORDER BY o_custkey DESC
+          select row_number() over (order by [o_orderkey]) as [n] from [orders] ; SELECT ROW_NUMBER() OVER (ORDER BY o_orderkey) AS n FROM orders
+          select [o_orderkey] from [orders] where [o_custkey] in (select top 3 [c_custkey] from [customer] order by [c_custkey]) ; SELECT o_orderkey FROM orders WHERE o_custkey IN (SELECT c_custkey FROM customer ORDER BY c_custkey LIMIT 3)
+          """)
+  void an_order_by_a_key_that_is_never_null_plans_as_chalkqls_own(String sqlServer, String chalkql) throws Exception {
+    same(sqlServer, chalkql);
   }
 
   @Test

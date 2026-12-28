@@ -43,6 +43,63 @@ public sealed class DialectTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// Where ChalkQL's own SQL answers otherwise than SQL Server's, a client is given SQL Server's answer: a
+    /// set in a pattern, a fraction cut and not rounded, NULL before every value, a style that says how a
+    /// date is written.
+    /// </summary>
+    [Fact]
+    public async Task A_client_is_given_sql_servers_answers()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        async Task<object?> One(string sql, params (string, object?)[] values) => Assert.Single(await host.QueryAsync(sql, values))[0];
+        static IEnumerable<int> Ids(IEnumerable<object?[]> rows) => rows.Select(row => Convert.ToInt32(row[0], CultureInfo.InvariantCulture));
+
+        Assert.Equal([1, 2, 4, 5], Ids(await host.QueryAsync("SELECT TOP 4 [Id] FROM [trades] WHERE [Symbol] LIKE '[JG]%' ORDER BY [Id]")));
+        Assert.Equal([3, 6], Ids(await host.QueryAsync("SELECT TOP 2 [Id] FROM [trades] WHERE [Symbol] LIKE '[^JG]%' ORDER BY [Id]")));
+        Assert.Equal([1, 4], Ids(await host.QueryAsync("SELECT TOP 2 [Id] FROM [trades] WHERE [Symbol] LIKE @p ORDER BY [Id]", ("@p", "J%"))));
+        var refused = await Assert.ThrowsAsync<SqlException>(
+            () => host.QueryAsync("SELECT [Id] FROM [trades] WHERE [Symbol] LIKE @p", ("@p", "[JG]%")));
+        Assert.Contains("begins a set of characters", refused.Message, StringComparison.Ordinal);
+
+        Assert.Equal(2, await One("SELECT CAST(2.7 AS int)"));
+        Assert.Equal(-2L, await One("SELECT CONVERT(bigint, -2.7)"));
+        Assert.Equal(2, await One("SELECT CAST([Price] AS int) FROM [trades] WHERE [Id] = 1"));
+
+        // The cast is what the parameter's type is taken from, so a fraction bound to it is refused, not lost.
+        var bound = await Assert.ThrowsAsync<SqlException>(() => One("SELECT CAST(@v AS int)", ("@v", 2.7m)));
+        Assert.Contains("an integer type holds no fraction", bound.Message, StringComparison.Ordinal);
+
+        var notes = Trades(12).Select(t => t.Note).Order(StringComparer.Ordinal).ToList();
+        Assert.Null(notes[0]);
+        Assert.Equal(notes, (await host.QueryAsync("SELECT [Note] FROM [trades] ORDER BY [Note]")).Select(r => r[0] as string));
+        Assert.Equal(Enumerable.Reverse(notes), (await host.QueryAsync("SELECT [Note] FROM [trades] ORDER BY [Note] DESC")).Select(r => r[0] as string));
+
+        Assert.Equal("12/02/2026", await One("SELECT CONVERT(varchar(10), [Day], 101) FROM [trades] WHERE [Id] = 1"));
+        Assert.Equal("20261202", await One("SELECT CONVERT(varchar(8), [Day], 112) FROM [trades] WHERE [Id] = 1"));
+        Assert.Equal("2026-12-08 09:01:00", await One("SELECT CONVERT(varchar(30), [At], 120) FROM [trades] WHERE [Id] = 1"));
+        Assert.Equal("2026-12-08T09:01:00.0001230", await One("SELECT CONVERT(varchar(30), [At], 126) FROM [trades] WHERE [Id] = 1"));
+        var unread = await Assert.ThrowsAsync<SqlException>(() => One("SELECT CONVERT(varchar(20), [Day], 100) FROM [trades] WHERE [Id] = 1"));
+        Assert.Contains("not with the style 100", unread.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Two answers a client is given are ChalkQL's and not those most SQL Servers give: a text is another where
+    /// its case or the spaces at its end are, and the average of whole numbers keeps its fraction.
+    /// </summary>
+    [Fact]
+    public async Task Text_keeps_its_case_and_an_average_its_fraction()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        Assert.Empty(await host.QueryAsync("SELECT [Id] FROM [trades] WHERE [Symbol] = 'jpy' OR [Symbol] = 'JPY ' OR [Symbol] LIKE 'j%'"));
+        Assert.Equal(3, (await host.QueryAsync("SELECT TOP 3 [Id] FROM [trades] WHERE LOWER([Symbol]) = 'jpy'")).Count);
+        Assert.Equal(1.5m, Convert.ToDecimal(Assert.Single(await host.QueryAsync("SELECT AVG([Id]) FROM [trades] WHERE [Id] < 3"))[0], CultureInfo.InvariantCulture));
+        Assert.Equal(1, Assert.Single(await host.QueryAsync("SELECT CAST(AVG([Id]) AS int) FROM [trades] WHERE [Id] < 3"))[0]);
+    }
+
+    /// <summary>
     /// A value a client writes between single quotes, each quote in it doubled, is that value and nothing
     /// more, through both of ChalkQL's readings of a statement: it comes back as it went, and beside a
     /// filter it changes what is compared and never what is asked.

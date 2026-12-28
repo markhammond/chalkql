@@ -513,6 +513,9 @@ An Excel cell holds every number as a double, and keeps 15. So a value with more
 when it is loaded into a sheet, even where Power Query's own steps kept it exactly. A figure that must stay
 exact past 15 digits belongs in the sheet as text, or in a total ChalkQL computes.
 
+A number cast to a whole number loses its fraction there, as it does in SQL Server: `CAST(2.7 AS int)` is 2, where
+ChalkQL's own SQL gives 3 (see [Where answers follow SQL Server](guide.md#where-answers-follow-sql-server)).
+
 SQL Server's times stop at 100 nanoseconds. A `TIME` or `TIMESTAMP` with finer digits is cut there.
 
 ## Databases without a preset

@@ -43,6 +43,30 @@ public sealed class PolicyTests(SharedSidecar sidecar)
         Assert.Equal(await DirectAsync(entitled, ContextOf(user), Members), rows.Select(r => r[0]));
     }
 
+    /// <summary>
+    /// A policy withholds a column that is never NULL from some rows and not from others. What it withholds is NULL
+    /// like any other to the caller, so SQL Server's order has it lowest: a column's own type is not what they see.
+    /// </summary>
+    [Theory]
+    [InlineData(PlansFor.Everyone)]
+    [InlineData(PlansFor.EachContext)]
+    public async Task What_a_policy_withholds_sorts_as_null_does(PlansFor plans)
+    {
+        const string Sql = "SELECT org_id, id FROM orders ORDER BY org_id{0}, id";
+        await using var engine = await EngineAsync();
+        Assert.False(engine.Catalog.Schemas[0].FindTable("orders")!.Columns.Single(c => c.Name == "org_id").Type.Nullable);
+        await using var host = await TdsHost.StartAsync(engine.WithEntitlements(), PolicyCorpus.Login, PolicyCorpus.Planning(plans));
+        await using var connection = await host.OpenAsync("u15-a-vendor-and-an-org");
+
+        var up = await TdsHost.QueryAsync(connection, string.Format(System.Globalization.CultureInfo.InvariantCulture, Sql, string.Empty));
+        var down = await TdsHost.QueryAsync(connection, string.Format(System.Globalization.CultureInfo.InvariantCulture, Sql, " DESC"));
+
+        Assert.Contains(up, r => r[0] is null);
+        Assert.Contains(up, r => r[0] is not null);
+        Assert.Equal(up.OrderBy(r => (int?)r[0]).ThenBy(r => (int)r[1]!), up);
+        Assert.Equal(up.OrderByDescending(r => (int?)r[0]).ThenBy(r => (int)r[1]!).Select(r => r[1]), down.Select(r => r[1]));
+    }
+
     [Fact]
     public async Task Two_callers_see_different_rows()
     {

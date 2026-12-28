@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Chalk.Client;
 using Chalk.Data;
 using Chalk.Entitlements;
@@ -19,7 +20,7 @@ namespace Chalk.Tds.Tests;
 /// each statement for its caller, and holds them to an oracle that states the policy in C#, row by row, with no
 /// engine in it. A client given these answers is given what the policy says, however it asks.
 /// </remarks>
-internal sealed class PolicyCorpus
+internal sealed partial class PolicyCorpus
 {
     /// <summary>The corpus's two families, by the names of their folders.</summary>
     public const string Policy = "m7-tenancy";
@@ -86,17 +87,25 @@ internal sealed class PolicyCorpus
     /// <param name="Query">The statement as the corpus has it.</param>
     /// <param name="Values">Its parameters' values, all text.</param>
     /// <param name="Answers">By caller, the rows as the corpus writes them; null for a refusal.</param>
-    public sealed record Statement(CorpusQuery Query, IReadOnlyList<string> Values, IReadOnlyDictionary<string, IReadOnlyList<string>?> Answers)
+    public sealed partial record Statement(CorpusQuery Query, IReadOnlyList<string> Values, IReadOnlyDictionary<string, IReadOnlyList<string>?> Answers)
     {
         public string Name => Query.Name;
 
-        /// <summary>The statement with each parameter written as <paramref name="parameter"/> has it, by its place.</summary>
+        /// <summary>
+        /// The statement with each parameter written as <paramref name="parameter"/> has it, by its place, and with
+        /// the place of NULL in each order written out: the corpus's statements are in ChalkQL's SQL, where NULL is
+        /// the highest value, and in SQL Server's it is the lowest.
+        /// </summary>
         public string Sql(Func<int, string> parameter)
         {
-            var parts = Query.Sql.Replace("@guess", "?", StringComparison.Ordinal).Split('?');
+            var parts = Order().Replace(Query.Sql, order => order.Value + (order.Groups["down"].Success ? " NULLS FIRST" : " NULLS LAST")).Replace("@guess", "?", StringComparison.Ordinal).Split('?');
             Assert.Equal(Values.Count, parts.Length - 1);
             return string.Concat(parts.Select((part, i) => i == 0 ? part : parameter(i - 1) + part));
         }
+
+        /// <summary>One key of an order, from the words before it or the comma after another.</summary>
+        [GeneratedRegex("""(?<=\bORDER BY\s+([\w."]+(\s+(ASC|DESC))?(\s+NULLS \w+)?\s*,\s*)*)[\w."]+\b"?(\s+(ASC|(?<down>DESC)))?(?!\s+NULLS\b)(?![\w."])""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        private static partial Regex Order();
     }
 
     public IReadOnlyList<Statement> Statements { get; }

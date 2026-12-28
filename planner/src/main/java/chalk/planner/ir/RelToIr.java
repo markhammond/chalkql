@@ -145,6 +145,20 @@ public final class RelToIr {
    */
   public Plan toPlan(
       RelNode physical, RelDataType parameterRowType, String contextId, long catalogEpoch) {
+    return toPlan(physical, parameterRowType, contextId, catalogEpoch, List.of());
+  }
+
+  /**
+   * The same, naming the parameters SQL Server's SQL reads as patterns with sets of characters.
+   *
+   * @param setPatternParameters {@code Plan.set_pattern_parameters}
+   */
+  public Plan toPlan(
+      RelNode physical,
+      RelDataType parameterRowType,
+      String contextId,
+      long catalogEpoch,
+      List<Integer> setPatternParameters) {
     Rel rel = toRel(physical);
     RowType outputType = rel.getRowType();
 
@@ -154,7 +168,8 @@ public final class RelToIr {
             .setContextId(contextId)
             .setCatalogEpoch(catalogEpoch)
             .setOutputType(outputType)
-            .setRoot(rel);
+            .setRoot(rel)
+            .addAllSetPatternParameters(setPatternParameters);
     for (RelDataTypeField field : parameterRowType.getFieldList()) {
       plan.addParameterTypes(types.toIr(field.getType()));
     }
