@@ -346,24 +346,6 @@ public sealed class DecimalComparisonTests(SharedSidecar sidecar, SharedPostgres
         }
     }
 
-    /// <summary>
-    /// The type a choice between two is given holds the most whole digits, so places are rounded where 38
-    /// digits are too few for both: what <c>docs/numbers.md</c> says, and how to keep them.
-    /// </summary>
-    [Theory]
-    [InlineData("vectorised")]
-    [InlineData("reference")]
-    public async Task A_choice_between_two_keeps_the_whole_digits(string place)
-    {
-        await using var engine = await EngineAsync(place);
-        var wrong = new List<string>();
-        await ExpectAsync(engine, wrong, "SELECT COALESCE(fine, whole) FROM amounts ORDER BY id", "1 1 1 2 0 2 5");
-        await ExpectAsync(engine, wrong, "SELECT COALESCE(fine, CAST(whole AS DECIMAL(20, 0))) FROM amounts ORDER BY id", "0.6 1 1.0000001 2.4999999 -0.4 2 5");
-        await ExpectAsync(engine, wrong, "SELECT CASE WHEN id < 4 THEN fine ELSE whole END FROM amounts ORDER BY id", "1 1 1 3 0 2 null");
-        await ExpectAsync(engine, wrong, "SELECT fine FROM amounts WHERE id = 1 UNION ALL SELECT whole FROM amounts WHERE id = 4 ORDER BY 1", "1 3");
-        AssertNone(wrong);
-    }
-
     [Fact]
     public async Task An_as_of_join_on_two_that_share_no_type_is_refused()
     {

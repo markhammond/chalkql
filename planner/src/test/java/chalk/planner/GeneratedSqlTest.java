@@ -449,6 +449,24 @@ class GeneratedSqlTest {
   }
 
   /**
+   * DuckDB gives a choice of two sums the type with their whole digits, and rounds the places. The type
+   * it has here is written out, so that each database gives the digits the executors do.
+   */
+  @Test
+  void a_database_is_told_the_places_a_choice_keeps() {
+    for (chalk.ir.v1.DialectProfile profile :
+        List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(
+              remoteQuery(
+                      TestCatalogs.fullSqlCapabilities().build(),
+                      profile,
+                      "SELECT CASE WHEN o_custkey = 1 THEN SUM(o_totalprice) ELSE SUM(CAST(o_totalprice AS DECIMAL(15, 4))) END AS v FROM db.orders GROUP BY o_custkey")
+                  .getQueryText())
+          .contains("THEN CAST(SUM(\"o_totalprice\") AS DECIMAL(38, 4)) ELSE SUM(");
+    }
+  }
+
+  /**
    * SQLite's driver sends a DECIMAL parameter as text, which SQLite reads as a number beside a column and
    * nowhere else, so each is written in the type it stands for. PostgreSQL's driver sends a number.
    */

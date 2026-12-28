@@ -14,10 +14,13 @@ import org.apache.calcite.sql.type.SqlTypeUtil;
  * DECIMAL(38, 0)} and {@code DECIMAL(38, 18)}, or a {@code SUM}'s {@code DECIMAL(38, 2)} and the {@code
  * 100.005} it is compared with.
  *
- * <p>The type SQL gives such a pair keeps the whole digits and drops places, so a comparison made in it
- * rounds a value first: {@code 0.6} equalled {@code 1}. A comparison needs no shared type. Each side
- * keeps its own and the executors, like every database, compare the two exactly. A value that must have
- * one type, as a {@code COALESCE} or a {@code UNION}'s column must, still takes the shared one.
+ * <p>A comparison needs no shared type: made in one it rounds a value first, and {@code 0.6} equalled
+ * {@code 1}. Each side keeps its own and the executors compare the two exactly, as PostgreSQL and Oracle
+ * do. DuckDB compares in the type with the most places, and raises an error for a value too large for it.
+ *
+ * <p>A value that is one of the two, as a {@code COALESCE} or a {@code UNION}'s column is, must have one
+ * type. It keeps the places of both ({@link #choice}), so no value is ever rounded; one with more whole
+ * digits than are left beside them is refused where it is met.
  */
 public final class DecimalsApart {
   private DecimalsApart() {}
@@ -48,6 +51,39 @@ public final class DecimalsApart {
   /** Whether every value of {@code value}'s type is one of {@code type}'s; both are exact numbers. */
   public static boolean holds(RelDataType type, RelDataType value) {
     return whole(value) <= whole(type) && places(value) <= places(type);
+  }
+
+  /**
+   * The type of a value that is one of {@code types}, where {@code shared} is Calcite's: the same, unless
+   * no DECIMAL holds every value of them all, and then one of 38 digits with the most places among them.
+   */
+  static RelDataType choice(
+      RelDataTypeFactory factory, RelDataType shared, List<RelDataType> types) {
+    int whole = 0;
+    int places = 0;
+    for (RelDataType type : types) {
+      if (SqlTypeUtil.isExactNumeric(type)) {
+        whole = Math.max(whole, whole(type));
+        places = Math.max(places, places(type));
+      }
+    }
+    return whole + places <= ChalkTypeSystem.MAX_DECIMAL_PRECISION
+        ? shared
+        : factory.createTypeWithNullability(
+            factory.createSqlType(SqlTypeName.DECIMAL, ChalkTypeSystem.MAX_DECIMAL_PRECISION, places),
+            shared.isNullable());
+  }
+
+  /**
+   * The type two numbers that are {@link #apart} are join keys in: every whole digit of both, and the
+   * places that are left. A value with more places than those equals nothing on the other side.
+   */
+  public static RelDataType keyType(RelDataTypeFactory factory, RelDataType a, RelDataType b) {
+    int whole = Math.max(whole(a), whole(b));
+    return factory.createSqlType(
+        SqlTypeName.DECIMAL,
+        ChalkTypeSystem.MAX_DECIMAL_PRECISION,
+        ChalkTypeSystem.MAX_DECIMAL_PRECISION - whole);
   }
 
   /**

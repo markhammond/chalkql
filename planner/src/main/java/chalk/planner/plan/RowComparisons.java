@@ -1,12 +1,12 @@
 package chalk.planner.plan;
 
+import chalk.planner.types.ChalkTypeFactory;
 import chalk.planner.types.ChalkTypeSystem;
 import chalk.planner.types.DecimalsApart;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
 import org.apache.calcite.plan.RelOptPredicateList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.type.RelDataType;
@@ -42,7 +42,7 @@ public final class RowComparisons {
 
   /** Builds the comparisons a gate is asked about; their types are their operands' own. */
   private static final RexBuilder CHECKS =
-      new RexBuilder(new JavaTypeFactoryImpl(ChalkTypeSystem.INSTANCE));
+      new RexBuilder(new ChalkTypeFactory(ChalkTypeSystem.INSTANCE));
 
   private RowComparisons() {}
 

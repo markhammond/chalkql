@@ -418,6 +418,42 @@ class RelToIrTest {
     }
   }
 
+  /**
+   * A value that is one of two has one type. It keeps the places of both, so 0.6 stays 0.6, and a whole
+   * number of more than 20 digits beside it is refused when it is met. Two that share a type take it.
+   */
+  @Test
+  void a_choice_of_two_that_share_no_type_keeps_the_places_of_both() {
+    for (String choice :
+        List.of(
+            "SELECT COALESCE(%s, %s) AS v FROM bars",
+            "SELECT CASE WHEN symbol = 'A' THEN %s ELSE %s END AS v FROM bars",
+            "SELECT CASE WHEN symbol = 'A' THEN %s WHEN symbol = 'B' THEN %s END AS v FROM bars",
+            "SELECT GREATEST(%s, %s) AS v FROM bars",
+            "SELECT LEAST(%s, %s) AS v FROM bars",
+            "SELECT %s AS v FROM bars UNION ALL SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars UNION SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars EXCEPT SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars INTERSECT SELECT %s FROM bars")) {
+      assertThat(chosenType(choice.formatted(FINE, WHOLE))).as(choice).isEqualTo("38, 18");
+      assertThat(chosenType(choice.formatted(WHOLE, FINE))).as(choice).isEqualTo("38, 18");
+      assertThat(
+              chosenType(
+                  choice.formatted("CAST(vwap AS DECIMAL(20, 4))", "CAST(volume AS DECIMAL(20, 0))")))
+          .as(choice)
+          .isEqualTo("24, 4");
+    }
+    assertThat(
+            chosenType(
+                "SELECT COALESCE(SUM(CAST(vwap AS DECIMAL(10, 4))), SUM(CAST(vwap AS DECIMAL(10, 2)))) AS v FROM bars"))
+        .isEqualTo("38, 4");
+  }
+
+  private String chosenType(String sql) {
+    Type type = planner.plan(sql, PushdownPolicy.none()).getRoot().getRowType().getFields(0).getType();
+    return type.getPrecision() + ", " + type.getScale();
+  }
+
   private List<String> operandsOf(String expression) {
     Plan plan = planner.plan("SELECT " + expression + " AS v FROM bars", PushdownPolicy.none());
     Expr call =

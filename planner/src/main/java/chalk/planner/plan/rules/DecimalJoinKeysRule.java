@@ -63,7 +63,7 @@ public final class DecimalJoinKeysRule extends RelRule<ChalkRuleConfig> {
             && (reads(a, leftFields) && reads(b, rightFields)
                 || reads(a, rightFields) && reads(b, leftFields))) {
           RelDataType shared =
-              rex.getTypeFactory().leastRestrictive(List.of(a.getType(), b.getType()));
+              DecimalsApart.keyType(rex.getTypeFactory(), a.getType(), b.getType());
           keyed =
               rex.makeCall(
                   SqlStdOperatorTable.EQUALS,

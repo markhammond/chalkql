@@ -5,6 +5,7 @@ package chalk.planner.plan;
 
 import static java.util.Objects.requireNonNull;
 
+import chalk.planner.types.ChalkTypeFactory;
 import com.google.common.collect.ImmutableList;
 import java.io.Reader;
 import java.util.ArrayList;
@@ -15,7 +16,6 @@ import org.apache.calcite.config.CalciteConnectionConfigImpl;
 import org.apache.calcite.config.CalciteConnectionProperty;
 import org.apache.calcite.config.CalciteSystemProperty;
 import org.apache.calcite.jdbc.CalciteSchema;
-import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
 import org.apache.calcite.plan.Context;
 import org.apache.calcite.plan.ConventionTraitDef;
 import org.apache.calcite.plan.RelOptCluster;
@@ -212,7 +212,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     }
     ensure(State.STATE_1_RESET);
 
-    typeFactory = new JavaTypeFactoryImpl(typeSystem);
+    typeFactory = new ChalkTypeFactory(typeSystem);
     RelOptPlanner planner = this.planner = new VolcanoPlanner(costFactory, context);
     RelOptUtil.registerDefaultRules(
         planner, connectionConfig.materializationsEnabled(), Hook.ENABLE_BINDABLE.get(false));

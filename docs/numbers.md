@@ -147,16 +147,23 @@ drops it. An average of a double or a float is a double.
 Two DECIMALs are compared exactly, whatever their precisions and scales. 0.6 in a
 `DECIMAL(38, 18)` is less than 1 in a `DECIMAL(38, 0)`, in a `WHERE`, a join, an `IN` or a row
 comparison. So is a constant with more places than the values it is compared with:
-`SUM(price) > 100.005` over a `DECIMAL(10, 2)` keeps a sum of 100.01 and not one of 100.00. The
-one exception is an as-of join's `MATCH_CONDITION`, which is refused where no DECIMAL of 38
-digits holds every value of both sides.
+`SUM(price) > 100.005` over a `DECIMAL(10, 2)` keeps a sum of 100.01 and not one of 100.00. Two
+exceptions are errors, and never a wrong row. An as-of join's `MATCH_CONDITION` is refused where
+no DECIMAL of 38 digits holds every value of both sides. And DuckDB, where it does the comparing,
+needs both values to fit one DECIMAL: beside 18 places, a whole number of more than 20 digits
+does not.
 
-`COALESCE`, `CASE`, `UNION`, `INTERSECT` and `EXCEPT` give one type to values of several. It has
-the most whole digits and the most places among them, where 38 digits are enough for both. Where
-they aren't, the whole digits are kept and the places rounded, as DuckDB does: `COALESCE(a, b)`
-over a `DECIMAL(38, 18)` and a `DECIMAL(38, 0)` is a `DECIMAL(38, 0)`, and 0.6 becomes 1. To keep
-the places, cast the other to the digits it needs: `COALESCE(a, CAST(b AS DECIMAL(20, 0)))` is a
-`DECIMAL(38, 18)`.
+`COALESCE`, `CASE`, `GREATEST`, `LEAST`, `UNION`, `INTERSECT` and `EXCEPT` give one type to
+values of several. It has the most whole digits and the most places among them, where 38 digits
+are enough for both. Where they aren't, **the places are kept**, and no value is rounded. A sum
+is a DECIMAL of 38 digits, so this is common: `COALESCE(SUM(rate), SUM(price))` over a
+`DECIMAL(10, 4)` and a `DECIMAL(10, 2)` is a `DECIMAL(38, 4)`, and a rate of 0.1234 stays 0.1234.
+
+A value with more whole digits than are left beside the places is an error when the statement
+runs. The one above has room for 34. To make more, cast the value that has the places to fewer:
+`COALESCE(CAST(SUM(rate) AS DECIMAL(38, 2)), SUM(price))` has room for 36. ChalkQL's own sums are
+.NET `decimal`s, which hold 28 digits. Beside 18 places, a value past about 79 billion is an
+error in one, and a total past it loses its last places.
 
 ### Precision, and .NET's `decimal`
 
