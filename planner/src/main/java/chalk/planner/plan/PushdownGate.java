@@ -1429,6 +1429,11 @@ public final class PushdownGate {
     if (ordersStrings(call, id, inputTypes)) {
       return false;
     }
+    for (RelFieldCollation key : call.getCollation().getFieldCollations()) {
+      if (!nullPlacementHonoured(key)) {
+        return false;
+      }
+    }
     for (int argument : call.getArgList()) {
       if (argument < 0 || argument >= inputTypes.size()) {
         return false;

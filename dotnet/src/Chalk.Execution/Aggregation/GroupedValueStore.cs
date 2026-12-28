@@ -19,6 +19,7 @@ internal sealed class GroupedValueStore : ArenaScratch
     private readonly Comparison<int> _byKeyAscending;
     private readonly Comparison<int> _byKeyDescending;
     private readonly Comparison<int> _byValue;
+    private readonly bool _nullsFirst;
     private ColumnKind _keyKind;
     private ColumnKind _valueKind;
 
@@ -40,8 +41,9 @@ internal sealed class GroupedValueStore : ArenaScratch
     private int _keysUsed;
     private int _entries;
 
-    public GroupedValueStore(ColumnKind valueKind, ColumnKind keyKind)
+    public GroupedValueStore(ColumnKind valueKind, ColumnKind keyKind, bool nullsFirst = false)
     {
+        _nullsFirst = nullsFirst;
         _valueKind = valueKind;
         _keyKind = keyKind;
         _byKeyAscending = (a, b) => CompareKeys(a, b, descending: false);
@@ -186,7 +188,7 @@ internal sealed class GroupedValueStore : ArenaScratch
         var bValid = _keyValid[b];
         if (aValid != bValid)
         {
-            return aValid ? -1 : 1;
+            return aValid == _nullsFirst ? 1 : -1;
         }
 
         var order = aValid

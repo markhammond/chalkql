@@ -21,14 +21,14 @@ internal abstract class HolisticAccumulator : MeasureAccumulator
     private int[] _scratch = [];
 
     protected HolisticAccumulator(
-        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending)
+        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending, bool nullsFirst = false)
         : base(resultType)
     {
         ValueType = valueType;
         ValueKind = ColumnKinds.Of(valueType);
         KeyKind = keyType is { } key ? ColumnKinds.Of(key) : ValueKind;
         Descending = descending;
-        Store = new GroupedValueStore(ValueKind, KeyKind);
+        Store = new GroupedValueStore(ValueKind, KeyKind, nullsFirst);
     }
 
     /// <summary>Whether the operator has to read an order key for this aggregate.</summary>
@@ -195,8 +195,8 @@ internal sealed class ListAggAccumulator : HolisticAccumulator
     private byte[] _buffer = [];
 
     public ListAggAccumulator(
-        ChalkType resultType, ChalkType valueType, ChalkType? keyType, string separator, bool descending)
-        : base(resultType, valueType, keyType, descending)
+        ChalkType resultType, ChalkType valueType, ChalkType? keyType, string separator, bool descending, bool nullsFirst)
+        : base(resultType, valueType, keyType, descending, nullsFirst)
     {
         HasOrderKey = keyType is not null;
         _separator = Encoding.UTF8.GetBytes(separator);
@@ -257,8 +257,8 @@ internal sealed class ListAggAccumulator : HolisticAccumulator
 internal sealed class ArrayAggAccumulator : HolisticAccumulator
 {
     public ArrayAggAccumulator(
-        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending)
-        : base(resultType, valueType, keyType, descending) => HasOrderKey = keyType is not null;
+        ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending, bool nullsFirst)
+        : base(resultType, valueType, keyType, descending, nullsFirst) => HasOrderKey = keyType is not null;
 
     public override void Emit(ColumnCopier copier, int group)
     {

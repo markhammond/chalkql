@@ -133,8 +133,8 @@ internal static class Holistic
     }
 
     /// <summary>
-    /// The values in the order the aggregate asked for: by the key when there is one, NULL keys last,
-    /// ties broken by the order the rows arrived in.
+    /// The values in the order the aggregate asked for: by the key when there is one, NULL keys at the
+    /// end it names, ties broken by the order the rows arrived in.
     /// </summary>
     private static IEnumerable<object?> Ordered(
         Measure measure, List<(object? Value, object? Key)> entries, bool descending)
@@ -144,6 +144,7 @@ internal static class Holistic
             return entries.Select(e => e.Value);
         }
 
+        var beforeNull = measure.OrderBy[0].Direction is SortDirection.AscNullsFirst or SortDirection.DescNullsFirst ? 1 : -1;
         var indexed = entries.Select((e, i) => (e.Value, e.Key, Index: i)).ToList();
         indexed.Sort((a, b) =>
         {
@@ -154,7 +155,7 @@ internal static class Holistic
                     return a.Index.CompareTo(b.Index);
                 }
 
-                return a.Key is null ? 1 : -1;
+                return a.Key is null ? -beforeNull : beforeNull;
             }
 
             var order = ReferenceValues.Compare(a.Key, b.Key);

@@ -561,6 +561,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
 
       @Override
       public SqlNode validate(SqlNode statement) {
+        ListOrders.writeOut(statement);
         inText.read(statement);
         return super.validate(statement);
       }
