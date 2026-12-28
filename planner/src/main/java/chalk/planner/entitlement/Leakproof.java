@@ -33,7 +33,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *
  * <p>The functions a mask is written with that cannot raise are leakproof too (F300): {@code
  * FINGERPRINT} and {@code PRESENT}, which answer NULL for a NULL and nothing else; concatenation and
- * {@code CHAR_LENGTH}; {@code SUBSTRING} whose length is absent or a literal that is not negative,
+ * {@code CHAR_LENGTH}; the bitwise functions, which cannot overflow; {@code SUBSTRING} whose length is absent or a literal that is not negative,
  * the one thing the function refuses; and {@code ROUND}, {@code FLOOR} and {@code CEIL} over a
  * floating-point value, which cannot overflow as a decimal's can, {@code + - * /} and negation over
  * floating-point values (IEEE: an infinity or NaN at the edges, never an error), and {@code FLOOR} and {@code
@@ -49,7 +49,7 @@ public final class Leakproof {
   public static final String SPELLING =
       "comparisons, AND, OR and NOT, the IS tests, IN lists, LIKE, lossless casts, literals and"
           + " context values, and COALESCE, CASE, UPPER, LOWER, TRIM, concatenation, CHAR_LENGTH,"
-          + " OCTET_LENGTH, FINGERPRINT, PRESENT, SUBSTRING, LEFT and RIGHT of a literal length, a cast of text"
+          + " OCTET_LENGTH, BITAND, BITOR, BITXOR, BITNOT, FINGERPRINT, PRESENT, SUBSTRING, LEFT and RIGHT of a literal length, a cast of text"
           + " to VARCHAR(n) or VARBINARY, ROUND, FLOOR and CEIL of a"
           + " floating-point value, arithmetic over floating-point values, FLOOR and CEIL of a date"
           + " or a timestamp, and host functions declared leakproof, over those";
@@ -91,6 +91,11 @@ public final class Leakproof {
           SqlStdOperatorTable.CHAR_LENGTH,
           SqlStdOperatorTable.CHARACTER_LENGTH,
           SqlStdOperatorTable.OCTET_LENGTH,
+          // D434: a bit is only ever set or cleared, so nothing overflows.
+          ChalkOperatorTable.BITAND,
+          ChalkOperatorTable.BITOR,
+          ChalkOperatorTable.BITXOR,
+          ChalkOperatorTable.BITNOT,
           ChalkOperatorTable.FINGERPRINT,
           ChalkOperatorTable.PRESENT);
 

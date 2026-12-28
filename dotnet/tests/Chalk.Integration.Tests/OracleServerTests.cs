@@ -56,6 +56,11 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         ("integer division in a predicate", "SELECT id FROM ora.probe WHERE i / 3 = 2", null),
         ("integer division projected", "SELECT id, i / 3 AS q FROM ora.probe", null),
         ("MOD of a negative", "SELECT id, MOD(i, 3) AS m FROM ora.probe", null),
+        ("BITAND", "SELECT id, BITAND(i, 6) AS b, BITAND(i, -2) AS m FROM ora.probe", null),
+        ("BITAND at the edges", "SELECT id, BITAND(CAST(i AS BIGINT), 9223372036854775807) AS b, BITAND(CAST(i AS BIGINT), -9223372036854775807) AS m FROM ora.probe", null),
+        ("BITAND in a predicate", "SELECT id FROM ora.probe WHERE BITAND(i, 1) = 1", null),
+        ("BITAND with a parameter", "SELECT id FROM ora.probe WHERE BITAND(i, ?) <> 0", [4]),
+        ("the other bitwise functions", "SELECT id, BITOR(i, 6) AS o, BITXOR(i, 6) AS x, BITNOT(i) AS n FROM ora.probe", null),
         ("SUM of an integer", "SELECT SUM(i) AS s FROM ora.probe", null),
         ("AVG of an integer", "SELECT AVG(i) AS a FROM ora.probe", null),
         ("SUM of a decimal", "SELECT SUM(n) AS s FROM ora.probe", null),
@@ -285,6 +290,11 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
                 Assert.Contains("WHERE", page, StringComparison.Ordinal);
                 Assert.Contains("ORDER BY", page, StringComparison.Ordinal);
                 Assert.Contains("FETCH NEXT 3 ROWS ONLY", page, StringComparison.Ordinal);
+            }
+
+            if (name == "BITAND in a predicate")
+            {
+                Assert.Contains("BITAND(\"i\", 1) = 1", Assert.Single(sent), StringComparison.Ordinal);
             }
 
             if (name == "CAST to VARCHAR(n) in a predicate")

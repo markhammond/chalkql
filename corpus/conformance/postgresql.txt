@@ -1,6 +1,6 @@
 Chalk source conformance: kit
 server: PostgreSQL 16.13
-PASSED — 37 checks, 0 failed, 3 skipped
+PASSED — 41 checks, 0 failed, 3 skipped
 
 SKIP text strategy: character varying: declared (undeclared), observed Bytes. Declare .Provider(new AdoProviderTraits { Text = TextStrategy.Bytes }) on this source's builder to skip the measurement.
 PASS PredicateShape.Eq: declared pushable with Chalk's semantics, observed the same 1 rows the scan gives
@@ -38,4 +38,8 @@ PASS LTRIM and RTRIM: declared remove the space alone, leaving a tab, as Chalk d
 SKIP POWER at its edges: declared FunctionId.Power is not pushable, observed not asked, since nothing would be sent
 SKIP EXP on overflow: declared FunctionId.Exp is not pushable, observed not asked, since nothing would be sent
 PASS TRUNCATE towards zero: declared drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does, observed all 5 answers are Chalk's
+PASS BITAND: declared works bit by bit, the sign's included, as Chalk does, observed all 4 answers are Chalk's
+PASS BITOR: declared works bit by bit, the sign's included, as Chalk does, observed all 3 answers are Chalk's
+PASS BITXOR: declared works bit by bit, the sign's included, as Chalk does, observed all 3 answers are Chalk's
+PASS BITNOT: declared works bit by bit, the sign's included, as Chalk does, observed all 2 answers are Chalk's
 PASS unique key (id): declared unique, observed 16 distinct non-NULL keys over 16 rows

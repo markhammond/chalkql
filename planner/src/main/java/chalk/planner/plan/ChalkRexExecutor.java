@@ -177,7 +177,10 @@ public final class ChalkRexExecutor implements RexExecutor {
     }
   }
 
-  /** Puts the operators that raise in place of those that wrap, for integers. */
+  /**
+   * Puts the operators that raise in place of those that wrap, for integers, and Calcite's bitwise
+   * functions in place of ChalkQL's, which Calcite can't evaluate.
+   */
   private static final class Checked extends RexShuttle {
     private static final Map<SqlOperator, SqlOperator> RAISING =
         Map.of(
@@ -187,6 +190,13 @@ public final class ChalkRexExecutor implements RexExecutor {
             SqlStdOperatorTable.DIVIDE, SqlStdOperatorTable.CHECKED_DIVIDE,
             SqlStdOperatorTable.DIVIDE_INTEGER, SqlStdOperatorTable.CHECKED_DIVIDE_INTEGER,
             SqlStdOperatorTable.UNARY_MINUS, SqlStdOperatorTable.CHECKED_UNARY_MINUS);
+
+    private static final Map<SqlOperator, SqlOperator> CALCITES =
+        Map.of(
+            ChalkOperatorTable.BITAND, SqlStdOperatorTable.BITAND,
+            ChalkOperatorTable.BITOR, SqlStdOperatorTable.BITOR,
+            ChalkOperatorTable.BITXOR, SqlStdOperatorTable.BITXOR,
+            ChalkOperatorTable.BITNOT, SqlStdOperatorTable.BITNOT);
 
     private final RexBuilder rexBuilder;
     private boolean found;
@@ -198,6 +208,9 @@ public final class ChalkRexExecutor implements RexExecutor {
     @Override
     public RexNode visitCall(RexCall call) {
       RexNode visited = super.visitCall(call);
+      if (visited instanceof RexCall inner && CALCITES.containsKey(inner.getOperator())) {
+        return rexBuilder.makeCall(inner.getType(), CALCITES.get(inner.getOperator()), inner.getOperands());
+      }
       if (visited instanceof RexCall inner
           && RAISING.containsKey(inner.getOperator())
           && SqlTypeName.INT_TYPES.contains(inner.getType().getSqlTypeName())) {

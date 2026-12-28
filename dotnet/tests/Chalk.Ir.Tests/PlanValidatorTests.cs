@@ -235,6 +235,30 @@ public sealed class PlanValidatorTests
         Assert.Contains("operands of kind I64", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>A bitwise function takes integers of one kind, as many as it has operands, and answers in it.</summary>
+    [Theory]
+    [InlineData("a double", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("two kinds", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("a wider answer", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("one operand", "I-IR-4", "BitAnd takes 2 arguments; found 1")]
+    [InlineData("two to turn over", "I-IR-4", "BitNot takes 1 argument; found 2")]
+    public void A_bitwise_call_over_anything_else_is_rejected(string shape, string invariant, string message)
+    {
+        var call = shape switch
+        {
+            "a double" => Call(FunctionId.BitAnd, Fp64(), Lit(1.5), Lit(2.5)),
+            "two kinds" => Call(FunctionId.BitAnd, I64(), Ref(Bars, 3), Lit(1)),
+            "a wider answer" => Call(FunctionId.BitAnd, I64(), Lit(1), Lit(2)),
+            "one operand" => Call(FunctionId.BitAnd, I64(), Lit(1L)),
+            _ => Call(FunctionId.BitNot, I64(), Lit(1L), Lit(2L)),
+        };
+
+        var ex = AssertInvalid(Restamp(IrBuilder.Plan(Project(BarsRead(), [("b", call)]))));
+
+        Assert.Equal(invariant, ex.Invariant);
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>The shape the planner emits instead: the call at its operands' width, cast back.</summary>
     [Fact]
     public void The_same_arithmetic_at_its_operands_width_validates()

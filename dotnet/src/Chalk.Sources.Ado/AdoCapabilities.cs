@@ -91,7 +91,7 @@ public static class AdoCapabilities
 
     /// <summary>
     /// The scalar functions claimed beyond <see cref="ScalarFunctions"/> for the dialects Chalk ships a
-    /// profile for, each on a measurement rather than a manual (Oracle's, design 93, is TRUNCATE alone): every one was run in all
+    /// profile for, each on a measurement rather than a manual (Oracle's, design 93, are TRUNCATE and BITAND): every one was run in all
     /// three databases against Chalk's own answer, at its edges, on 2026-12-15 (SQLite through
     /// Microsoft.Data.Sqlite, DuckDB 1.5.1, PostgreSQL 16), and the conformance kit asks each again
     /// of the database a host points it at. A dialect outside the three gets none of them.
@@ -132,6 +132,12 @@ public static class AdoCapabilities
     /// truncates the exact value; and a float or an integer, which PostgreSQL answers as a double.
     /// SQLite has no <c>trunc</c>.
     /// </para>
+    /// <para>
+    /// The bitwise functions go where the database has them as signed operators over integers (D434):
+    /// all four to DuckDB, PostgreSQL and MySQL, which computes unsigned and is asked to cast it back,
+    /// all but <c>BITXOR</c> to SQLite, which has none, and <c>BITAND</c> alone to Oracle, which has no
+    /// other.
+    /// </para>
     /// </remarks>
     private static IEnumerable<FunctionId> MeasuredFunctions(DialectProfileDescriptor profile)
     {
@@ -144,7 +150,20 @@ public static class AdoCapabilities
             // Design 93: TRUNC of a NUMBER cuts towards zero as Chalk does, measured on 26ai and 21c;
             // the planner keeps a double's. Nothing else is claimed until it is measured.
             yield return FunctionId.Truncate;
+            yield return FunctionId.BitAnd;
             yield break;
+        }
+
+        var mysql = profile.Dialect.Equals("mysql", StringComparison.OrdinalIgnoreCase);
+        if (sqlite || duckdb || postgres || mysql)
+        {
+            yield return FunctionId.BitAnd;
+            yield return FunctionId.BitOr;
+            yield return FunctionId.BitNot;
+            if (!sqlite)
+            {
+                yield return FunctionId.BitXor;
+            }
         }
 
         if (!sqlite && !duckdb && !postgres)

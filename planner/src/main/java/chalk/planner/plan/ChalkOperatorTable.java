@@ -208,6 +208,41 @@ public final class ChalkOperatorTable {
           SqlFunctionCategory.NUMERIC);
 
   /**
+   * {@code BITAND(a, b)}, {@code BITOR(a, b)}, {@code BITXOR(a, b)} and {@code BITNOT(a)}, over whole
+   * numbers and in the wider one's type (D434). Calcite's functions of these names take bytes as well,
+   * and give a parameter no type. The operators {@code &}, {@code |} and {@code ^} aren't ChalkQL's:
+   * {@code 1 | 3 & 4} is 1 in MySQL and 0 in PostgreSQL, DuckDB and SQLite, and {@code ^} is a power in
+   * two of them.
+   */
+  public static final SqlFunction BITAND = bitwise("BITAND");
+
+  /** See {@link #BITAND}. */
+  public static final SqlFunction BITOR = bitwise("BITOR");
+
+  /** See {@link #BITAND}. */
+  public static final SqlFunction BITXOR = bitwise("BITXOR");
+
+  /** See {@link #BITAND}. */
+  public static final SqlFunction BITNOT =
+      new SqlFunction(
+          "BITNOT",
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.ARG0_NULLABLE,
+          org.apache.calcite.sql.type.InferTypes.RETURN_TYPE,
+          OperandTypes.INTEGER,
+          SqlFunctionCategory.NUMERIC);
+
+  private static SqlFunction bitwise(String name) {
+    return new SqlFunction(
+        name,
+        SqlKind.OTHER_FUNCTION,
+        ReturnTypes.LEAST_RESTRICTIVE,
+        org.apache.calcite.sql.type.InferTypes.FIRST_KNOWN,
+        OperandTypes.INTEGER_INTEGER,
+        SqlFunctionCategory.NUMERIC);
+  }
+
+  /**
    * {@code DATE_TRUNC('month', x)}, as PostgreSQL and DuckDB have it (D415): the start of the unit
    * that holds {@code x}, in {@code x}'s own type. {@code DATE_TRUNC(x, MONTH)} is BigQuery's, and
    * stays that library's.
@@ -396,7 +431,11 @@ public final class ChalkOperatorTable {
           new StandardTimestamp("LOCALTIMESTAMP"),
           CURRENT_TIME,
           LOCALTIME,
-          OCTET_LENGTH);
+          OCTET_LENGTH,
+          BITAND,
+          BITOR,
+          BITXOR,
+          BITNOT);
 
   /** Just Chalk's own operators, for the clash check a user function is registered through. */
   public static SqlOperatorTable chalkOperators() {
@@ -466,6 +505,6 @@ public final class ChalkOperatorTable {
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY+BITWISE";
   }
 }
