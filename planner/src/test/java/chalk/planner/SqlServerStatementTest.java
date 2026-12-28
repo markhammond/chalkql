@@ -318,6 +318,45 @@ class SqlServerStatementTest {
     }
   }
 
+  /** The type a parameter was sent as counts where it is itself made a whole number, and nowhere else. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          select cast(? as int) as [v] ; DECIMAL(38, 1)
+          select convert(bigint, ?) as [v] ; DECIMAL(38, 1)
+          select try_cast(? as smallint) as [v] ; DECIMAL(38, 1)
+          select {fn convert(?, SQL_INTEGER)} as [v] ; DECIMAL(38, 1)
+          select 1 as [v] from [all_types] where [c_i32] = cast(? as int) ; DECIMAL(38, 1)
+          select 1 as [v] from [all_types] where [c_i32] = ? ; INTEGER
+          select cast(? as decimal(10, 2)) as [v] ; DECIMAL(10, 2)
+          select cast(? as varchar(5)) as [v] ; VARCHAR(5)
+          """)
+  void a_parameter_made_whole_has_the_type_it_was_sent_as(String sql, String expected) throws Exception {
+    chalk.ir.v1.Type sent =
+        chalk.ir.v1.Type.newBuilder()
+            .setKind(chalk.ir.v1.TypeKind.TYPE_KIND_DECIMAL)
+            .setPrecision(38)
+            .setScale(1)
+            .setNullable(true)
+            .build();
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(
+            TYPES,
+            PushdownPolicy.full(),
+            SqlConformanceEnum.SQL_SERVER_2008,
+            StatementDialect.SQL_SERVER,
+            List.of(SqlLibrary.MSSQL),
+            JoinPolicy.DEFAULT,
+            BoundContext.EMPTY,
+            PolicyOptions.DEFAULTS)) {
+      assertThat(pipeline.front(sql, List.of(sent)).parameterRowType().getFieldList().get(0).getType())
+          .hasToString(expected);
+    }
+  }
+
   /** NULL is the lowest value to SQL Server and the highest to ChalkQL. */
   @ParameterizedTest
   @CsvSource(

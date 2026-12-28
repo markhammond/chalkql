@@ -520,7 +520,21 @@ public final class JdbcProbe {
         c.check("CAST to int", () -> c.same("CAST(2.7 AS int), CAST(-2.7 AS int)", List.of(2, -2),
             query(connection, "SELECT CAST(CASE WHEN Id = 1 THEN 2.7 ELSE -2.7 END AS int) FROM trades WHERE Id < 3 ORDER BY Id")));
         c.check("{fn CONVERT} to an int", () -> c.same("{fn CONVERT(Price + 1.5, SQL_INTEGER)}", List.of(3), query(connection, "SELECT {fn CONVERT(Price + 1.5, SQL_INTEGER)} FROM trades WHERE Id = 1")));
-        c.refused("CAST(? AS int) of a BigDecimal", "an integer type holds no fraction", () -> bound(connection, "SELECT CAST(? AS int)", s -> s.setBigDecimal(1, new BigDecimal("2.7"))));
+        c.check("CAST(? AS int) of a BigDecimal", () -> c.same("setBigDecimal(2.7)", List.of(2), bound(connection, "SELECT CAST(? AS int)", s -> s.setBigDecimal(1, new BigDecimal("2.7")))));
+        c.check("CAST(? AS int) of a double", () -> c.same("setDouble(-2.7)", List.of(-2), bound(connection, "SELECT CAST(? AS int)", s -> s.setDouble(1, -2.7))));
+        c.check("CAST(? AS int) of a String", () -> c.same("setString(\"27\")", List.of(27), bound(connection, "SELECT CAST(? AS int)", s -> s.setString(1, "27"))));
+        c.check("CAST(? AS int) of NULL", () -> c.same("setNull(DECIMAL)", true, bound(connection, "SELECT CAST(? AS int)", s -> s.setNull(1, java.sql.Types.DECIMAL)).contains(null)));
+        c.check("CAST(? AS int), prepared and run again", () -> {
+          try (PreparedStatement statement = connection.prepareStatement("SELECT CAST(? AS int)")) {
+            for (int i = 0; i < 4; i++) {
+              // The driver prepares it at the second run, and the numbers after the point differ from run to run.
+              statement.setBigDecimal(1, new BigDecimal(List.of("2.7", "3.75", "-4.999", "5").get(i)));
+              try (ResultSet rows = statement.executeQuery()) {
+                c.same("run " + (i + 1), List.of(List.of(2, 3, -4, 5).get(i)), column(rows));
+              }
+            }
+          }
+        });
         c.check("NULL first", () -> c.same("ORDER BY a column with NULL", true, query(connection, "SELECT TOP 1 Note FROM trades ORDER BY Note").contains(null)));
         c.check("NULL last", () -> c.same("ORDER BY it DESC", false, query(connection, "SELECT TOP 1 Note FROM trades ORDER BY Note DESC").contains(null)));
         c.check("CONVERT with a style", () -> c.same("CONVERT(varchar(10), Day, 101)", List.of("12/02/2026"), query(connection, "SELECT CONVERT(varchar(10), Day, 101) FROM trades WHERE Id = 1")));

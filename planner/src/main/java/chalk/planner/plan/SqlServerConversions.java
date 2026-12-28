@@ -1,8 +1,10 @@
 package chalk.planner.plan;
 
+import chalk.ir.v1.Type;
 import chalk.planner.ErrorCode;
 import chalk.planner.InvalidArgumentException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import org.apache.calcite.rel.type.RelDataType;
@@ -11,6 +13,7 @@ import org.apache.calcite.sql.SqlBasicCall;
 import org.apache.calcite.sql.SqlBasicTypeNameSpec;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlDataTypeSpec;
+import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
@@ -106,6 +109,34 @@ final class SqlServerConversions {
       throw SqlServerParser.refused(style.getParserPosition(), READ + ", and not with the style " + number.toValue());
     }
     throw SqlServerParser.refused(style.getParserPosition(), READ + ", each written out as a number");
+  }
+
+  /**
+   * The types a client sent {@code statement}'s parameters as, where a parameter is itself made a whole
+   * number: SQL Server converts from the type it was sent as, so a fraction in it is lost like any other.
+   * Each other parameter keeps the type the statement gives it, and with it the check that its value is one
+   * that type holds.
+   */
+  static List<Type> declared(SqlNode statement, List<Type> sent) {
+    if (sent.isEmpty()) {
+      return sent;
+    }
+
+    List<Type> declared = new ArrayList<>(Collections.nCopies(sent.size(), Type.getDefaultInstance()));
+    statement.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public @Nullable Void visit(SqlCall call) {
+            if (call.getOperator() instanceof Unsettled conversion
+                && conversion.whole
+                && call.operand(0) instanceof SqlDynamicParam parameter
+                && parameter.getIndex() < sent.size()) {
+              declared.set(parameter.getIndex(), sent.get(parameter.getIndex()));
+            }
+            return super.visit(call);
+          }
+        });
+    return declared;
   }
 
   /** Fails where the validator left a conversion unsettled, which would be read as a plain {@code CAST}. */

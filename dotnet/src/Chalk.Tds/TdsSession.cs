@@ -757,9 +757,12 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         {
             await using var connection = Connect();
             await using var command = new ChalkCommand(sql, connection) { CommandTimeout = StatementSeconds };
+            // SQL Server converts a parameter from the type it was sent as, and only a conversion needs to know it: a
+            // statement with none is planned once, however its numbers are sent.
+            var converts = sql.Contains("CAST", StringComparison.OrdinalIgnoreCase) || sql.Contains("CONVERT", StringComparison.OrdinalIgnoreCase);
             foreach (var value in values)
             {
-                command.Parameters.Add(new ChalkParameter(value.Name, value.Value));
+                command.Parameters.Add(new ChalkParameter(value.Name, value.Value) { ChalkType = converts ? value.Sent : null });
             }
 
             await using var reader = await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);

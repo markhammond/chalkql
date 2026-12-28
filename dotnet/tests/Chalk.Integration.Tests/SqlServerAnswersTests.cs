@@ -146,6 +146,49 @@ public sealed class SqlServerAnswersTests(SharedSidecar sidecar, SharedPostgres 
         await SameAsync(engine, place, "SELECT CAST(id AS int) AS v FROM lots WHERE id = 8", ["8"]);
     }
 
+    /// <summary>
+    /// A parameter made a whole number is converted from the type it was sent as. Anywhere else the statement
+    /// gives it its type, and a fraction where that is a whole number is refused and never cut.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_parameter_is_made_whole_from_the_type_it_was_sent_as(string place)
+    {
+        await using var engine = await EngineAsync(place);
+        var values = new (ChalkType Sent, object Value, int Whole)[]
+        {
+            (ChalkType.Decimal(38, 1, nullable: true), 2.7m, 2),
+            (ChalkType.Decimal(38, 1, nullable: true), -2.7m, -2),
+            (ChalkType.Decimal(38, 0, nullable: true), 7m, 7),
+            (ChalkType.Decimal(38, 7, nullable: true), 2.9999999m, 2),
+            (ChalkType.Float64(nullable: true), 2.7, 2),
+            (ChalkType.Float64(nullable: true), -0.99, 0),
+            (ChalkType.Float32(nullable: true), 6.5f, 6),
+            (ChalkType.String(nullable: true), "6", 6),
+        };
+        foreach (var (sent, value, whole) in values)
+        {
+            var one = SqlServer with { ParameterTypes = [sent] };
+            Assert.Equal([Text((long)whole)], await RowsAsync(engine, "SELECT CAST(@v AS int) AS v FROM lots WHERE id = 1", new { v = value }, one));
+            Assert.Equal([Text((long)whole)], await RowsAsync(engine, "SELECT CONVERT(bigint, @v) AS v FROM lots WHERE id = 1", new { v = value }, one));
+            Assert.Equal([Text((long)whole)], await RowsAsync(engine, "SELECT {fn CONVERT(@v, SQL_INTEGER)} AS v FROM lots WHERE id = 1", new { v = value }, one));
+            Assert.Equal(Lots.Where(l => l.Id == whole).Select(l => Text((long)l.Id)), await RowsAsync(engine, "SELECT id FROM lots WHERE id = CAST(@v AS int)", new { v = value }, one));
+            Assert.Equal(
+                Lots.Where(l => l.Id > whole && l.Id < whole + 3).Select(l => Text((long)l.Id)),
+                await RowsAsync(engine, "SELECT id FROM lots WHERE id > CAST(@v AS int) AND id < CAST(@v AS int) + 3 ORDER BY id", new { v = value }, one));
+            Assert.Equal(["null"], await RowsAsync(engine, "SELECT CAST(@v AS int) AS v FROM lots WHERE id = 1", new { v = (object?)null }, one));
+        }
+
+        var fraction = SqlServer with { ParameterTypes = [ChalkType.Decimal(38, 1, nullable: true)] };
+        foreach (var sql in new[] { "SELECT id FROM lots WHERE id = @v", "SELECT id FROM lots WHERE id = @v AND id = CAST(@v AS int)", "SELECT id FROM lots WHERE id = CAST(@v AS int) AND id = @v" })
+        {
+            var refused = await Assert.ThrowsAsync<ParameterBindingException>(() => RowsAsync(engine, sql, new { v = 2.7m }, fraction));
+            Assert.Contains("an integer type holds no fraction", refused.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(["2"], await RowsAsync(engine, "SELECT id FROM lots WHERE id = CAST(@v AS int) AND price < @v", new { v = 2.7m }, fraction));
+    }
+
     [Theory]
     [MemberData(nameof(Places))]
     public async Task Null_is_the_lowest_value_of_an_order(string place)

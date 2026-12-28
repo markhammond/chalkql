@@ -66,8 +66,19 @@ public sealed class DialectTests(SharedSidecar sidecar)
         Assert.Equal(-2L, await One("SELECT CONVERT(bigint, -2.7)"));
         Assert.Equal(2, await One("SELECT CAST([Price] AS int) FROM [trades] WHERE [Id] = 1"));
 
-        // The cast is what the parameter's type is taken from, so a fraction bound to it is refused, not lost.
-        var bound = await Assert.ThrowsAsync<SqlException>(() => One("SELECT CAST(@v AS int)", ("@v", 2.7m)));
+        // A parameter is converted from the type it was sent as, and elsewhere it has the type it is compared with.
+        foreach (var (value, whole) in new (object, int)[] { (2.7m, 2), (-2.7m, -2), (27m, 27), (2.7, 2), (-2.7, -2), (2.5f, 2), ("27", 27), (27, 27), (27L, 27) })
+        {
+            Assert.Equal(whole, await One("SELECT CAST(@v AS int)", ("@v", value)));
+            Assert.Equal((long)whole, await One("SELECT CONVERT(bigint, @v)", ("@v", value)));
+        }
+
+        Assert.Null(await One("SELECT CAST(@v AS int)", ("@v", null)));
+        Assert.Equal(2, await One("SELECT [Id] FROM [trades] WHERE [Id] = CAST(@v AS int)", ("@v", 2.7m)));
+        await Assert.ThrowsAsync<SqlException>(() => One("SELECT CAST(@v AS int)", ("@v", "2.7")));
+        await Assert.ThrowsAsync<SqlException>(() => One("SELECT CAST(@v AS int)", ("@v", 3e9)));
+        var bound = await Assert.ThrowsAsync<SqlException>(
+            () => One("SELECT [Id] FROM [trades] WHERE [Id] = CAST(@v AS int) AND [Id] = @v", ("@v", 2.7m)));
         Assert.Contains("an integer type holds no fraction", bound.Message, StringComparison.Ordinal);
 
         var notes = Trades(12).Select(t => t.Note).Order(StringComparer.Ordinal).ToList();

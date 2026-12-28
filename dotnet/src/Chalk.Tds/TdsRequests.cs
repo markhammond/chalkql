@@ -1,11 +1,31 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
+using Chalk.Catalog;
 
 namespace Chalk.Tds;
 
 /// <summary>One parameter of a procedure call: its name, with its <c>@</c>, and its value as a .NET value.</summary>
-internal sealed record TdsParameter(string Name, object? Value, bool Output);
+/// <param name="Name">Its name, or empty where the client sent none.</param>
+/// <param name="Value">Its value.</param>
+/// <param name="Output">Whether the client asks for it back.</param>
+/// <param name="Scale">For a decimal, how many digits after the point it was sent with.</param>
+internal sealed record TdsParameter(string Name, object? Value, bool Output, byte Scale = 0)
+{
+    /// <summary>
+    /// The type it was sent as, where a conversion to a whole number starts from another: a number that can have
+    /// a fraction, or text. Its precision is the most there is, so that a statement is not planned again for each
+    /// length of number.
+    /// </summary>
+    public ChalkType? Sent => Value switch
+    {
+        decimal => ChalkType.Decimal(38, Scale, nullable: true),
+        double => ChalkType.Float64(nullable: true),
+        float => ChalkType.Float32(nullable: true),
+        string => ChalkType.String(nullable: true),
+        _ => null,
+    };
+}
 
 /// <summary>A procedure call: the procedure, by name or by SQL Server's number for it, and its parameters.</summary>
 internal sealed record TdsRpc(string? Name, ushort? Number, IReadOnlyList<TdsParameter> Parameters)
@@ -62,7 +82,7 @@ internal static class TdsRequests
 
             var parameterName = reader.Chars(reader.Byte());
             var status = reader.Byte();
-            parameters.Add(new TdsParameter(parameterName, Value(ref reader), (status & 0x01) != 0));
+            parameters.Add(new TdsParameter(parameterName, Value(ref reader, out var scale), (status & 0x01) != 0, scale));
         }
 
         return new TdsRpc(name, number, parameters);
@@ -111,8 +131,9 @@ internal static class TdsRequests
         return total >= 4 && total <= payload.Length ? payload[(int)total..] : payload;
     }
 
-    private static object? Value(ref Reader reader)
+    private static object? Value(ref Reader reader, out byte decimals)
     {
+        decimals = 0;
         var type = reader.Byte();
         switch (type)
         {
@@ -188,7 +209,7 @@ internal static class TdsRequests
             {
                 reader.Byte();
                 reader.Byte();
-                var scale = reader.Byte();
+                var scale = decimals = reader.Byte();
                 var n = reader.Byte();
                 if (n == 0)
                 {

@@ -767,7 +767,9 @@ public final class PlannerPipeline implements AutoCloseable {
     planner.declareParameterTypes(
         DeclaredParameters.of(
             parsed,
-            declaredParameterTypes,
+            dialect == StatementDialect.SQL_SERVER
+                ? SqlServerConversions.declared(parsed, declaredParameterTypes)
+                : declaredParameterTypes,
             new chalk.planner.types.TypeMapper(planner.getTypeFactory())));
     planner.repeatParameters(parameterSameAs);
     // The statement's own words, for a refusal that names an expression (D296). Nothing is read

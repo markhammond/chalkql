@@ -2297,6 +2297,7 @@ SQL Server's answer, in process and from every database:
 | `LIKE '[JG]%'` | `[` begins a set of characters: `[JG]`, `[A-F]`, `[^A]` for any but `A`, and `[%]` for a percent sign |
 | `LIKE @p` | A value that holds a `[` is refused, escaped or not. Write a pattern with a set out in the statement |
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
+| `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
 | `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
 
