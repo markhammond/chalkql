@@ -86,6 +86,26 @@ public sealed class BindingConverterTests(SharedSidecar sidecar)
         Assert.Throws<ParameterBindingException>(() => binding.Bind("not-a-guid", ChalkType.Uuid(), "Parameter @id"));
     }
 
+    /// <summary>
+    /// Text is a UUID only in a statement written in SQL Server's SQL. A host's own statements, over the engine,
+    /// ADO.NET or EF Core, take a <see cref="Guid"/>, and a host's converter is asked first in either.
+    /// </summary>
+    [Fact]
+    public void Text_is_a_uuid_in_sql_servers_sql_and_nowhere_else()
+    {
+        const string Text = "0E0E0E0E-0000-0000-0000-0000000000ff";
+        var sqlServer = ValueBinding.None.For(StatementDialect.SqlServer);
+
+        Assert.Equal(Guid.Parse(Text), sqlServer.Bind(Text, ChalkType.Uuid(), "Parameter @id"));
+        Assert.Equal(Text, sqlServer.Bind(Text, ChalkType.String(), "Parameter @name"));
+        Assert.Throws<ParameterBindingException>(() => sqlServer.Bind("42", ChalkType.Int32(), "Parameter @n"));
+        Assert.Throws<ParameterBindingException>(() => ValueBinding.None.For(StatementDialect.ChalkQL).Bind(Text, ChalkType.Uuid(), "Parameter @id"));
+
+        var other = Guid.NewGuid();
+        var converted = new ValueBinding([BindingConverter.From<string>(_ => other)]).For(StatementDialect.SqlServer);
+        Assert.Equal(other, converted.Bind(Text, ChalkType.Uuid(), "Parameter @id"));
+    }
+
     [Fact]
     public void A_converter_that_throws_is_named_with_the_subject_and_never_the_value()
     {

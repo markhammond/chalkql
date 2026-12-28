@@ -6,7 +6,7 @@ namespace Chalk.Tds.Tests;
 
 /// <summary>
 /// What a client sets for its connection: a row limit that every statement keeps to, what may be said about
-/// transactions where nothing changes data, and the settings refused because they could not be kept to. The
+/// transactions where nothing changes data, two that are taken and not applied, and those refused. The
 /// texts are those Microsoft's JDBC driver was recorded sending; <see cref="JdbcProbe"/> sends them through it.
 /// </summary>
 [Collection(SidecarCollection.Name)]
@@ -115,7 +115,10 @@ public sealed class SettingsTests(SharedSidecar sidecar)
             "SET QUOTED_IDENTIFIER ON",
             "SET CONCAT_NULL_YIELDS_NULL ON",
             "SET TEXTSIZE 2147483647",
+            "SET TEXTSIZE 2",
             " set lock_timeout -1",
+            " set lock_timeout 1000",
+            "SET LOCK_TIMEOUT 0",
         })
         {
             await SetAsync(connection, sql);
@@ -123,7 +126,9 @@ public sealed class SettingsTests(SharedSidecar sidecar)
             Assert.Equal([0], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT @@TRANCOUNT")));
         }
 
-        Assert.Equal(12, host.Requests.Count(r => r.Kind == "setting"));
+        Assert.Equal(15, host.Requests.Count(r => r.Kind == "setting"));
+        // Long values are not cut: text comes whole after SET TEXTSIZE 2.
+        Assert.Equal([TradeOf(5).Note], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Note FROM trades WHERE Id = 5")));
         // A program that begins one by name wants what a transaction holds, and is told there is none.
         var begun = await Assert.ThrowsAsync<SqlException>(async () => await connection.BeginTransactionAsync(Ct));
         Assert.Contains("Transactions are not supported", begun.Message, StringComparison.Ordinal);
@@ -135,8 +140,8 @@ public sealed class SettingsTests(SharedSidecar sidecar)
     [InlineData("set transaction isolation level  serializable ", "The isolation level SERIALIZABLE is not supported")]
     [InlineData("set transaction isolation level  snapshot ", "The isolation level SNAPSHOT is not supported")]
     [InlineData("IF @@TRANCOUNT = 0 BEGIN BEGIN TRAN IF @@TRANCOUNT = 2 COMMIT TRAN END SAVE TRAN [here]", "Savepoints are not supported")]
-    [InlineData("SET TEXTSIZE 2", "TEXTSIZE is not supported")]
-    [InlineData(" set lock_timeout 1000", "LOCK_TIMEOUT is not supported")]
+    [InlineData("SET TEXTSIZE -2", "SET TEXTSIZE is not one this server takes")]
+    [InlineData("SET LOCK_TIMEOUT soon", "SET LOCK_TIMEOUT is not one this server takes")]
     [InlineData("SET QUOTED_IDENTIFIER OFF", "QUOTED_IDENTIFIER cannot be turned off")]
     [InlineData("SET CONCAT_NULL_YIELDS_NULL OFF", "CONCAT_NULL_YIELDS_NULL cannot be turned off")]
     [InlineData("SET ROWCOUNT -1", "ROWCOUNT takes a whole number of rows")]

@@ -2302,15 +2302,16 @@ try (Connection connection = DriverManager.getConnection(url, "alice", key)) { â
 | `setTransactionIsolation` | `READ_COMMITTED` and `READ_UNCOMMITTED` are accepted. The others are refused: two statements may see different rows |
 | `setSavepoint` | Refused |
 | `setMaxRows` | That many rows at most. The rest are not read |
-| `setMaxFieldSize` | Refused: text and bytes are sent whole |
+| `setMaxFieldSize` | Accepted and not applied: text and bytes are sent whole |
 | `getSchema`, `setCatalog` | The schema a bare table name belongs to; the database the connection named, and no other |
 | A scrollable or updatable result, `selectMethod=cursor` | Refused: there are no cursors |
-| `lockTimeout` in the URL | Refused, unless it is -1. Use `queryTimeout` |
+| `lockTimeout` in the URL | Accepted and not applied: ChalkQL takes no locks. A database under it waits as your own connection pool says. Use `queryTimeout` to limit the whole statement |
+| `setString` for a UUID | Accepted as 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12, with hyphens, in either case |
 
 **Quote a name** as `"name"` or `[name]`. A statement may end in a semicolon, and holds one statement.
 
-Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. A setting this server does not keep to
-is refused by name, never ignored. A pooled connection starts again without any.
+Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. Any other setting is refused by name. A
+pooled connection starts again without any.
 
 ### Behind a load balancer
 

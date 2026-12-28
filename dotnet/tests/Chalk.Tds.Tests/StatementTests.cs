@@ -143,6 +143,62 @@ public sealed class StatementTests(SharedSidecar sidecar)
         Assert.False(await reader.ReadAsync(Ct));
     }
 
+    /// <summary>
+    /// A Java program sends a <c>uniqueidentifier</c> as text, with <c>setString</c>. In its standard form, in either
+    /// case, it is that value, wherever the statement compares one, prepared or not.
+    /// </summary>
+    [Fact]
+    public async Task Text_is_a_uuid_where_one_is_wanted()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        var seven = TradeOf(7).Ref.ToString("D");
+        var nine = TradeOf(9).Ref.ToString("D").ToUpperInvariant();
+
+        Assert.Equal([7], Ids(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Ref = @ref", ("@ref", seven))));
+        Assert.Equal([7], Ids(await TdsHost.QueryAsync(connection, $"SELECT Id FROM trades WHERE Ref = '{seven}'")));
+        Assert.Equal([7, 9], Ids(await TdsHost.QueryAsync(
+            connection, "SELECT Id FROM trades WHERE Ref IN (@a, @b) ORDER BY Id", ("@a", seven), ("@b", nine))));
+        Assert.Equal([9], Ids(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Ref = @ref OR Note = @ref", ("@ref", nine))));
+        Assert.Empty(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Ref = @ref", ("@ref", "ffffffff-ffff-ffff-ffff-ffffffffffff")));
+
+        await using var prepared = new SqlCommand("SELECT Id FROM trades WHERE Ref = @ref", connection);
+        prepared.Parameters.Add("@ref", System.Data.SqlDbType.NVarChar, 4000).Value = seven;
+        await prepared.PrepareAsync(Ct);
+        foreach (var (text, id) in new[] { (seven, 7), (nine, 9) })
+        {
+            prepared.Parameters[0].Value = text;
+            Assert.Equal([id], Ids(await TdsHost.QueryAsync(connection, prepared)));
+        }
+    }
+
+    /// <summary>Text in any other form is refused, and the refusal does not repeat it.</summary>
+    [Theory]
+    [InlineData("{00000007-0002-0003-0405-060708090a07}")]
+    [InlineData("00000007000200030405060708090a07")]
+    [InlineData("00000007-0002-0003-0405-060708090a07 ")]
+    [InlineData("0x000007-0002-0003-0405-060708090a07")]
+    [InlineData("+0000007-0002-0003-0405-060708090a07")]
+    [InlineData("0000000g-0002-0003-0405-060708090a07")]
+    [InlineData("\uFF100000007-0002-0003-0405-060708090a0")]
+    [InlineData("' OR 1=1 --")]
+    [InlineData("")]
+    public async Task Text_in_another_form_is_no_uuid(string text)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        var refused = await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Ref = @ref", ("@ref", text)));
+
+        Assert.Contains("Parameter @ref is UUID", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("32 hexadecimal digits in groups of 8, 4, 4, 4 and 12", refused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(text.Length == 0 ? "\"\"" : text, refused.Message, StringComparison.Ordinal);
+        Assert.Equal([7], Ids(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Id = 7")));
+    }
+
     /// <summary>Parameters travel as values, in their own types, and are never spliced into the text.</summary>
     [Fact]
     public async Task Parameters_travel_as_values()

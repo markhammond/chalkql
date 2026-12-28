@@ -8,9 +8,15 @@ namespace Chalk.Tds;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A setting is kept, or it says what is so already, or it is refused by name. None is accepted and then not
-/// kept to: a client would go on as if it were. Those here are the ones Microsoft's JDBC driver was recorded
-/// sending for what a program asks of a connection.
+/// A setting is kept, or it says what is so already, or it is refused by name: a client told yes would go on as
+/// if it were kept. Those here are the ones Microsoft's JDBC driver was recorded sending for what a program asks
+/// of a connection.
+/// </para>
+/// <para>
+/// Two are taken and not applied, since neither changes which rows a program is given. <c>TEXTSIZE</c> would cut
+/// long values, and they are sent whole. <c>LOCK_TIMEOUT</c> is how long to wait for a lock, and ChalkQL takes
+/// none: how long a database under it waits is for the host's connection pool to say. The driver sends that one
+/// as it connects, so refusing it would refuse the connection.
 /// </para>
 /// <para>
 /// Nothing changes data, so there is never a transaction to commit or roll back, and a client may turn
@@ -61,13 +67,8 @@ internal sealed record SessionSettings
             ["SET", "CONCAT_NULL_YIELDS_NULL", "ON"] => new(this, "set concat_null_yields_null on"),
             ["SET", "CONCAT_NULL_YIELDS_NULL", "OFF"] => throw new TdsRefusal(
                 "CONCAT_NULL_YIELDS_NULL cannot be turned off: text joined to NULL with + is NULL."),
-            ["SET", "TEXTSIZE", "-1" or "2147483647"] => new(this, "set textsize"),
-            ["SET", "TEXTSIZE", _] => throw new TdsRefusal(
-                "TEXTSIZE is not supported: text and bytes are sent whole. Take the part you want in the statement, with LEFT or SUBSTRING."),
-            ["SET", "LOCK_TIMEOUT", "-1"] => new(this, "set lock_timeout"),
-            ["SET", "LOCK_TIMEOUT", _] => throw new TdsRefusal(
-                "LOCK_TIMEOUT is not supported: ChalkQL takes no locks, and does not say how long a database under it waits for one. "
-                + "Limit the whole statement instead, with your client's command or query timeout."),
+            ["SET", "TEXTSIZE", var bytes] when IsLimit(bytes) => new(this, "set textsize, not applied"),
+            ["SET", "LOCK_TIMEOUT", var milliseconds] when IsLimit(milliseconds) => new(this, "set lock_timeout, not applied"),
             ["SET", .. var other] => throw new TdsRefusal(
                 $"SET {Named(other[..Math.Min(1, other.Length)])} is not one this server takes, or not as it is written here. A statement sets one "
                 + "thing, and nothing was changed."),
@@ -86,6 +87,10 @@ internal sealed record SessionSettings
         int.TryParse(rows, NumberStyles.None, CultureInfo.InvariantCulture, out var limit)
             ? limit == 0 ? null : limit
             : throw new TdsRefusal("ROWCOUNT takes a whole number of rows, up to 2147483647, or 0 for every row.");
+
+    /// <summary>A whole number, or -1 for no limit.</summary>
+    private static bool IsLimit(string number) =>
+        int.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var limit) && limit >= -1;
 
     /// <summary>Whether this is how a client ends a transaction only if it has one, which here it never has.</summary>
     private static bool Ends(string[] words) => words is ["IF", "@@TRANCOUNT", ">", "0", "COMMIT" or "ROLLBACK", "TRAN"];

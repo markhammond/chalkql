@@ -288,7 +288,7 @@ public final class JdbcProbe {
     });
     CASES.put("connect.options", c -> {
       for (String option : List.of(
-          "databaseName=", "applicationIntent=ReadOnly", "lockTimeout=-1", "applicationName=probe", "packetSize=8000",
+          "databaseName=", "applicationIntent=ReadOnly", "lockTimeout=-1", "lockTimeout=1000", "applicationName=probe", "packetSize=8000",
           "multiSubnetFailover=true", "sendTimeAsDatetime=false", "responseBuffering=full", "selectMethod=cursor",
           "sendStringParametersAsUnicode=false", "queryTimeout=5", "socketTimeout=8000", "vectorTypeSupport=off",
           "quotedIdentifier=ON", "concatNullYieldsNull=ON", "encrypt=true", "useBulkCopyForBatchInsert=true",
@@ -299,7 +299,6 @@ public final class JdbcProbe {
           }
         });
       }
-      c.refused("lockTimeout=1000", "LOCK_TIMEOUT is not supported", () -> c.open("lockTimeout=1000").close());
       c.refused("quotedIdentifier=OFF", "cannot be turned off", () -> c.open("quotedIdentifier=OFF").close());
       c.refused("concatNullYieldsNull=OFF", "cannot be turned off", () -> c.open("concatNullYieldsNull=OFF").close());
     });
@@ -540,10 +539,12 @@ public final class JdbcProbe {
         });
         c.check("after setMaxRows", () ->
             c.same("the next statement is not limited", 200, query(connection, "SELECT Id FROM trades").size()));
-        c.refused("setMaxFieldSize", "TEXTSIZE is not supported", () -> {
+        c.check("setMaxFieldSize", () -> {
           try (Statement statement = connection.createStatement()) {
             statement.setMaxFieldSize(2);
-            statement.executeQuery("SELECT Note FROM trades WHERE Id = 5").close();
+            try (ResultSet rows = statement.executeQuery("SELECT Note FROM trades WHERE Id = 5")) {
+              c.same("setMaxFieldSize(2) is not applied: text comes whole", List.of(NOTE), column(rows));
+            }
           }
         });
         c.check("setFetchSize", () -> {
@@ -750,6 +751,14 @@ public final class JdbcProbe {
         parameter(c, connection, "setObject(LocalTime)", "Clock = ?", five, s -> s.setObject(1, CLOCK));
         parameter(c, connection, "setObject(UUID)", "Ref = ?", five, s -> s.setObject(1, java.util.UUID.fromString(REF)));
         parameter(c, connection, "setString to a uuid column", "Ref = ?", five, s -> s.setString(1, REF));
+        parameter(c, connection, "setString to a uuid column, lower case", "Ref = ?", five, s -> s.setString(1, REF.toLowerCase()));
+        parameter(c, connection, "setObject(String) to a uuid column", "Ref = ?", five, s -> s.setObject(1, REF));
+        c.refused("setString of what is no uuid", "32 hexadecimal digits", () -> {
+          try (PreparedStatement statement = connection.prepareStatement("SELECT Id FROM trades WHERE Ref = ?")) {
+            statement.setString(1, "not a uuid");
+            statement.executeQuery().close();
+          }
+        });
         parameter(c, connection, "setBytes", "Blob = ?", five, s -> s.setBytes(1, new byte[] {5, 0, (byte) 255}));
       }
     });
