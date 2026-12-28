@@ -93,7 +93,11 @@ public final class SourceScan extends TableScan implements SourceRel {
    */
   @Override
   public RelWriter explainTerms(RelWriter pw) {
-    RelWriter written = super.explainTerms(pw).item("projection", projection());
+    List<org.apache.calcite.rex.RexNode> arguments = CalledRelOptTable.argumentsOf(table);
+    RelWriter written =
+        super.explainTerms(pw)
+            .item("projection", projection())
+            .itemIf("arguments", arguments, arguments != null);
     chalk.planner.entitlement.DisclosureMap disclosure =
         chalk.planner.entitlement.EntitledRelOptTable.disclosureOf(table);
     if (disclosure == null) {

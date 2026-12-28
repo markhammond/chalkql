@@ -137,6 +137,62 @@ class GeneratedSqlTest {
     assertThat(sql).contains("\"l_orderkey\"");
   }
 
+  /**
+   * A native query is sent as written, in one pair of brackets, its lines kept: joined into one, its
+   * comment would swallow the rest. The SQL around it is what a table's would be.
+   */
+  @Test
+  void a_native_query_is_sent_as_written() {
+    String text = "SELECT * -- isn't it?\nFROM trades WHERE note = 'a  ?\n b' -- all of it";
+    for (String sql :
+        List.of(
+            "SELECT ts FROM db.bars WHERE symbol = 'A'",
+            "SELECT * FROM db.bars",
+            "SELECT * FROM db.bars WHERE volume > 1 AND symbol LIKE 'a%' LIMIT 3",
+            "SELECT symbol, COUNT(*) AS n FROM db.bars GROUP BY symbol")) {
+      String table = remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText();
+      assertThat(nativeQuery(text, sql))
+          .contains(text)
+          .isEqualTo(
+              table
+                  .replace("\"bars\" AS ", "(" + text + "\n) AS ")
+                  .replaceAll("(FROM|JOIN) \"bars\"(?! AS)", "$1 " + java.util.regex.Matcher.quoteReplacement("(" + text + "\n) AS \"bars\"")));
+    }
+  }
+
+  private static String nativeQuery(String text, String sql) {
+    chalk.ir.v1.CatalogContext.Builder context =
+        TestCatalogs.withRemote(
+                "db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.duckDbProfile())
+            .toBuilder();
+    chalk.ir.v1.Schema.Builder db =
+        context.getSchemasBuilderList().stream()
+            .filter(schema -> schema.getName().equals("db"))
+            .findFirst()
+            .orElseThrow();
+    db.getTablesBuilderList().stream()
+        .filter(table -> table.getName().equals("bars"))
+        .forEach(table -> table.setNativeQuery(chalk.ir.v1.NativeQuery.newBuilder().addText(text)));
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(new CatalogRegistry().register(context.build()), PushdownPolicy.full())) {
+      PlannerPipeline.Result result = pipeline.plan(sql, false);
+      Plan plan =
+          new RelToIr(
+                  new chalk.planner.types.TypeMapper(
+                      result.physical().getCluster().getTypeFactory()),
+                  result.physical().getCluster().getRexBuilder(),
+                  org.apache.calcite.rel.metadata.RelMetadataQuery.instance(),
+                  IrVersionGate.current())
+              .toPlan(result.physical(), result.parameterRowType(), "test", 1L);
+      List<RemoteQuery> found = new ArrayList<>();
+      collect(plan.getRoot(), found);
+      assertThat(found).as("a RemoteQuery for: " + sql).hasSize(1);
+      return found.get(0).getQueryText();
+    } catch (Exception failure) {
+      throw new AssertionError("planning failed for: " + sql, failure);
+    }
+  }
+
   /** The two dialects spell a fetch differently, which is the whole point of a per-source dialect. */
   @Test
   void sqlite_and_duckdb_spell_limit_the_same_way_and_neither_uses_fetch() {
@@ -357,6 +413,39 @@ class GeneratedSqlTest {
         .doesNotContain("MOD(");
     assertThat(remoteQuery(modulus, oracle, "SELECT MOD(volume, 3) AS m FROM db.bars").getQueryText())
         .contains("MOD(\"volume\", 3)");
+  }
+
+  /**
+   * SQLite's {@code %} cuts both of its operands to integers, so {@code 7 % 2.5} is 1 there and
+   * {@code 7 % 0.75} is NULL. It is sent a remainder of integers and the column for any other, inside
+   * an aggregate too, whatever DECIMAL arithmetic its host accepts.
+   */
+  @Test
+  void sqlite_is_not_sent_a_remainder_of_decimals() {
+    SourceCapabilities modulus =
+        TestCatalogs.fullSqlCapabilities().addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MODULUS).build();
+    for (chalk.ir.v1.DecimalPushdown accepted :
+        List.of(
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_STRICT,
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_AGGREGATES,
+            chalk.ir.v1.DecimalPushdown.DECIMAL_PUSHDOWN_ALL)) {
+      DialectProfile sqlite =
+          TestCatalogs.sqliteProfile().toBuilder().setDecimalPushdown(accepted).build();
+      for (String remainder : List.of("MOD(volume, 2.5)", "volume % 0.75", "MOD(2.5, trade_count)")) {
+        assertThat(remoteQuery(modulus, sqlite, "SELECT " + remainder + " AS m FROM db.bars").getQueryText())
+            .as(remainder)
+            .doesNotContain("%");
+        assertThat(remoteQuery(modulus, sqlite, "SELECT SUM(" + remainder + ") AS m FROM db.bars").getQueryText())
+            .as(remainder)
+            .doesNotContain("%");
+      }
+      assertThat(remoteQuery(modulus, sqlite, "SELECT MOD(volume, 3) AS m FROM db.bars").getQueryText())
+          .contains("(\"volume\" % 3)");
+    }
+    assertThat(
+            remoteQuery(modulus, TestCatalogs.postgresProfile(), "SELECT MOD(volume, 2.5) AS m FROM db.bars")
+                .getQueryText())
+        .contains("2.5");
   }
 
   /**
@@ -2043,5 +2132,49 @@ class GeneratedSqlTest {
       // COUNT(*) is a star inside a call, not a select list, and stays as it is.
       assertThat(sql.replace("COUNT(*)", "COUNT(x)")).as(statement).doesNotContain("*");
     }
+  }
+
+  /**
+   * DuckDB works out an aggregate's argument for the rows its FILTER leaves out too, so an argument that
+   * can raise is sent inside a CASE (F536). The others apply the filter first, and an argument that
+   * cannot raise needs no guard anywhere.
+   */
+  @Test
+  void an_argument_a_filter_guards_is_guarded_for_duckdb_too() {
+    String sql = "SELECT SUM(CAST(symbol AS INTEGER)) FILTER (WHERE volume > 100) AS s FROM db.bars";
+
+    assertThat(remoteQuery(TestCatalogs.duckDbProfile(), sql).getQueryText())
+        .containsIgnoringWhitespaces(
+            "SUM(CASE WHEN \"volume\" > 100 THEN CAST(\"symbol\" AS INTEGER) ELSE NULL END)"
+                + " FILTER (WHERE \"volume\" > 100)");
+    for (DialectProfile profile :
+        List.of(TestCatalogs.postgresProfile(), TestCatalogs.sqliteProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .containsIgnoringWhitespaces(
+              "SUM(CAST(\"symbol\" AS INTEGER)) FILTER (WHERE \"volume\" > 100)");
+    }
+    assertThat(
+            remoteQuery(
+                    TestCatalogs.duckDbProfile(),
+                    "SELECT SUM(volume) FILTER (WHERE symbol = 'A') AS s FROM db.bars")
+                .getQueryText())
+        .contains("FILTER")
+        .doesNotContain("CASE");
+  }
+
+  /** A host may say its source takes no CASE, and then it is sent none. */
+  @Test
+  void a_source_that_takes_no_case_is_sent_no_guard() {
+    SourceCapabilities capabilities =
+        TestCatalogs.fullSqlCapabilities().setSupportsCase(false).build();
+
+    assertThat(
+            remoteQuery(
+                    capabilities,
+                    TestCatalogs.duckDbProfile(),
+                    "SELECT SUM(CAST(symbol AS INTEGER)) FILTER (WHERE volume > 100) AS s FROM db.bars")
+                .getQueryText())
+        .contains("FILTER")
+        .doesNotContain("CASE");
   }
 }

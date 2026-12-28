@@ -15,11 +15,16 @@ namespace Chalk.Sources;
 /// this tier exists.
 /// </para>
 /// <para>
-/// The engine owns validity either side of the call: it narrows the result to the batch's selected
-/// lanes afterwards, and for a <c>STRICT</c> function it also intersects the arguments' validity, so
-/// a kernel may compute whatever it likes on a lane whose input is NULL as long as it does not
-/// throw. What a kernel writes into <see cref="ColumnWriter.BeginValidity"/> is honoured and then
-/// narrowed; a kernel that calls <see cref="ColumnWriter.NoValidity"/> says every lane holds a value.
+/// Every row a kernel is handed is one the statement evaluates it for. Where a filter, a policy or a
+/// guard such as a <c>CASE</c> leaves rows out, the rest are packed together first, so
+/// <see cref="FunctionContext.RowCount"/> may be fewer than the batch holds.
+/// </para>
+/// <para>
+/// The engine owns validity either side of the call: for a <c>STRICT</c> function it intersects the
+/// arguments' validity into the result afterwards, so a kernel may compute whatever it likes on a
+/// lane whose input is NULL as long as it does not throw. What a kernel writes into
+/// <see cref="ColumnWriter.BeginValidity"/> is honoured and then narrowed; a kernel that calls
+/// <see cref="ColumnWriter.NoValidity"/> says every lane holds a value.
 /// </para>
 /// <para>
 /// Experimental under <c>CHALK001</c>: this is the engine's internal shape made visible, and it may
@@ -70,6 +75,12 @@ public readonly struct FunctionContext
     /// returned before the execution ends.
     /// </summary>
     public ExecutionArena? Arena { get; init; }
+
+    /// <summary>
+    /// The rows to answer for, a bit per row, or empty for all of them: only ever set for the engine's
+    /// own row loop, which skips the others (F529). A host's kernel is handed no row to skip.
+    /// </summary>
+    internal ReadOnlyMemory<byte> Kept { get; init; }
 }
 
 /// <summary>

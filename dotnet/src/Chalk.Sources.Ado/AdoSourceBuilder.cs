@@ -47,6 +47,7 @@ public sealed class AdoSourceBuilder
     // Individual tables whose shape is obtained from the provider and may then be augmented by
     // the host. Kept as requests because RefreshAsync must perform exactly the same discovery.
     private readonly List<DiscoveredTableRegistration> _discoverTables = [];
+    private readonly List<NativeQueryRegistration> _nativeQueries = [];
 
     // Schemas whose tables are discovered wholesale.
     private readonly List<string> _discover = [];
@@ -316,6 +317,102 @@ public sealed class AdoSourceBuilder
         return this;
     }
 
+    /// <summary>
+    /// <para>
+    /// Registers a query in the database's own SQL as a table: for what ChalkQL's SQL can't say, and
+    /// for a query the database answers faster than ChalkQL would. ChalkQL sends the text as it is, in
+    /// brackets, and puts filters, joins and limits on top as it does for a table.
+    /// </para>
+    /// <para>
+    /// <see cref="Build"/> asks the database for its columns without reading a row, and refuses a
+    /// query the database refuses, one with a parameter it doesn't declare, and one with a column whose
+    /// type isn't certain. A refresh asks again. MySQL runs a query that holds a <c>LIMIT</c> or an aggregate to
+    /// answer; the overload that takes the columns asks nothing.
+    /// </para>
+    /// </summary>
+    /// <param name="name">The name Chalk addresses the query by. A discovered table of that name is left out.</param>
+    /// <param name="sql">
+    /// The query. Write it in the host: it is sent as it is, so never build it from a caller's input,
+    /// and keep secrets out of it, as it shows in plans and in the errors of statements that read it.
+    /// </param>
+    /// <param name="configure">Keys, statistics, costs, the values it takes, and <see cref="AdoTableBuilder.Public"/>.</param>
+    /// <remarks>
+    /// Text, decimals and NULLs inside the query follow the database's rules, not ChalkQL's. An
+    /// <c>ORDER BY</c> in it orders nothing but the rows its own <c>LIMIT</c> keeps. An access policy
+    /// attaches by name and governs the columns it returns: the policies on the tables it reads don't
+    /// reach it, so an engine that has any policy refuses a native query with none. Values go in the text
+    /// where <see cref="AdoTableBuilder.Parameter"/>, <see cref="AdoTableBuilder.Context"/> and
+    /// <see cref="AdoTableBuilder.ContextList"/> declare them.
+    /// </remarks>
+    public AdoSourceBuilder AddNativeQuery(
+        string name,
+        string sql,
+        Action<AdoTableBuilder>? configure = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+
+        _nativeQueries.Add(new NativeQueryRegistration(name, sql, Columns: null, configure));
+        return this;
+    }
+
+    /// <summary>
+    /// The overload of <see cref="AddNativeQuery(string,string,Action{AdoTableBuilder}?)"/> that also
+    /// returns a typed handle for later policy declarations.
+    /// </summary>
+    public AdoSourceBuilder AddNativeQuery(
+        string name,
+        string sql,
+        out AdoTable table,
+        Action<AdoTableBuilder>? configure = null)
+    {
+        AddNativeQuery(name, sql, configure);
+        table = Handle(name);
+        return this;
+    }
+
+    /// <summary>
+    /// Registers a query in the database's own SQL with the columns the host says it has. The database
+    /// isn't asked, so a query it refuses is found when a statement first reads it.
+    /// </summary>
+    /// <param name="name">The name Chalk addresses the query by.</param>
+    /// <param name="sql">The query, sent as it is.</param>
+    /// <param name="columns">Its columns, by the names the query gives them.</param>
+    /// <param name="configure">Keys, statistics, costs, the values it takes, and <see cref="AdoTableBuilder.Public"/>.</param>
+    public AdoSourceBuilder AddNativeQuery(
+        string name,
+        string sql,
+        IReadOnlyList<ColumnDescriptor> columns,
+        Action<AdoTableBuilder>? configure = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+        ArgumentNullException.ThrowIfNull(columns);
+        if (columns.Count == 0)
+        {
+            throw new ArgumentException($"Native query '{name}' needs at least one column.", nameof(columns));
+        }
+
+        _nativeQueries.Add(new NativeQueryRegistration(name, sql, columns, configure));
+        return this;
+    }
+
+    /// <summary>
+    /// The overload of <see cref="AddNativeQuery(string,string,IReadOnlyList{ColumnDescriptor},Action{AdoTableBuilder}?)"/>
+    /// that also returns a typed handle for later policy declarations.
+    /// </summary>
+    public AdoSourceBuilder AddNativeQuery(
+        string name,
+        string sql,
+        IReadOnlyList<ColumnDescriptor> columns,
+        out AdoTable table,
+        Action<AdoTableBuilder>? configure = null)
+    {
+        AddNativeQuery(name, sql, columns, configure);
+        table = Handle(name);
+        return this;
+    }
+
     /// <summary>The binding a handle resolves through, made once per registered name.</summary>
     private AdoTable Handle(string name)
     {
@@ -478,6 +575,7 @@ public sealed class AdoSourceBuilder
         var refreshes =
             _discover.Count > 0
             || _discoverTables.Count > 0
+            || _nativeQueries.Any(q => q.Columns is null)
             || _rowCounts != RowCountMode.Unknown;
 
         var source = new AdoSource(
@@ -554,12 +652,18 @@ public sealed class AdoSourceBuilder
         var needsConnection =
             _discoverTables.Count > 0
             || _discover.Count > 0
+            || _nativeQueries.Any(q => q.Columns is null)
             || _rowCounts != RowCountMode.Unknown;
 
-        if (needsConnection)
+        if (!needsConnection)
+        {
+            AddNativeQueries(registrations, connection: null);
+        }
+        else
         {
             using var connection = _connect();
             connection.Open();
+            AddNativeQueries(registrations, connection);
 
             // Cache per-schema discovery for this introspection. Named discovery and broad
             // discovery commonly name the same schema; asking the provider for it twice buys
@@ -674,6 +778,12 @@ public sealed class AdoSourceBuilder
             {
                 for (var i = 0; i < registrations.Count; i++)
                 {
+                    // Counting a native query would run it. The host says how many rows it gives.
+                    if (registrations[i].Descriptor.NativeQuery is not null)
+                    {
+                        continue;
+                    }
+
                     var count = AdoDiscovery.Count(
                         connection,
                         registrations[i].RemoteName,
@@ -693,7 +803,7 @@ public sealed class AdoSourceBuilder
         if (registrations.Count == 0)
         {
             throw new InvalidOperationException(
-                $"Source '{_sourceId}' has no tables. Call DiscoverTables or AddTable before Build.");
+                $"Source '{_sourceId}' has no tables. Call DiscoverTables, AddTable or AddNativeQuery before Build.");
         }
 
         ResolveForeignKeys(registrations);
@@ -706,6 +816,30 @@ public sealed class AdoSourceBuilder
                     r.Descriptor,
                     r.RemoteName)),
         ];
+    }
+
+    /// <summary>
+    /// Each native query as a table, its columns the host's or the database's answer. Before broad
+    /// discovery, so a discovered table of the same name gives way, as it does to <c>AddTable</c>.
+    /// </summary>
+    private void AddNativeQueries(List<TableRegistration> registrations, DbConnection? connection)
+    {
+        foreach (var query in _nativeQueries)
+        {
+            if (registrations.Any(r => string.Equals(
+                r.Descriptor.Name, query.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    $"Source '{_sourceId}' registers '{query.Name}' more than once. Give the native "
+                    + "query a name no table has.");
+            }
+
+            var builder = new AdoTableBuilder(query.Name);
+            query.Configure?.Invoke(builder);
+            var text = AdoNativeQuery.Checked(query.Name, query.Sql, builder.Values, _profile);
+            registrations.Add(builder.Build(
+                text, query.Columns ?? AdoNativeQuery.Describe(connection!, query.Name, text, _profile)));
+        }
     }
 
     /// <summary>
@@ -740,6 +874,7 @@ public sealed class AdoSourceBuilder
                 {
                     Name = descriptor.Name,
                     RemoteName = descriptor.RemoteName,
+                    NativeQuery = descriptor.NativeQuery,
                     Columns = descriptor.Columns,
                     RowCount = descriptor.RowCount,
                     RowCountKind = descriptor.RowCountKind,
@@ -846,6 +981,7 @@ public sealed class AdoSourceBuilder
     {
         Name = table.Name,
         RemoteName = table.RemoteName,
+        NativeQuery = table.NativeQuery,
         Columns = table.Columns,
         RowCount = table.RowCount,
         RowCountKind = table.RowCountKind,
@@ -866,6 +1002,7 @@ public sealed class AdoSourceBuilder
     {
         Name = table.Name,
         RemoteName = table.RemoteName,
+        NativeQuery = table.NativeQuery,
         Columns = table.Columns,
         RowCount = rowCount,
         RowCountKind = kind,
@@ -898,6 +1035,13 @@ internal sealed record DiscoveredTableRegistration(
     string RemoteName,
     Action<AdoTableBuilder>? Configure);
 
+/// <summary>A query registered as a table: its columns the host's, or null to ask the database.</summary>
+internal sealed record NativeQueryRegistration(
+    string Name,
+    string Sql,
+    IReadOnlyList<ColumnDescriptor>? Columns,
+    Action<AdoTableBuilder>? Configure);
+
 /// <summary>A discovered or declared table, before it becomes an <see cref="AdoTableDefinition"/>.</summary>
 internal sealed record TableRegistration(
     TableDescriptor Descriptor,
@@ -922,8 +1066,17 @@ internal sealed record DeclaredForeignKey(
 public sealed class AdoTableBuilder
 {
     private readonly string _name;
-    private readonly IReadOnlyList<ColumnDescriptor> _columns;
+    private IReadOnlyList<ColumnDescriptor> _columns;
     private readonly string _remoteName;
+    private bool _isPublic;
+
+    /// <summary>
+    /// What was declared of a native query's columns, which aren't known yet: the values it takes come
+    /// first, since the database is asked for the columns with them. Null for a table.
+    /// </summary>
+    private readonly List<Action>? _overColumns;
+
+    private readonly List<NativeQueryValueDescriptor> _values = [];
 
     private readonly List<UniqueKeyDescriptor> _uniqueKeys = [];
     private readonly List<IndexDescriptor> _indexes = [];
@@ -947,6 +1100,76 @@ public sealed class AdoTableBuilder
         _name = name;
         _columns = columns;
         _remoteName = remoteName;
+    }
+
+    /// <summary>Builds a native query, whose columns come with <see cref="Build(NativeQueryDescriptor,IReadOnlyList{ColumnDescriptor})"/>.</summary>
+    internal AdoTableBuilder(string name)
+    {
+        _name = name;
+        _columns = [];
+        _remoteName = name;
+        _overColumns = [];
+    }
+
+    /// <summary>The values a native query's text takes, as declared.</summary>
+    internal IReadOnlyList<NativeQueryValueDescriptor> Values => _values;
+
+    /// <summary>
+    /// Declares a value a statement passes to a native query, written <c>@name</c> in its text. The
+    /// query is then read as a call, with a value for each parameter in the order they are declared:
+    /// <c>FROM latest_price(@day)</c>.
+    /// </summary>
+    /// <param name="name">The name, without the <c>@</c>. An <c>@name</c> not declared is the database's own.</param>
+    /// <param name="type">Its type. What a statement passes is cast to it, and may be NULL.</param>
+    /// <remarks>
+    /// The value is bound when the statement runs, never written into the text. The caller chooses it, so
+    /// don't let one name a file or a table.
+    /// </remarks>
+    public AdoTableBuilder Parameter(string name, ChalkType type) =>
+        Take(NativeQueryValueKind.Parameter, name, type.WithNullable(true));
+
+    /// <summary>
+    /// Declares a single value of the caller's context, written <c>@ctx.name</c> in a native query's text.
+    /// A statement whose context doesn't bind it is refused.
+    /// </summary>
+    /// <param name="name">The name the context binds, exactly.</param>
+    /// <param name="type">Its type.</param>
+    public AdoTableBuilder Context(string name, ChalkType type) =>
+        Take(NativeQueryValueKind.Context, name, type.WithNullable(true));
+
+    /// <summary>
+    /// Declares a list of the caller's context, written in brackets in a native query's text:
+    /// <c>desk IN (@ctx.desks)</c>. A statement whose context doesn't bind it is refused.
+    /// </summary>
+    /// <param name="name">The name the context binds, exactly.</param>
+    /// <param name="type">The type of each value.</param>
+    /// <remarks>An empty list is sent as one NULL, which <c>IN</c> and <c>NOT IN</c> hold for no row.</remarks>
+    public AdoTableBuilder ContextList(string name, ChalkType type) =>
+        Take(NativeQueryValueKind.ContextList, name, type.WithNullable(false));
+
+    private AdoTableBuilder Take(NativeQueryValueKind kind, string name, ChalkType type)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (_overColumns is null)
+        {
+            throw new InvalidOperationException(
+                $"'{_name}' is a table, and only a native query's text takes values. Register it with AddNativeQuery.");
+        }
+
+        if (!name.All(c => char.IsLetterOrDigit(c) || c == '_'))
+        {
+            throw new ArgumentException(
+                $"'{name}' can't be written in a query's text: use letters, digits and '_', with no '@'.", nameof(name));
+        }
+
+        if (_values.Any(v => (v.Kind == NativeQueryValueKind.Parameter) == (kind == NativeQueryValueKind.Parameter)
+            && string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ArgumentException($"Native query '{_name}' declares '{name}' twice.", nameof(name));
+        }
+
+        _values.Add(new NativeQueryValueDescriptor { Kind = kind, Name = name, Type = type });
+        return this;
     }
 
     /// <summary>
@@ -982,6 +1205,13 @@ public sealed class AdoTableBuilder
         if (columns == ReadOnlySpan<string>.Empty) 
             throw new ArgumentNullException(nameof(columns));
 
+        if (_overColumns is not null && _columns.Count == 0)
+        {
+            var named = columns.ToArray();
+            _overColumns.Add(() => UniqueKey(named));
+            return this;
+        }
+
         var resolved = Resolve(columns);
 
         // A provider may already have discovered the same primary/unique key. The host affirming it
@@ -1009,7 +1239,14 @@ public sealed class AdoTableBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (columns == ReadOnlySpan<string>.Empty) 
             throw new ArgumentNullException(nameof(columns));
-        
+
+        if (_overColumns is not null && _columns.Count == 0)
+        {
+            var named = columns.ToArray();
+            _overColumns.Add(() => Index(name, unique, named));
+            return this;
+        }
+
         var resolved = Resolve(columns);
 
         // Configuration is authoritative for a named index. This lets a host correct or enrich
@@ -1042,6 +1279,11 @@ public sealed class AdoTableBuilder
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentException.ThrowIfNullOrWhiteSpace(parentTable);
         ArgumentNullException.ThrowIfNull(parentColumns);
+        if (_overColumns is not null && _columns.Count == 0)
+        {
+            _overColumns.Add(() => ForeignKey(name, columns, parentTable, parentColumns));
+            return this;
+        }
 
         // The parent's own column indexes cannot be resolved here — the parent may not be
         // registered yet — so the names are kept and resolved at Build, like the POCO source's.
@@ -1079,6 +1321,32 @@ public sealed class AdoTableBuilder
         return this;
     }
 
+    /// <summary>
+    /// Says every caller may read all of this table, so that it needs no access policy: what
+    /// <see cref="CatalogOptions.RequireEntitlements"/> asks of a table without one, and what an engine
+    /// with any policy asks of a native query without one. It lifts no policy the table has.
+    /// </summary>
+    public AdoTableBuilder Public()
+    {
+        _isPublic = true;
+        return this;
+    }
+
+    /// <summary>The native query, now that its columns are known.</summary>
+    internal TableRegistration Build(NativeQueryDescriptor query, IReadOnlyList<ColumnDescriptor> columns)
+    {
+        _columns = columns;
+        _nativeQuery = query;
+        foreach (var declare in _overColumns!)
+        {
+            declare();
+        }
+
+        return Build();
+    }
+
+    private NativeQueryDescriptor? _nativeQuery;
+
     internal TableRegistration Build() => new(
         new TableDescriptor
         {
@@ -1087,6 +1355,7 @@ public sealed class AdoTableBuilder
             // Said only where it differs, so that a table known by its own name leaves the catalog as
             // it was.
             RemoteName = _remoteName == _name ? null : _remoteName,
+            NativeQuery = _nativeQuery,
             Columns = _columns,
             RowCount = _rowCount,
             RowCountKind = _rowCountKind,
@@ -1098,7 +1367,7 @@ public sealed class AdoTableBuilder
             // must not erase them if a provider supplied them.
             Collations = _discovered?.Collations ?? [],
             Partitioning = _discovered?.Partitioning,
-            IsPublic = _discovered?.IsPublic ?? false,
+            IsPublic = _isPublic || (_discovered?.IsPublic ?? false),
             Entitlement = _discovered?.Entitlement,
         },
         _remoteName,

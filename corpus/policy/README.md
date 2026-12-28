@@ -6,12 +6,12 @@ produce — is **code**, in `dotnet/tests/Chalk.TestKit`:
 
 | Where | What it holds |
 |---|---|
-| `cases/<nnn>-<slug>.sql` | 229 statements, one file per case — the one part of a case worth reading on its own |
+| `cases/<nnn>-<slug>.sql` | 228 statements, one file per case — the one part of a case worth reading on its own |
 | `PolicyFixture.Rows.cs` | the tenancy fixture: 3 orgs, 10 members, 16 orders, 6 notes, 4 invites, 4 symbols, and D265 clause (h)'s 2 vendors, 3 items and 5 order lines, every row a literal |
 | `PolicyColumns.cs` | where each column sits in its table, which is what an entitlement's ordinal means |
 | `PolicyEntitlements.cs` | the tables' entitlements in **layer A's vocabulary** — a row predicate, ordered `DisclosureRule`s, masks, placeholders, an aggregate allow-list and a floor — plus every variant a case switches to, and the four descriptors that must be refused at registration |
 | `PolicyPrincipals.cs` | 22 principals as bound `RequestContext`s |
-| `PolicyAdoFixture.cs` | the same six tables and rows in DuckDB and PostgreSQL, under the four declared source profiles, for the fifteen cases that name one. Group U's three are the in-process fixture's alone: no case that names a source profile reads a vendor, an item or a line |
+| `PolicyAdoFixture.cs` | the same six tables and rows in DuckDB and PostgreSQL, under the four declared source profiles, for the fourteen cases that name one. Group U's three are the in-process fixture's alone: no case that names a source profile reads a vendor, an item or a line |
 | `PolicyCases.Corpus.cs`, `PolicyCases.Calcite.cs` | one `PolicyBatteryCase` per case: principal, binding, catalog variant, source, options, the expected rows or refusal, the expected labels, the expected report, the claims, a `Notes` line naming the design section it exercises, and — where the engine and the case disagree — the `PolicyAdjudication` that judges it |
 | `PolicyCases.cs` | the two lists joined, and README §5's uncertainties with what the run answered |
 | `Chalk.Integration.Tests/PolicyBatteryTests.cs` | the run: one `[Theory]` row per case, plus the tally and the uncertainties |
@@ -56,7 +56,7 @@ not fit in two. The Calcite guards are numbered `c01` upward.
 | **H** folding | 126–132 | 7 | §2 items 1–3, D197 — an empty list, `NOT IN` over an empty list, a composite list, a single-column list, a list above `fold_max_rows`, a scalar wildcard |
 | **I** visibility, contradiction, refusal | 133–140 | 8 | §3.12 D207 — `visibility` NONE/SOME/ALL, `contradiction`, `RefuseWhenNoVisibleRows`, one report row per entitled table, none for an unentitled one |
 | **J** created-by, subject grants, the global grant | 141–148 | 8 | D204 (`within` and `Anywhere`), D205 (`AllowGlobalGrants`), D206 (`CreatorSees` Full and ByRules, on two tables and across a tenancy boundary) |
-| **K** pushdown, locality, the ADO variants | 149–159, 190 | 12 | §3.7 D199 (`row_predicate_pushed`, `PUSHDOWN_REQUIRED` over a profile with and without `IN`), §3.8 D200 (a mask stays local, a full column pushes), D156 (`LOCAL`, `trust_source_row_level_security`), the filter-residual rule of §3.7 item 3, the key-set path, and a composite list above the ceiling shipped as a key set (190; §2 item 2, F50) |
+| **K** pushdown, locality, the ADO variants | 149–153, 155–159, 190 | 11 | §3.7 D199 (`row_predicate_pushed`, `PUSHDOWN_REQUIRED` over a profile with and without `IN`), §3.8 D200 (a mask stays local, a full column pushes), D156 (`trust_source_row_level_security`), the filter-residual rule of §3.7 item 3, the key-set path, and a composite list above the ceiling shipped as a key set (190; §2 item 2, F50) |
 | **L** `statistical` and execute-time binding | 160–170, 186 | 12 | D203 (a k-anonymous group key, a raw predicate under `MASKED` and under `AGGREGATE_ONLY`, group suppression, pinning refused, row-level output refused, a window refused, and the same statement without the opt-in), §2/D209 (execute-time binding, and `Omit` degrading) |
 | **M** disclosure sibling columns | 171–176 | 6 | §3.12 D207 — the sibling, the per-row meet on a derived column, no sibling for an unentitled origin, a suffix collision, a configured suffix, an undisclosed sibling |
 | **N** the fingerprint join | 177–179 | 3 | §8 corpus 19, §4 — an equality join on tokens within one tenancy, across two, and the contrast with a principal whose two orgs mask differently |
@@ -67,7 +67,7 @@ not fit in two. The Calcite guards are numbered `c01` upward.
 | **U** related visibility (D265) | 201–204 | 4 | `docs/design/38-existential-visibility.md` §0, §4, §8 — a row visible through the rows that belong to it, written in layer A as an `Inherited` entry with its steps and its endpoint predicate: an order reached along a `Related` path by a vendor grant alone, the same order where both perspectives meet and the rule order decides, the bridge entitled **by kind** so that a vendor sees the lines carrying its own goods and no other line of an order it can see, and an endpoint predicate that folds to FALSE so the chain is not built at all |
 | **CAL** the Calcite guards | c01–c25 | 25 | `PolicyCases.Calcite.cs`, one case per named Calcite defect the pass must survive, grouped in code as `CAL-<x>`: projection permutations and renames (`CAL-P`: c01–c03, c23), ordinals in `ORDER BY` and `GROUP BY` (`CAL-O`: c04, c05, c21), join shapes (`CAL-J`: c06–c08, c24, c25), aggregates (`CAL-A`: c10, c11), set operations (`CAL-S`: c12, c13), correlated sub-queries (`CAL-C`: c14–c16), windows (`CAL-W`: c09, c20), the remote path (`CAL-R`: c17–c19), and the star under `Omit` (`CAL-U`: c22) |
 
-The `n` column sums to 229, which is what `PolicyBatteryTests.The_battery_is_the_size_the_run_reported` asserts: 204 numbered cases and the 25 guards. The letters are this table's; where a run wrote a letter on its cases that the table had already used, the table says so on the row rather than moving a family.
+The `n` column sums to 228, which is what `PolicyBatteryTests.The_battery_is_the_size_the_run_reported` asserts: 203 numbered cases and the 25 guards. There is no 154: it covered `Enforcement.Local`, which was removed. The letters are this table's; where a run wrote a letter on its cases that the table had already used, the table says so on the row rather than moving a family.
 
 Design §8's corpus, item by item: 01 → 001–009, 041, 042; 02 → 010–013; 03 → 014, 015, 017;
 04 → 018, 019; 05 → 020, 021; 06 → 022; 07 → 023, 024, 016; 08 → 025, 026; 09 → 027, 028;
@@ -116,7 +116,7 @@ breakage is `chalk.planner.TaintCheckTest`; and the remote half, on DuckDB and o
 3. **Bind the context.** A case names one principal. Every name any descriptor mentions is bound for
    every principal, empty where the principal holds no grant of that kind. Prepare-time binding is
    the default; cases 168–170 bind at execute.
-4. **Run.** POCO for every case that names no source; the fifteen that name one run against DuckDB
+4. **Run.** POCO for every case that names no source; the fourteen that name one run against DuckDB
    or PostgreSQL under the profile they name (`PolicyAdoFixture`), where every table is remote so a
    join of two of them pushes as one query.
 5. **Compare.** Rows compare as a multiset unless the case says `PolicyCompare.Ordered`, following
@@ -359,6 +359,6 @@ Case 147 is **layer-B only** — `AllowGlobalGrants` is the tenancy package's ch
 the descriptor's, and this battery writes the entitlements directly, where `global` is an ordinary
 context scalar. It is the one case the run leaves out, and `PolicyBatteryCase.LayerBOnly` says so.
 Everything else runs, POCO and ADO alike: `PolicyAdoFixture` loads the whole fixture into DuckDB and
-into PostgreSQL under the four declared profiles, and the fifteen cases naming one run there (F41).
+into PostgreSQL under the four declared profiles, and the fourteen cases naming one run there (F41).
 The PostgreSQL cases skip when there is no server, which `CHALK_TEST_POSTGRES_REQUIRED=1` turns into
 a failure.

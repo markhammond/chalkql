@@ -260,6 +260,9 @@ public final class StarProvenance {
     /** The entitled table this identifier names, or null. */
     String entitledTable(SqlIdentifier identifier);
 
+    /** The entitled native query this call names, or null. */
+    String entitledCall(SqlIdentifier function);
+
     /** Any entitled table at all, for {@code RefuseWhenEntitled}. */
     boolean any();
   }
@@ -376,6 +379,12 @@ public final class StarProvenance {
         return entitled.entitledTable(identifier);
       }
       if (from instanceof SqlCall call) {
+        if (call.getOperator() instanceof org.apache.calcite.sql.SqlFunction function) {
+          String called = entitled.entitledCall(function.getNameAsId());
+          if (called != null) {
+            return called;
+          }
+        }
         for (SqlNode operand : call.getOperandList()) {
           String found = entitledIn(operand);
           if (found != null) {

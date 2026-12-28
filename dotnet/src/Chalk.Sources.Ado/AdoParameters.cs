@@ -24,8 +24,8 @@ namespace Chalk.Sources.Ado;
 /// </para>
 /// <para>
 /// The rewrite is a scanner, not a regular expression, for the same reason the planner's one-line
-/// normaliser is: a <c>?</c> inside a string literal or a quoted identifier is data, and replacing
-/// it would change the query's meaning. Literals are copied verbatim, doubled quotes included.
+/// normaliser is: a <c>?</c> inside a string literal, a quoted identifier or a comment is not a
+/// placeholder, and replacing it would change the query's meaning. All three are copied verbatim.
 /// </para>
 /// <para>
 /// <see cref="DbDataReaderFetch"/> calls both methods to build the command every provider gets by
@@ -59,27 +59,16 @@ public static class AdoParameters
 
         var text = new StringBuilder(sql.Length + 16);
         var names = new List<string>();
-        for (var i = 0; i < sql.Length; i++)
+        var copied = 0;
+        foreach (var marker in SentSql.Markers(sql))
         {
-            var c = sql[i];
-            if (c is '\'' or '"' or '`')
-            {
-                i = CopyQuoted(sql, i, c, text);
-                continue;
-            }
-
-            if (c == '?')
-            {
-                var name = NameOf(style, names.Count);
-                names.Add(name);
-                text.Append(Prefix(style)).Append(name);
-                continue;
-            }
-
-            text.Append(c);
+            var name = NameOf(style, names.Count);
+            names.Add(name);
+            text.Append(sql, copied, marker - copied).Append(Prefix(style)).Append(name);
+            copied = marker + 1;
         }
 
-        return (text.ToString(), names);
+        return (text.Append(sql, copied, sql.Length - copied).ToString(), names);
     }
 
     /// <summary>
@@ -263,26 +252,8 @@ public static class AdoParameters
     /// from one and looks them up as <c>?1</c>, <c>?2</c>, …; a driver that binds purely by position
     /// ignores the name, so this is the shape that satisfies both.
     /// </summary>
-    private static IReadOnlyList<string> PositionalNames(string sql)
-    {
-        var names = new List<string>();
-        for (var i = 0; i < sql.Length; i++)
-        {
-            var c = sql[i];
-            if (c is '\'' or '"' or '`')
-            {
-                i = SkipQuoted(sql, i, c);
-                continue;
-            }
-
-            if (c == '?')
-            {
-                names.Add((names.Count + 1).ToString(CultureInfo.InvariantCulture));
-            }
-        }
-
-        return names;
-    }
+    private static IReadOnlyList<string> PositionalNames(string sql) =>
+        [.. Enumerable.Range(1, SentSql.Markers(sql).Count).Select(n => n.ToString(CultureInfo.InvariantCulture))];
 
     private static string Prefix(ParameterPlaceholder style) => style switch
     {
@@ -297,52 +268,4 @@ public static class AdoParameters
         ParameterPlaceholder.OrdinalDollar or ParameterPlaceholder.OrdinalColon => (ordinal + 1).ToString(CultureInfo.InvariantCulture),
         _ => "p" + ordinal.ToString(CultureInfo.InvariantCulture),
     };
-
-    private static int CopyQuoted(string sql, int start, char quote, StringBuilder text)
-    {
-        text.Append(quote);
-        var i = start + 1;
-        while (i < sql.Length)
-        {
-            var c = sql[i];
-            text.Append(c);
-            if (c == quote)
-            {
-                if (i + 1 < sql.Length && sql[i + 1] == quote)
-                {
-                    text.Append(quote);
-                    i += 2;
-                    continue;
-                }
-
-                return i;
-            }
-
-            i++;
-        }
-
-        return i - 1;
-    }
-
-    private static int SkipQuoted(string sql, int start, char quote)
-    {
-        var i = start + 1;
-        while (i < sql.Length)
-        {
-            if (sql[i] == quote)
-            {
-                if (i + 1 < sql.Length && sql[i + 1] == quote)
-                {
-                    i += 2;
-                    continue;
-                }
-
-                return i;
-            }
-
-            i++;
-        }
-
-        return i - 1;
-    }
 }

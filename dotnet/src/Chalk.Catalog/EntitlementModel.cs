@@ -37,9 +37,9 @@ public sealed class TableEntitlementDescriptor
     public IReadOnlyList<ColumnEntitlementDescriptor> Columns { get; init; } = [];
 
     /// <summary>
-    /// Where the row predicate is evaluated. <see cref="Chalk.Catalog.Enforcement.Pushdown"/> lets it
-    /// travel to a source that can take it; <see cref="Chalk.Catalog.Enforcement.Local"/> keeps the
-    /// tenant set out of remote query text.
+    /// Where the row predicate is evaluated. <see cref="Entitlements.Enforcement.Pushdown"/> lets it
+    /// travel to a source that can take it; <see cref="Entitlements.Enforcement.PushdownRequired"/>
+    /// refuses a plan in which it would not.
     /// </summary>
     public Enforcement Enforcement { get; init; } = Enforcement.Pushdown;
 
@@ -535,12 +535,6 @@ public enum Enforcement
 
     /// <summary>The predicate travels to a source that can take it, under the M4/M5 rules.</summary>
     Pushdown = 1,
-
-    /// <summary>
-    /// Rows are fetched and filtered in-process, so the tenant set never leaves it — what a shared or
-    /// query-logging source wants.
-    /// </summary>
-    Local = 2,
 
     /// <summary>
     /// <see cref="Pushdown"/>, and a plan in which a remote table's row predicate would be evaluated

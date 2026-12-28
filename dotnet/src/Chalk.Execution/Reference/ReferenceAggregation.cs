@@ -197,13 +197,23 @@ internal static class ReferenceAggregation
         {
             if (_user is not null)
             {
-                _user.Add(value);
+                if (_seen is null || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
+                {
+                    _seen?.Add(value);
+                    _user.Add(value);
+                }
+
                 return;
             }
 
             if (Holistic.Applies(measure.Function))
             {
-                _holistic.Add((value, key));
+                if (_seen is null || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
+                {
+                    _seen?.Add(value);
+                    _holistic.Add((value, key));
+                }
+
                 return;
             }
 

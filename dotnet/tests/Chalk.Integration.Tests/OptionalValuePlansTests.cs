@@ -4,6 +4,7 @@ using Chalk.Entitlements;
 using Chalk.Ir;
 using Chalk.Sources.Poco;
 using Chalk.TestKit;
+using Microsoft.Extensions.Logging;
 
 namespace Chalk.Integration.Tests;
 
@@ -339,6 +340,50 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         Assert.Equal(["7"], (await RunAsync(desk.Engine, query, [7])).Rows);
         Assert.Equal(["8"], (await RunAsync(desk.Engine, query, [8])).Rows);
         Assert.Equal(asked + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>
+    /// F523: a run that comes just as the planning fails does not ask again. The planner's failure is
+    /// logged by the run that waited for it, so a run started there comes as early as one can.
+    /// </summary>
+    [Fact]
+    public async Task A_run_that_comes_as_the_planning_fails_asks_for_no_plan()
+    {
+        var logged = new OnceLogged("the planner made none for these values");
+        await using var desk = await DeskAsync(logged);
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", ct: Ct);
+        var asked = desk.Planner.Plans;
+        Task<(List<string> Rows, Plan Plan)>? late = null;
+        logged.Then = () => (late = Task.Run(() => RunAsync(desk.Engine, query, [8]), Ct)).Wait(Ct);
+        desk.Planner.Away = true;
+
+        Assert.Equal(["7"], (await RunAsync(desk.Engine, query, [7])).Rows);
+        Assert.Equal(["8"], (await late!).Rows);
+        Assert.Equal(asked + 1, desk.Planner.Plans);
+    }
+
+    /// <summary>F523: nor does a run that had its place before, and only then asks.</summary>
+    [Fact]
+    public async Task A_run_that_had_its_place_as_the_planner_went_away_asks_for_no_plan()
+    {
+        var clock = new HandClock();
+        var plans = new AnsweredPlans(clock, 2);
+        var asked = 0;
+        Task<(PreparedQuery.ShapePlan, bool)> Ask()
+        {
+            asked++;
+            throw new PlannerUnavailableException("nowhere", "it is away");
+        }
+
+        var place = plans.PlaceOf("a")!;
+        plans.HoldOff();
+        Assert.Null(await plans.MakeAsync("a", place, Ask, Ct));
+        Assert.Equal((0, 0), (asked, plans.Count));
+        Assert.Null(plans.PlaceOf("a"));
+
+        clock.Advance(AnsweredPlans.Away);
+        await Assert.ThrowsAsync<PlannerUnavailableException>(() => plans.MakeAsync("a", plans.PlaceOf("a")!, Ask, Ct));
+        Assert.Equal((1, 0), (asked, plans.Count));
     }
 
     /// <summary>
@@ -802,7 +847,9 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
 
     private static List<Fill> Fills(int count = 2_000) => [.. Enumerable.Range(1, count).Select(i => new Fill(i, i % 12, i % 500))];
 
-    private async Task<Trading> DeskAsync(params BindingConverter[] converters)
+    private Task<Trading> DeskAsync(params BindingConverter[] converters) => DeskAsync(null, converters);
+
+    private async Task<Trading> DeskAsync(ILoggerFactory? log, params BindingConverter[] converters)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var source = new PocoSourceBuilder("desk")
@@ -819,6 +866,7 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
             Sources = [source, .. RemoteFixture.Shared.Sources.Where(s => s.SourceId is "duck" or "sqlite")],
             Planner = planner,
             BindingConverters = converters,
+            LoggerFactory = log,
         });
         return new Trading(engine, source, planner, clock);
     }
@@ -875,6 +923,37 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
         }
 
         return rows;
+    }
+
+    /// <summary>Does <see cref="Then"/> the first time a message with <paramref name="text"/> is logged.</summary>
+    private sealed class OnceLogged(string text) : ILoggerFactory, ILogger
+    {
+        private Action? _then;
+
+        public Action? Then { set => _then = value; }
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains(text, StringComparison.Ordinal))
+            {
+                Interlocked.Exchange(ref _then, null)?.Invoke();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     /// <summary>Counts what the planner is asked, keeps the last of it, and can be away, or slow to answer.</summary>

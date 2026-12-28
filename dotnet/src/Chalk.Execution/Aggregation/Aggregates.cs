@@ -27,4 +27,8 @@ internal static class Aggregates
     /// <summary>Whether a sort direction runs the other way.</summary>
     public static bool IsDescending(SortDirection direction) =>
         direction is SortDirection.DescNullsFirst or SortDirection.DescNullsLast;
+
+    /// <summary>Whether a direction puts a NULL key before every value.</summary>
+    public static bool PutsNullsFirst(SortDirection direction) =>
+        direction is SortDirection.AscNullsFirst or SortDirection.DescNullsFirst;
 }

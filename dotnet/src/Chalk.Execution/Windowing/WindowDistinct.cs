@@ -281,6 +281,12 @@ internal sealed class WindowDistinctEvaluator : WindowValueEvaluator
     /// <summary>Keeps the distinct sum current as a value joins or leaves the live set.</summary>
     private void Accumulate(WindowColumn column, int row, int sign)
     {
+        // A count needs no sum of them, and text has none.
+        if (_function == AggregateFunctionId.Count)
+        {
+            return;
+        }
+
         switch (ResultKind)
         {
             case ColumnKind.Float:

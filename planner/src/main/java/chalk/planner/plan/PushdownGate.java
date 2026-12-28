@@ -1124,6 +1124,9 @@ public final class PushdownGate {
    * source computes exactly, which for SQLite's doubles is fifteen. A source that interprets the pushed
    * plan evaluates it as the IR says, so it is not asked.
    *
+   * <p>A {@code MOD} SQLite would answer over whole numbers is never sent, whatever the host accepts: it is
+   * another answer, not other digits.
+   *
    * <p>Where the host accepts the source's own digits, one it can be sent in a form that differs in them
    * alone goes. More digits than the source holds go only where the host accepts its arithmetic anywhere.
    */
@@ -1131,6 +1134,9 @@ public final class PushdownGate {
     if (capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
         || call.getType().getSqlTypeName() != SqlTypeName.DECIMAL) {
       return false;
+    }
+    if (call.getKind() == SqlKind.MOD && !SourceDialects.takesARemainderOfDecimals(dialect())) {
+      return true;
     }
     if (truncates(call.getType()) && !takesAnyDecimalOfTheSources()) {
       return true;
@@ -1429,8 +1435,16 @@ public final class PushdownGate {
     if (call.isDistinct() && !supportsDistinct()) {
       return false;
     }
+    if (call.ignoreNulls() && id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_ARRAY_AGG) {
+      return false;
+    }
     if (ordersStrings(call, id, inputTypes)) {
       return false;
+    }
+    for (RelFieldCollation key : call.getCollation().getFieldCollations()) {
+      if (!nullPlacementHonoured(key)) {
+        return false;
+      }
     }
     for (int argument : call.getArgList()) {
       if (argument < 0 || argument >= inputTypes.size()) {

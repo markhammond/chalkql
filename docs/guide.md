@@ -959,6 +959,112 @@ Every failure names where it came from:
 
 Cancelling a query calls `DbCommand.Cancel` on the driver.
 
+### A query in the database's own SQL
+
+Register a query as a table when ChalkQL's SQL can't say what the database's can, or when the
+database answers it faster:
+
+```csharp
+var source = new AdoSourceBuilder("sales", NpgsqlFactory.Instance, connectionString, "public")
+    .Dialect(DialectProfiles.PostgreSql)
+    .Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql))
+    .DiscoverTables()
+    .AddNativeQuery("latest_price", """
+        SELECT DISTINCT ON (symbol) symbol, price, traded_at
+        FROM trades
+        ORDER BY symbol, traded_at DESC
+        """,
+        table => table.UniqueKey("symbol").RowCount(5_000))
+    .Build();
+```
+
+```sql
+SELECT p.symbol, p.price, h.qty
+FROM latest_price p JOIN holdings h ON h.symbol = p.symbol
+WHERE p.price > 100
+```
+
+ChalkQL sends your text as it is, in brackets, and puts filters, joins and limits on top. It works in
+statements, views and policies wherever a table does.
+
+- **Write the text in your code.** Never build it from a caller's input. Keep secrets out of it: it
+  shows in the plan, and in the error when the database refuses a statement.
+- **Write one query.** `SHOW`, `CALL`, `EXEC` and a change to data are refused where the database
+  won't take them in brackets. Declare each value it takes, as below: any other marker is refused.
+- **Give every column a name and a certain type.** `Build()` asks the database for them without
+  reading a row, and refuses what it can't be sure of. Cast a computed `numeric`:
+  `CAST(price * qty AS DECIMAL(18, 2))`. A refresh asks again.
+- **Or give the columns yourself**, with `AddNativeQuery(name, sql, columns)`. Then nothing is asked,
+  so a mistake shows when a statement first reads the query. SQLite needs this for a computed
+  column and for a decimal, and so does ODBC for a decimal. On MySQL, use it for a slow query that
+  holds a `LIMIT` or an aggregate: MySQL runs those to describe them.
+- **Say how many rows it returns, and its keys.** ChalkQL never counts it. Without a number, joins
+  to it are planned on a guess.
+- **Expect the database's rules inside it.** Its comparisons, rounding and time zone apply there, and
+  ChalkQL's outside. An `ORDER BY` inside it chooses rows for its own `LIMIT`; order the result in
+  the statement.
+- **Check that a filter reaches an index.** The database decides whether to move a filter inside your
+  query. PostgreSQL does for a plain query, and for `GROUP BY`, `DISTINCT ON` or a window's
+  `PARTITION BY` when the filter is on their columns, but not past a `LIMIT`.
+
+**Pass it values** where a filter on top comes too late, as before a `LIMIT` or inside a total. Name each one
+in the text and declare it:
+
+```csharp
+.AddNativeQuery("latest_price", """
+    SELECT DISTINCT ON (symbol) symbol, price, traded_at
+    FROM trades
+    WHERE traded_at < @until
+    ORDER BY symbol, traded_at DESC
+    """,
+    table => table.Parameter("until", ChalkType.Timestamp()).UniqueKey("symbol"))
+```
+
+```sql
+SELECT p.symbol, p.price
+FROM latest_price(@close) p JOIN holdings h ON h.symbol = p.symbol
+```
+
+A query with a parameter is read as a call, with its arguments in the order you declare them. An argument is a
+constant, a parameter of the statement or an expression over them, and not a column: the query is sent
+once.
+
+- **Take the caller's own values from the context**, with `Context` for one value and `ContextList` for a
+  list. A statement can't choose or change these:
+
+  ```csharp
+  .AddNativeQuery("desk_total", """
+      SELECT CAST(SUM(qty) AS BIGINT) AS total
+      FROM trades
+      WHERE desk IN (@ctx.desks)
+      """,
+      table => table.ContextList("desks", ChalkType.String()).Public())
+  ```
+
+- **Bind the context in each request that reads it.** Without the value, the statement is refused, and never
+  run unfiltered. A tenancy policy binds names of its own; add yours with
+  `TenancyPrincipal.CustomLists` and `CustomScalars`.
+- **Write a list in brackets**, as in `IN (@ctx.desks)`. An empty one matches nothing, in `NOT IN` too. One
+  longer than the source's `MaxInList` is refused.
+- **Values are bound, never written into the text.** Still, don't let an argument name a file or a table, as
+  in DuckDB's `read_csv(@path)`: the caller chooses it.
+- **An `@name` you don't declare is the database's own**, such as a MySQL variable. An undeclared `@ctx.name`
+  is refused.
+
+**Give it a policy of its own.** The policies on the tables it reads don't reach it. In an engine that has
+any policy, a native query without one is refused with `MissingEntitlement`. Attach one by name, as to a
+table: a tenancy policy needs the query to return the tenant's column, or a foreign key that leads to
+it. Or call `Public()` to let every caller read all it returns, also where the policy says `Unrestricted()`.
+A query that filters on `@ctx` itself needs one of the two as well: ChalkQL doesn't read your text to see
+whether it filters.
+
+```csharp
+.AddNativeQuery("trading_days", "SELECT DISTINCT day FROM trades", table => table.Public())
+```
+
+Prefer a view in the database when you can create one. `DiscoverTables()` finds it, and its owner can
+change it without a release of your application.
+
 ### Connection pools and time limits
 
 Give each time limit one job:
@@ -1287,10 +1393,9 @@ await using var eu = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 ```
 
 Planning never reads the zone. A catalog that declares none is planned and sent exactly
-as before. What a source may learn about the *principal* is a separate question, decided
-per table (see [Entitlements](#entitlements--row-and-column-disclosure)).
-`Enforcement.Local` keeps a table's row filter, and the tenant set in it, out of the
-source's query.
+as before. A source does learn about the *principal*: a policy's row filter, and the tenants
+it names, are part of the query that source is sent (see
+[Entitlements](#entitlements--row-and-column-disclosure)).
 
 ### Partitioned tables
 
@@ -2235,7 +2340,7 @@ SQL's own functions, these need none:
 | `POW(x, y)` | `POWER(x, y)`. |
 | `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
 | `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
-| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array ([below](#listagg-string_agg-and-array_agg)). |
 | `BOOL_OR(x)`, `BOOL_AND(x)` | Whether any row's `x` is true, or every row's ([below](#bool_or-and-bool_and)). |
 | `MAX_BY(value, key)`, `MIN_BY(value, key)` | The value in the row with the greatest or the least key ([below](#max_by-and-min_by)). |
 
@@ -2561,6 +2666,32 @@ Where the source takes `MIN` and `MAX`, the aggregate runs in the database: as `
 `BOOL_AND` in PostgreSQL, and as `MAX` and `MIN` of the boolean in DuckDB, MySQL and SQLite. For any
 other dialect ChalkQL computes it from the rows. An access policy may allow all four names over a
 column that may only be aggregated. It may not allow `MIN` or `MAX`, which report one row's value.
+
+### `LISTAGG`, `STRING_AGG` and `ARRAY_AGG`
+
+```sql
+SELECT book, ARRAY_AGG(id ORDER BY rank DESC) AS ids
+FROM trades
+GROUP BY book
+```
+
+- **Order:** ascending unless you write `DESC`. A row whose key is NULL comes last either way, unless you
+  write `NULLS FIRST`. A statement's own `ORDER BY rank DESC` is different: it puts NULL first.
+- **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
+  `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
+- **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
+- A group with no rows gives NULL.
+
+A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
+refused, as PostgreSQL and DuckDB refuse it: the rows of one value may differ there, and nothing says
+which of them gives its place. Group by the value first, and choose the first row with `MIN` or the last
+with `MAX`:
+
+```sql
+SELECT book, STRING_AGG(symbol, ',' ORDER BY first_id) AS symbols
+FROM (SELECT book, symbol, MIN(id) AS first_id FROM trades GROUP BY book, symbol) AS t
+GROUP BY book
+```
 
 ### `MAX_BY` and `MIN_BY`
 
@@ -3983,6 +4114,9 @@ loop: it reads each value, calls the delegate, writes the result and whether it 
 and skips a strict function's NULL values before the call. Nothing is allocated per row
 unless the delegate allocates.
 
+A client aggregate called with `DISTINCT` is given each value once, over a window too. One with a SQL
+body is refused, since its body has no way to say it.
+
 Aggregates are state machines of the same shape as PostgreSQL's: a starting state, a
 step for each row, and a final result. The state and the result are fixed-width. A
 STRING or BINARY input reaches one as a `ReadOnlySpan<byte>` over the value's own bytes.
@@ -4212,7 +4346,13 @@ Within one expression, a part a condition guards is evaluated only for the rows 
 leaves to it: a `CASE` branch for the rows that take it, a later `WHEN` for the rows no earlier
 one took, and an `AND`'s or an `OR`'s later operand for the rows the earlier ones left
 undecided. So `CASE WHEN Divisor <> 0 THEN 10 / Divisor END` and
-`Divisor <> 0 AND 10 / Divisor > 2` divide no row by zero.
+`Divisor <> 0 AND 10 / Divisor > 2` divide no row by zero. An aggregate's `FILTER` guards its
+argument in the same way.
+
+Your function is called only for the rows its expression is evaluated for. It is never handed
+a row that an earlier filter, a policy or one of these guards has left out, and nor is a kernel
+that takes whole columns. A function you declared `.Leakproof()` is the exception: the planner
+may move its call below a policy's filter.
 
 Under entitlements (see [Entitlements](#entitlements--row-and-column-disclosure)), a
 composite-valued function is a client body like any other. It is handed each column as
@@ -5091,7 +5231,6 @@ These settings apply per table or per source. The last one is set on a source bu
 | Setting | What it does |
 |---|---|
 | `Enforcement.Pushdown` (default) | The row predicate travels wherever the source can take it, and the report says whether it did. |
-| `Enforcement.Local` | No predicate of the table is pushed at all. The source receives a plain scan of the needed columns, and the tenant set never appears in another system's query log. |
 | `Enforcement.PushdownRequired` | The planner prefers a plan that pushes this table's row predicate, wherever one exists. A plan that would evaluate it locally is refused, naming the table, the source and the shape the source does not take. For a source holding every tenancy's rows, a silent full fetch is the worse failure. |
 | `TrustSourceRowLevelSecurity(RowLevelSecurityPreconditions)` on a source builder | The host trusts this source's own row-level security. The pass adds no row predicate for its tables, and **nothing else changes**: the column disclosures are still Chalk's. Chalk cannot check the claim, so the call states its three preconditions by name: the connection identifies the principal to the source; row-level security is enabled and forced on every entitled table; and the source's policies admit exactly the rows the entitlement would. A call that asserts fewer is refused, naming the ones it left out. |
 

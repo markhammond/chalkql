@@ -104,7 +104,7 @@ public sealed class EntitlementDescriptorTests
             "enforcement" => new TableEntitlementDescriptor
             {
                 RowPredicate = baseline.RowPredicate,
-                Enforcement = Enforcement.Local,
+                Enforcement = Enforcement.PushdownRequired,
                 Columns = baseline.Columns,
             },
             "default" => new TableEntitlementDescriptor
@@ -235,7 +235,7 @@ public sealed class EntitlementDescriptorTests
         var entitlement = new TableEntitlementDescriptor
         {
             RowPredicate = "org_id IN (SELECT tenant_id FROM @ctx.grants)",
-            Enforcement = Enforcement.Local,
+            Enforcement = Enforcement.PushdownRequired,
             DefaultDisclosure = Disclosure.None,
             PushMasks = true,
             Columns =
@@ -264,7 +264,7 @@ public sealed class EntitlementDescriptorTests
 
         Assert.NotNull(back);
         Assert.Equal(entitlement.RowPredicate, back.RowPredicate);
-        Assert.Equal(Enforcement.Local, back.Enforcement);
+        Assert.Equal(Enforcement.PushdownRequired, back.Enforcement);
         Assert.Equal(Disclosure.None, back.DefaultDisclosure);
         Assert.True(back.PushMasks);
         Assert.Equal(entitlement.DescriptorHash, back.DescriptorHash);
@@ -305,7 +305,6 @@ public sealed class EntitlementDescriptorTests
         Assert.Equal((int)IrDisclosure.AggregateOnly, (int)Disclosure.AggregateOnly);
         Assert.Equal((int)IrDisclosure.None, (int)Disclosure.None);
         Assert.Equal((int)IrEnforcement.Pushdown, (int)Enforcement.Pushdown);
-        Assert.Equal((int)IrEnforcement.Local, (int)Enforcement.Local);
         Assert.Equal((int)IrEnforcement.PushdownRequired, (int)Enforcement.PushdownRequired);
     }
 

@@ -61,9 +61,11 @@ public final class UserOperators {
     return switch (declaration.kind()) {
       case FUNCTION_KIND_AGGREGATE -> new ChalkUserAggFunction(declaration);
       case FUNCTION_KIND_TABLE ->
-          declaration.isSqlBodied()
-              ? new ChalkUserTableMacro(declaration)
-              : new ChalkUserTableFunction(declaration);
+          declaration.isNativeQuery()
+              ? new NativeQueryCall(declaration)
+              : declaration.isSqlBodied()
+                  ? new ChalkUserTableMacro(declaration)
+                  : new ChalkUserTableFunction(declaration);
       default -> new ChalkUserFunction(declaration);
     };
   }
@@ -77,6 +79,9 @@ public final class UserOperators {
       return f.declaration();
     }
     if (operator instanceof ChalkUserTableFunction f) {
+      return f.declaration();
+    }
+    if (operator instanceof NativeQueryCall f) {
       return f.declaration();
     }
     if (operator instanceof ChalkUserTableMacro f) {
@@ -203,6 +208,47 @@ public final class UserOperators {
     @Override
     public boolean isDeterministic() {
       return declaration.volatility() != Volatility.VOLATILITY_VOLATILE;
+    }
+  }
+
+  /**
+   * A native query that takes arguments, as {@code TABLE(name(args))} calls it. {@link
+   * NativeQueryCalls} turns the call into a scan of the query before anything plans it.
+   */
+  public static final class NativeQueryCall extends SqlUserDefinedTableFunction {
+    private final UserFunction declaration;
+
+    NativeQueryCall(UserFunction declaration) {
+      super(
+          identifier(declaration),
+          SqlKind.OTHER_FUNCTION,
+          ReturnTypes.CURSOR,
+          operandTypes(declaration),
+          metadata(declaration),
+          new DeclaredTableFunction(declaration));
+      this.declaration = declaration;
+    }
+
+    public UserFunction declaration() {
+      return declaration;
+    }
+
+    /** The row a statement sees of the table, which its policy may make nullable where it isn't. */
+    @Override
+    public SqlReturnTypeInference getRowTypeInference() {
+      SqlReturnTypeInference declared = super.getRowTypeInference();
+      return binding -> {
+        if (binding instanceof org.apache.calcite.sql.SqlCallBinding call) {
+          var table =
+              call.getValidator()
+                  .getCatalogReader()
+                  .getTable(List.of(declaration.schemaName(), declaration.name()));
+          if (table != null) {
+            return table.getRowType();
+          }
+        }
+        return declared.inferReturnType(binding);
+      };
     }
   }
 

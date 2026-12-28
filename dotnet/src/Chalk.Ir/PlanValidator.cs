@@ -673,6 +673,15 @@ public static class PlanValidator
                     $"Read.projection has {rel.Read.Projection.Count} entries but the row type has {rel.RowType.Fields.Count} fields");
             }
 
+            if (rel.Read.Arguments.Count > 0)
+            {
+                throw Invalid(
+                    "I-IR-6",
+                    path,
+                    "Read.arguments is set outside a pushed plan: a scan has no values to give a native "
+                    + "query's text, which only the query sent to the source carries");
+            }
+
             if (rel.Read.Filter is not null && HoldsContextMembership(rel.Read.Filter))
             {
                 throw Invalid(
@@ -1312,15 +1321,18 @@ public static class PlanValidator
                 }
 
                 if (call.IgnoreNulls
-                    && call.FunctionCase != WindowCall.FunctionOneofCase.WindowFunction)
+                    && call.FunctionCase != WindowCall.FunctionOneofCase.WindowFunction
+                    && call.Aggregate != AggregateFunctionId.ArrayAgg)
                 {
                     throw Invalid(
                         "I-IR-11",
                         callPath,
-                        "ignore_nulls is only defined for the navigation functions");
+                        "ignore_nulls is only defined for the navigation functions and ARRAY_AGG");
                 }
 
-                if (call.Distinct && call.FunctionCase != WindowCall.FunctionOneofCase.Aggregate)
+                if (call.Distinct
+                    && call.FunctionCase != WindowCall.FunctionOneofCase.Aggregate
+                    && call.UserFunction.Length == 0)
                 {
                     throw Invalid("I-IR-11", callPath, "distinct is only defined for an aggregate call");
                 }
@@ -2391,7 +2403,8 @@ public static class PlanValidator
 
         /// <summary>
         /// I-IR-2: value operands of comparisons, arithmetic, NULLIF and COALESCE share a TypeKind
-        /// (and, for DECIMAL, a scale; for temporal kinds, a precision). Temporal arithmetic against an
+        /// (and, for temporal kinds, a precision; for DECIMAL, a scale, except in arithmetic, whose
+        /// kernels read each operand's own). Temporal arithmetic against an
         /// interval is exempt: <c>(TIMESTAMP, INTERVAL_DAY) -&gt; TIMESTAMP</c> is heterogeneous by
         /// definition (02-ir.md §6). For arithmetic the rule reaches the call's own result as well;
         /// see <see cref="CheckArithmeticResult"/>.
@@ -2416,8 +2429,14 @@ public static class PlanValidator
             }
 
             var first = call.Args[0].Type!;
+            var arithmetic = Array.IndexOf(ArithmeticFunctions, call.Function) >= 0;
             for (var i = 1; i < call.Args.Count; i++)
             {
+                if (arithmetic && kinds[0] == TypeKind.Decimal && kinds[i] == TypeKind.Decimal)
+                {
+                    continue;
+                }
+
                 RequireSameKind(first, call.Args[i].Type, $"{path}.args[{i}]", $"args[0]'s type {IrTypes.Describe(first)}");
             }
 

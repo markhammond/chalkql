@@ -48,10 +48,13 @@ internal sealed class EvalContext : Vectors.IArenaScratch
     /// The lanes this batch selected, bit per row, or empty when every lane is selected — which is
     /// the common case and costs nothing.
     /// </summary>
-    public ReadOnlySpan<byte> SelectionMask =>
+    public ReadOnlySpan<byte> SelectionMask => SelectionMemory.Span;
+
+    /// <summary><see cref="SelectionMask"/>, for what cannot hold a span.</summary>
+    public ReadOnlyMemory<byte> SelectionMemory =>
         _narrowed is not null
-            ? _narrowed.AsSpan(0, Vectors.Validity.ByteCount(Length))
-            : _selected ? _mask.Bytes.AsSpan(0, Vectors.Validity.ByteCount(Length)) : default;
+            ? _narrowed.AsMemory(0, Vectors.Validity.ByteCount(Length))
+            : _selected ? _mask.Bytes.AsMemory(0, Vectors.Validity.ByteCount(Length)) : default;
 
     /// <summary>
     /// The lanes a <c>CASE</c> branch is being evaluated for (F289), owned by the branch's
@@ -144,10 +147,14 @@ internal sealed class EvalContext : Vectors.IArenaScratch
     /// the batch it was on: how an expression of constants is answered once for an execution
     /// (D337). The answer is read before anything else is evaluated, since it may be scratch.
     /// </summary>
+    /// <remarks>
+    /// Everything is put back as it was, the lanes of a branch being evaluated among it (F532): what
+    /// stands beside a constant in a <c>CASE</c> branch is still evaluated for that branch alone.
+    /// </remarks>
     public Vectors.Vector EvaluateOnce(IVectorExpr expr)
     {
-        var batch = Batch;
-        var length = Length;
+        var (batch, length, selected, narrowed) = (Batch, Length, _selected, _narrowed);
+        var (sequence, scope) = (BatchSequence, BatchScope);
         SetBatch(null, 1);
         try
         {
@@ -155,7 +162,8 @@ internal sealed class EvalContext : Vectors.IArenaScratch
         }
         finally
         {
-            SetBatch(batch, length);
+            (Batch, Length, _selected, _narrowed) = (batch, length, selected, narrowed);
+            (BatchSequence, BatchScope) = (sequence, scope);
         }
     }
 
