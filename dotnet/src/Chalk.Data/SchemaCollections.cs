@@ -289,6 +289,10 @@ internal static class SchemaCollections
         return table;
     }
 
+    /// <summary>
+    /// The tables a statement can read by name. A native query that takes arguments is not one: it is only
+    /// ever called, and a tool that found it here would offer a table that cannot be opened.
+    /// </summary>
     private static IEnumerable<(SchemaDescriptor Schema, TableDescriptor Table)> TablesIn(
         CatalogContext catalog, string?[] restrictions)
     {
@@ -303,7 +307,8 @@ internal static class SchemaCollections
 
             foreach (var table in schema.Tables)
             {
-                if (tableName is null || string.Equals(table.Name, tableName, StringComparison.OrdinalIgnoreCase))
+                if (table.NativeQuery is not { Parameters.Count: > 0 }
+                    && (tableName is null || string.Equals(table.Name, tableName, StringComparison.OrdinalIgnoreCase)))
                 {
                     yield return (schema, table);
                 }
