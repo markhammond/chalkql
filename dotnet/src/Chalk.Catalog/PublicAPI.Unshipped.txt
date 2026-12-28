@@ -533,7 +533,6 @@ Chalk.Entitlements.DisclosureRule.Then.init -> void
 Chalk.Entitlements.DisclosureRule.When.get -> string!
 Chalk.Entitlements.DisclosureRule.When.init -> void
 Chalk.Entitlements.Enforcement
-Chalk.Entitlements.Enforcement.Local = 2 -> Chalk.Entitlements.Enforcement
 Chalk.Entitlements.Enforcement.Pushdown = 1 -> Chalk.Entitlements.Enforcement
 Chalk.Entitlements.Enforcement.PushdownRequired = 3 -> Chalk.Entitlements.Enforcement
 Chalk.Entitlements.Enforcement.Unspecified = 0 -> Chalk.Entitlements.Enforcement
