@@ -56,12 +56,17 @@ internal sealed class JoinRows
         Count = 0;
     }
 
-    /// <summary>Copies one row of <paramref name="batch"/> into the buffer.</summary>
+    /// <summary>
+    /// Copies one row of <paramref name="batch"/> into the buffer: the <paramref name="row"/>th of the
+    /// rows it holds, honouring any selection (§2), and not the row at that place in its columns, which
+    /// a filter below may have left out.
+    /// </summary>
     public void AppendRow(ColumnarBatch batch, int row)
     {
+        var lane = batch.RowAt(row);
         for (var c = 0; c < _copiers.Length; c++)
         {
-            _copiers[c].AppendRow(batch.Column(c), row);
+            _copiers[c].AppendRow(batch.Column(c), lane);
         }
 
         Count++;
