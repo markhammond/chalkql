@@ -224,6 +224,102 @@ public sealed class PolicyChangeTests(SharedSidecar sidecar, ITestOutputHelper o
     }
 
     /// <summary>
+    /// A change puts plans out of use a moment before the engine has its new catalog. A command whose plan comes back
+    /// between the two, or that begins there, waits for it and is answered under the new policy: it is not told that
+    /// its plan is out of use.
+    /// </summary>
+    [Fact]
+    public async Task A_command_caught_part_way_through_a_change_is_answered_under_the_new_policy()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        HeldPlanner planner = null!;
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, entitlement: ByDesk, planner: inner => planner = new HeldPlanner(inner));
+        await using var data = Data(desk.Engine);
+        var before = desk.Engine.Catalog.Epoch;
+        planner.HoldNext();
+        var caught = Task.Run(() => ReadAsync(data, Ids, Desk1), Ct);
+        await planner.Planned.WaitAsync(Ct);
+        List<Task<List<int>>> begun = [];
+        var refusedThere = true;
+        desk.Engine.BeforeCatalog = () =>
+        {
+            Assert.Equal(before, desk.Engine.Catalog.Epoch);
+            // The command goes on from here on this thread, as far as it can.
+            planner.Release();
+            refusedThere = caught.IsCompleted;
+            begun.AddRange(Enumerable.Range(0, 4).Select(_ => Task.Run(() => ReadAsync(data, Ids, Desk1), Ct)));
+        };
+
+        await desk.Engine.RefreshAsync(r => r.Entitle(Trades, new() { RowPredicate = "Desk = @ctx.desk AND Id < 4" }), Ct);
+
+        Assert.Equal([1, 3], await caught);
+        Assert.False(refusedThere, "the command ended before the engine had its new catalog");
+        Assert.All(await Task.WhenAll(begun), rows => Assert.Equal([1, 3], rows));
+    }
+
+    /// <summary>
+    /// A table that had no policy is given one while a statement over it is being planned. The plan that comes back
+    /// is right for the policy it was asked under and is out of use: the statement is planned again under the new one.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_that_comes_back_to_a_table_since_entitled_is_made_again()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        HeldPlanner planner = null!;
+        await using var desk = await AdoNetDesk.CreateAsync(sidecar, planner: inner => planner = new HeldPlanner(inner));
+        await using var data = Data(desk.Engine);
+        planner.HoldNext();
+        var caught = Task.Run(() => ReadAsync(data, Ids, Desk1), Ct);
+        await planner.Planned.WaitAsync(Ct);
+
+        await desk.Engine.RefreshAsync(r => r.Entitle(Trades, ByDesk), Ct);
+        planner.Release();
+
+        Assert.Equal(Odd, await caught);
+    }
+
+    /// <summary>
+    /// The sidecar, with one plan of its held until it is let go. What waits for it then goes on where
+    /// <see cref="Release"/> is called, before that returns.
+    /// </summary>
+    private sealed class HeldPlanner(IQueryPlanner inner) : IQueryPlanner
+    {
+        private readonly TaskCompletionSource _planned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _let = new();
+        private int _hold;
+
+        public Task Planned => _planned.Task;
+
+        public void HoldNext() => Volatile.Write(ref _hold, 1);
+
+        public void Release() => _let.TrySetResult();
+
+        public async ValueTask<PlanResult> PlanAsync(PlanRequest request, CancellationToken ct = default)
+        {
+            var result = await inner.PlanAsync(request, ct).ConfigureAwait(false);
+            if (Interlocked.Exchange(ref _hold, 0) == 1)
+            {
+                _planned.TrySetResult();
+                await _let.Task.ConfigureAwait(false);
+            }
+
+            return result;
+        }
+
+        public bool AcceptsCatalogDeltas => inner.AcceptsCatalogDeltas;
+
+        public ValueTask<PlannerInfo> GetInfoAsync(CancellationToken ct = default) => inner.GetInfoAsync(ct);
+
+        public ValueTask RegisterCatalogAsync(CatalogRegistration registration, CancellationToken ct = default) =>
+            inner.RegisterCatalogAsync(registration, ct);
+
+        public ValueTask RegisterStatisticsAsync(StatisticsRegistration statistics, CancellationToken ct = default) =>
+            inner.RegisterStatisticsAsync(statistics, ct);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    /// <summary>
     /// A path of a policy goes through a table that may have none of its own: a change of its shape counts as one
     /// of the policy's, and a change of a table no policy goes through does not.
     /// </summary>

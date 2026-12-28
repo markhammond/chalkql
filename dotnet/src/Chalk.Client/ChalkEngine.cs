@@ -74,6 +74,12 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// </summary>
     private long _policyEpoch;
 
+    /// <summary>
+    /// The epoch of the last change that put plans out of use, written before anything else of it is. While the
+    /// catalog is not yet at it, what is planned and what is held can be of two epochs: see <see cref="WholeAsync"/>.
+    /// </summary>
+    private long _changingTo;
+
     /// <summary>The policies the host has given since the engine was created. Written only under the refresh lock.</summary>
     private GivenPolicies _policies = GivenPolicies.None;
 
@@ -984,12 +990,43 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 return await PrepareOnceAsync(sql, context, options, parameterValueHints, reason, answered, ct)
                     .ConfigureAwait(false);
             }
-            catch (StalePlanException) when (Catalog.Epoch != epoch)
+            catch (StalePlanException)
             {
-                ct.ThrowIfCancellationRequested();
+                if (!await MovedPastAsync(epoch, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
             }
         }
     }
+
+    /// <summary>
+    /// Whether the engine has gone on from <paramref name="epoch"/>, so that what was out of use there is worth
+    /// planning again; false where nothing changed, and it would be out of use again.
+    /// </summary>
+    internal async ValueTask<bool> MovedPastAsync(long epoch, CancellationToken ct)
+    {
+        await WholeAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return Catalog.Epoch != epoch;
+    }
+
+    /// <summary>
+    /// Completes when no change is part-way through. Part-way, plans are out of use already and the planner makes
+    /// new ones, while the catalog is still the old one. What is left of the change then is a few writes, which
+    /// nothing interrupts.
+    /// </summary>
+    private async ValueTask WholeAsync(CancellationToken ct)
+    {
+        while (Volatile.Read(ref _changingTo) > Catalog.Epoch)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
+
+    /// <summary>For tests: called part-way through a change, before the engine has its new catalog.</summary>
+    internal Action? BeforeCatalog { get; set; }
 
     private async ValueTask<PreparedQuery> PrepareOnceAsync(
         string sql,
@@ -2417,11 +2454,14 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 epochs.Remove(table);
             }
 
+            // Worked out before the first write: whoever reads _changingTo waits for the last one.
+            var policyMoved = PolicyRoutes.Moved(current, next, changed, removed);
+            Volatile.Write(ref _changingTo, next.Epoch);
             Volatile.Write(ref _shape, shape);
             _shapeVersion = nextShapeVersion;
             Volatile.Write(ref _tableShapeEpochs, epochs);
             Volatile.Write(ref _shapeEpoch, next.Epoch);
-            if (PolicyRoutes.Moved(current, next, changed, removed))
+            if (policyMoved)
             {
                 Volatile.Write(ref _policyEpoch, next.Epoch);
             }
@@ -2439,6 +2479,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         }
 
         _policies = policies;
+        BeforeCatalog?.Invoke();
         Volatile.Write(ref _catalog, next);
         Stamped(next.Epoch, version, clock);
         _log.LogInformation(
@@ -2887,7 +2928,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             return result;
         }
 
-        //The entitlement invariant, re-established from *this* catalog and never from the planner's claim,
+        // A plan is checked, and compiled, against the catalog it was made on or a later one, never an earlier.
+        await WholeAsync(ct).ConfigureAwait(false);
+
+        // The entitlement invariant, re-established from *this* catalog and never from the planner's claim,
         // before anything executes. It is given the client's own answer to "is this table entitled,
         // and how many columns has it", and it walks the physical plan to see whether that can be believed.
         // The clause that compares the plan against a *report* needs the report, so it is the entitlement
@@ -2910,6 +2954,12 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             throw new PlanningException(
                 ChalkErrorCodes.PlanTooDeep,
                 PlanErrorKinds.Internal, tooDeep.Message, position: null, planningState: null, tooDeep);
+        }
+        catch (ChalkException) when (!IsCurrent(result.Plan))
+        {
+            // Right for the policy it was made under, which has changed since: out of use, and to be made again.
+            RequireCurrentCatalog(result.Plan);
+            throw;
         }
 
         result.PlannedOn = plannedOn;

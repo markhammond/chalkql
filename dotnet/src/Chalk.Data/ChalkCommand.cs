@@ -260,8 +260,13 @@ public sealed class ChalkCommand : DbCommand
                     execution = await RunAsync(statement, run).ConfigureAwait(false);
                     break;
                 }
-                catch (StalePlanException) when (!again || run.Source.Host.Engine.Catalog.Epoch != epoch)
+                catch (StalePlanException)
                 {
+                    if (again && !await run.Source.Host.Engine.MovedPastAsync(epoch, ct).ConfigureAwait(false))
+                    {
+                        throw;
+                    }
+
                     // A policy changed, or a table the statement reads changed shape, after it was found or
                     // prepared: prepare it again, once for each such change.
                     run.Source.Statements.Drop(key, statement);
