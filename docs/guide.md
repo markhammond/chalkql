@@ -4241,7 +4241,13 @@ Within one expression, a part a condition guards is evaluated only for the rows 
 leaves to it: a `CASE` branch for the rows that take it, a later `WHEN` for the rows no earlier
 one took, and an `AND`'s or an `OR`'s later operand for the rows the earlier ones left
 undecided. So `CASE WHEN Divisor <> 0 THEN 10 / Divisor END` and
-`Divisor <> 0 AND 10 / Divisor > 2` divide no row by zero.
+`Divisor <> 0 AND 10 / Divisor > 2` divide no row by zero. An aggregate's `FILTER` guards its
+argument in the same way.
+
+Your function is called only for the rows its expression is evaluated for. It is never handed
+a row that an earlier filter, a policy or one of these guards has left out, and nor is a kernel
+that takes whole columns. A function you declared `.Leakproof()` is the exception: the planner
+may move its call below a policy's filter.
 
 Under entitlements (see [Entitlements](#entitlements--row-and-column-disclosure)), a
 composite-valued function is a client body like any other. It is handed each column as
