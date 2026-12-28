@@ -42,6 +42,10 @@ internal static class ParameterBinder
         return bound;
     }
 
+    /// <summary>One value, <paramref name="what"/> naming it in a refusal.</summary>
+    public static ScalarValue Bind(object? value, ChalkType type, string what) =>
+        value is null or DBNull ? ScalarValue.Null(type) : Scalar(ParameterValues.Exact(value, type, what), type);
+
     private static ScalarValue Bind(object? value, ChalkType type, int index)
     {
         if (value is null or DBNull)

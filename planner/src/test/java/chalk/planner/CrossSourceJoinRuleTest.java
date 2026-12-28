@@ -77,6 +77,49 @@ class CrossSourceJoinRuleTest {
   }
 
   /**
+   * F519: the looked-up side is asked for its columns, and what the statement makes of them is
+   * computed above the join. Left out, {@code -price} answered the price, and a mask the raw value.
+   */
+  @Test
+  public void what_is_made_of_a_looked_up_column_is_computed_above_the_join() {
+    String plan =
+        plan(
+            "SELECT c.c_name, -o.o_totalprice AS owed FROM main.customer c"
+                + " JOIN db.orders o ON o.o_custkey = c.c_custkey");
+
+    assertThat(plan).contains("ChalkLookupJoin");
+    assertThat(plan.substring(0, plan.indexOf("ChalkLookupJoin"))).contains("-(");
+  }
+
+  /** The same of an adaptive join, whose two branches give the row that is computed over. */
+  @Test
+  public void what_is_made_of_a_column_is_computed_above_an_adaptive_join() {
+    String plan =
+        plan(
+            "SELECT c.c_name, -o.o_totalprice AS owed FROM"
+                + " (SELECT c_custkey, c_name FROM main.customer WHERE c_mktsegment = 'BUILDING') c"
+                + " JOIN db.orders o ON o.o_custkey = c.c_custkey");
+
+    assertThat(plan).contains("ChalkAdaptiveJoin");
+    assertThat(plan.substring(0, plan.indexOf("ChalkAdaptiveJoin"))).contains("-(");
+  }
+
+  /** A customer with no order has NULL for it, though a COALESCE or a constant makes a value of NULL. */
+  @Test
+  public void a_row_that_met_nothing_is_told_by_the_key() {
+    String plan =
+        plan(
+            "SELECT c.c_name, o.paid, o.tag FROM main.customer c LEFT JOIN"
+                + " (SELECT o_custkey, COALESCE(NULLIF(o_totalprice, 0), 1) AS paid, 'seen' AS tag"
+                + " FROM db.orders) o ON o.o_custkey = c.c_custkey");
+
+    assertThat(plan).contains("ChalkLookupJoin");
+    assertThat(plan.substring(0, plan.indexOf("ChalkLookupJoin")))
+        .contains("CASE(IS NOT NULL(")
+        .contains("'seen'");
+  }
+
+  /**
    * §1's fourth strategy: the small side's rows are shipped as VALUES and the source does the join,
    * in one call rather than one per batch of keys. Cost prefers it here without being told to —
    * fifteen hundred keys against a two-hundred-key ceiling is eight calls, and one call plus fifteen

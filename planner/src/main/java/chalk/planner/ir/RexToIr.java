@@ -109,6 +109,12 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
 
   @Override
   public Expr visitDynamicParam(RexDynamicParam param) {
+    if (param instanceof ContextListParam list) {
+      return Expr.newBuilder()
+          .setType(types.toIr(param.getType()))
+          .setContextList(chalk.ir.v1.ContextList.newBuilder().setName(list.name()))
+          .build();
+    }
     DynamicParam.Builder builder = DynamicParam.newBuilder();
     if (param instanceof chalk.planner.entitlement.BoundParam bound) {
       // A named bound value rather than one of the statement's own (D209): the executor reads it
@@ -131,6 +137,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
     // The last characters of a text, which the IR says as a SUBSTRING from there (D414).
     if (chalk.planner.plan.TextCut.isLast(call)) {
       return convert(chalk.planner.plan.TextCut.expandLast(rexBuilder, call));
+    }
+
+    // Oracle's ADD_MONTHS, which the IR says as the sums it stands for (F509).
+    if (chalk.planner.plan.OracleMonths.is(call)) {
+      return convert(chalk.planner.plan.OracleMonths.expand(rexBuilder, call));
     }
 
     switch (call.getKind()) {

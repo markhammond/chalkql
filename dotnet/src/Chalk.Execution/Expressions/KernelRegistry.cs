@@ -56,6 +56,9 @@ internal static class KernelRegistry
                 or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Unary(call, result, compile),
 
+            FunctionId.BitAnd or FunctionId.BitOr or FunctionId.BitXor or FunctionId.BitNot =>
+                Bitwise(call, result, compile),
+
             // F308: over FP64, whatever numeric kind the operand is, following IEEE 754 as division does.
             FunctionId.Ln => Transcendental<LnOp>(call, result, compile),
             FunctionId.Log10 => Transcendental<Log10Op>(call, result, compile),
@@ -249,8 +252,8 @@ internal static class KernelRegistry
             return new TemporalDifferenceExpr(result, left, right);
         }
 
-        // The one heterogeneous arithmetic 02-ir.md §6 defines: a temporal moved by a day-time
-        // interval. TUMBLE's window_end is exactly this (D52), so the window step implements it.
+        // The one heterogeneous arithmetic 02-ir.md §6 defines: a temporal moved by an interval.
+        // TUMBLE's window_end is exactly this (D52), so the window step implements it.
         if (IrTypes.IsTemporal(result.Kind)
             && call.Function is FunctionId.Add or FunctionId.Subtract)
         {
@@ -303,10 +306,6 @@ internal static class KernelRegistry
             };
     }
 
-    /// <summary>
-    /// <c>temporal ± INTERVAL_DAY</c>. The interval may be written either side of a <c>+</c>; a
-    /// <c>-</c> only makes sense with the temporal on the left, which is the only form SQL builds.
-    /// </summary>
     /// <summary>
     /// Interval arithmetic (D337, design 63 §6): an interval plus or minus one of its kind, an
     /// interval times a number either way round, and an interval divided by a number. An
@@ -377,6 +376,11 @@ internal static class KernelRegistry
         return new TimestampDiffExpr(result, unit, from, to);
     }
 
+    /// <summary>
+    /// <c>temporal ± INTERVAL_DAY</c>, and <c>± INTERVAL_YEAR</c>, which counts months. The interval may
+    /// be written either side of a <c>+</c>; a <c>-</c> only makes sense with the temporal on the left,
+    /// which is the only form SQL builds.
+    /// </summary>
     private static IVectorExpr TemporalInterval(
         ScalarCall call, ChalkType result, IVectorExpr left, IVectorExpr right)
     {
@@ -385,16 +389,47 @@ internal static class KernelRegistry
             ? (right, left)
             : (left, right);
 
+        if (IsInstant(temporal.Type.Kind) && interval.Type.Kind == TypeKind.IntervalYear)
+        {
+            return new TemporalMonthsExpr(result, temporal, interval, subtract);
+        }
+
         if (!IrTypes.IsTemporal(temporal.Type.Kind) || interval.Type.Kind != TypeKind.IntervalDay)
         {
             throw new UnsupportedFeatureException(
                 ChalkErrorCodes.UnsupportedFunction,
                 $"{call.Function}({left.Type}, {right.Type})",
-                "This executor moves a DATE, TIMESTAMP or TIMESTAMP_TZ by an INTERVAL_DAY; month "
-                + "arithmetic is not implemented.");
+                "An INTERVAL_DAY moves a DATE, TIME, TIMESTAMP or TIMESTAMP_TZ, and an INTERVAL_YEAR a "
+                + "DATE, TIMESTAMP or TIMESTAMP_TZ.");
         }
 
         return new TemporalIntervalExpr(result, temporal, interval, subtract);
+    }
+
+    /// <summary>BITAND, BITOR, BITXOR and BITNOT over the integer kinds, both operands of the result's (D434).</summary>
+    private static IVectorExpr Bitwise(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    {
+        var operands = Map(call.Args, compile);
+        return ColumnKinds.Of(result) switch
+        {
+            ColumnKind.Int8 => Make<sbyte>(call.Function, result, operands),
+            ColumnKind.Int16 => Make<short>(call.Function, result, operands),
+            ColumnKind.Int32 => Make<int>(call.Function, result, operands),
+            ColumnKind.Int64 => Make<long>(call.Function, result, operands),
+            _ => throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction,
+                $"{call.Function}({string.Join(", ", operands.Select(o => o.Type))})",
+                "The bitwise functions are defined for the integer kinds only."),
+        };
+
+        static IVectorExpr Make<T>(FunctionId function, ChalkType result, IVectorExpr[] operands)
+            where T : unmanaged, System.Numerics.IBinaryInteger<T> => function switch
+            {
+                FunctionId.BitAnd => new BinaryNumericExpr<T, BitAndOp<T>>(result, operands[0], operands[1]),
+                FunctionId.BitOr => new BinaryNumericExpr<T, BitOrOp<T>>(result, operands[0], operands[1]),
+                FunctionId.BitXor => new BinaryNumericExpr<T, BitXorOp<T>>(result, operands[0], operands[1]),
+                _ => new UnaryNumericExpr<T, BitNotOp<T>>(result, operands[0]),
+            };
     }
 
     /// <summary>

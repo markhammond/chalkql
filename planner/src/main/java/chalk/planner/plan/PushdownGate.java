@@ -825,6 +825,12 @@ public final class PushdownGate {
     if (!isDeterministic(call)) {
       return false;
     }
+    if (OracleMonths.is(call)) {
+      return pushableAddMonths(call);
+    }
+    if (writesMonthsForOracle() && OracleMonths.moves(call)) {
+      return pushableMonths(call);
+    }
     boolean writtenForEmptyStrings = emptyStringIsNull() && comparedForEmptyStrings(call);
     for (RexNode operand : call.getOperands()) {
       if (writtenForEmptyStrings && (isEmptyText(operand) || isTextParameter(operand))) {
@@ -1111,6 +1117,7 @@ public final class PushdownGate {
         && !unsupportedFunctions.contains(id)
         && !answersOverBytesOtherwise(call, id)
         && (id != FunctionId.FUNCTION_ID_TRUNCATE || truncatesAsChalkDoes(call))
+        && !answersBitsOtherwise(call, id)
         && !divisorMayBeZeroThere(call)
         && !answersADecimalOtherwise(call)
         && !dividesAnInterval(call)
@@ -1124,6 +1131,9 @@ public final class PushdownGate {
    * source computes exactly, which for SQLite's doubles is fifteen. A source that interprets the pushed
    * plan evaluates it as the IR says, so it is not asked.
    *
+   * <p>A {@code MOD} SQLite would answer over whole numbers is never sent, whatever the host accepts: it is
+   * another answer, not other digits.
+   *
    * <p>Where the host accepts the source's own digits, one it can be sent in a form that differs in them
    * alone goes. More digits than the source holds go only where the host accepts its arithmetic anywhere.
    */
@@ -1131,6 +1141,9 @@ public final class PushdownGate {
     if (capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
         || call.getType().getSqlTypeName() != SqlTypeName.DECIMAL) {
       return false;
+    }
+    if (call.getKind() == SqlKind.MOD && !SourceDialects.takesARemainderOfDecimals(dialect())) {
+      return true;
     }
     if (truncates(call.getType()) && !takesAnyDecimalOfTheSources()) {
       return true;
@@ -1157,6 +1170,42 @@ public final class PushdownGate {
         && qualifier.timeUnitRange.startUnit != qualifier.typeName().getStartUnit()
         && !SourceDialects.writesTheUnitAnIntervalCounts(dialect());
   }
+
+  private boolean writesMonthsForOracle() {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && dialect() instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * F509: a date moved by months, which Oracle is sent as {@link OracleMonths} writes it. It is written of
+   * a count of months, so the unit the interval was written in doesn't matter, and an interval whose count
+   * can't be told from the statement stays here.
+   */
+  private boolean pushableMonths(RexCall sum) {
+    RexNode months = OracleMonths.months(MONTHS, sum);
+    return months != null
+        && OracleMonths.depth(sum) <= 2
+        && pushable(OracleMonths.moved(sum))
+        && pushable(months)
+        && function(sum);
+  }
+
+  /** F509: Oracle's {@code ADD_MONTHS}, sent to Oracle where it adds to a date, and elsewhere as sums. */
+  private boolean pushableAddMonths(RexCall call) {
+    if (OracleMonths.depth(call) > 2) {
+      return false;
+    }
+    return writesMonthsForOracle()
+        ? pushableFunctions.contains(FunctionId.FUNCTION_ID_ADD)
+            && !unsupportedFunctions.contains(FunctionId.FUNCTION_ID_ADD)
+            && call.getOperands().stream().allMatch(this::pushable)
+        : pushable(OracleMonths.expand(MONTHS, call));
+  }
+
+  /** Builds the sums the two above ask about, which are never sent. */
+  private static final org.apache.calcite.rex.RexBuilder MONTHS =
+      new org.apache.calcite.rex.RexBuilder(
+          new org.apache.calcite.jdbc.JavaTypeFactoryImpl(chalk.planner.types.ChalkTypeSystem.INSTANCE));
 
   /**
    * F429: Calcite's own division of an interval, which {@code TIMESTAMPADD(MICROSECOND, n, ts)} is
@@ -1231,6 +1280,20 @@ public final class PushdownGate {
   private boolean truncatesAsChalkDoes(RexCall call) {
     return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
         || SourceDialects.truncatesAsChalkDoes(dialect(), call);
+  }
+
+  /**
+   * D434: a bitwise function goes to a SQL source only where its dialect was measured to have it
+   * ({@link SourceDialects#answersBitsAsChalkDoes}). A source that interprets the pushed plan evaluates
+   * it as the IR says, so it is not asked.
+   */
+  private boolean answersBitsOtherwise(RexCall call, FunctionId id) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && switch (id) {
+          case FUNCTION_ID_BIT_AND, FUNCTION_ID_BIT_OR, FUNCTION_ID_BIT_XOR, FUNCTION_ID_BIT_NOT ->
+              !SourceDialects.answersBitsAsChalkDoes(dialect(), call.getOperator());
+          default -> false;
+        };
   }
 
   /**

@@ -37,6 +37,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.sql.SqlOperator;
+import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.util.ImmutableBitSet;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -195,8 +196,8 @@ public final class CrossSourceJoinRule
     }
 
     LookupSide side = LookupSide.of(oriented.lookupInput(), lookupConvention, gate);
-    if (side == null) {
-      return;
+    if (side == null || !side.isPlainColumn(oriented.lookupKey())) {
+      return; // nothing the source can be asked for by key
     }
 
     boolean adaptive =
@@ -211,10 +212,11 @@ public final class CrossSourceJoinRule
         transform(
             call,
             oriented,
+            side,
             ChalkLookupJoin.create(
                 ChalkInputs.unordered(oriented.drivingInput()),
                 lookup,
-                oriented.condition(),
+                oriented.condition(side),
                 join.getVariablesSet(),
                 oriented.joinType(),
                 maxInList,
@@ -240,10 +242,11 @@ public final class CrossSourceJoinRule
           transform(
               call,
               oriented,
+              side,
               ChalkLookupJoin.create(
                   ChalkInputs.unordered(oriented.drivingInput()),
                   lookup,
-                  oriented.condition(),
+                  oriented.condition(side),
                   join.getVariablesSet(),
                   oriented.joinType(),
                   (int) Math.min(Integer.MAX_VALUE, ceiling),
@@ -261,10 +264,11 @@ public final class CrossSourceJoinRule
         transform(
             call,
             oriented,
+            side,
             ChalkAdaptiveJoin.create(
                 ChalkInputs.unordered(oriented.drivingInput()),
-                ChalkInputs.unordered(oriented.lookupInput()),
-                oriented.condition(),
+                ChalkInputs.unordered(side.whole(oriented.lookupInput())),
+                oriented.condition(side),
                 join.getVariablesSet(),
                 oriented.joinType(),
                 lookup,
@@ -274,9 +278,10 @@ public final class CrossSourceJoinRule
     }
   }
 
-  /** Registers the alternative, restoring the written column order when the join was commuted. */
-  private static void transform(RelOptRuleCall call, Orientation oriented, RelNode joined) {
-    call.transformTo(oriented.restore(joined));
+  /** Registers the alternative, with the row the written join has put back above it. */
+  private static void transform(
+      RelOptRuleCall call, Orientation oriented, LookupSide side, RelNode joined) {
+    call.transformTo(oriented.restore(joined, side));
   }
 
   private static double rowsOf(RelMetadataQuery mq, RelNode rel) {
@@ -437,8 +442,21 @@ public final class CrossSourceJoinRule
       return commuted ? join.getLeft() : join.getRight();
     }
 
-    RexNode condition() {
-      return condition;
+    /**
+     * The condition over the row the join reads, where {@code side} may return other columns than its
+     * own row has. It is one equality, so every reference into that side is the key.
+     */
+    RexNode condition(LookupSide side) {
+      int width = drivingInput().getRowType().getFieldCount();
+      return condition.accept(
+          new RexShuttle() {
+            @Override
+            public RexNode visitInputRef(RexInputRef ref) {
+              return ref.getIndex() < width
+                  ? ref
+                  : new RexInputRef(width + side.drivenKey(ref.getIndex() - width), ref.getType());
+            }
+          });
     }
 
     JoinRelType joinType() {
@@ -455,26 +473,71 @@ public final class CrossSourceJoinRule
     }
 
     /**
-     * The joined rel with the written column order restored. A commuted join outputs the right
-     * input's fields first, so a projection puts them back — which is exactly what Calcite's own
-     * {@code JoinCommuteRule} does, written here because the rule builds physical rels directly.
+     * The joined rel with the written join's row restored, which takes two things.
+     *
+     * <p>What the looked-up side makes of its columns is computed here, above the join, because the
+     * source was asked for the columns alone ({@link LookupSide#restore}). A mask is one of these, so
+     * leaving it out discloses the column. And a commuted join gives the right input's fields first, so
+     * they are put back in order, as Calcite's {@code JoinCommuteRule} does.
      */
-    RelNode restore(RelNode joined) {
-      if (!commuted) {
+    RelNode restore(RelNode joined, LookupSide side) {
+      RexBuilder rex = join.getCluster().getRexBuilder();
+      List<RexNode> made = side.restore(rex);
+      if (!join.getJoinType().projectsRight() || (!commuted && made == null)) {
         return joined;
       }
-      int leftCount = join.getLeft().getRowType().getFieldCount();
-      int rightCount = join.getRight().getRowType().getFieldCount();
-      RexBuilder rex = join.getCluster().getRexBuilder();
-      List<RexNode> projects = new ArrayList<>(leftCount + rightCount);
+
+      int width = drivingInput().getRowType().getFieldCount();
+      int count = lookupInput().getRowType().getFieldCount();
       List<RelDataTypeField> fields = joined.getRowType().getFieldList();
-      for (int i = 0; i < leftCount; i++) {
-        projects.add(rex.makeInputRef(fields.get(rightCount + i).getType(), rightCount + i));
+      List<RexNode> driving = new ArrayList<>(width);
+      for (int i = 0; i < width; i++) {
+        driving.add(rex.makeInputRef(fields.get(i).getType(), i));
       }
-      for (int i = 0; i < rightCount; i++) {
-        projects.add(rex.makeInputRef(fields.get(i).getType(), i));
+      List<RexNode> looked = new ArrayList<>(count);
+      for (int i = 0; i < count; i++) {
+        looked.add(
+            made == null
+                ? rex.makeInputRef(fields.get(width + i).getType(), width + i)
+                : above(made.get(i), width + side.drivenKey(lookupKey), width, fields, rex));
       }
+
+      List<RexNode> projects = new ArrayList<>(width + count);
+      projects.addAll(commuted ? looked : driving);
+      projects.addAll(commuted ? driving : looked);
       return ChalkProject.create(joined, projects, join.getRowType());
+    }
+
+    /**
+     * An expression over the looked-up row, restated over the joined one. In a {@code LEFT} join a row
+     * that met nothing has NULL for it, whatever it makes of NULLs: a constant, or a {@code COALESCE},
+     * would answer with a value. The key tells the two apart, since a NULL key meets nothing.
+     */
+    private RexNode above(
+        RexNode made, int key, int width, List<RelDataTypeField> fields, RexBuilder rex) {
+      RexNode restated =
+          made.accept(
+              new RexShuttle() {
+                @Override
+                public RexNode visitInputRef(RexInputRef ref) {
+                  int at = width + ref.getIndex();
+                  return rex.makeInputRef(fields.get(at).getType(), at);
+                }
+              });
+      if (!join.getJoinType().generatesNullsOnRight() || restated instanceof RexInputRef) {
+        return restated;
+      }
+      RelDataType type =
+          rex.getTypeFactory().createTypeWithNullability(restated.getType(), true);
+      return rex.makeCall(
+          type,
+          SqlStdOperatorTable.CASE,
+          List.of(
+              rex.makeCall(
+                  SqlStdOperatorTable.IS_NOT_NULL,
+                  rex.makeInputRef(fields.get(key).getType(), key)),
+              restated,
+              rex.makeNullLiteral(type)));
     }
   }
 
@@ -647,6 +710,11 @@ public final class CrossSourceJoinRule
       return outputToScan[outputKey];
     }
 
+    /** Whether an output column is one of the scan's own, which is what a key set is put on. */
+    boolean isPlainColumn(int outputKey) {
+      return scanColumn(outputKey) >= 0;
+    }
+
     /**
      * The subtree, in the source convention and behind a boundary, with {@code column IN (key set)}
      * added as the last conjunct of its predicate — last so the placeholder it writes is the last
@@ -698,18 +766,42 @@ public final class CrossSourceJoinRule
         return SourceToLocalConverter.create(pushed);
       }
 
-      List<RexNode> pruning = new ArrayList<>(pruned.size());
-      List<String> names = new ArrayList<>(pruned.size());
-      for (int column : pruned) {
-        RelDataTypeField field = scan.getRowType().getFieldList().get(column);
-        pruning.add(rex.makeInputRef(field.getType(), column));
-        names.add(field.getName());
-      }
-      RelDataType prunedType =
-          rex.getTypeFactory()
-              .createStructType(pruning.stream().map(RexNode::getType).toList(), names);
-      pushed = new SourceRels.SourceProject(scan.getCluster(), traits, pushed, pruning, prunedType);
+      pushed =
+          new SourceRels.SourceProject(
+              scan.getCluster(), traits, pushed, prunedColumns(rex), prunedRow(rex));
       return SourceToLocalConverter.create(pushed);
+    }
+
+    /**
+     * Every row of this side, in the row {@link #build} returns: {@code written}, or, where that is
+     * pruned, the same scan and filter under the same columns. An adaptive join reads one or the other,
+     * and what is above it reads both alike.
+     */
+    RelNode whole(RelNode written) {
+      if (pruned == null) {
+        return written;
+      }
+      RexBuilder rex = scan.getCluster().getRexBuilder();
+      RelNode rows = filter == null ? scan : LogicalFilter.create(scan, filter);
+      return LogicalProject.create(
+          rows, List.of(), prunedColumns(rex), prunedRow(rex), java.util.Set.of());
+    }
+
+    private List<RexNode> prunedColumns(RexBuilder rex) {
+      List<RexNode> columns = new ArrayList<>(pruned.size());
+      for (int column : pruned) {
+        columns.add(
+            rex.makeInputRef(scan.getRowType().getFieldList().get(column).getType(), column));
+      }
+      return columns;
+    }
+
+    private RelDataType prunedRow(RexBuilder rex) {
+      List<RelDataTypeField> fields = scan.getRowType().getFieldList();
+      return rex.getTypeFactory()
+          .createStructType(
+              pruned.stream().map(column -> fields.get(column).getType()).toList(),
+              pruned.stream().map(column -> fields.get(column).getName()).toList());
     }
 
     /**

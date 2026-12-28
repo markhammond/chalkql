@@ -137,6 +137,33 @@ internal readonly struct ModulusOp<T> : IBinaryNumericOp<T>
     public static bool NeedsValidLanes => true;
 }
 
+/// <summary>BITAND: the bits set in both (D434). No lane can raise, a NULL's garbage included.</summary>
+internal readonly struct BitAndOp<T> : IBinaryNumericOp<T>
+    where T : IBinaryInteger<T>
+{
+    public static T Apply(T left, T right) => left & right;
+
+    public static bool NeedsValidLanes => false;
+}
+
+/// <summary>BITOR: the bits set in either (D434).</summary>
+internal readonly struct BitOrOp<T> : IBinaryNumericOp<T>
+    where T : IBinaryInteger<T>
+{
+    public static T Apply(T left, T right) => left | right;
+
+    public static bool NeedsValidLanes => false;
+}
+
+/// <summary>BITXOR: the bits set in one and not the other (D434).</summary>
+internal readonly struct BitXorOp<T> : IBinaryNumericOp<T>
+    where T : IBinaryInteger<T>
+{
+    public static T Apply(T left, T right) => left ^ right;
+
+    public static bool NeedsValidLanes => false;
+}
+
 /// <summary>One unary arithmetic operation.</summary>
 internal interface IUnaryNumericOp<T>
 {
@@ -147,6 +174,13 @@ internal readonly struct NegateOp<T> : IUnaryNumericOp<T>
     where T : INumber<T>
 {
     public static T Apply(T value) => checked(-value);
+}
+
+/// <summary>BITNOT: every bit turned over, the sign's included, so <c>-1 - value</c> (D434).</summary>
+internal readonly struct BitNotOp<T> : IUnaryNumericOp<T>
+    where T : IBinaryInteger<T>
+{
+    public static T Apply(T value) => ~value;
 }
 
 internal readonly struct AbsOp<T> : IUnaryNumericOp<T>

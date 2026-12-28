@@ -35,7 +35,20 @@ internal static class CivilTime
         var mp = (ulong)(month > 2 ? month - 3 : month + 9);
         var dayOfYear = (((153 * mp) + 2) / 5) + (ulong)(day - 1);
         var dayOfEra = (365 * yearOfEra) + (yearOfEra / 4) - (yearOfEra / 100) + dayOfYear;
-        return (int)((era * 146_097) + (long)dayOfEra - 719_468);
+        return checked((int)((era * 146_097) + (long)dayOfEra - 719_468));
+    }
+
+    /// <summary>
+    /// The day number <paramref name="months"/> months on, or back when negative: the same day of that
+    /// month, or its last where it has no such day, so a month after 31 January is the last of February.
+    /// </summary>
+    public static int AddMonths(int days, long months)
+    {
+        ToCivil(days, out var year, out var month, out var day);
+        var moved = checked((year * 12L) + (month - 1) + months);
+        var toYear = checked((int)FloorDiv(moved, 12));
+        var toMonth = (int)FloorMod(moved, 12) + 1;
+        return FromCivil(toYear, toMonth, Math.Min(day, DaysInMonth(toYear, toMonth)));
     }
 
     /// <summary>Day of week with 0 = Sunday, the convention <c>02-ir.md</c> §6 fixes for EXTRACT(DOW).</summary>

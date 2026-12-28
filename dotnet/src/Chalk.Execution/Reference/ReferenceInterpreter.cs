@@ -31,7 +31,7 @@ internal sealed class ReferenceInterpreter
         IReadOnlyList<object?> parameters,
         Chalk.Catalog.CatalogContext? catalog,
         Chalk.Sources.HostFunctionSet functions,
-        IReadOnlyDictionary<string, int>? boundSlots = null)
+        BoundSlots? boundSlots = null)
     {
         _parameters = parameters;
         _catalog = catalog;
@@ -40,7 +40,7 @@ internal sealed class ReferenceInterpreter
     }
 
     /// <summary>Where this plan's named bound scalars sit among the values (D209).</summary>
-    private readonly IReadOnlyDictionary<string, int> _boundSlots;
+    private readonly BoundSlots _boundSlots;
 
     /// <summary>
     /// The value bound to <paramref name="param"/>, by the slot the plan gives it. What a
@@ -161,7 +161,7 @@ internal sealed class ReferenceInterpreter
     {
         Expr.KindOneofCase.FieldRef => row[(int)expr.FieldRef.Index],
         Expr.KindOneofCase.Literal => ReadLiteral(expr),
-        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr.Param, _boundSlots)],
+        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr, _boundSlots)],
         Expr.KindOneofCase.Cast => Cast(
             Evaluate(expr.Cast.Input, row),
             ChalkType.FromProto(expr.Cast.Input.Type),
@@ -505,8 +505,8 @@ internal sealed class ReferenceInterpreter
                 type,
                 operands.Length > 2 ? operands[2]! : null),
 
-            // A temporal moved by a day-time interval is the one heterogeneous arithmetic
-            // 02-ir.md §6 defines; TUMBLE's window_end needs it (D52).
+            // A temporal moved by an interval is the one heterogeneous arithmetic 02-ir.md §6
+            // defines; TUMBLE's window_end needs it (D52).
             FunctionId.Add or FunctionId.Subtract when IrTypes.IsTemporal(type.Kind) =>
                 Temporal.Shift(call.Function, call, operands, type),
 
@@ -540,7 +540,7 @@ internal sealed class ReferenceInterpreter
 
             FunctionId.Add or FunctionId.Subtract or FunctionId.Multiply
                 or FunctionId.Divide or FunctionId.Modulus =>
-                type.Kind == TypeKind.Decimal && call.Function != FunctionId.Modulus
+                type.Kind == TypeKind.Decimal
                     ? Arithmetic.ExactDecimal(
                         call.Function,
                         operands[0]!,
@@ -552,6 +552,11 @@ internal sealed class ReferenceInterpreter
             FunctionId.Negate or FunctionId.Abs or FunctionId.Floor
                 or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Arithmetic.Unary(call.Function, operands, type),
+
+            FunctionId.BitAnd => (long)operands[0]! & (long)operands[1]!,
+            FunctionId.BitOr => (long)operands[0]! | (long)operands[1]!,
+            FunctionId.BitXor => (long)operands[0]! ^ (long)operands[1]!,
+            FunctionId.BitNot => ~(long)operands[0]!,
 
             // F308: over FP64, following IEEE 754, whatever numeric kind the operands are.
             FunctionId.Ln => Math.Log(AsDouble(operands[0]!)),
@@ -752,7 +757,7 @@ internal sealed class ReferenceInterpreter
     private static class Arithmetic
     {
         /// <summary>
-        /// A DECIMAL sum, difference, product or quotient, worked out longhand in a
+        /// A DECIMAL sum, difference, product, quotient or remainder, worked out longhand in a
         /// <see cref="System.Numerics.BigInteger"/> on the unscaled values and rounded half away
         /// from zero to the result's scale (D338, design 63 §5). Written apart from the engine's
         /// kernel, as this interpreter's arithmetic is (D13). The value is a <see cref="decimal"/>
@@ -774,6 +779,21 @@ internal sealed class ReferenceInterpreter
                     var y = b * System.Numerics.BigInteger.Pow(10, common - sb);
                     n = function == FunctionId.Add ? x + y : x - y;
                     n *= System.Numerics.BigInteger.Pow(10, Math.Max(0, type.Scale - common));
+                    d = System.Numerics.BigInteger.Pow(10, Math.Max(0, common - type.Scale));
+                    break;
+                }
+
+                case FunctionId.Modulus:
+                {
+                    if (b.IsZero)
+                    {
+                        throw new DivideByZeroException("A DECIMAL was divided by zero.");
+                    }
+
+                    var common = Math.Max(sa, sb);
+                    var x = a * System.Numerics.BigInteger.Pow(10, common - sa);
+                    var y = b * System.Numerics.BigInteger.Pow(10, common - sb);
+                    n = System.Numerics.BigInteger.Remainder(x, y) * System.Numerics.BigInteger.Pow(10, Math.Max(0, type.Scale - common));
                     d = System.Numerics.BigInteger.Pow(10, Math.Max(0, common - type.Scale));
                     break;
                 }
@@ -869,21 +889,6 @@ internal sealed class ReferenceInterpreter
                         FunctionId.Multiply => a * b,
                         _ => a / b,
                     };
-                }
-
-                case TypeKind.Decimal:
-                {
-                    var a = (decimal)left;
-                    var b = (decimal)right;
-                    var result = function switch
-                    {
-                        FunctionId.Add => a + b,
-                        FunctionId.Subtract => a - b,
-                        FunctionId.Multiply => a * b,
-                        FunctionId.Divide => a / b,
-                        _ => a % b,
-                    };
-                    return Conversions.Rescale(result, type);
                 }
 
                 default:
@@ -1244,19 +1249,16 @@ internal sealed class ReferenceInterpreter
             return type.Kind == TypeKind.Date ? (object)(long)bucket : bucket;
         }
 
-        /// <summary>A temporal moved by a day-time interval, in the temporal's own units.</summary>
+        /// <summary>A temporal moved by an interval, in the temporal's own units.</summary>
         public static object Shift(
             FunctionId function, ScalarCall call, object?[] operands, ChalkType type)
         {
             var temporalIndex =
                 IrTypes.IsInterval(ChalkType.FromProto(call.Args[0].Type).Kind) ? 1 : 0;
             var intervalIndex = 1 - temporalIndex;
-            if (ChalkType.FromProto(call.Args[intervalIndex].Type).Kind != TypeKind.IntervalDay)
+            if (ChalkType.FromProto(call.Args[intervalIndex].Type).Kind == TypeKind.IntervalYear)
             {
-                throw new UnsupportedFeatureException(
-                    ChalkErrorCodes.UnsupportedFunction,
-                    $"{function} over {type}",
-                    "The reference executor moves a temporal by an INTERVAL_DAY only.");
+                return Months(function, (long)operands[temporalIndex]!, (long)operands[intervalIndex]!, type);
             }
 
             var current = Convert.ToInt64(
@@ -1265,6 +1267,29 @@ internal sealed class ReferenceInterpreter
                 Convert.ToInt64(operands[intervalIndex], System.Globalization.CultureInfo.InvariantCulture),
                 type);
             return function == FunctionId.Subtract ? current - units : current + units;
+        }
+
+        /// <summary>
+        /// A DATE, TIMESTAMP or TIMESTAMP_TZ moved by whole months, as .NET moves one: written
+        /// independently of the kernel, over <see cref="DateOnly.AddMonths"/>.
+        /// </summary>
+        private static object Months(FunctionId function, long value, long months, ChalkType type)
+        {
+            if (type.Kind is not (TypeKind.Date or TypeKind.Timestamp or TypeKind.TimestampTz))
+            {
+                throw new UnsupportedFeatureException(
+                    ChalkErrorCodes.UnsupportedFunction,
+                    $"{function} over {type}",
+                    "The reference executor moves a DATE, TIMESTAMP or TIMESTAMP_TZ by months.");
+            }
+
+            var (days, secondOfDay, subSecond, unitsPerSecond) = Split(value, type);
+            var moved = DateOnly.FromDayNumber((int)days + 719_162)
+                .AddMonths(checked((int)(function == FunctionId.Subtract ? -months : months)));
+            var toDays = moved.DayNumber - 719_162L;
+            return type.Kind == TypeKind.Date
+                ? toDays
+                : checked((((toDays * 86_400L) + secondOfDay) * unitsPerSecond) + subSecond);
         }
 
         /// <summary>Microseconds in the temporal's own units; days for a DATE.</summary>

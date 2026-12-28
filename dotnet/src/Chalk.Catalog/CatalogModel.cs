@@ -271,6 +271,13 @@ public sealed class TableDescriptor
     /// </summary>
     public string? RemoteName { get; init; }
 
+    /// <summary>
+    /// The query this table is, in the source's own SQL, or null for a table the source has. SQL sent
+    /// to the source reads the table from the text in brackets. Never set beside
+    /// <see cref="RemoteName"/>.
+    /// </summary>
+    public NativeQueryDescriptor? NativeQuery { get; init; }
+
     public required IReadOnlyList<ColumnDescriptor> Columns { get; init; }
 
     /// <summary>Exact or estimated. Negative means unknown.</summary>

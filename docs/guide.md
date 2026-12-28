@@ -911,6 +911,8 @@ asks each one again of your database.
 | `POWER`, and `SQRT` | kept: NULL where Chalk gives NaN | sent | kept: an error for `POWER(0, -1)` |
 | `EXP` | sent | sent | kept: an error on overflow |
 | `LN`, `LOG10`, `SIGN` | kept | kept | kept |
+| `BITAND`, `BITOR`, `BITNOT` | sent as `&`, `\|`, `~` | sent as `&`, `\|`, `~` | sent as `&`, `\|`, `~` |
+| `BITXOR` | kept: SQLite has none | sent as `XOR` | sent as `#` |
 
 "Kept" means Chalk evaluates the function on the rows the database returns. `LN` and
 `LOG10` of 0 are an error or NULL in all three, where Chalk answers minus infinity.
@@ -958,6 +960,112 @@ Every failure names where it came from:
   `SourceContractException` that names both types.
 
 Cancelling a query calls `DbCommand.Cancel` on the driver.
+
+### A query in the database's own SQL
+
+Register a query as a table when ChalkQL's SQL can't say what the database's can, or when the
+database answers it faster:
+
+```csharp
+var source = new AdoSourceBuilder("sales", NpgsqlFactory.Instance, connectionString, "public")
+    .Dialect(DialectProfiles.PostgreSql)
+    .Capabilities(AdoCapabilities.For(DialectProfiles.PostgreSql))
+    .DiscoverTables()
+    .AddNativeQuery("latest_price", """
+        SELECT DISTINCT ON (symbol) symbol, price, traded_at
+        FROM trades
+        ORDER BY symbol, traded_at DESC
+        """,
+        table => table.UniqueKey("symbol").RowCount(5_000))
+    .Build();
+```
+
+```sql
+SELECT p.symbol, p.price, h.qty
+FROM latest_price p JOIN holdings h ON h.symbol = p.symbol
+WHERE p.price > 100
+```
+
+ChalkQL sends your text as it is, in brackets, and puts filters, joins and limits on top. It works in
+statements, views and policies wherever a table does.
+
+- **Write the text in your code.** Never build it from a caller's input. Keep secrets out of it: it
+  shows in the plan, and in the error when the database refuses a statement.
+- **Write one query.** `SHOW`, `CALL`, `EXEC` and a change to data are refused where the database
+  won't take them in brackets. Declare each value it takes, as below: any other marker is refused.
+- **Give every column a name and a certain type.** `Build()` asks the database for them without
+  reading a row, and refuses what it can't be sure of. Cast a computed `numeric`:
+  `CAST(price * qty AS DECIMAL(18, 2))`. A refresh asks again.
+- **Or give the columns yourself**, with `AddNativeQuery(name, sql, columns)`. Then nothing is asked,
+  so a mistake shows when a statement first reads the query. SQLite needs this for a computed
+  column and for a decimal, and so does ODBC for a decimal. On MySQL, use it for a slow query that
+  holds a `LIMIT` or an aggregate: MySQL runs those to describe them.
+- **Say how many rows it returns, and its keys.** ChalkQL never counts it. Without a number, joins
+  to it are planned on a guess.
+- **Expect the database's rules inside it.** Its comparisons, rounding and time zone apply there, and
+  ChalkQL's outside. An `ORDER BY` inside it chooses rows for its own `LIMIT`; order the result in
+  the statement.
+- **Check that a filter reaches an index.** The database decides whether to move a filter inside your
+  query. PostgreSQL does for a plain query, and for `GROUP BY`, `DISTINCT ON` or a window's
+  `PARTITION BY` when the filter is on their columns, but not past a `LIMIT`.
+
+**Pass it values** where a filter on top comes too late, as before a `LIMIT` or inside a total. Name each one
+in the text and declare it:
+
+```csharp
+.AddNativeQuery("latest_price", """
+    SELECT DISTINCT ON (symbol) symbol, price, traded_at
+    FROM trades
+    WHERE traded_at < @until
+    ORDER BY symbol, traded_at DESC
+    """,
+    table => table.Parameter("until", ChalkType.Timestamp()).UniqueKey("symbol"))
+```
+
+```sql
+SELECT p.symbol, p.price
+FROM latest_price(@close) p JOIN holdings h ON h.symbol = p.symbol
+```
+
+A query with a parameter is read as a call, with its arguments in the order you declare them. An argument is a
+constant, a parameter of the statement or an expression over them, and not a column: the query is sent
+once.
+
+- **Take the caller's own values from the context**, with `Context` for one value and `ContextList` for a
+  list. A statement can't choose or change these:
+
+  ```csharp
+  .AddNativeQuery("desk_total", """
+      SELECT CAST(SUM(qty) AS BIGINT) AS total
+      FROM trades
+      WHERE desk IN (@ctx.desks)
+      """,
+      table => table.ContextList("desks", ChalkType.String()).Public())
+  ```
+
+- **Bind the context in each request that reads it.** Without the value, the statement is refused, and never
+  run unfiltered. A tenancy policy binds names of its own; add yours with
+  `TenancyPrincipal.CustomLists` and `CustomScalars`.
+- **Write a list in brackets**, as in `IN (@ctx.desks)`. An empty one matches nothing, in `NOT IN` too. One
+  longer than the source's `MaxInList` is refused.
+- **Values are bound, never written into the text.** Still, don't let an argument name a file or a table, as
+  in DuckDB's `read_csv(@path)`: the caller chooses it.
+- **An `@name` you don't declare is the database's own**, such as a MySQL variable. An undeclared `@ctx.name`
+  is refused.
+
+**Give it a policy of its own.** The policies on the tables it reads don't reach it. In an engine that has
+any policy, a native query without one is refused with `MissingEntitlement`. Attach one by name, as to a
+table: a tenancy policy needs the query to return the tenant's column, or a foreign key that leads to
+it. Or call `Public()` to let every caller read all it returns, also where the policy says `Unrestricted()`.
+A query that filters on `@ctx` itself needs one of the two as well: ChalkQL doesn't read your text to see
+whether it filters.
+
+```csharp
+.AddNativeQuery("trading_days", "SELECT DISTINCT day FROM trades", table => table.Public())
+```
+
+Prefer a view in the database when you can create one. `DiscoverTables()` finds it, and its owner can
+change it without a release of your application.
 
 ### Connection pools and time limits
 
@@ -1287,10 +1395,9 @@ await using var eu = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 ```
 
 Planning never reads the zone. A catalog that declares none is planned and sent exactly
-as before. What a source may learn about the *principal* is a separate question, decided
-per table (see [Entitlements](#entitlements--row-and-column-disclosure)).
-`Enforcement.Local` keeps a table's row filter, and the tenant set in it, out of the
-source's query.
+as before. A source does learn about the *principal*: a policy's row filter, and the tenants
+it names, are part of the query that source is sent (see
+[Entitlements](#entitlements--row-and-column-disclosure)).
 
 ### Partitioned tables
 
@@ -1543,9 +1650,7 @@ is: `EXTRACT(HOUR FROM CAST(@x AS TIMESTAMP)) = 9`.
 
 A parameter can be the interval itself. Declare its type, `ChalkType.IntervalDay()` for a `TimeSpan`
 or `ChalkType.IntervalYear()` for an `int` of months, or write it: `day + CAST(@n AS INTERVAL MONTH)`.
-A `TimeSpan` works over every source. Months are added by PostgreSQL, DuckDB and Oracle, and refused
-elsewhere. Oracle raises ORA-01839 for a day the month has not, such as 31 March less a month, where
-the other two give the month's last day.
+Both work over every source.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
@@ -1899,8 +2004,10 @@ JSON property in this build.
 **The SQL.** EF Core's relational writer already writes what ChalkQL reads: quoted identifiers, `@name`
 parameters, `OFFSET … ROWS FETCH NEXT … ROWS ONLY`. The provider writes `CROSS APPLY` and `OUTER APPLY` as
 `CROSS JOIN LATERAL` and `LEFT JOIN LATERAL … ON TRUE`, which ChalkQL decorrelates or refuses by name,
-string concatenation as `||`, `%` as `MOD`, and literals as ChalkQL reads them: `TRUE`, `DATE '…'`,
-`TIMESTAMP '…'`.
+string concatenation as `||`, `%` as `MOD`, `&`, `|`, `^` and `~` as
+[`BITAND`, `BITOR`, `BITXOR` and `BITNOT`](#bits-of-a-whole-number), and literals as ChalkQL reads them:
+`TRUE`, `DATE '…'`, `TIMESTAMP '…'`. `u.Rights.HasFlag(Rights.Write)`, over a column of a `[Flags]` enum,
+is `BITAND` too.
 
 **Lists.** `ids.Contains(t.Id)` sends one parameter per element, EF Core's default, or constants with
 `UseParameterizedCollectionMode(ParameterTranslationMode.Constant)`. A list as one array parameter is
@@ -2233,6 +2340,7 @@ SQL's own functions, these need none:
 | `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
 | `GREATEST(…)`, `LEAST(…)` | The greatest or least of its arguments. |
 | `POW(x, y)` | `POWER(x, y)`. |
+| `BITAND(x, y)`, `BITOR(x, y)`, `BITXOR(x, y)`, `BITNOT(x)` | Whole numbers bit by bit, for flags ([below](#bits-of-a-whole-number)). |
 | `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
 | `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
 | `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array ([below](#listagg-string_agg-and-array_agg)). |
@@ -2439,6 +2547,34 @@ Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at A
 ```sql
 CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
 ```
+
+### Bits of a whole number
+
+Where a column holds several flags in one number, test and set them by name:
+
+| To ask | Write |
+|---|---|
+| Is any of these flags set? | `BITAND(rights, 6) <> 0` |
+| Are all of them? | `BITAND(rights, @wanted) = @wanted` |
+| What with these set as well? | `BITOR(rights, 4)` |
+| What with these cleared? | `BITAND(rights, BITNOT(4))` |
+| Which flags differ? | `BITXOR(rights, default_rights)` |
+
+They take whole numbers, and refuse a DECIMAL, a double and [bytes](#bytes). Two types give the
+wider one. The sign is a bit like the others, so `BITNOT(6)` is `-7`, and `BITAND` with a
+negative mask keeps the high bits. A NULL gives NULL.
+
+Use them in a [policy](#entitlements) as in a statement:
+`RowPredicate = "BITAND(rights, @ctx.mask) <> 0"`. They never fail, so a statement's own
+bitwise filter reaches the database beside the policy's.
+
+The operators `&`, `|` and `^` are refused, naming these functions. Databases read them
+differently: `1 | 3 & 4` is 1 in MySQL and 0 in PostgreSQL, and `^` is a power in PostgreSQL
+and DuckDB.
+
+SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
+([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
+column doesn't serve a filter like these. Keep a flag you often search by in a column of its own.
 
 ### Text cut to a length
 
@@ -2760,6 +2896,32 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 `to - from`, with no unit, is refused, as the SQL standard has it. To keep the recent rows,
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
+
+### Months, quarters and years added to a date
+
+`placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
+to the same day of the next month, or to that month's last day where it has no such day: a
+month after 31 January is 28 February, or the 29th in a leap year. The time of day is kept.
+To move by a number each row holds, write `TIMESTAMPADD(MONTH, term_months, placed_on)`.
+`QUARTER` and `YEAR` work the same way.
+
+Going there and back need not end where it started: 31 January, a month on and a month back,
+is 28 January. A timestamp with a time zone moves in UTC.
+
+The answer is the same over every source. Oracle's own `+ INTERVAL '1' MONTH` is an error
+where the month has no such day (ORA-01839), so ChalkQL sends Oracle an expression that gives
+the last day instead.
+
+Oracle and Spark have a function for this too, and theirs differ. Name the library whose you
+mean:
+
+| | `ADD_MONTHS(DATE '2026-02-28', 1)` |
+|---|---|
+| `SqlLibrary.Oracle` | 31 March: the last day of a month stays the last day. Of a timestamp, the result is a `TIMESTAMP(0)`, as an Oracle `DATE` has no parts of a second. |
+| `SqlLibrary.Spark` | 28 March, as `+ INTERVAL '1' MONTH`. Spark has worked this way since 3.0. |
+
+With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
+your own.
 
 ### `Babel` also changes the parser
 
@@ -5067,7 +5229,8 @@ cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `
 `LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)` or `VARBINARY`,
 `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
-`FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
+`FLOOR` and `CEIL` of a date or a timestamp, `BITAND`, `BITOR`, `BITXOR` and `BITNOT`, and
+any function you declared `.Leakproof()`.
 Anything that reads no
 column, such as `@now - INTERVAL '10' MINUTE`, also cannot leak. A join on such a
 condition, an aggregate, a sort and a bound reach the source too. The rest is evaluated
@@ -5152,7 +5315,6 @@ These settings apply per table or per source. The last one is set on a source bu
 | Setting | What it does |
 |---|---|
 | `Enforcement.Pushdown` (default) | The row predicate travels wherever the source can take it, and the report says whether it did. |
-| `Enforcement.Local` | No predicate of the table is pushed at all. The source receives a plain scan of the needed columns, and the tenant set never appears in another system's query log. |
 | `Enforcement.PushdownRequired` | The planner prefers a plan that pushes this table's row predicate, wherever one exists. A plan that would evaluate it locally is refused, naming the table, the source and the shape the source does not take. For a source holding every tenancy's rows, a silent full fetch is the worse failure. |
 | `TrustSourceRowLevelSecurity(RowLevelSecurityPreconditions)` on a source builder | The host trusts this source's own row-level security. The pass adds no row predicate for its tables, and **nothing else changes**: the column disclosures are still Chalk's. Chalk cannot check the claim, so the call states its three preconditions by name: the connection identifies the principal to the source; row-level security is enabled and forced on every entitled table; and the source's policies admit exactly the rows the entitlement would. A call that asserts fewer is refused, naming the ones it left out. |
 

@@ -164,6 +164,26 @@ public sealed class PlanValidatorTests
         PlanValidator.Validate(plan);
     }
 
+    /// <summary>
+    /// DECIMAL arithmetic reads each operand at its own scale, so its operands need not share one. A
+    /// comparison's do, as the next test says, and an integer is still cast to a DECIMAL.
+    /// </summary>
+    [Theory]
+    [InlineData(FunctionId.Add)]
+    [InlineData(FunctionId.Subtract)]
+    [InlineData(FunctionId.Multiply)]
+    [InlineData(FunctionId.Divide)]
+    [InlineData(FunctionId.Modulus)]
+    public void Decimal_arithmetic_takes_operands_of_different_scales(FunctionId function)
+    {
+        Plan Over(Expr right) =>
+            Restamp(IrBuilder.Plan(Project(
+                BarsRead(), [("v", Call(function, Dec(38, 6, nullable: true), Ref(Bars, 4), right))])));
+
+        PlanValidator.Validate(Over(LitDecimal(1m, 5, 4)));
+        Assert.Equal("I-IR-2", AssertInvalid(Over(Lit(7L))).Invariant);
+    }
+
     [Fact]
     public void Decimals_of_different_scales_are_not_operand_compatible()
     {
@@ -213,6 +233,30 @@ public sealed class PlanValidatorTests
         Assert.Equal("I-IR-2", ex.Invariant);
         Assert.Contains("Modulus is declared I32", ex.Message, StringComparison.Ordinal);
         Assert.Contains("operands of kind I64", ex.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A bitwise function takes integers of one kind, as many as it has operands, and answers in it.</summary>
+    [Theory]
+    [InlineData("a double", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("two kinds", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("a wider answer", "I-IR-2", "BitAnd takes integers of one kind")]
+    [InlineData("one operand", "I-IR-4", "BitAnd takes 2 arguments; found 1")]
+    [InlineData("two to turn over", "I-IR-4", "BitNot takes 1 argument; found 2")]
+    public void A_bitwise_call_over_anything_else_is_rejected(string shape, string invariant, string message)
+    {
+        var call = shape switch
+        {
+            "a double" => Call(FunctionId.BitAnd, Fp64(), Lit(1.5), Lit(2.5)),
+            "two kinds" => Call(FunctionId.BitAnd, I64(), Ref(Bars, 3), Lit(1)),
+            "a wider answer" => Call(FunctionId.BitAnd, I64(), Lit(1), Lit(2)),
+            "one operand" => Call(FunctionId.BitAnd, I64(), Lit(1L)),
+            _ => Call(FunctionId.BitNot, I64(), Lit(1L), Lit(2L)),
+        };
+
+        var ex = AssertInvalid(Restamp(IrBuilder.Plan(Project(BarsRead(), [("b", call)]))));
+
+        Assert.Equal(invariant, ex.Invariant);
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
     }
 
     /// <summary>The shape the planner emits instead: the call at its operands' width, cast back.</summary>

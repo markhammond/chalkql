@@ -27,6 +27,7 @@ import org.apache.calcite.rex.RexShuttle;
 import org.apache.calcite.rex.RexSimplify;
 import org.apache.calcite.rex.RexSubQuery;
 import org.apache.calcite.rex.RexUtil;
+import org.apache.calcite.util.ImmutableBitSet;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -481,7 +482,8 @@ public final class TaintCheck {
         return true;
       }
       List<RelNode> above = consumers.isEmpty() ? List.of(rel) : consumers;
-      return guarantees(
+      return establishes(
+          rel,
           pulledUpInTableTerms(above, map, mq, rexBuilder),
           join.ownRestriction(),
           simplify,
@@ -1396,7 +1398,7 @@ public final class TaintCheck {
       // predicate *stronger* than the one the pass recorded — a transitive predicate carried across
       // an equi-join turns `(member_id = 3 AND org_id = 2) OR created_by = 3` into
       // `member_id = 3 AND (org_id = 2 OR created_by = 3)`, which implies it. So the question is
-      // asked semantically, three ways, before the plan is refused.
+      // asked semantically before the plan is refused.
       //
       // Asked *first*, and of every conjunct including one that reads a context relation (F77,
       // ADR 0058). A conjunct the plan's own predicates establish is established whatever the open
@@ -1404,7 +1406,7 @@ public final class TaintCheck {
       // question — and where the statement's own filter implies the folded half of `Filter_R` the
       // optimiser deletes the marker join and takes that scan with it, soundly. The evidence test
       // below is for the conjunct nothing implies, which is the failure it was written to catch.
-      if (guarantees(mapped, conjunct, simplify, rexBuilder)) {
+      if (establishes(consumers.get(0), mapped, conjunct, simplify, rexBuilder)) {
         continue;
       }
       // A conjunct over a context relation became a semi-join; its evidence is the scan.
@@ -1462,8 +1464,49 @@ public final class TaintCheck {
   }
 
   /**
-   * Whether what the plan guarantees ({@code available}) establishes {@code required}, asked four
-   * ways before the answer is no.
+   * Whether what the plan guarantees ({@code available}) establishes {@code required}: as the policy
+   * wrote it, or else as the optimiser does ({@link AsPlanned}). The optimiser is asked twice: for the
+   * condition alone, as it stood when the policy's filter was on its own, and for the condition where
+   * {@code available} holds, as it stood once the statement's filter had joined it.
+   */
+  private static boolean establishes(
+      RelNode in,
+      List<RexNode> available,
+      RexNode required,
+      RexSimplify simplify,
+      RexBuilder rexBuilder) {
+    ImmutableBitSet present = AsPlanned.present(in, available);
+    List<RexNode> written =
+        available.stream().map(term -> AsPlanned.retyped(in, term, present)).toList();
+    if (guarantees(written, AsPlanned.retyped(in, required, present), simplify, rexBuilder)) {
+      return true;
+    }
+    List<RexNode> settled = new ArrayList<>(available.size());
+    Set<String> texts = new LinkedHashSet<>();
+    for (RexNode term : written) {
+      for (RexNode conjunct : AsPlanned.conjuncts(in, term, List.of(), present, simplify)) {
+        if (texts.add(conjunct.toString())) {
+          settled.add(conjunct);
+        }
+      }
+    }
+    for (List<RexNode> given : List.of(List.<RexNode>of(), settled)) {
+      boolean every = true;
+      for (RexNode conjunct : AsPlanned.conjuncts(in, required, given, present, simplify)) {
+        every &=
+            texts.contains(conjunct.toString())
+                || guarantees(settled, conjunct, simplify, rexBuilder);
+      }
+      if (every) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether {@code available} establishes {@code required} as it is written, asked four ways before
+   * the answer is no.
    *
    * <p>A merged filter can be re-simplified, a {@code SEARCH} can be rendered as an OR chain, and
    * the optimiser routinely makes a predicate <em>stronger</em> than the one the pass recorded — a
@@ -1482,9 +1525,11 @@ public final class TaintCheck {
     if (assuming.simplifyUnknownAsFalse(required).isAlwaysTrue()) {
       return true;
     }
-    // Or, the same question the other way round: can a row deny it?
+    // Or, the same question the other way round: can a row fail it? A row fails a condition that is
+    // unknown for it as well as one that is false, so NOT would ask too little: `a = 0` is never false
+    // where `a IS NULL`, and never true.
     RexNode denial =
-        rexBuilder.makeCall(org.apache.calcite.sql.fun.SqlStdOperatorTable.NOT, required);
+        rexBuilder.makeCall(org.apache.calcite.sql.fun.SqlStdOperatorTable.IS_NOT_TRUE, required);
     if (assuming.simplifyUnknownAsFalse(denial).isAlwaysFalse()) {
       return true;
     }

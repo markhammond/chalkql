@@ -80,7 +80,7 @@ The SQLite run passes and skips the same tests, suite by suite.
 
 Counts below are test methods, each run synchronously and asynchronously.
 
-By ChalkQL, each naming the shape (22):
+By ChalkQL, each naming the shape (21):
 
 - a correlated sub-query that constrains two tables by the same outer column, which Calcite's decorrelator
   rewrites into a shape ChalkQL does not run (7);
@@ -88,7 +88,7 @@ By ChalkQL, each naming the shape (22):
   `OFFSET`, first rows nested two deep over both outer queries (6);
 - `COLLATE`, which ChalkQL does not have (3);
 - month and year arithmetic, which the executor does not implement (2);
-- `LIKE` with a computed pattern, `^` (bitwise XOR), an aggregate in a sub-query's `WHERE` over the outer
+- `LIKE` with a computed pattern, an aggregate in a sub-query's `WHERE` over the outer
   query's group, and an aggregate of an outer query's column inside a sub-query (1 each).
 
 By EF Core, much as its SQLite suite asserts (28): LINQ it does not translate, such as tuple comparisons

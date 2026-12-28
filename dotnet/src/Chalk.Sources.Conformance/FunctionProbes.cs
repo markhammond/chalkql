@@ -26,6 +26,7 @@ internal static class FunctionProbes
         await PowerAsync(context, ct).ConfigureAwait(false),
         await ExpAsync(context, ct).ConfigureAwait(false),
         await TruncateAsync(context, ct).ConfigureAwait(false),
+        .. await BitsAsync(context, ct).ConfigureAwait(false),
         .. context.Profile.BinaryFunctionsCountBytes
             ? [await BinaryAsync(context, ct).ConfigureAwait(false)]
             : Array.Empty<ConformanceFinding>(),
@@ -208,6 +209,38 @@ internal static class FunctionProbes
                 : "drops a decimal's digits past the count and a double's fraction towards zero, as Chalk does",
             cases,
             ct);
+    }
+
+    /// <summary>
+    /// The bitwise functions (D434), one finding for each, over the row whose <c>int_value</c> is -7: the
+    /// sign's bit is a bit like the others, and the answer has a sign.
+    /// </summary>
+    private static async Task<IReadOnlyList<ConformanceFinding>> BitsAsync(ConformanceContext context, CancellationToken ct)
+    {
+        var number = context.Column("int_value");
+        var mysql = Is(context, "mysql");
+        string Signed(string sql) => mysql ? $"CAST({sql} AS SIGNED)" : sql;
+        string Pair(string sign, string a, string b) => Signed($"({a} {sign} {b})");
+        string Xor(string a, string b) => Is(context, "duckdb") ? $"XOR({a}, {b})" : Pair(mysql ? "^" : "#", a, b);
+        string And(string a, string b) => Is(context, "oracle") ? $"BITAND({a}, {b})" : Pair("&", a, b);
+        Task<ConformanceFinding> Check(FunctionId function, string name, params Case[] cases) =>
+            CheckAsync(context, name, [function], "works bit by bit, the sign's included, as Chalk does", cases, ct);
+        Case Is64(string sql, string expected) => new(sql, ChalkType.Int64(true), expected);
+        return
+        [
+            await Check(
+                FunctionId.BitAnd, "BITAND", Is64(And(number, "12"), "8"), Is64(And(number, "-2"), "-8"),
+                Is64(And("9223372036854775807", number), "9223372036854775801"),
+                Is64(And(number, "NULL"), "NULL")).ConfigureAwait(false),
+            await Check(
+                FunctionId.BitOr, "BITOR", Is64(Pair("|", number, "4"), "-3"), Is64(Pair("|", "8", "3"), "11"),
+                Is64(Pair("|", "NULL", number), "NULL")).ConfigureAwait(false),
+            await Check(
+                FunctionId.BitXor, "BITXOR", Is64(Xor(number, "5"), "-4"), Is64(Xor(number, "-7"), "0"),
+                Is64(Xor(number, "NULL"), "NULL")).ConfigureAwait(false),
+            await Check(
+                FunctionId.BitNot, "BITNOT", Is64(Signed($"(~ {number})"), "6"), Is64(Signed("(~ 0)"), "-1")).ConfigureAwait(false),
+        ];
     }
 
     /// <summary>

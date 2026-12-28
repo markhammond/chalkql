@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.apache.calcite.avatica.util.Casing;
 import org.apache.calcite.config.NullCollation;
 import org.apache.calcite.rel.type.RelDataType;
+import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexCall;
 import org.apache.calcite.rex.RexLiteral;
 import org.apache.calcite.rex.RexNode;
@@ -570,12 +571,31 @@ public final class SourceDialects {
   }
 
   /**
-   * Whether this dialect has to be told the type of a date or a timestamp parameter that an interval
-   * moves (F501). DuckDB binds a NULL without a type, and has a {@code +} of an interval for a date, a
-   * time, a timestamp and another interval: "Could not choose a best candidate function".
+   * A date or a timestamp parameter that an interval moves, told its type (F501): {@code CAST(? AS
+   * TIMESTAMP(6)) - INTERVAL '1' DAY}. DuckDB binds a NULL without a type, and has a {@code +} of an
+   * interval for a date, a time, a timestamp and another interval: "Could not choose a best candidate
+   * function". PostgreSQL's plans and Oracle's are the same with it.
+   *
+   * <p>A {@code TIMESTAMP(0)} is a {@code DATE} to Oracle (F520), whose own {@code DATE} holds a time to
+   * the second and is discovered as that type. A timestamp less an interval is a timestamp, and to compare
+   * a {@code DATE} column with one Oracle converts the column, so its index is not used. No part of the
+   * value is lost, since one bound to a {@code TIMESTAMP(0)} is cut to the second already (F253).
    */
-  public static boolean castsMovedParameters(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.DuckDb;
+  public static RexNode movedParameter(
+      RexBuilder rex, org.apache.calcite.rex.RexDynamicParam parameter, SqlDialect dialect) {
+    RelDataType type = parameter.getType();
+    boolean oracleDate =
+        dialect instanceof ChalkSqlDialects.Oracle
+            && type.getSqlTypeName() == SqlTypeName.TIMESTAMP
+            && type.getPrecision() == 0;
+    return rex.makeAbstractCast(
+        oracleDate
+            ? rex.getTypeFactory()
+                .createTypeWithNullability(
+                    rex.getTypeFactory().createSqlType(SqlTypeName.DATE), type.isNullable())
+            : type,
+        parameter,
+        false);
   }
 
   /**
@@ -654,6 +674,25 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect has this bitwise function and answers it as Chalk does (D434), so it may be
+   * sent. Measured on 2026-12-28, each integer type's bounds and both signs included, against PostgreSQL
+   * 16.13, DuckDB (through DuckDB.NET 1.5.5), SQLite (through Microsoft.Data.Sqlite) and MySQL 8.4 and 9.7,
+   * whose answer is unsigned until it is cast. SQLite has no exclusive or, and Oracle only {@code BITAND}.
+   * A dialect Chalk has not measured may spell one otherwise, or answer it unsigned.
+   */
+  public static boolean answersBitsAsChalkDoes(SqlDialect dialect, SqlOperator bitwise) {
+    if (dialect instanceof ChalkSqlDialects.Oracle) {
+      return bitwise == ChalkOperatorTable.BITAND;
+    }
+    if (dialect instanceof ChalkSqlDialects.Sqlite) {
+      return bitwise != ChalkOperatorTable.BITXOR;
+    }
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.MySql;
+  }
+
+  /**
    * Whether this dialect rounds into a DECIMAL's scale half away from zero, as Chalk does, so a cast
    * that drops digits may be sent (F355). Measured on 2026-12-17: PostgreSQL 16.13 and DuckDB 1.5.1
    * (and through DuckDB.NET 1.5.5) round a DECIMAL and text alike — 0.125 to two places is 0.13,
@@ -665,6 +704,15 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres
         || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect takes the remainder of a DECIMAL (F510). SQLite's {@code %} cuts both of its
+   * operands to integers first, so {@code 7 % 2.5} is 1 there and not 2, and {@code 7 % 0.75} is a division
+   * by zero, which is NULL there and not 0.25.
+   */
+  public static boolean takesARemainderOfDecimals(SqlDialect dialect) {
+    return !(dialect instanceof ChalkSqlDialects.Sqlite);
   }
 
   /**

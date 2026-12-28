@@ -5,6 +5,7 @@ import chalk.ir.v1.FunctionId;
 import chalk.ir.v1.WindowFunctionId;
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
+import chalk.planner.plan.ChalkOperatorTable;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -28,6 +29,14 @@ public final class FunctionMapping {
 
   /** By operator name, for the many operators that share {@code SqlKind.OTHER_FUNCTION}. */
   private static final Map<String, FunctionId> BY_NAME = byName();
+
+  /** By operator, where Calcite has another of the same name that isn't ChalkQL's. */
+  private static final Map<SqlOperator, FunctionId> BY_OPERATOR =
+      Map.of(
+          ChalkOperatorTable.BITAND, FunctionId.FUNCTION_ID_BIT_AND,
+          ChalkOperatorTable.BITOR, FunctionId.FUNCTION_ID_BIT_OR,
+          ChalkOperatorTable.BITXOR, FunctionId.FUNCTION_ID_BIT_XOR,
+          ChalkOperatorTable.BITNOT, FunctionId.FUNCTION_ID_BIT_NOT);
 
   private static Map<SqlKind, FunctionId> byKind() {
     Map<SqlKind, FunctionId> map = new LinkedHashMap<>();
@@ -142,6 +151,10 @@ public final class FunctionMapping {
       return like(operator);
     }
 
+    FunctionId own = BY_OPERATOR.get(operator);
+    if (own != null) {
+      return own;
+    }
     FunctionId byKind = BY_KIND.get(operator.getKind());
     if (byKind != null) {
       return byKind;
@@ -153,7 +166,11 @@ public final class FunctionMapping {
     throw new UnsupportedFeatureException(
         ErrorCode.UNSUPPORTED_FUNCTION,
         "function " + operator.getName() + " (" + operator.getKind() + ")",
-        "ChalkQL does not implement this function.");
+        switch (operator.getKind()) {
+          case BITAND, BITOR, BITXOR, BITNOT ->
+              "Write BITAND(a, b), BITOR(a, b), BITXOR(a, b) or BITNOT(a), over whole numbers.";
+          default -> "ChalkQL does not implement this function.";
+        });
   }
 
   /**

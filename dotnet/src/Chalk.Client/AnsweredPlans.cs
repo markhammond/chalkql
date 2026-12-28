@@ -42,7 +42,7 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
 
     private readonly ConcurrentDictionary<string, Kept> _planned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Kept> _written = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<Task<PreparedQuery.ShapePlan>>> _planning = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<PreparedQuery.ShapePlan?>>> _planning = new(StringComparer.Ordinal);
 
     /// <summary>The places by what they are for. Written under <see cref="_gate"/>, and read without it.</summary>
     private readonly ConcurrentDictionary<string, Place> _byKey = new(StringComparer.Ordinal);
@@ -137,13 +137,14 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
     /// The plan for <paramref name="key"/>, from <paramref name="make"/>. Runs that ask for it together
     /// share one call: <paramref name="ct"/> ends this run's wait, and not the planning, which others may
     /// be waiting for. A failure is every waiting run's, and nothing is kept, so a later run asks again.
+    /// Null while the planner is left alone.
     /// </summary>
-    public Task<PreparedQuery.ShapePlan> MakeAsync(
+    public Task<PreparedQuery.ShapePlan?> MakeAsync(
         string key, Place place, Func<Task<(PreparedQuery.ShapePlan Plan, bool Written)>> make, CancellationToken ct) =>
         _planning
             .GetOrAdd(
                 key,
-                static (key, with) => new Lazy<Task<PreparedQuery.ShapePlan>>(
+                static (key, with) => new Lazy<Task<PreparedQuery.ShapePlan?>>(
                     () => Heard(with.Plans.MakeAndKeepAsync(key, with.Place, with.Make)),
                     LazyThreadSafetyMode.ExecutionAndPublication),
                 (Plans: this, Place: place, Make: make))
@@ -153,7 +154,7 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
     /// The same task, whose failure is not reported as one nobody heard of when every run waiting for it
     /// has been cancelled.
     /// </summary>
-    private static Task<PreparedQuery.ShapePlan> Heard(Task<PreparedQuery.ShapePlan> making)
+    private static Task<PreparedQuery.ShapePlan?> Heard(Task<PreparedQuery.ShapePlan?> making)
     {
         _ = making.ContinueWith(
             static failed => failed.Exception,
@@ -163,7 +164,7 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
         return making;
     }
 
-    private async Task<PreparedQuery.ShapePlan> MakeAndKeepAsync(
+    private async Task<PreparedQuery.ShapePlan?> MakeAndKeepAsync(
         string key, Place place, Func<Task<(PreparedQuery.ShapePlan Plan, bool Written)>> make)
     {
         try
@@ -172,6 +173,13 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
             if (Find(key) is { } kept)
             {
                 return kept;
+            }
+
+            // Or had its place just before the planner went away, and came here just after (F523).
+            if (IsBefore(ref _askFrom))
+            {
+                GiveUp(place);
+                return null;
             }
 
             var (plan, written) = await make().ConfigureAwait(false);
@@ -210,7 +218,8 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
 
     /// <summary>
     /// Asks for no plan for a while: the planner could not be reached, and a run should not wait to find
-    /// that out again.
+    /// that out again. Called while the planning that found it out is still the one runs share, so that
+    /// none starts another in between (F523).
     /// </summary>
     public void HoldOff() => HoldOff(ref _askFrom, Away);
 

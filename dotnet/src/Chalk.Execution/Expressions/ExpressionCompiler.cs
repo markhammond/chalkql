@@ -19,7 +19,7 @@ internal sealed class ExpressionCompiler
     /// (16-entitlements.md §2, D209). Empty for every plan that binds none, which is every plan under
     /// prepare-time binding.
     /// </summary>
-    private readonly IReadOnlyDictionary<string, int> _boundSlots;
+    private readonly BoundSlots _boundSlots;
 
     /// <summary>
     /// The non-trivial subtrees this compiler has compiled, by the <c>Expr</c> message that spells
@@ -61,7 +61,7 @@ internal sealed class ExpressionCompiler
     public ExpressionCompiler(
         CatalogContext? catalog,
         HostFunctionSet functions,
-        IReadOnlyDictionary<string, int>? boundSlots = null,
+        BoundSlots? boundSlots = null,
         SharingTally? tally = null)
     {
         _catalog = catalog;
@@ -333,7 +333,7 @@ internal sealed class ExpressionCompiler
             Expr.KindOneofCase.Literal => type.Kind == TypeKind.Composite
                 ? new CompositeNullExpr(type)
                 : new LiteralExpr(Literals.ToScalar(expr)),
-            Expr.KindOneofCase.Param => new ParameterExpr(BoundSlots.Of(expr.Param, _boundSlots), type),
+            Expr.KindOneofCase.Param => new ParameterExpr(BoundSlots.Of(expr, _boundSlots), type),
             Expr.KindOneofCase.Call => expr.Call.UserFunction.Length > 0
                 ? UserCall(expr, type)
                 : expr.Call.Function is FunctionId.And or FunctionId.Or

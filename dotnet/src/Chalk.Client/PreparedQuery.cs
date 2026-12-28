@@ -381,6 +381,13 @@ public sealed class PreparedQuery
 
         foreach (var expr in PlanWalker.AllExprs(plan))
         {
+            // A list a native query takes, sent to the source as this execution binds it.
+            if (expr.KindCase == Expr.KindOneofCase.ContextList)
+            {
+                Require(expr.ContextList.Name, context, ref names);
+                continue;
+            }
+
             if (expr.KindCase != Expr.KindOneofCase.Param
                 || expr.Param.BoundKey.Length == 0)
             {
@@ -1151,13 +1158,14 @@ public sealed class PreparedQuery
             {
                 // One plan for every length first, for the runs of each to write theirs from.
                 await plans
-                    .MakeAsync(place.Key, place, () => MakeAnsweredAsync(state, place, AsHinted(state, answered), shape), ct)
+                    .MakeAsync(place.Key, place, () => MakeAnsweredAsync(state, plans, place, AsHinted(state, answered), shape), ct)
                     .ConfigureAwait(false);
             }
 
             return await plans
-                .MakeAsync(key, place, () => MakeAnsweredAsync(state, place, answered, shape), ct)
-                .ConfigureAwait(false);
+                .MakeAsync(key, place, () => MakeAnsweredAsync(state, plans, place, answered, shape), ct)
+                .ConfigureAwait(false)
+                ?? await ShapePlanAsync(state, shape, Key(shape), ct).ConfigureAwait(false);
         }
         catch (ChalkException failure) when (IsAway(failure))
         {
@@ -1165,7 +1173,6 @@ public sealed class PreparedQuery
             // plans of its own to ask for.
             _engine.PlanningLog.LogDebug(
                 failure, "{Digest:x16} runs the plan it was prepared with: the planner made none for these values", LogicalDigest);
-            plans.HoldOff();
             return await ShapePlanAsync(state, shape, Key(shape), ct).ConfigureAwait(false);
         }
     }
@@ -1173,16 +1180,21 @@ public sealed class PreparedQuery
     /// <summary>
     /// The plan for <paramref name="answered"/>, which other runs may be waiting for as well, so no one
     /// run cancels it. Where the planner refuses it, it is the statement's own, and is not asked for
-    /// again.
+    /// again. Where the planner cannot be reached, it is left alone for a while.
     /// </summary>
     private async Task<(ShapePlan Plan, bool Written)> MakeAnsweredAsync(
-        PlanState state, AnsweredPlans.Place place, int[] answered, int[] shape)
+        PlanState state, AnsweredPlans plans, AnsweredPlans.Place place, int[] answered, int[] shape)
     {
         try
         {
             var (plan, lengths) = await MakePlanAsync(state, answered, place.Lengths, CancellationToken.None).ConfigureAwait(false);
             place.Lengths ??= lengths;
             return (plan, lengths is null);
+        }
+        catch (ChalkException failure) when (IsAway(failure))
+        {
+            plans.HoldOff();
+            throw;
         }
         catch (ChalkException refusal)
             when (refusal is PlannerUnavailableException or PlanningException or RecordedPlanMissingException && !IsAway(refusal))
@@ -1635,7 +1647,10 @@ public sealed class PreparedQuery
             }
 
             missing ??= [];
-            missing.Add(bound[i].Name);
+            if (!missing.Contains(bound[i].Name))
+            {
+                missing.Add(bound[i].Name);
+            }
         }
 
         return missing is null ? all : throw new ContextRequiredException(missing);

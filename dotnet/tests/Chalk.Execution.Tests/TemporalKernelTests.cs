@@ -1,3 +1,4 @@
+using Chalk.Execution.Numeric;
 using Chalk.Execution.Tests.Harness;
 using Chalk.Ir;
 using Chalk.Sources;
@@ -115,6 +116,40 @@ public sealed class TemporalKernelTests
 
         Assert.Equal(20_454L, values[0]);   // 2026-01-01
         Assert.Equal(-31L, values[1]);      // 1969-12-01
+    }
+
+    /// <summary>
+    /// Every day of nine years about a leap day, by up to four years either way and by whole centuries, and
+    /// the ends of the calendar, against <see cref="DateOnly.AddMonths"/>.
+    /// </summary>
+    [Fact]
+    public void Months_added_to_a_day_are_the_days_dotnet_gives()
+    {
+        const int Epoch = 719_162;
+        int[] months = [.. Enumerable.Range(-49, 99), -4801, -1200, 1200, 4801];
+        for (var day = new DateOnly(1896, 1, 1); day.Year < 1905; day = day.AddDays(1))
+        {
+            foreach (var by in months)
+            {
+                var expected = day.AddMonths(by).DayNumber - Epoch;
+                Assert.True(expected == CivilTime.AddMonths(day.DayNumber - Epoch, by), $"{day:O} moved by {by} months");
+            }
+        }
+
+        Assert.Equal(DateOnly.MaxValue.DayNumber - Epoch, CivilTime.AddMonths(DateOnly.MinValue.DayNumber - Epoch + 30, 119_987));
+        Assert.Throws<OverflowException>(() => CivilTime.AddMonths(0, int.MaxValue));
+        Assert.Throws<OverflowException>(() => CivilTime.AddMonths(0, -(long)int.MinValue));
+    }
+
+    /// <summary>A time of day has no month to move by, so the plan is refused before it runs.</summary>
+    [Fact]
+    public void Months_added_to_a_time_are_rejected_at_compilation()
+    {
+        var month = new Expr { Type = IrBuilder.IntervalYear(), Literal = new Literal { IntervalYearValue = 1 } };
+        var time = new Expr { Type = IrBuilder.Time(), Literal = new Literal { TimeValue = 0 } };
+        var plan = Runner.ProjectionPlan(IrBuilder.Call(FunctionId.Add, IrBuilder.Time(), time, month), Table);
+
+        Assert.Throws<UnsupportedFeatureException>(() => Runner.Compile(plan, Source));
     }
 
     [Fact]
