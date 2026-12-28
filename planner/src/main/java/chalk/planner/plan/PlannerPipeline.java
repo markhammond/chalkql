@@ -1182,6 +1182,9 @@ public final class PlannerPipeline implements AutoCloseable {
         this::gateFor,
         new chalk.planner.entitlement.PushdownRequired.Exchanges(joinPolicy, this::sourceOfSchema));
 
+    // Last, once every check has read the plan as it was chosen (F534).
+    physical = FilteredArguments.guard(physical);
+
     long t4 = System.nanoTime();
     PlanningState state = planningState(governor);
     // The stage says how the search ended when it did not simply finish, and says nothing extra when

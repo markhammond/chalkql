@@ -142,8 +142,9 @@ public final class RuleSets {
         //     expression the executor has to evaluate for every row it then discards. Unambiguously
         //     smaller, which is why it belongs in this collection rather than in Volcano. A mask in
         //     the other arm is not this shape and is left alone — the rule wants a NULL (or, for a
-        //     COUNT, a zero) there, and a sanitiser's placeholder is neither.
-        CoreRules.AGGREGATE_CASE_TO_FILTER,
+        //     COUNT, a zero) there, and a sanitiser's placeholder is neither. Nor is an argument that
+        //     can raise: the CASE is what keeps it from the rows it would raise for (F534).
+        chalk.planner.plan.rules.CaseToFilterRule.INSTANCE,
 
         // 4. Joins: a predicate that belongs to one side belongs on that side (D43). All of these
         //    are unambiguous improvements — they shrink what a join has to read — so they run here
