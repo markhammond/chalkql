@@ -219,6 +219,43 @@ public sealed class StatementTests(SharedSidecar sidecar)
     }
 
     /// <summary>Text that would end a literal is a value like any other.</summary>
+    /// <summary>
+    /// The endpoint answers questions and changes nothing. A database tool edits rows and tables by writing
+    /// statements such as these: each is refused, so an edit never looks as if it had been made.
+    /// </summary>
+    [Theory]
+    [InlineData("UPDATE chalk.main.trades SET Qty = @value WHERE Id = @id", "The UPDATE statement is not supported")]
+    [InlineData("DELETE FROM chalk.main.trades WHERE Id = @id", "The DELETE statement is not supported")]
+    [InlineData("INSERT INTO chalk.main.trades (Id, Qty) VALUES (@id, @value)", "The INSERT statement is not supported")]
+    [InlineData("MERGE INTO trades AS t USING trades AS s ON t.Id = s.Id WHEN MATCHED THEN UPDATE SET Qty = 1", "The MERGE statement is not supported")]
+    [InlineData("SET ROWCOUNT 0; UPDATE trades SET Qty = 1", "The UPDATE statement is not supported")]
+    [InlineData("TRUNCATE TABLE trades", "The TRUNCATE statement is not supported")]
+    [InlineData("DROP TABLE chalk.main.trades", "The DROP statement is not supported")]
+    [InlineData("ALTER TABLE chalk.main.trades ADD Extra int NULL", "The ALTER statement is not supported")]
+    [InlineData("ALTER TABLE chalk.main.trades DROP COLUMN Qty", "The ALTER statement is not supported")]
+    [InlineData("CREATE TABLE chalk.main.copies (Id int NOT NULL)", "The CREATE statement is not supported")]
+    [InlineData("CREATE INDEX by_qty ON chalk.main.trades (Qty)", "The CREATE statement is not supported")]
+    [InlineData("SELECT * INTO copies FROM trades", "never changes data")]
+    [InlineData("EXEC sp_rename 'main.trades.Qty', 'Quantity', 'COLUMN'", "The procedure sp_rename is not one this server has")]
+    [InlineData("EXEC sp_addextendedproperty 'MS_Description', 'text', 'schema', 'main', 'table', 'trades'", "The procedure sp_addextendedproperty is not one this server has")]
+    public async Task An_edit_is_refused(string sql, string refusal)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        await using var command = new SqlCommand(sql, connection);
+        foreach (var (name, value) in new[] { ("@id", 3), ("@value", 7) }.Where(p => sql.Contains(p.Item1, StringComparison.Ordinal)))
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        var refused = await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync(Ct));
+
+        Assert.Contains(refusal, refused.Message, StringComparison.Ordinal);
+        Assert.Equal([TradeOf(3).Qty], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Qty FROM trades WHERE Id = 3")));
+        Assert.Equal([12L], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT COUNT(*) FROM trades")));
+    }
+
     [Fact]
     public async Task A_parameter_is_never_read_as_sql()
     {

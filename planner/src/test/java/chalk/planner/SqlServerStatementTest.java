@@ -274,6 +274,36 @@ class SqlServerStatementTest {
         .satisfies(refusal -> assertThat(column(refusal)).isGreaterThan(1));
   }
 
+  /** A statement that changes something is refused as one, and not for the first word the grammar has no use for. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      textBlock =
+          """
+          drop table [all_types] ; The DROP statement is not supported
+          DROP TABLE nowhere.at_all ; The DROP statement is not supported
+          alter table [all_types] add [extra] int null ; The ALTER statement is not supported
+          create table [copies] ([id] int not null) ; The CREATE statement is not supported
+          create unique index [i] on [all_types] ([id]) ; The CREATE statement is not supported
+          truncate table [all_types] ; The TRUNCATE statement is not supported
+          insert into [all_types] ([c_i32]) values (1) ; The INSERT statement is not supported
+          update [all_types] set [c_i32] = 1 ; The UPDATE statement is not supported
+          delete from [all_types] ; The DELETE statement is not supported
+          select * into [copies] from [all_types] ; SELECT … INTO makes a table, and ChalkQL runs queries and never changes data
+          """)
+  void a_change_is_refused_as_one(String sql, String because) {
+    assertThatThrownBy(() -> plan(TYPES, sql, StatementDialect.SQL_SERVER, null)).hasStackTraceContaining(because);
+  }
+
+  /** The same words name columns and tables where they are quoted, and a function where it is one. */
+  @Test
+  void a_word_that_begins_a_change_is_still_a_name() throws Exception {
+    same(
+        TYPES,
+        "select [drop].[c_i32] as [create], truncate([drop].[c_decimal]) as [into] from [all_types] as [drop]",
+        "SELECT c_i32 AS \"create\", TRUNCATE(c_decimal) AS \"into\" FROM all_types");
+  }
+
   /** The column a refusal points at, or 0. */
   private static int column(Throwable refusal) {
     for (Throwable cause = refusal; cause != null; cause = cause.getCause()) {

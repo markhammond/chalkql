@@ -8,17 +8,20 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlDynamicParam;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
 import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlSelect;
+import org.apache.calcite.sql.SqlSpecialOperator;
 import org.apache.calcite.sql.SqlUnpivot;
 import org.apache.calcite.sql.SqlWith;
 import org.apache.calcite.sql.parser.SqlAbstractParserImpl;
@@ -52,6 +55,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *   <li>{@code {oj …}} around an outer join, which is how ODBC writes one;
  *   <li>{@code TRY_CONVERT}, which is {@code CONVERT} with a NULL where that fails;
  *   <li>a semicolon at a statement's end. Another statement after it is refused, as before;
+ *   <li>{@code CREATE}, {@code ALTER}, {@code DROP} and {@code TRUNCATE}, so far as to say which it is;
  *   <li>SQL Server's functions, which {@link SqlServerForms} writes as ChalkQL's.
  * </ul>
  *
@@ -117,6 +121,11 @@ final class SqlServerParser extends SqlParserImpl {
 
   @Override
   public SqlNode parseSqlStmtEof() throws Exception {
+    SqlNode change = tokens.schemaChange();
+    if (change != null) {
+      return change;
+    }
+
     tokens.endsWithSemicolon = true;
     return read(super.parseSqlStmtEof());
   }
@@ -291,6 +300,21 @@ final class SqlServerParser extends SqlParserImpl {
       return next;
     }
 
+    /**
+     * A statement that makes, changes or drops a table or anything else, by its first word alone, for {@link
+     * QueriesOnly} to refuse by that name; null for any other. The grammar has no production for one, and
+     * would say only that {@code TABLE} is a reserved word.
+     */
+    @Nullable SqlNode schemaChange() {
+      Token first = peek(0);
+      return switch (first.kind) {
+        case CREATE, ALTER, DROP, TRUNCATE ->
+            new SqlSpecialOperator(first.image.toUpperCase(Locale.ROOT), SqlKind.OTHER)
+                .createCall(position(first, first));
+        default -> null;
+      };
+    }
+
     private Token peek(int index) {
       while (ahead.size() <= index) {
         ahead.add(lexer.getNextToken());
@@ -347,6 +371,14 @@ final class SqlServerParser extends SqlParserImpl {
         case DAY -> {
           // A word SQL reserves, and the name of a function here.
           return peek(0).kind == LPAREN ? token(IDENTIFIER, next.image, next, next) : next;
+        }
+        case INTO -> {
+          if (last != INSERT && last != MERGE && last != UPSERT) {
+            throw refused(
+                position(next, next),
+                "SELECT … INTO makes a table, and ChalkQL runs queries and never changes data. Run the statement on"
+                    + " the database that holds the table");
+          }
         }
         case RPAREN -> dropNameBeforePivot();
         case SEMICOLON -> {
