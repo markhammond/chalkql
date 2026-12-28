@@ -1,6 +1,7 @@
 package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -129,17 +130,16 @@ class DistinctStrategyTest {
   }
 
   /**
-   * Over the threshold, a list ordered by its own value may be joined. One ordered by another column may
-   * not: its values would be grouped with that column, and come once for each of its keys.
+   * Over the threshold, a list ordered by its own value may be joined. One ordered by another column is
+   * refused: the rows of one value may differ there, and none is said to give the value its place.
    */
   @Test
-  void a_list_ordered_by_another_column_is_never_joined() {
-    assertThat(plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY trade_count) FROM bars"))
+  void a_list_of_distinct_values_is_in_the_order_of_the_values() {
+    assertThat(plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY bars.trade_count) FROM bars"))
         .doesNotContain("DISTINCT");
 
-    String text = plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY volume) FROM bars");
-    assertThat(text).contains("DISTINCT");
-    assertThat(countAggregates(text)).isEqualTo(1);
+    assertThatThrownBy(() -> plan("SELECT ARRAY_AGG(DISTINCT trade_count ORDER BY volume) FROM bars"))
+        .hasStackTraceContaining("order the list by the MIN or the MAX of that column");
   }
 
   /** The logical tree the strategy is asked about: exactly what the pipeline hands it. */

@@ -71,10 +71,16 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
         { "SELECT ARRAY_AGG(rank ORDER BY rank DESC NULLS FIRST) FROM notes WHERE book = 'A'", "[NULL,3,2,1]" },
         { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank NULLS FIRST) FROM notes", "[NULL,1,2,3]" },
 
-        // Each value once. Ordered by another column, it comes where the first of its rows does.
-        { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY id DESC) FROM notes", "[2,1,NULL,3]" },
-        { "SELECT LISTAGG(DISTINCT book, ',') WITHIN GROUP (ORDER BY id DESC) FROM notes", "C,B,A" },
+        // Each value once, in the order of the values. A name may be qualified in one place and not in the other.
         { "SELECT STRING_AGG(DISTINCT book, ', ' ORDER BY book) FROM notes", "A, B, C" },
+        { "SELECT LISTAGG(DISTINCT book, ',') WITHIN GROUP (ORDER BY n.book DESC) FROM notes AS n", "C,B,A" },
+        { "SELECT LISTAGG(DISTINCT UPPER(text), ',') WITHIN GROUP (ORDER BY UPPER(text) DESC) FROM notes", "Y,X,TWO,ONE,NONE" },
+
+        // In the order of another column, once the statement says whether the first or the last row of a value counts.
+        { "SELECT ARRAY_AGG(rank ORDER BY min_id) FROM (SELECT rank, MIN(id) AS min_id FROM notes GROUP BY rank)", "[2,NULL,1,3]" },
+        { "SELECT ARRAY_AGG(rank ORDER BY max_id) FROM (SELECT rank, MAX(id) AS max_id FROM notes GROUP BY rank)", "[3,NULL,1,2]" },
+        { "SELECT book, STRING_AGG(text, ',' ORDER BY min_id) FROM (SELECT book, text, MIN(id) AS min_id FROM notes GROUP BY book, text) GROUP BY book", "A:two,none,one B:x,y C:NULL" },
+        { "SELECT LISTAGG(book, ',') WITHIN GROUP (ORDER BY max_id DESC) FROM (SELECT book, MAX(id) AS max_id FROM notes GROUP BY book)", "C,B,A" },
         { "SELECT id, LISTAGG(DISTINCT book, ',') OVER (ORDER BY id) FROM notes WHERE id > 3", "4:A 5:A,B 6:A,B 7:A,B,C 8:A,B,C" },
         { "SELECT id, ARRAY_AGG(DISTINCT rank) OVER (ORDER BY id) FROM notes WHERE id > 4", "5:[NULL] 6:[NULL] 7:[NULL,1] 8:[NULL,1,2]" },
 
@@ -85,6 +91,7 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
 
         { "SELECT ARRAY_AGG(text IGNORE NULLS ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one]" },
         { "SELECT ARRAY_AGG(text RESPECT NULLS ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one,NULL]" },
+        { "SELECT ARRAY_AGG(id IGNORE NULLS ORDER BY rank DESC) FROM notes WHERE book = 'A'", "[4,1,3,2]" },
         { "SELECT ARRAY_AGG(DISTINCT rank IGNORE NULLS ORDER BY rank DESC) FROM notes", "[3,2,1]" },
         { "SELECT book, ARRAY_AGG(text IGNORE NULLS) FROM notes WHERE id > 5 GROUP BY book", "B:[y] C:NULL" },
 
@@ -109,6 +116,35 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
     [Theory]
     [MemberData(nameof(Statements))]
     public async Task A_list_answers_alike_everywhere(string sql, string answer) => await AnswersAsync(sql, answer);
+
+    /// <summary>Lists of distinct values in an order that the values alone do not decide.</summary>
+    public static TheoryData<string> OtherOrders =>
+    [
+        "SELECT LISTAGG(DISTINCT book, ',') WITHIN GROUP (ORDER BY id) FROM notes",
+        "SELECT STRING_AGG(DISTINCT book, ',' ORDER BY id DESC) FROM notes",
+        "SELECT ARRAY_AGG(DISTINCT rank ORDER BY id NULLS FIRST) FROM notes",
+        "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank, id) FROM notes",
+        "SELECT ARRAY_AGG(DISTINCT rank IGNORE NULLS ORDER BY id) FROM notes",
+        "SELECT ARRAY_AGG(DISTINCT rank RESPECT NULLS ORDER BY id) FROM notes",
+        "SELECT id, ARRAY_AGG(DISTINCT rank IGNORE NULLS ORDER BY id) OVER (PARTITION BY book) FROM notes",
+        "SELECT LISTAGG(DISTINCT UPPER(text), ',') WITHIN GROUP (ORDER BY text) FROM notes",
+        "SELECT LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY id) FILTER (WHERE id < 4) FROM notes",
+        "SELECT id, ARRAY_AGG(DISTINCT rank ORDER BY id) OVER (PARTITION BY book) FROM notes",
+        "SELECT book FROM notes GROUP BY book HAVING LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY id) IS NULL",
+        "SELECT id FROM notes WHERE book = (SELECT LISTAGG(DISTINCT book, ',') WITHIN GROUP (ORDER BY id) FROM notes)",
+    ];
+
+    [Theory]
+    [MemberData(nameof(OtherOrders))]
+    public async Task Distinct_values_in_the_order_of_another_column_are_refused(string sql)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await EngineAsync("vectorised");
+        var refused = await Assert.ThrowsAsync<PlanningException>(
+            async () => await engine.PrepareAsync(sql, ct: TestContext.Current.CancellationToken));
+        Assert.Contains("A list of DISTINCT values in the order of another column is not supported", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("order the list by the MIN or the MAX of that column", refused.Message, StringComparison.Ordinal);
+    }
 
     private async Task AnswersAsync(string sql, string answer)
     {

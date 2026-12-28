@@ -2056,22 +2056,21 @@ internal static class PlanCompiler
                     ColumnKinds.RequireComparable(orderedBy.Type, "an aggregate's ORDER BY key");
                 }
 
-                var accumulator = measure.UserFunction.Length > 0
-                    ? UserFunctionBinding.AggregateAccumulator(
-                        _catalog, _functions, measure.UserFunction, ChalkType.FromProto(measure.Type))
-                    : MeasureAccumulator.Create(
-                        measure,
-                        ChalkType.FromProto(measure.Type),
-                        argumentType,
-                        key?.Type,
-                        descending,
-                        ordered is not null && Aggregates.PutsNullsFirst(ordered.Direction));
                 plans[m] = new MeasurePlan
                 {
-                    Accumulator = accumulator,
+                    Accumulator = measure.UserFunction.Length > 0
+                        ? UserFunctionBinding.AggregateAccumulator(
+                            _catalog, _functions, measure.UserFunction, ChalkType.FromProto(measure.Type))
+                        : MeasureAccumulator.Create(
+                            measure,
+                            ChalkType.FromProto(measure.Type),
+                            argumentType,
+                            key?.Type,
+                            descending,
+                            ordered is not null && Aggregates.PutsNullsFirst(ordered.Direction)),
                     Argument = argument,
                     Filter = measure.Filter is null ? null : compiler.Compile(measure.Filter),
-                    Distinct = measure.Distinct && !accumulator.DropsRepeats,
+                    Distinct = measure.Distinct,
                     ArgumentKind = argumentType is { } t ? ColumnKinds.Of(t) : ColumnKind.Int64,
                     ArgumentWidth = argumentType is { } w ? ColumnKinds.Width(ColumnKinds.Of(w)) : 8,
                     OrderKey = key,

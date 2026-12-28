@@ -77,17 +77,11 @@ public enum DistinctStrategy {
 
   /**
    * Whether {@link #JOIN} may expand this aggregate. It makes a grouping column of everything a {@code
-   * DISTINCT} call reads, so it may not where a list reads more than its value: a separator is no longer
-   * a constant above the grouping, and an order by another column keeps a value once for each of its keys.
+   * DISTINCT} call reads, and a list's separator is no longer a constant above the grouping.
    */
   static boolean expands(Aggregate aggregate) {
     return aggregate.getAggCallList().stream()
-        .noneMatch(
-            call ->
-                call.isDistinct()
-                    && isList(call)
-                    && (call.getArgList().size() > 1
-                        || !call.getArgList().containsAll(call.getCollation().getKeys())));
+        .noneMatch(call -> call.isDistinct() && isList(call) && call.getArgList().size() > 1);
   }
 
   /**

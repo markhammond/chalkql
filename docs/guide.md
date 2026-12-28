@@ -2552,9 +2552,19 @@ GROUP BY book
   write `NULLS FIRST`. A statement's own `ORDER BY rank DESC` is different: it puts NULL first.
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
-- **`DISTINCT`** keeps one of each value, and one NULL. Ordered by another column, a value comes where the
-  first of its rows does. Over a window, it looks at the rows of the frame.
+- **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
 - A group with no rows gives NULL.
+
+A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
+refused, as PostgreSQL and DuckDB refuse it: the rows of one value may differ there, and nothing says
+which of them gives its place. Group by the value first, and choose the first row with `MIN` or the last
+with `MAX`:
+
+```sql
+SELECT book, STRING_AGG(symbol, ',' ORDER BY first_id) AS symbols
+FROM (SELECT book, symbol, MIN(id) AS first_id FROM trades GROUP BY book, symbol) AS t
+GROUP BY book
+```
 
 ### `MAX_BY` and `MIN_BY`
 

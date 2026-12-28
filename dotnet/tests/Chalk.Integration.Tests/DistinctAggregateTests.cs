@@ -70,7 +70,6 @@ public sealed class DistinctAggregateTests(SharedSidecar sidecar)
     {
         { "SELECT LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY text) FROM notes", "a,b" },
         { "SELECT STRING_AGG(DISTINCT text, '; ' ORDER BY text DESC) FROM notes", "b; a" },
-        { "SELECT LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY id DESC) FROM notes", "b,a" },
         { "SELECT LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY text) FILTER (WHERE id > 4) FROM notes", "b" },
         { "SELECT LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY text), COUNT(DISTINCT rank), COUNT(*) FROM notes", "a,b:2:7" },
         { "SELECT book, LISTAGG(DISTINCT text, ',') WITHIN GROUP (ORDER BY text) FROM notes GROUP BY book ORDER BY book", "A:a,b B:b" },
@@ -78,9 +77,10 @@ public sealed class DistinctAggregateTests(SharedSidecar sidecar)
         // Beside a count of pairs, which the planner answers with a join.
         { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank DESC), COUNT(DISTINCT rank, id) FROM notes", "[5,4,NULL]:5" },
 
-        // Ordered by another column, over many rows: a value comes once, where it is first met.
-        { "SELECT LISTAGG(DISTINCT label, ',') WITHIN GROUP (ORDER BY id DESC) FROM lines", "b,c,a" },
-        { "SELECT ARRAY_AGG(DISTINCT label ORDER BY id DESC), COUNT(DISTINCT label) FROM lines", "[b,c,a]:3" },
+        // Over many rows, in the order of the values, and in the order each was last met.
+        { "SELECT LISTAGG(DISTINCT label, ',') WITHIN GROUP (ORDER BY label DESC) FROM lines", "c,b,a" },
+        { "SELECT ARRAY_AGG(DISTINCT label ORDER BY label), COUNT(DISTINCT label) FROM lines", "[a,b,c]:3" },
+        { "SELECT STRING_AGG(label, ',' ORDER BY max_id DESC) FROM (SELECT label, MAX(id) AS max_id FROM lines GROUP BY label)", "b,c,a" },
 
         { "SELECT row_sum(DISTINCT rank), slide_sum(DISTINCT rank), text_bytes(DISTINCT text) FROM notes", "9:9:2" },
         { "SELECT row_sum(rank), slide_sum(ALL rank), text_bytes(text) FROM notes", "23:23:5" },
