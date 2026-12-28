@@ -913,6 +913,8 @@ asks each one again of your database.
 | `POWER`, and `SQRT` | kept: NULL where Chalk gives NaN | sent | kept: an error for `POWER(0, -1)` |
 | `EXP` | sent | sent | kept: an error on overflow |
 | `LN`, `LOG10`, `SIGN` | kept | kept | kept |
+| `BITAND`, `BITOR`, `BITNOT` | sent as `&`, `\|`, `~` | sent as `&`, `\|`, `~` | sent as `&`, `\|`, `~` |
+| `BITXOR` | kept: SQLite has none | sent as `XOR` | sent as `#` |
 
 "Kept" means Chalk evaluates the function on the rows the database returns. `LN` and
 `LOG10` of 0 are an error or NULL in all three, where Chalk answers minus infinity.
@@ -1650,8 +1652,7 @@ is: `EXTRACT(HOUR FROM CAST(@x AS TIMESTAMP)) = 9`.
 
 A parameter can be the interval itself. Declare its type, `ChalkType.IntervalDay()` for a `TimeSpan`
 or `ChalkType.IntervalYear()` for an `int` of months, or write it: `day + CAST(@n AS INTERVAL MONTH)`.
-Both work over every source. Oracle raises ORA-01839 for a day the month has not, such as 31 March less
-a month, where every other source gives the month's last day.
+Both work over every source.
 
 A parameter written twice and not declared takes a type at each use, and its value must
 suit them all. In `CASE WHEN @trigger < 0 THEN drawdown / @trigger END`, beside a `DOUBLE`
@@ -2076,8 +2077,10 @@ JSON property in this build.
 **The SQL.** EF Core's relational writer already writes what ChalkQL reads: quoted identifiers, `@name`
 parameters, `OFFSET … ROWS FETCH NEXT … ROWS ONLY`. The provider writes `CROSS APPLY` and `OUTER APPLY` as
 `CROSS JOIN LATERAL` and `LEFT JOIN LATERAL … ON TRUE`, which ChalkQL decorrelates or refuses by name,
-string concatenation as `||`, `%` as `MOD`, and literals as ChalkQL reads them: `TRUE`, `DATE '…'`,
-`TIMESTAMP '…'`.
+string concatenation as `||`, `%` as `MOD`, `&`, `|`, `^` and `~` as
+[`BITAND`, `BITOR`, `BITXOR` and `BITNOT`](#bits-of-a-whole-number), and literals as ChalkQL reads them:
+`TRUE`, `DATE '…'`, `TIMESTAMP '…'`. `u.Rights.HasFlag(Rights.Write)`, over a column of a `[Flags]` enum,
+is `BITAND` too.
 
 **Lists.** `ids.Contains(t.Id)` sends one parameter per element, EF Core's default, or constants with
 `UseParameterizedCollectionMode(ParameterTranslationMode.Constant)`. A list as one array parameter is
@@ -2750,6 +2753,7 @@ SQL's own functions, these need none:
 | `IF(c, x, y)` | `x` where `c` is true, and `y` where it is false or NULL. |
 | `GREATEST(…)`, `LEAST(…)` | The greatest or least of its arguments. |
 | `POW(x, y)` | `POWER(x, y)`. |
+| `BITAND(x, y)`, `BITOR(x, y)`, `BITXOR(x, y)`, `BITNOT(x)` | Whole numbers bit by bit, for flags ([below](#bits-of-a-whole-number)). |
 | `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
 | `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
 | `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array ([below](#listagg-string_agg-and-array_agg)). |
@@ -2930,6 +2934,34 @@ Or index the date. PostgreSQL takes this index and uses it for `CAST(placed_at A
 ```sql
 CREATE INDEX ON orders (CAST(placed_at AT TIME ZONE 'UTC' AS DATE));
 ```
+
+### Bits of a whole number
+
+Where a column holds several flags in one number, test and set them by name:
+
+| To ask | Write |
+|---|---|
+| Is any of these flags set? | `BITAND(rights, 6) <> 0` |
+| Are all of them? | `BITAND(rights, @wanted) = @wanted` |
+| What with these set as well? | `BITOR(rights, 4)` |
+| What with these cleared? | `BITAND(rights, BITNOT(4))` |
+| Which flags differ? | `BITXOR(rights, default_rights)` |
+
+They take whole numbers, and refuse a DECIMAL, a double and [bytes](#bytes). Two types give the
+wider one. The sign is a bit like the others, so `BITNOT(6)` is `-7`, and `BITAND` with a
+negative mask keeps the high bits. A NULL gives NULL.
+
+Use them in a [policy](#entitlements) as in a statement:
+`RowPredicate = "BITAND(rights, @ctx.mask) <> 0"`. They never fail, so a statement's own
+bitwise filter reaches the database beside the policy's.
+
+The operators `&`, `|` and `^` are refused, naming these functions. Databases read them
+differently: `1 | 3 & 4` is 1 in MySQL and 0 in PostgreSQL, and `^` is a power in PostgreSQL
+and DuckDB.
+
+SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
+([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
+column doesn't serve a filter like these. Keep a flag you often search by in a column of its own.
 
 ### Text cut to a length
 
@@ -3262,6 +3294,21 @@ To move by a number each row holds, write `TIMESTAMPADD(MONTH, term_months, plac
 
 Going there and back need not end where it started: 31 January, a month on and a month back,
 is 28 January. A timestamp with a time zone moves in UTC.
+
+The answer is the same over every source. Oracle's own `+ INTERVAL '1' MONTH` is an error
+where the month has no such day (ORA-01839), so ChalkQL sends Oracle an expression that gives
+the last day instead.
+
+Oracle and Spark have a function for this too, and theirs differ. Name the library whose you
+mean:
+
+| | `ADD_MONTHS(DATE '2026-02-28', 1)` |
+|---|---|
+| `SqlLibrary.Oracle` | 31 March: the last day of a month stays the last day. Of a timestamp, the result is a `TIMESTAMP(0)`, as an Oracle `DATE` has no parts of a second. |
+| `SqlLibrary.Spark` | 28 March, as `+ INTERVAL '1' MONTH`. Spark has worked this way since 3.0. |
+
+With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
+your own.
 
 ### `Babel` also changes the parser
 
@@ -5610,7 +5657,8 @@ cast, literals and context values, and over those `COALESCE`, `CASE`, `UPPER`, `
 `LEFT` and `RIGHT` with a literal length, a cast of text to `VARCHAR(n)` or `VARBINARY`,
 `ROUND`, `FLOOR` and `CEIL` of a floating-point value, arithmetic whose result is a
 floating-point value (`+`, `-`, `*`, `/`: an infinity or NaN at the edges, never an error),
-`FLOOR` and `CEIL` of a date or a timestamp, and any function you declared `.Leakproof()`.
+`FLOOR` and `CEIL` of a date or a timestamp, `BITAND`, `BITOR`, `BITXOR` and `BITNOT`, and
+any function you declared `.Leakproof()`.
 Anything that reads no
 column, such as `@now - INTERVAL '10' MINUTE`, also cannot leak. A join on such a
 condition, an aggregate, a sort and a bound reach the source too. The rest is evaluated

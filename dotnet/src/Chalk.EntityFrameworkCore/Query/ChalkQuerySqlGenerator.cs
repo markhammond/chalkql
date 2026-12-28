@@ -10,6 +10,8 @@ namespace Chalk.EntityFrameworkCore.Query;
 /// <list type="bullet">
 /// <item><c>CROSS APPLY</c> and <c>OUTER APPLY</c> become <c>CROSS JOIN LATERAL</c> and
 /// <c>LEFT JOIN LATERAL … ON TRUE</c>, under the default conformance (decision h).</item>
+/// <item><c>&amp;</c>, <c>|</c>, <c>^</c> and <c>~</c> over whole numbers, and so <c>Enum.HasFlag</c>, are
+/// <c>BITAND</c>, <c>BITOR</c>, <c>BITXOR</c> and <c>BITNOT</c>.</item>
 /// <item>String concatenation is <c>||</c>, <c>%</c> is <c>MOD(a, b)</c>, and one timestamp minus another is
 /// <c>(a - b) DAY TO SECOND</c>.</item>
 /// <item><c>POSITION</c>, <c>EXTRACT</c> and a temporal <c>FLOOR</c> are written in their standard
@@ -127,18 +129,43 @@ internal sealed class ChalkQuerySqlGenerator(QuerySqlGeneratorDependencies depen
             return sqlBinaryExpression;
         }
 
-        if (sqlBinaryExpression.OperatorType != ExpressionType.Modulo)
+        // Over booleans, EF Core's own & and | are AND and OR.
+        var function = sqlBinaryExpression.OperatorType switch
+        {
+            ExpressionType.Modulo => "MOD(",
+            ExpressionType.And when !IsBoolean(sqlBinaryExpression) => "BITAND(",
+            ExpressionType.Or when !IsBoolean(sqlBinaryExpression) => "BITOR(",
+            ExpressionType.ExclusiveOr when !IsBoolean(sqlBinaryExpression) => "BITXOR(",
+            _ => null,
+        };
+        if (function is null)
         {
             return base.VisitSqlBinary(sqlBinaryExpression);
         }
 
-        Sql.Append("MOD(");
+        Sql.Append(function);
         Visit(sqlBinaryExpression.Left);
         Sql.Append(", ");
         Visit(sqlBinaryExpression.Right);
         Sql.Append(")");
         return sqlBinaryExpression;
     }
+
+    protected override Expression VisitSqlUnary(SqlUnaryExpression sqlUnaryExpression)
+    {
+        if (sqlUnaryExpression.OperatorType is not (ExpressionType.OnesComplement or ExpressionType.Not) || IsBoolean(sqlUnaryExpression))
+        {
+            return base.VisitSqlUnary(sqlUnaryExpression);
+        }
+
+        Sql.Append("BITNOT(");
+        Visit(sqlUnaryExpression.Operand);
+        Sql.Append(")");
+        return sqlUnaryExpression;
+    }
+
+    private static bool IsBoolean(SqlExpression expression) =>
+        (Nullable.GetUnderlyingType(expression.Type) ?? expression.Type) == typeof(bool);
 
     protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
     {

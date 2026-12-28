@@ -887,20 +887,38 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       private void inferWithinOperands(
           org.apache.calcite.sql.validate.SqlValidatorScope scope,
           org.apache.calcite.sql.SqlCall call) {
-        boolean remainder =
-            call.getKind() == org.apache.calcite.sql.SqlKind.MOD && call.operandCount() == 2;
-        if (!remainder
+        boolean paired =
+            call.operandCount() == 2
+                && (call.getKind() == org.apache.calcite.sql.SqlKind.MOD || isBitwise(call));
+        if (!paired
             && call.getOperator().getOperandTypeInference()
                 != org.apache.calcite.sql.type.InferTypes.FIRST_KNOWN) {
           return;
         }
 
         inferWithin(scope, call.getOperandList());
-        if (remainder) {
+        if (paired) {
           // MOD(qty, ?) is as much arithmetic as qty / ?, though Calcite infers nothing for it.
-          pairedWith(scope, call.operand(0), call.operand(1));
-          pairedWith(scope, call.operand(1), call.operand(0));
+          pairedWith(scope, turnedOver(call.operand(0)), call.operand(1));
+          pairedWith(scope, turnedOver(call.operand(1)), call.operand(0));
         }
+      }
+
+      /** By name: a function Calcite has as well is not resolved to ChalkQL's yet. */
+      private static boolean isBitwise(org.apache.calcite.sql.SqlCall call) {
+        return switch (call.getOperator().getName().toUpperCase(java.util.Locale.ROOT)) {
+          case "BITAND", "BITOR", "BITXOR" -> true;
+          default -> false;
+        };
+      }
+
+      /** What a {@code BITNOT} turns over: {@code BITAND(flags, BITNOT(?))} clears the flags given. */
+      private static SqlNode turnedOver(SqlNode operand) {
+        return operand instanceof org.apache.calcite.sql.SqlCall call
+                && call.operandCount() == 1
+                && call.getOperator().getName().equalsIgnoreCase("BITNOT")
+            ? turnedOver(call.operand(0))
+            : operand;
       }
 
       private void inferWithin(

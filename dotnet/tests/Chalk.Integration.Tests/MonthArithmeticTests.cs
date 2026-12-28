@@ -1,4 +1,9 @@
 using System.Globalization;
+using Chalk.Catalog;
+using Chalk.Client;
+using Chalk.Data;
+using Chalk.Entitlements;
+using Chalk.Sources.Poco;
 using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
@@ -136,6 +141,99 @@ public sealed class MonthArithmeticTests(SharedSidecar sidecar, SharedPostgres p
                     [$"{Text(Moved(deal.Day, months(deal)))}|{Text(Moved(deal.At, months(deal)))}"],
                     await RowsAsync(engine, $"SELECT {day}, {at}"));
             }
+        }
+    }
+
+    /// <summary>
+    /// A month and no date is no date, also where the filter tells the planner that the column is NULL. It
+    /// once read such a NULL as 1 January 1970, so a comparison that holds for that day held for the NULL.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_month_and_a_null_is_null_where_a_filter_says_so(string place)
+    {
+        await using var engine = await EngineAsync(place);
+        foreach (var (sum, isNull) in new[]
+        {
+            ("day + INTERVAL '1' MONTH", "day"),
+            ("TIMESTAMPADD(QUARTER, -1, day)", "day"),
+            ("day + months * INTERVAL '1' MONTH", "day"),
+            ("CAST(at_time - INTERVAL '1' YEAR AS DATE)", "at_time"),
+            ("day + months * INTERVAL '1' MONTH", "months"),
+            ("TIMESTAMPADD(MONTH, months, day)", "months"),
+        })
+        {
+            var value = $"CASE WHEN COALESCE({sum}, DATE '2026-01-01' + id * INTERVAL '1' DAY) < DATE '1980-01-01' THEN 'moved' ELSE 'other' END";
+            var row = isNull == "months" ? 9 : 10;
+            foreach (var sql in new[]
+            {
+                $"SELECT id, {value}, {sum} FROM deals WHERE {isNull} IS NULL",
+                $"SELECT id, v, s FROM (SELECT DISTINCT id, {isNull}, {value} AS v, {sum} AS s FROM deals) d WHERE {isNull} IS NULL",
+            })
+            {
+                Assert.Equal((sql, $"{row}|other|null"), (sql, string.Join("  ", await RowsAsync(engine, sql))));
+            }
+        }
+    }
+
+    private static readonly DateOnly Late = new(2026, 12, 1);
+
+    private sealed record Trade(int Id, DateOnly? Settled, DateOnly Due, string Price);
+
+    /// <summary>
+    /// A price is shown a month after its trade settled, or from the day it is due where it has not settled.
+    /// A caller who asks for those alone is not shown one that is not yet due.
+    /// </summary>
+    [Theory]
+    [InlineData("vectorised", "settled + INTERVAL '1' MONTH")]
+    [InlineData("vectorised", "TIMESTAMPADD(MONTH, 1, settled)")]
+    [InlineData("reference", "settled + INTERVAL '1' MONTH")]
+    public async Task A_rule_that_moves_a_null_date_discloses_nothing(string place, string sum)
+    {
+        var policy = new TableEntitlementDescriptor
+        {
+            Columns =
+            [
+                new()
+                {
+                    Column = 3,
+                    Rules = [new() { When = $"COALESCE({sum}, due) < @ctx.today", Then = Disclosure.Full }],
+                    Otherwise = Disclosure.Masked,
+                    Mask = "'*'",
+                },
+            ],
+        };
+        var source = new PocoSourceBuilder("db").NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable(
+                "trades",
+                new Trade[] { new(1, null, Late, "p1"), new(2, new DateOnly(2026, 1, 31), Late, "p2"), new(3, new DateOnly(2026, 6, 1), Late, "p3"), new(4, null, new DateOnly(2026, 2, 1), "p4") },
+                t => t.UniqueKey(r => r.Id).Entitlement(policy))
+            .Build();
+        await using var engine = await EngineAsync(place, source);
+        await using var connections = engine.AsDataSource();
+        await using var connection = connections.CreateConnection();
+        connection.Context = new RequestContext
+        {
+            Scalars = new Dictionary<string, object?>(StringComparer.Ordinal) { ["today"] = new DateOnly(2026, 3, 1) },
+        };
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        foreach (var (where, expected) in new[]
+        {
+            (string.Empty, "1* 2p2 3* 4p4"),
+            ("WHERE settled IS NULL", "1* 4p4"),
+            ("WHERE settled IS NOT NULL", "2p2 3*"),
+        })
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT id, price FROM trades {where} ORDER BY id";
+            await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+            List<string> rows = [];
+            while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+            {
+                rows.Add(reader.GetInt32(0).ToString(CultureInfo.InvariantCulture) + reader.GetString(1));
+            }
+
+            Assert.Equal((where, expected), (where, string.Join(" ", rows)));
         }
     }
 

@@ -23,9 +23,6 @@ public abstract class NorthwindSelectQueryChalkTestBase<TFixture> : NorthwindSel
     }
 
 
-    public override Task Projection_when_arithmetic_mixed_subqueries(bool async)
-        => ChalkRefusals.AssertRefused(() => base.Projection_when_arithmetic_mixed_subqueries(async), "function ^ (BITXOR) is not supported");
-
     public override Task SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(bool async)
         => ChalkRefusals.AssertEfCoreRefuses(() => base.SelectMany_with_collection_being_correlated_subquery_which_references_non_mapped_properties_from_inner_and_outer_entity(async), "failed. Either the query source is not an entity type");
 

@@ -68,6 +68,21 @@ public sealed class AdoCapabilitiesTests
     }
 
     [Fact]
+    public void Bitwise_functions_are_claimed_where_the_database_has_an_operator_for_them()
+    {
+        var bitwise = new[] { FunctionId.BitAnd, FunctionId.BitOr, FunctionId.BitXor, FunctionId.BitNot };
+        IEnumerable<FunctionId> Claimed(DialectProfileDescriptor profile) =>
+            bitwise.Where(AdoCapabilities.For(profile).PushableFunctions.Contains);
+
+        Assert.Equal(bitwise, Claimed(DialectProfiles.DuckDb));
+        Assert.Equal(bitwise, Claimed(DialectProfiles.PostgreSql));
+        Assert.Equal(bitwise, Claimed(new DialectProfileDescriptor { Dialect = "mysql" }));
+        Assert.Equal([FunctionId.BitAnd, FunctionId.BitOr, FunctionId.BitNot], Claimed(DialectProfiles.Sqlite));
+        Assert.Equal([FunctionId.BitAnd], Claimed(DialectProfiles.Oracle));
+        Assert.Empty(Claimed(DialectProfiles.Ansi));
+    }
+
+    [Fact]
     public void A_string_search_is_not_claimed_where_the_database_compares_strings_otherwise()
     {
         // A locale collation whose LIKE is not known to match code points: the profile no longer

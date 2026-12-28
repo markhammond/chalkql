@@ -371,6 +371,13 @@ enum FunctionId {
   FUNCTION_ID_ROW_LE = 88;
   FUNCTION_ID_ROW_GT = 89;
   FUNCTION_ID_ROW_GE = 90;
+  // (a, b), both of one integer kind, and (a) for BIT_NOT: each bit of the two's complement by itself,
+  // the sign's included, in the operands' own kind; NULL where an operand is. None can overflow or
+  // raise (D434). A statement writes BITAND, BITOR, BITXOR and BITNOT.
+  FUNCTION_ID_BIT_AND = 91;
+  FUNCTION_ID_BIT_OR = 92;
+  FUNCTION_ID_BIT_XOR = 93;
+  FUNCTION_ID_BIT_NOT = 94;
 }
 
 // Aggregate functions. Argument and result types are on the Measure.
