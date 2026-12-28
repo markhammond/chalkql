@@ -23,6 +23,7 @@ import org.apache.calcite.rex.RexUtil;
 import org.apache.calcite.rex.RexVisitorImpl;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlCallBinding;
+import org.apache.calcite.sql.SqlDialect;
 import org.apache.calcite.sql.SqlFunction;
 import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlIntervalQualifier;
@@ -219,8 +220,11 @@ public final class OracleMonths {
     return moves(call) || is(call) ? under + 1 : under;
   }
 
-  /** Each date moved by months, in the form Oracle answers as ChalkQL does. */
-  public static RexShuttle shuttle(RexBuilder rex) {
+  /**
+   * Each date moved by months, in the form Oracle answers as ChalkQL does. A {@code TIMESTAMP(0)}
+   * parameter is moved as the {@code DATE} it is to Oracle (F520), so the bound is one too.
+   */
+  public static RexShuttle shuttle(RexBuilder rex, SqlDialect dialect) {
     return new RexShuttle() {
       @Override
       public RexNode visitCall(RexCall call) {
@@ -230,12 +234,17 @@ public final class OracleMonths {
         }
         RexCall sum = (RexCall) visited;
         RexNode months = months(rex, sum);
-        return months == null
-            ? visited
-            : rex.makeCall(
-                sum.getType(),
-                sum.getType().getSqlTypeName() == SqlTypeName.DATE ? MOVED_DATE : MOVED_TIMESTAMP,
-                List.of(moved(sum), months));
+        if (months == null) {
+          return visited;
+        }
+        RexNode moved =
+            moved(sum) instanceof RexDynamicParam parameter
+                ? SourceDialects.movedParameter(rex, parameter, dialect)
+                : moved(sum);
+        return rex.makeCall(
+            sum.getType(),
+            moved.getType().getSqlTypeName() == SqlTypeName.DATE ? MOVED_DATE : MOVED_TIMESTAMP,
+            List.of(moved, months));
       }
     };
   }

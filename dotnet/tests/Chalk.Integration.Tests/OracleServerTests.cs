@@ -694,6 +694,63 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
         }
     }
 
+    /// <summary>
+    /// F520: a bound moved by an interval is found through the column's index, whichever of Oracle's types
+    /// the column has. Its DATE holds a time and is discovered as a TIMESTAMP(0), so the bound was sent as
+    /// a timestamp, and Oracle converted the column to compare: 50,000 rows were read for 20. The plan is
+    /// read from <c>V$SQL_PLAN</c> as SYSTEM.
+    /// </summary>
+    [Theory]
+    [InlineData("chalk_moved1", "d", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved2", "s", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved3", "ts", "discovered", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved4", "d", "declared", "INTERVAL '1' DAY")]
+    [InlineData("chalk_moved5", "d", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved6", "s", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved7", "ts", "discovered", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved8", "d", "declared", "INTERVAL '1' MONTH")]
+    [InlineData("chalk_moved9", "d", "discovered", "@n")]
+    public async Task A_bound_moved_by_an_interval_seeks(string schema, string column, string table, string interval)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var server = oracle.Fixture;
+        Assert.SkipWhen(server.SkipReason is not null, server.SkipReason ?? string.Empty);
+        var ct = TestContext.Current.CancellationToken;
+        var connectionString = server.CreateSchema(schema);
+
+        // A row a minute from the start of 2026: the last is at 17:20 on 4 February.
+        await ExecuteAsync(connectionString, ct,
+            "CREATE TABLE \"stamps\" (\"id\" NUMBER(9) NOT NULL PRIMARY KEY, \"d\" DATE NOT NULL, \"s\" TIMESTAMP(0) NOT NULL, \"ts\" TIMESTAMP(6) NOT NULL, \"note\" VARCHAR2(100))",
+            "INSERT INTO \"stamps\" SELECT n, m, m, m, RPAD('n', 100, 'n') FROM (SELECT level AS n, DATE '2026-01-01' + NUMTODSINTERVAL(level, 'MINUTE') AS m FROM dual CONNECT BY level <= 50000)",
+            "CREATE INDEX \"stamps_d\" ON \"stamps\" (\"d\")",
+            "CREATE INDEX \"stamps_s\" ON \"stamps\" (\"s\")",
+            "CREATE INDEX \"stamps_ts\" ON \"stamps\" (\"ts\")",
+            $"BEGIN DBMS_STATS.GATHER_TABLE_STATS('\"{schema}\"', '\"stamps\"'); END;");
+        var source = OracleSources.Builder("ora", connectionString, "ora");
+        var isDate = table == "declared";
+        await using var engine = await EngineAsync(
+            ExecutionEngine.Vectorised,
+            (isDate
+                ? source.AddTable("stamps", [new ColumnDescriptor { Name = "id", Type = ChalkType.Int32() }, new ColumnDescriptor { Name = "d", Type = ChalkType.Date() }])
+                : source.DiscoverTables(schema)).Build());
+
+        var byMonth = interval != "INTERVAL '1' DAY";
+        var after = isDate ? new DateTime(2026, 2, 4) : new DateTime(2026, 2, 4, 17, 0, 0);
+        var bound = byMonth ? after.AddMonths(1) : after.AddDays(1);
+        object value = isDate ? DateOnly.FromDateTime(bound) : bound;
+        var options = interval == "@n"
+            ? new PrepareOptions { ParameterTypes = [ChalkType.Timestamp(0, nullable: true), ChalkType.IntervalYear(nullable: true)] }
+            : null;
+        var prepared = await engine.PrepareAsync($"SELECT id FROM ora.stamps WHERE {column} > @x - {interval}", options, ct);
+        object?[] parameters = interval == "@n" ? [value, 1] : [value];
+        var from = (int)(after - new DateTime(2026, 1, 1)).TotalMinutes + 1;
+
+        Assert.Equal(Enumerable.Range(from, 50_001 - from).Select(i => (long)i), (await IdsAsync(engine, prepared, parameters, at: 0)).Order());
+        var (plan, _, sent) = await ReadAgainAsync(server, schema, $"\"{column}\" >", () => IdsAsync(engine, prepared, parameters, at: 0), "stamps");
+        Assert.Equal(50_001 - from, sent);
+        Assert.True(plan.Contains("INDEX RANGE SCAN", StringComparison.Ordinal) && !plan.Contains("FULL", StringComparison.Ordinal), "plan: " + plan);
+    }
+
     /// <summary>Dates at the ends of months, a timestamp to the microsecond, and a DATE with a time of day.</summary>
     private static readonly (int Id, DateTime? At, int? Months)[] Moves =
     [
@@ -908,11 +965,11 @@ public sealed class OracleServerTests(SharedSidecar sidecar, SharedOracle oracle
     /// which depends on what ran before it, so only a later run is counted.
     /// </summary>
     private static async Task<(string Plan, long Gets, long Sent)> ReadAgainAsync(
-        OracleFixture server, string schema, string text, Func<Task> run)
+        OracleFixture server, string schema, string text, Func<Task> run, string table = "pages")
     {
         var statement =
             $"FROM v$sql s WHERE s.parsing_schema_name = '{schema}' "
-            + $"AND s.sql_text LIKE '%\"pages\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
+            + $"AND s.sql_text LIKE '%\"{table}\"%{text}%' AND s.sql_text NOT LIKE '%v$sql%'";
         long Total(string count) => long.Parse(server.Query($"SELECT SUM(s.{count}) " + statement).Trim(), Invariant);
         var (gets, sent) = (Total("buffer_gets"), Total("rows_processed"));
         await run();

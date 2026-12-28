@@ -2,6 +2,7 @@ package chalk.planner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import chalk.ir.v1.CatalogContext;
 import chalk.ir.v1.DialectProfile;
 import chalk.ir.v1.Plan;
 import chalk.ir.v1.Rel;
@@ -135,13 +136,31 @@ class IntervalPushdownTest {
     assertThat(remoteSql(named("oracle"), months)).contains("ADD_MONTHS(").contains(", ?)").doesNotContain("INTERVAL '");
   }
 
-  /** DuckDB is told what an interval moves too: a NULL reaches it without a type. */
+  /** What an interval moves is told its type too: a NULL reaches DuckDB without one. */
   @Test
-  void a_timestamp_parameter_an_interval_moves_is_cast_for_duckdb() {
+  void a_timestamp_parameter_an_interval_moves_is_cast() {
     String sql = "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) >= ? - INTERVAL '1' DAY";
 
-    assertThat(remoteSql(TestCatalogs.duckDbProfile(), sql)).contains("CAST(? AS TIMESTAMP(6)) - INTERVAL '1' DAY");
-    assertThat(remoteSql(TestCatalogs.postgresProfile(), sql)).contains("(? - INTERVAL '1' DAY)");
+    for (DialectProfile profile :
+        List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile(), named("oracle"))) {
+      assertThat(remoteSql(profile, sql)).contains("CAST(? AS TIMESTAMP(6)) - INTERVAL '1' DAY");
+    }
+  }
+
+  /**
+   * F520: a TIMESTAMP(0) is what Oracle's DATE is discovered as. The bound moved by an interval is sent
+   * as a DATE, or Oracle converts the column to compare and does not use its index.
+   */
+  @Test
+  void a_moved_timestamp_to_the_second_is_a_date_to_oracle() {
+    String days = "SELECT symbol FROM db.bars WHERE ts >= ? - INTERVAL '1' DAY";
+    String months = "SELECT symbol FROM db.bars WHERE ts >= ? - INTERVAL '1' MONTH";
+
+    assertThat(remoteSql(toTheSecond(named("oracle")), days)).contains("CAST(? AS DATE) - INTERVAL '1' DAY");
+    assertThat(remoteSql(toTheSecond(named("oracle")), months))
+        .contains("ADD_MONTHS(CAST(? AS DATE), ")
+        .doesNotContain("NUMTODSINTERVAL");
+    assertThat(remoteSql(toTheSecond(TestCatalogs.postgresProfile()), days)).contains("CAST(? AS TIMESTAMP(0)) - INTERVAL '1' DAY");
   }
 
   /** What another database takes a number or a TimeSpan for is not measured, so neither is sent. */
@@ -180,10 +199,26 @@ class IntervalPushdownTest {
 
   /** The one query sent to the remote schema {@code db} of this dialect. */
   private static String remoteSql(DialectProfile profile, String sql) {
-    RegisteredCatalog catalog =
-        new CatalogRegistry()
-            .register(
-                TestCatalogs.withRemote("db", TestCatalogs.fullSqlCapabilities().build(), profile));
+    return remoteSql(
+        TestCatalogs.withRemote("db", TestCatalogs.fullSqlCapabilities().build(), profile), sql);
+  }
+
+  /** The database with its bars' {@code ts} a {@code TIMESTAMP(0)}. */
+  private static CatalogContext toTheSecond(DialectProfile profile) {
+    CatalogContext.Builder catalog =
+        TestCatalogs.withRemote("db", TestCatalogs.fullSqlCapabilities().build(), profile).toBuilder();
+    catalog.getSchemasBuilderList().stream()
+        .filter(schema -> schema.getName().equals("db"))
+        .flatMap(schema -> schema.getTablesBuilderList().stream())
+        .filter(table -> table.getName().equals("bars"))
+        .flatMap(table -> table.getColumnsBuilderList().stream())
+        .filter(column -> column.getName().equals("ts"))
+        .forEach(column -> column.getTypeBuilder().setPrecision(0));
+    return catalog.build();
+  }
+
+  private static String remoteSql(CatalogContext described, String sql) {
+    RegisteredCatalog catalog = new CatalogRegistry().register(described);
     try (PlannerPipeline pipeline = PlannerPipeline.create(catalog, PushdownPolicy.full())) {
       PlannerPipeline.Result result = pipeline.plan(sql, false);
       Plan plan =
