@@ -580,7 +580,7 @@ public sealed class SqlServerAnswersTests(SharedSidecar sidecar, SharedPostgres 
     {
         Assert.SkipWhen(postgres.Fixture.SkipReason is not null, postgres.Fixture.SkipReason ?? string.Empty);
         var connection = postgres.Fixture.CreateDatabase(
-            "lots_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
+            "sql_server_answers_" + Environment.ProcessId + "_" + Interlocked.Increment(ref _databases)) + ";Pooling=false";
         await using var db = new NpgsqlConnection(connection);
         await db.OpenAsync();
         await using var create = new NpgsqlCommand(
