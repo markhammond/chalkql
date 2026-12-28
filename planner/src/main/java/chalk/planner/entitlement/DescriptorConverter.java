@@ -211,7 +211,7 @@ public final class DescriptorConverter {
   public List<RexNode> convert(List<String> exprs, RelOptTable relOptTable, ChalkTable table) {
     return convert(
         exprs,
-        relOptTable.getQualifiedName(),
+        chalk.planner.plan.rel.CalledRelOptTable.declaredName(relOptTable),
         table.schemaName() + "." + table.tableName());
   }
 
@@ -442,6 +442,12 @@ public final class DescriptorConverter {
       return scan.getTable().unwrap(ContextTable.class) == null
           ? String.join(".", scan.getTable().getQualifiedName())
           : null;
+    }
+    if (rel instanceof org.apache.calcite.rel.core.TableFunctionScan scan) {
+      chalk.planner.catalog.UserFunction query = chalk.planner.plan.NativeQueryCalls.called(scan);
+      if (query != null) {
+        return query.qualifiedName();
+      }
     }
     for (RelNode input : rel.getInputs()) {
       String found = catalogTableIn(input);

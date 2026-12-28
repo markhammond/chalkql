@@ -210,6 +210,73 @@ public sealed class FederationOperatorTests
             rows.Select(r => (string?)r[1]).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// A lookup may bind values of its own on either side of its keys: a statement's parameter, and a list
+    /// of the caller's context, which becomes a placeholder for each value and moves whatever is after it.
+    /// An empty list is one NULL. Every call sends them all, and only the keys differ.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "k IN (?, ?)")]
+    [InlineData(true, "k IN (VALUES (?), (?))")]
+    public async Task A_lookup_binds_its_own_values_around_its_keys(bool asRows, string keys)
+    {
+        static Expr List(string name) =>
+            new() { Type = IrBuilder.Str(), ContextList = new ContextList { Name = name } };
+
+        var (local, remote, catalog) = Fixture();
+        var lookup = IrBuilder.RemoteQuery(
+            "far",
+            $"SELECT k, v FROM facts WHERE a IN (?) AND p = ? AND {(asRows ? "k IN (VALUES (?))" : "k IN (?)")} AND b IN (?) AND q = ? AND c IN (?)",
+            Facts.RowType(),
+            parameters:
+            [
+                List("before"), IrBuilder.Param(0, IrBuilder.Str()), IrBuilder.KeySet(IrBuilder.Str()), List("none"),
+                IrBuilder.Param(1, IrBuilder.Str()), List("after"),
+            ]);
+        var plan = IrBuilder.Plan(
+            IrBuilder.LookupJoin(
+                IrBuilder.Read(Drivers.Name, Drivers.RowType()), lookup, 0, 0, maxKeysPerCall: 2, keySetRows: asRows),
+            parameterTypes: [IrBuilder.Str(), IrBuilder.Str()]);
+        var compiled = PlanCompiler.Compile(
+            plan,
+            catalog,
+            new Dictionary<string, ISourceRuntime>(StringComparer.Ordinal) { [local.SourceId] = local, [remote.SourceId] = remote },
+            new ExecutionSettings { BatchSize = 4096, ValidateBatchLifetimes = true });
+
+        // One plan, with lists of other lengths each time, one value each last, when no list expands: the
+        // text is this run's, not the last one's.
+        foreach (var (before, after) in ((string[], string[])[])[(["x1", "x2", "x3"], ["y1", "y2"]), (["x4"], ["y1", "y2"]), (["x4"], ["y3"])])
+        {
+            remote.Calls.Clear();
+            remote.Queries.Clear();
+            var rows = 0;
+            await foreach (var batch in compiled.ExecuteAsync(
+                ["one", "two"],
+                new ExecutionStats(),
+                new Dictionary<string, IReadOnlyList<IReadOnlyList<object?>>>(StringComparer.Ordinal)
+                {
+                    ["before"] = [.. before.Select(b => (IReadOnlyList<object?>)[b])], ["none"] = [],
+                    ["after"] = [.. after.Select(a => (IReadOnlyList<object?>)[a])],
+                },
+                arena: null,
+                TestContext.Current.CancellationToken))
+            {
+                rows += batch.Length;
+                batch.Dispose();
+            }
+
+            Assert.Equal(6, rows);
+            Assert.Equal(3, remote.Calls.Count);
+            static string Each(string[] values) => string.Join(", ", values.Select(_ => "?"));
+            Assert.Equal(
+                $"SELECT k, v FROM facts WHERE a IN ({Each(before)}) AND p = ? AND {keys} AND b IN (?) AND q = ? AND c IN ({Each(after)})",
+                remote.Queries[0]);
+            Assert.Equal([.. before, "one", "a", "b", null, "two", .. after], remote.Calls[0]);
+            Assert.Equal([.. before, "one", "c", "a", null, "two", .. after], remote.Calls[1]);
+            Assert.Equal([.. before, "one", "z", null, "two", .. after], remote.Calls[2]);
+        }
+    }
+
     /// <summary>The broadcast spelling ships the same keys and gives the same answer (§1).</summary>
     [Fact]
     public async Task The_rows_spelling_of_a_key_set_answers_the_same()

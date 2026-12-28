@@ -381,6 +381,13 @@ public sealed class PreparedQuery
 
         foreach (var expr in PlanWalker.AllExprs(plan))
         {
+            // A list a native query takes, sent to the source as this execution binds it.
+            if (expr.KindCase == Expr.KindOneofCase.ContextList)
+            {
+                Require(expr.ContextList.Name, context, ref names);
+                continue;
+            }
+
             if (expr.KindCase != Expr.KindOneofCase.Param
                 || expr.Param.BoundKey.Length == 0)
             {
@@ -1635,7 +1642,10 @@ public sealed class PreparedQuery
             }
 
             missing ??= [];
-            missing.Add(bound[i].Name);
+            if (!missing.Contains(bound[i].Name))
+            {
+                missing.Add(bound[i].Name);
+            }
         }
 
         return missing is null ? all : throw new ContextRequiredException(missing);

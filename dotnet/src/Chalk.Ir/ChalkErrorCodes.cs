@@ -62,6 +62,12 @@ public static class ChalkErrorCodes
     /// <summary>Partitions that do not match the table they partition.</summary>
     public const string InvalidPartitioning = nameof(InvalidPartitioning);
 
+    /// <summary>
+    /// A native query the source refuses, or whose columns or parameter markers ChalkQL can't be sure
+    /// of.
+    /// </summary>
+    public const string InvalidNativeQuery = nameof(InvalidNativeQuery);
+
     /// <summary>A user function whose kind, signature, body or properties disagree.</summary>
     public const string InvalidFunction = nameof(InvalidFunction);
 

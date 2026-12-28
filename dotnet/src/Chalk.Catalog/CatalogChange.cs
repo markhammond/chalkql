@@ -100,7 +100,8 @@ internal sealed class CatalogChange
     internal static readonly IReadOnlyList<string> TableMembers =
     [
         nameof(TableDescriptor.Name), nameof(TableDescriptor.Columns), nameof(TableDescriptor.RowCount),
-        nameof(TableDescriptor.RemoteName), nameof(TableDescriptor.RowCountKind), nameof(TableDescriptor.CostProfile),
+        nameof(TableDescriptor.RemoteName), nameof(TableDescriptor.NativeQuery),
+        nameof(TableDescriptor.RowCountKind), nameof(TableDescriptor.CostProfile),
         nameof(TableDescriptor.UniqueKeys), nameof(TableDescriptor.Collations), nameof(TableDescriptor.Indexes),
         nameof(TableDescriptor.ForeignKeys), nameof(TableDescriptor.Partitioning),
         nameof(TableDescriptor.Entitlement), nameof(TableDescriptor.IsPublic),
@@ -175,6 +176,7 @@ internal sealed class CatalogChange
     private static bool SameShape(TableDescriptor was, TableDescriptor now) =>
         string.Equals(was.Name, now.Name, StringComparison.Ordinal)
         && string.Equals(was.RemoteName, now.RemoteName, StringComparison.Ordinal)
+        && NativeQueryDescriptor.Same(was.NativeQuery, now.NativeQuery)
         && was.RowCountKind == now.RowCountKind
         && ReferenceEquals(was.CostProfile, now.CostProfile)
         && ReferenceEquals(was.UniqueKeys, now.UniqueKeys)

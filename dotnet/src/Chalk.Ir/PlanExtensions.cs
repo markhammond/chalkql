@@ -111,6 +111,9 @@ public static class PlanExtensions
     private static string Describe(Rel rel) => rel.KindCase switch
     {
         Rel.KindOneofCase.Read => $"Read {Describe(rel.Read.Table)} projection=[{string.Join(",", rel.Read.Projection)}]"
+            + (rel.Read.Arguments.Count == 0
+                ? string.Empty
+                : $" arguments=[{string.Join(", ", rel.Read.Arguments.Select(ToPlanText))}]")
             + (rel.Read.Filter is null ? string.Empty : $" filter={rel.Read.Filter.ToPlanText()}")
             // The row goal a limit above this leaf stated (D276). Zero means none and prints
             // nothing, so a plan that carries no goal reads exactly as it did before.
@@ -418,6 +421,9 @@ public static class PlanExtensions
                 sb.Append("<key set ")
                     .Append(expr.KeySet.Slot.ToString(CultureInfo.InvariantCulture))
                     .Append('>');
+                break;
+            case Expr.KindOneofCase.ContextList:
+                sb.Append("@ctx.").Append(expr.ContextList.Name);
                 break;
             case Expr.KindOneofCase.ContextMembership:
                 // `$1 IN @ctx.orgs`, `($1, $2) IN @ctx.pairs` (F161): the list the executor holds,

@@ -31,7 +31,7 @@ internal sealed class ReferenceInterpreter
         IReadOnlyList<object?> parameters,
         Chalk.Catalog.CatalogContext? catalog,
         Chalk.Sources.HostFunctionSet functions,
-        IReadOnlyDictionary<string, int>? boundSlots = null)
+        BoundSlots? boundSlots = null)
     {
         _parameters = parameters;
         _catalog = catalog;
@@ -40,7 +40,7 @@ internal sealed class ReferenceInterpreter
     }
 
     /// <summary>Where this plan's named bound scalars sit among the values (D209).</summary>
-    private readonly IReadOnlyDictionary<string, int> _boundSlots;
+    private readonly BoundSlots _boundSlots;
 
     /// <summary>
     /// The value bound to <paramref name="param"/>, by the slot the plan gives it. What a
@@ -161,7 +161,7 @@ internal sealed class ReferenceInterpreter
     {
         Expr.KindOneofCase.FieldRef => row[(int)expr.FieldRef.Index],
         Expr.KindOneofCase.Literal => ReadLiteral(expr),
-        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr.Param, _boundSlots)],
+        Expr.KindOneofCase.Param => _parameters[BoundSlots.Of(expr, _boundSlots)],
         Expr.KindOneofCase.Cast => Cast(
             Evaluate(expr.Cast.Input, row),
             ChalkType.FromProto(expr.Cast.Input.Type),

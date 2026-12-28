@@ -87,7 +87,7 @@ public final class SourceSql {
    * The SQL, the parameter index each placeholder in it is for, in the order the text writes them,
    * and the placeholders that are computed from the statement's parameters rather than bound from
    * one (design 93): each index there names the expression to compute, over the statement's own
-   * parameters.
+   * parameters. A value a native query's text takes is one too, and may be a value of the context.
    */
   public record Generated(String sql, List<Integer> placeholders, Map<Integer, RexNode> derived) {
     public Generated(String sql, List<Integer> placeholders) {
@@ -104,6 +104,9 @@ public final class SourceSql {
   /** Where the index of a condition computed from the parameters starts (F443), past every flag. */
   private static final int COMPUTED_BASE = 2 * DERIVED_BASE;
 
+  /** Where the index of a value a native query's text takes starts, past every condition. */
+  private static final int NATIVE_BASE = 3 * DERIVED_BASE;
+
   /**
    * The SQL for {@code pushed}, in its source's dialect. {@code sendsLists} is whether a value
    * compared with a list of parameters may be written as an {@code IN} list ({@link ParameterLists}).
@@ -119,7 +122,7 @@ public final class SourceSql {
               written,
               rel -> ParameterLists.of(rel.getCluster().getRexBuilder(), convention.capabilities()));
     }
-    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect).visitRoot(written);
+    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
         ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
@@ -148,7 +151,8 @@ public final class SourceSql {
    * <p>Written as a scanner rather than a regular expression because a regular expression over the
    * finished text would also rewrite the inside of a string literal — turning
    * {@code WHERE name = 'John\n Smith'} into a different predicate, which is a wrong-answer bug
-   * rather than a formatting one. Quoted identifiers are skipped for the same reason.
+   * rather than a formatting one. Quoted identifiers are skipped for the same reason, and so is a
+   * {@link NativeQuery}, whose marks are taken out here.
    */
   public static String singleLine(String sql) {
     StringBuilder out = new StringBuilder(sql.length());
@@ -161,6 +165,12 @@ public final class SourceSql {
           pendingSpace = false;
         }
         i = copyQuoted(sql, i, c, out);
+        continue;
+      }
+      int close = c == NativeQuery.OPEN ? sql.indexOf(NativeQuery.CLOSE, i) : -1;
+      if (close >= 0) {
+        out.append(sql, i + 1, close);
+        i = close;
         continue;
       }
       if (Character.isWhitespace(c)) {
@@ -208,8 +218,19 @@ public final class SourceSql {
     // Public, and so is its visit method: Calcite dispatches to it reflectively, and a public
     // method on a package-private class is not callable that way.
     public SourceRelToSqlConverter(SqlDialect dialect) {
-      super(dialect);
+      this(dialect, new java.util.HashMap<>());
     }
+
+    /** The same, putting each value a native query's text takes into {@code derived}, by its index. */
+    SourceRelToSqlConverter(SqlDialect dialect, Map<Integer, RexNode> derived) {
+      super(dialect);
+      this.derived = derived;
+    }
+
+    private final Map<Integer, RexNode> derived;
+
+    /** How many values the native queries written so far take. */
+    private int nativeValues;
 
     /**
      * An aggregate as Calcite writes it, with one repair (F57): where the dialect answers an integer
@@ -360,6 +381,21 @@ public final class SourceSql {
 
     @Override
     public Result visit(TableScan scan) {
+      ChalkTable table = scan.getTable().unwrap(ChalkTable.class);
+      if (table != null && table.nativeQuery() != null) {
+        int first = NATIVE_BASE + nativeValues;
+        List<RexNode> values =
+            NativeQuery.values(table, scan.getTable(), scan.getCluster().getTypeFactory());
+        for (RexNode value : values) {
+          derived.put(NATIVE_BASE + nativeValues++, value);
+        }
+        return result(
+            NativeQuery.of(
+                table.nativeQuery().getTextList(), first, table.tableName(), scan.getRowType().getFieldNames()),
+            ImmutableList.of(Clause.FROM),
+            scan,
+            null);
+      }
       return result(
           new TableName(remoteName(scan.getTable()), SqlParserPos.ZERO), ImmutableList.of(Clause.FROM), scan, null);
     }

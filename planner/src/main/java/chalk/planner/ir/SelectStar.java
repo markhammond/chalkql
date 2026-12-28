@@ -1,5 +1,6 @@
 package chalk.planner.ir;
 
+import chalk.planner.catalog.ChalkTable;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -139,6 +140,11 @@ final class SelectStar {
   private static void scans(
       RelNode rel, Map<List<String>, List<String>> columns, Set<List<String>> ambiguous) {
     if (rel instanceof TableScan scan) {
+      ChalkTable table = scan.getTable().unwrap(ChalkTable.class);
+      if (table != null && table.nativeQuery() != null) {
+        // It has no name at the source, and says its own columns.
+        return;
+      }
       List<String> name = SourceSql.remoteName(scan.getTable());
       List<String> fields = scan.getRowType().getFieldNames();
       List<String> seen = columns.putIfAbsent(name, fields);
@@ -230,6 +236,9 @@ final class SelectStar {
     }
     if (node instanceof SqlIdentifier identifier) {
       return columnsOfTable(identifier.names);
+    }
+    if (node instanceof SqlCall call && call.getOperator() instanceof NativeQuery query) {
+      return query.columns();
     }
     if (!(node instanceof SqlSelect select) || select.getSelectList() == null) {
       return null;

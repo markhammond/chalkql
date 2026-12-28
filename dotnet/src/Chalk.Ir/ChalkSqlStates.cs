@@ -38,6 +38,7 @@ public static class ChalkSqlStates
         [ChalkErrorCodes.InvalidIndex] = "42P17",
         [ChalkErrorCodes.InvalidForeignKey] = "42830",
         [ChalkErrorCodes.InvalidPartitioning] = "42P16",
+        [ChalkErrorCodes.InvalidNativeQuery] = "42P17",
         [ChalkErrorCodes.InvalidFunction] = "42P13",
         [ChalkErrorCodes.InvalidCapabilities] = "42P17",
         [ChalkErrorCodes.InvalidJoinPolicy] = "42P17",
