@@ -433,6 +433,140 @@ public sealed class OptionalValuePlansTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// F552: a shape that loses its place while its plan is made, and has a new one before the plan is
+    /// there, keeps that plan. With one place, a run with NULL takes the first, and a later run with a
+    /// value takes it back.
+    /// </summary>
+    [Fact]
+    public async Task A_plan_is_kept_in_the_place_its_shape_has_when_it_is_made()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(
+            "SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", new PrepareOptions { PlanCacheSize = 1 }, Ct);
+        var asked = desk.Planner.Plans;
+
+        var (first, second, planner) = await TakenBackAsync(desk, query, [7], [null], [8]);
+        planner.SetResult();
+        Assert.Equal(["7"], (await first).Rows);
+        Assert.Equal(["8"], (await second).Rows);
+        Assert.Equal(["9"], (await RunAsync(desk.Engine, query, [9])).Rows);
+        Assert.Equal(asked + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>F552: and so do a list's other lengths, which are written from that plan.</summary>
+    [Fact]
+    public async Task A_list_s_lengths_are_written_from_a_plan_kept_in_another_place()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(
+            "SELECT id FROM main.fills WHERE (@x IS NULL OR id < @x) AND desk IN @desks", new { desks = new[] { 1, 2, 3, 4 } },
+            new PrepareOptions { PlanCacheSize = 1 }, Ct);
+        var asked = desk.Planner.Plans;
+
+        var (first, second, planner) = await TakenBackAsync(
+            desk, query, [15, new[] { 1, 2 }], [null, new[] { 1, 2 }], [15, new[] { 1, 2, 3 }]);
+        planner.SetResult();
+        Assert.Equal(["1", "13", "14", "2"], (await first).Rows);
+        Assert.Equal(["1", "13", "14", "2", "3"], (await second).Rows);
+        Assert.Equal(["1", "13"], (await RunAsync(desk.Engine, query, [15, new[] { 1 }])).Rows);
+        Assert.Equal(["1", "13", "14", "2"], (await RunAsync(desk.Engine, query, [15, new[] { 1, 2 }])).Rows);
+        Assert.Equal(asked + 2, desk.Planner.Plans);
+    }
+
+    /// <summary>F552: where no plan could be made, the new place is given up as the first would be.</summary>
+    [Fact]
+    public async Task A_plan_that_fails_leaves_no_place_behind()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync(
+            "SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", new PrepareOptions { PlanCacheSize = 1 }, Ct);
+
+        var (first, second, planner) = await TakenBackAsync(desk, query, [7], [null], [8]);
+        desk.Planner.Away = true;
+        planner.SetResult();
+        Assert.Equal(["7"], (await first).Rows);
+        Assert.Equal(["8"], (await second).Rows);
+        Assert.Equal(0, Assert.IsType<PreparedQuery.PlanState>(query.Plans).Answered.Count);
+    }
+
+    /// <summary>
+    /// A run whose plan the planner keeps waiting, a run of another shape that takes its place, and a run
+    /// of the first shape that takes the place back and waits for the same plan.
+    /// </summary>
+    private static async Task<(Task<(List<string> Rows, Plan Plan)> First, Task<(List<string> Rows, Plan Plan)> Second, TaskCompletionSource Planner)>
+        TakenBackAsync(Trading desk, PreparedQuery query, object?[] first, object?[] other, object?[] again)
+    {
+        var plans = Assert.IsType<PreparedQuery.PlanState>(query.Plans).Answered;
+        var asked = desk.Planner.Plans;
+        var planner = desk.Planner.Hold(1);
+        var waiting = Task.Run(() => RunAsync(desk.Engine, query, first), Ct);
+        await desk.Planner.AskedAsync(asked + 1);
+        var place = plans.Places.Single();
+
+        await RunAsync(desk.Engine, query, other);
+        Assert.NotEqual(place.Key, plans.Places.Single().Key);
+        desk.Clock.Advance(AnsweredPlans.Between);
+
+        var later = Task.Run(() => RunAsync(desk.Engine, query, again), Ct);
+        while (plans.Places.SingleOrDefault()?.Key != place.Key)
+        {
+            await Task.Delay(5, Ct);
+        }
+
+        Assert.NotSame(place, plans.Places.Single());
+        Assert.False(waiting.IsCompleted || later.IsCompleted);
+        return (waiting, later, planner);
+    }
+
+    /// <summary>
+    /// F552: many threads over few places, with a planner that answers sooner or later: when the last run
+    /// is done, every place taken has its plan. Short rounds, since only how one ends can be told.
+    /// </summary>
+    [Fact]
+    public async Task No_place_is_left_without_its_plan()
+    {
+        await using var desk = await DeskAsync();
+        var query = await desk.Engine.PrepareAsync("SELECT id FROM main.fills WHERE @x IS NULL OR id = @x", ct: Ct);
+        await RunAsync(desk.Engine, query, [7]);
+        var made = Assert.IsType<PreparedQuery.PlanState>(query.Plans).Answered;
+        var plan = made.Find(made.Places.Single().Key)!;
+
+        var empty = 0;
+        for (var round = 0; round < 4_000; round++)
+        {
+            var clock = new HandClock();
+            var plans = new AnsweredPlans(clock, 2);
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(seed => Task.Run(async () =>
+            {
+                var random = new Random(seed + (8 * round));
+                for (var run = 0; run < 4; run++)
+                {
+                    var key = random.Next(4).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (plans.Find(key) is null && plans.PlaceOf(key) is { } place)
+                    {
+                        Assert.Same(plan, await plans.MakeAsync(key, place, () => MakeAsync(random.Next(8)), Ct));
+                    }
+
+                    clock.Advance(AnsweredPlans.Between);
+                }
+            }, Ct)));
+            empty += plans.Places.Count(place => plans.Find(place.Key) is null);
+        }
+
+        Assert.Equal(0, empty);
+
+        async Task<(PreparedQuery.ShapePlan, bool)> MakeAsync(int yields)
+        {
+            for (var yielded = 0; yielded < yields; yielded++)
+            {
+                await Task.Yield();
+            }
+
+            return (plan, false);
+        }
+    }
+
+    /// <summary>
     /// What a run returns has one table model, whichever plan it runs: a column that is the parameter
     /// itself may hold NULL in all of them.
     /// </summary>
