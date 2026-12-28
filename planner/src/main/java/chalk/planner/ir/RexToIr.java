@@ -139,6 +139,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       return convert(chalk.planner.plan.TextCut.expandLast(rexBuilder, call));
     }
 
+    // Oracle's ADD_MONTHS, which the IR says as the sums it stands for (F509).
+    if (chalk.planner.plan.OracleMonths.is(call)) {
+      return convert(chalk.planner.plan.OracleMonths.expand(rexBuilder, call));
+    }
+
     switch (call.getKind()) {
       case CAST, SAFE_CAST -> {
         Expr count = intervalCount(call, type);

@@ -3,6 +3,7 @@ package chalk.planner.ir;
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import chalk.planner.plan.ChalkOperatorTable;
+import chalk.planner.plan.OracleMonths;
 import chalk.planner.plan.TextCut;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -59,6 +60,14 @@ final class WrittenOutConvertlets {
     }
     if (operator == SqlStdOperatorTable.LAST_DAY) {
       return WrittenOutConvertlets::lastDay;
+    }
+    if (operator == OracleMonths.ADD_MONTHS) {
+      return (cx, months) ->
+          OracleMonths.make(
+              cx.getRexBuilder(),
+              typeOf(cx, months),
+              cx.convertExpression(months.operand(0)),
+              cx.convertExpression(months.operand(1)));
     }
     if (operator == SqlStdOperatorTable.OVERLAY) {
       return WrittenOutConvertlets::overlay;

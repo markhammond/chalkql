@@ -396,6 +396,11 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // SQLite has no exclusive or, so BITXOR never reaches it.
+      if (call.getOperator() != ChalkOperatorTable.BITXOR && unparseBits(writer, call, "")) {
+        return;
+      }
+
       if (call.getOperator() == SqlLibraryOperators.STARTS_WITH
           && !(call.operand(1) instanceof SqlCharStringLiteral)) {
         SqlNode text = call.operand(0);
@@ -473,6 +478,38 @@ public final class ChalkSqlDialects {
     public String toString() {
       return "ChalkSqliteSqlDialect";
     }
+  }
+
+  /**
+   * A bitwise function written as the operator these databases have for it (D434), {@code (a & b)},
+   * {@code (a | b)}, {@code (~ a)} and {@code xor} for the fourth; false for any other call. The call
+   * is bracketed, and so is any operand that is more than a name, a value or a function: MySQL alone
+   * binds {@code &} tighter than {@code |}, and its {@code ^} tighter than {@code *}. The space after
+   * {@code ~} is needed: PostgreSQL reads {@code ~-5} as an operator {@code ~-}.
+   */
+  private static boolean unparseBits(SqlWriter writer, SqlCall call, String xor) {
+    org.apache.calcite.sql.SqlOperator operator = call.getOperator();
+    String sign =
+        operator == ChalkOperatorTable.BITAND
+            ? "&"
+            : operator == ChalkOperatorTable.BITOR
+                ? "|"
+                : operator == ChalkOperatorTable.BITXOR
+                    ? xor
+                    : operator == ChalkOperatorTable.BITNOT ? "~" : null;
+    if (sign == null) {
+      return false;
+    }
+    int tight = SqlStdOperatorTable.UPPER.getLeftPrec() - 1;
+    SqlWriter.Frame frame = writer.startList("(", ")");
+    if (call.operandCount() == 2) {
+      call.operand(0).unparse(writer, tight, tight);
+    }
+    writer.print(sign);
+    writer.setNeedWhitespace(true);
+    call.operand(call.operandCount() - 1).unparse(writer, tight, tight);
+    writer.endList(frame);
+    return true;
   }
 
   /**
@@ -617,6 +654,20 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      // DuckDB's ^ is a power; its exclusive or is a function, XOR(a, b).
+      if (call.getOperator() == ChalkOperatorTable.BITXOR) {
+        SqlWriter.Frame frame = writer.startFunCall("XOR");
+        for (SqlNode operand : call.getOperandList()) {
+          writer.sep(",");
+          operand.unparse(writer, 0, 0);
+        }
+        writer.endFunCall(frame);
+        return;
+      }
+      if (unparseBits(writer, call, "")) {
+        return;
+      }
+
       if (call.getOperator() == INTEGER_DIVIDE) {
         SqlWriter.Frame frame = writer.startList("(", ")");
         SqlSyntax.BINARY.unparse(writer, INTEGER_DIVIDE, call, 0, 0);
@@ -705,6 +756,10 @@ public final class ChalkSqlDialects {
         return;
       }
 
+      if (unparseBits(writer, call, "#")) {
+        return;
+      }
+
       if (isAffixTest(call)) {
         SqlCall like =
             SqlStdOperatorTable.LIKE.createCall(
@@ -777,6 +832,13 @@ public final class ChalkSqlDialects {
    * that ask whether a dialect is MySQL's still see it as one.
    */
   public static final class MySql extends org.apache.calcite.sql.dialect.MysqlSqlDialect {
+    private static final java.util.Set<org.apache.calcite.sql.SqlOperator> BITWISE =
+        java.util.Set.of(
+            ChalkOperatorTable.BITAND,
+            ChalkOperatorTable.BITOR,
+            ChalkOperatorTable.BITXOR,
+            ChalkOperatorTable.BITNOT);
+
     public MySql(Context context) {
       super(context);
     }
@@ -796,6 +858,16 @@ public final class ChalkSqlDialects {
      */
     @Override
     public void unparseCall(SqlWriter writer, SqlCall call, int leftPrec, int rightPrec) {
+      if (BITWISE.contains(call.getOperator())) {
+        // MySQL computes in an unsigned 64 bits, where BITNOT(0) is 18446744073709551615.
+        SqlWriter.Frame cast = writer.startFunCall("CAST");
+        unparseBits(writer, call, "^");
+        writer.sep("AS");
+        writer.literal("SIGNED");
+        writer.endFunCall(cast);
+        return;
+      }
+
       if (call.getOperator() == SqlStdOperatorTable.CONCAT) {
         java.util.List<SqlNode> parts = new java.util.ArrayList<>();
         concatenated(call, parts);

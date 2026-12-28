@@ -42,6 +42,7 @@ public static class PlanValidator
         FunctionId.IsDistinctFrom, FunctionId.IsNotDistinctFrom,
         FunctionId.Add, FunctionId.Subtract, FunctionId.Multiply, FunctionId.Divide,
         FunctionId.Modulus, FunctionId.Power,
+        FunctionId.BitAnd, FunctionId.BitOr, FunctionId.BitXor,
         FunctionId.Nullif, FunctionId.Coalesce,
     ];
 
@@ -53,6 +54,7 @@ public static class PlanValidator
     [
         FunctionId.Add, FunctionId.Subtract, FunctionId.Multiply, FunctionId.Divide,
         FunctionId.Modulus,
+        FunctionId.BitAnd, FunctionId.BitOr, FunctionId.BitXor,
     ];
 
     private sealed class Validation(Plan plan, PlanValidationOptions options)
@@ -2378,8 +2380,34 @@ public static class PlanValidator
                 RequireKind(call.Args[0], TypeKind.Bool, $"{path}.args[0]");
             }
 
+            if (call.Function is FunctionId.BitAnd or FunctionId.BitOr or FunctionId.BitXor or FunctionId.BitNot)
+            {
+                CheckBitwise(call, path, expr.Type);
+            }
+
             RefuseComposite(expr.Type, path, $"the result of {call.Function}");
             CheckHomogeneity(call, path, expr.Type);
+        }
+
+        /// <summary>A bitwise function's arguments: two integers, or one for BIT_NOT, and an integer's result (D434).</summary>
+        private static void CheckBitwise(ScalarCall call, string path, Type? declared)
+        {
+            var count = call.Function == FunctionId.BitNot ? 1 : 2;
+            if (call.Args.Count != count)
+            {
+                throw Invalid("I-IR-4", path, $"{call.Function} takes {count} argument{(count == 1 ? "" : "s")}; found {call.Args.Count}");
+            }
+
+            foreach (var type in call.Args.Select(a => a.Type).Append(declared))
+            {
+                if (type is null || !IrTypes.IsInteger(type.Kind) || type.Kind != call.Args[0].Type.Kind)
+                {
+                    throw Invalid(
+                        "I-IR-2",
+                        path,
+                        $"{call.Function} takes integers of one kind and answers in it; found {(type is null ? "no type" : IrTypes.Describe(type))}");
+                }
+            }
         }
 
         /// <summary>A set operation as SQL spells it, for a refusal.</summary>
@@ -2409,6 +2437,7 @@ public static class PlanValidator
                 or FunctionId.RowGe => "compared",
             FunctionId.Add or FunctionId.Subtract or FunctionId.Multiply or FunctionId.Divide
                 or FunctionId.Modulus or FunctionId.Negate or FunctionId.Abs or FunctionId.Power
+                or FunctionId.BitAnd or FunctionId.BitOr or FunctionId.BitXor or FunctionId.BitNot
                 => "an arithmetic operand",
             _ => $"an argument of {function}",
         };

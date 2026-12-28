@@ -56,6 +56,9 @@ internal static class KernelRegistry
                 or FunctionId.Ceil or FunctionId.Round or FunctionId.Truncate or FunctionId.Sign =>
                 Unary(call, result, compile),
 
+            FunctionId.BitAnd or FunctionId.BitOr or FunctionId.BitXor or FunctionId.BitNot =>
+                Bitwise(call, result, compile),
+
             // F308: over FP64, whatever numeric kind the operand is, following IEEE 754 as division does.
             FunctionId.Ln => Transcendental<LnOp>(call, result, compile),
             FunctionId.Log10 => Transcendental<Log10Op>(call, result, compile),
@@ -399,6 +402,32 @@ internal static class KernelRegistry
         }
 
         return new TemporalIntervalExpr(result, temporal, interval, subtract);
+    }
+
+    /// <summary>BITAND, BITOR, BITXOR and BITNOT over the integer kinds, both operands of the result's (D434).</summary>
+    private static IVectorExpr Bitwise(ScalarCall call, ChalkType result, Func<Expr, IVectorExpr> compile)
+    {
+        var operands = Map(call.Args, compile);
+        return ColumnKinds.Of(result) switch
+        {
+            ColumnKind.Int8 => Make<sbyte>(call.Function, result, operands),
+            ColumnKind.Int16 => Make<short>(call.Function, result, operands),
+            ColumnKind.Int32 => Make<int>(call.Function, result, operands),
+            ColumnKind.Int64 => Make<long>(call.Function, result, operands),
+            _ => throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction,
+                $"{call.Function}({string.Join(", ", operands.Select(o => o.Type))})",
+                "The bitwise functions are defined for the integer kinds only."),
+        };
+
+        static IVectorExpr Make<T>(FunctionId function, ChalkType result, IVectorExpr[] operands)
+            where T : unmanaged, System.Numerics.IBinaryInteger<T> => function switch
+            {
+                FunctionId.BitAnd => new BinaryNumericExpr<T, BitAndOp<T>>(result, operands[0], operands[1]),
+                FunctionId.BitOr => new BinaryNumericExpr<T, BitOrOp<T>>(result, operands[0], operands[1]),
+                FunctionId.BitXor => new BinaryNumericExpr<T, BitXorOp<T>>(result, operands[0], operands[1]),
+                _ => new UnaryNumericExpr<T, BitNotOp<T>>(result, operands[0]),
+            };
     }
 
     /// <summary>

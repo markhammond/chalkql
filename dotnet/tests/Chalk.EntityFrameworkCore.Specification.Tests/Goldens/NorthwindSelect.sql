@@ -701,7 +701,7 @@ FROM (
     FETCH FIRST @p ROWS ONLY
 ) AS "o0"
 CROSS JOIN (
-    SELECT "e"."EmployeeID", "e"."City", "e"."Country", "e"."FirstName", "e"."ReportsTo", "e"."Title", "e"."EmployeeID" ^ 2 AS "Square"
+    SELECT "e"."EmployeeID", "e"."City", "e"."Country", "e"."FirstName", "e"."ReportsTo", "e"."Title", BITXOR("e"."EmployeeID", 2) AS "Square"
     FROM "Employees" AS "e"
     ORDER BY "e"."EmployeeID"
     FETCH FIRST 2 ROWS ONLY
