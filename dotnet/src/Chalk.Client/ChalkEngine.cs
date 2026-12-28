@@ -2688,6 +2688,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
 
     internal ExecutionSettings Settings => _settings;
 
+    /// <summary>What the engine was made with, for an engine made beside it on the same planner.</summary>
+    internal ChalkEngineOptions Options => _options;
+
     /// <summary>
     /// The engine's own pool of arenas: one is rented for every execution that brings neither an
     /// arena nor a pool of its own (<c>08-execution-arena.md</c> §2.1). Read-only — it is built from

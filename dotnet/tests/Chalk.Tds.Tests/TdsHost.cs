@@ -66,6 +66,32 @@ public sealed class TdsHost : IAsyncDisposable
         ChalkEngine engine, Func<TdsLoginAttempt, TdsLoginResult>? login = null, TimeSpan? loginTimeout = null, int port = 0) =>
         StartAsync((services, options) => services.AddChalkTds(engine, options), login, loginTimeout, port, contexts: false);
 
+    /// <summary>A host whose callers may read SQL Server's own tables.</summary>
+    internal static Task<TdsHost> StartWithSystemTablesAsync(
+        ChalkEngine engine, Func<TdsLoginAttempt, TdsLoginResult>? login = null, ChalkDataSourceOptions? dataSource = null, string? path = null)
+    {
+        var logins = new ConcurrentQueue<TdsLoginAttempt>();
+        return StartAsync(
+            (services, options) => services.AddChalkTds(engine, options),
+            new HostLogin(login ?? Default, logins).Alone,
+            null,
+            logins,
+            null,
+            path is null ? new IPEndPoint(IPAddress.Loopback, 0) : new UnixDomainSocketEndPoint(path),
+            [],
+            dataSource,
+            systemTables: true);
+    }
+
+    /// <summary>
+    /// Whether every host here has SQL Server's own tables, which <c>CHALK_TDS_SYSTEM_TABLES=1</c> asks for: how the whole
+    /// suite, and the JDBC driver's probes, are run with them and without.
+    /// </summary>
+    public static bool SystemTablesEverywhere { get; } = Environment.GetEnvironmentVariable("CHALK_TDS_SYSTEM_TABLES") == "1";
+
+    /// <summary>What answers the statements about SQL Server's own tables; null for a host that did not ask for them.</summary>
+    internal SystemEngines? SystemTables => _app.Services.GetRequiredService<TdsServer>().SystemTables;
+
     /// <summary>A host on a Unix socket at <paramref name="path"/>, whose folder the caller made for its user alone. No port is opened.</summary>
     public static Task<TdsHost> StartOnSocketAsync(ChalkEngine engine, string path)
     {
@@ -97,7 +123,8 @@ public sealed class TdsHost : IAsyncDisposable
         Func<TdsLoginAttempt, TdsLoginResult> login,
         ChalkDataSourceOptions dataSource,
         string? path = null,
-        Func<RequestContext?>? contextNow = null)
+        Func<RequestContext?>? contextNow = null,
+        bool systemTables = false)
     {
         var logins = new ConcurrentQueue<TdsLoginAttempt>();
         var module = new HostLogin(login, logins);
@@ -109,7 +136,8 @@ public sealed class TdsHost : IAsyncDisposable
             null,
             path is null ? new IPEndPoint(IPAddress.Loopback, 0) : new UnixDomainSocketEndPoint(path),
             [],
-            dataSource);
+            dataSource,
+            systemTables);
     }
 
     /// <summary>A host with the modules a deployment has, and the services they need.</summary>
@@ -162,7 +190,8 @@ public sealed class TdsHost : IAsyncDisposable
         TimeSpan? loginTimeout,
         EndPoint listenOn,
         IPNetwork[] balancers,
-        ChalkDataSourceOptions? dataSource = null)
+        ChalkDataSourceOptions? dataSource = null,
+        bool systemTables = false)
     {
         var certificate = Certificate();
         var log = new CapturedLog();
@@ -187,6 +216,7 @@ public sealed class TdsHost : IAsyncDisposable
             Authentication = authentication,
             ContextFor = contextFor,
             DataSource = dataSource,
+            SystemTables = systemTables || SystemTablesEverywhere,
         });
 
         var app = builder.Build();

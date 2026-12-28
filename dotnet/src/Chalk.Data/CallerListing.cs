@@ -118,8 +118,7 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
     private async Task<CallerTable?> ListAsync(RequestContext? context, SchemaDescriptor schema, TableDescriptor table, CancellationToken ct)
     {
         // Read off statements prepared for the canonical context, so callers who share those share this.
-        var key = new MemoKey(
-            dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, dataSource.Canonical(context)?.PlanKey ?? string.Empty, schema.Name, table.Name);
+        var key = new MemoKey(CallerRights.Of(dataSource, context), schema.Name, table.Name);
         if (_memo.TryGet(key, out var remembered))
         {
             return remembered;
@@ -226,7 +225,7 @@ internal sealed class CallerListing(ChalkDataSource dataSource, Action<string, s
             ? "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]"
             : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
-    private readonly record struct MemoKey(long Epoch, long ShapeEpoch, string Context, string Schema, string Table);
+    private readonly record struct MemoKey(CallerRights Rights, string Schema, string Table);
 
     /// <summary>The tables' answers, the least recently used forgotten first.</summary>
     private sealed class Memo(int capacity)

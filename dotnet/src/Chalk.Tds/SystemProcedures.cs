@@ -255,17 +255,8 @@ internal static class SystemProcedures
             .ToDictionary(t => (t.Schema, t.Name));
 
         var rows = new List<object?[]>();
-        var unnamed = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var relation in relations)
+        foreach (var (relation, name) in Named(relations))
         {
-            var name = relation.Name;
-            if (name.Length == 0)
-            {
-                var made = $"FK_{relation.From.Table}_{relation.To.Table}";
-                var count = unnamed[made] = unnamed.GetValueOrDefault(made) + 1;
-                name = count == 1 ? made : string.Create(CultureInfo.InvariantCulture, $"{made}_{count}");
-            }
-
             var parent = tables[relation.To];
             var key = parent.Keys.FirstOrDefault(k => k.Columns.Order(StringComparer.Ordinal).SequenceEqual(relation.ReferencedColumns.Order(StringComparer.Ordinal)));
             rows.AddRange(relation.Columns.Select((column, i) => new object?[]
@@ -291,6 +282,24 @@ internal static class SystemProcedures
                     .ThenBy(r => (short)r[8]!)
                     .ThenBy(r => (string)r[11]!, StringComparer.Ordinal),
             ]);
+    }
+
+    /// <summary>Each relation with its name: the host's, or one made from its two tables' names, and numbered from the second on.</summary>
+    public static IEnumerable<(CallerRelation Relation, string Name)> Named(IReadOnlyList<CallerRelation> relations)
+    {
+        var unnamed = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var relation in relations)
+        {
+            var name = relation.Name;
+            if (name.Length == 0)
+            {
+                var made = $"FK_{relation.From.Table}_{relation.To.Table}";
+                var count = unnamed[made] = unnamed.GetValueOrDefault(made) + 1;
+                name = count == 1 ? made : string.Create(CultureInfo.InvariantCulture, $"{made}_{count}");
+            }
+
+            yield return (relation, name);
+        }
     }
 
     /// <summary>
