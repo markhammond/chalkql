@@ -222,9 +222,9 @@ public sealed class ViewsUnderPolicyTests(SharedSidecar sidecar) : IDisposable
             _ => Counter,
         };
 
-        foreach (var (indexed, seed) in new[] { (false, 11), (false, 23), (true, 11), (true, 23) })
+        foreach (var (indexed, seed, threshold) in new[] { (false, 11, 0.0), (false, 23, 1.0), (true, 11, 0.0), (true, 23, 1.0) })
         {
-            var epochs = await RunAsync(sql, who, seed, planned, indexed ? seeking : 0, indexed);
+            var epochs = await RunAsync(sql, who, seed, planned, indexed ? seeking : 0, indexed, threshold);
             if (principal == nameof(Counter))
             {
                 // Team 1's group is pushed over the floor, under it and over it again: its total is
@@ -803,7 +803,7 @@ public sealed class ViewsUnderPolicyTests(SharedSidecar sidecar) : IDisposable
 
     /// <summary>Keeps the statement through 30 epochs, comparing it after each; returns what it gave at each.</summary>
     private async Task<List<Dictionary<string, object?[]>>> RunAsync(
-        string sql, TenancyPrincipal who, int seed, string? planned, int seeking, bool indexed)
+        string sql, TenancyPrincipal who, int seed, string? planned, int seeking, bool indexed, double threshold)
     {
         var epochs = new List<Dictionary<string, object?[]>>();
         var random = new Random(seed);
@@ -840,7 +840,7 @@ public sealed class ViewsUnderPolicyTests(SharedSidecar sidecar) : IDisposable
         }
 
         var source = Desk(Policy, [.. notes.Values], [.. grants.Values], [.. replies.Values], [.. visits.Values], indexed);
-        await using var engine = await EngineAsync(source);
+        await using var engine = await EngineAsync(source, threshold);
         var entitled = engine.WithEntitlements(new EntitlementsOptions());
         var statement = await entitled.PrepareAsync(sql, Policy.Bind(who), ct: Ct);
         if (planned is not null)
@@ -1276,9 +1276,16 @@ public sealed class ViewsUnderPolicyTests(SharedSidecar sidecar) : IDisposable
         return (Source(policy), policy);
     }
 
-    private async Task<ChalkEngine> EngineAsync(PocoSource source) =>
+    private async Task<ChalkEngine> EngineAsync(PocoSource source, double threshold = 0.5) =>
         await ChalkEngine.CreateAsync(
-            new ChalkEngineOptions { ContextId = ContextId, Sources = [source], Planner = sidecar.CreatePlanner() }, Ct);
+            new ChalkEngineOptions
+            {
+                ContextId = ContextId,
+                Sources = [source],
+                Planner = sidecar.CreatePlanner(),
+                Execution = new ExecutionOptions { SelectionCompactionThreshold = threshold },
+            },
+            Ct);
 
     /// <summary>
     /// Notes, kept by team, by patient within a team, by author and by a grant table along a path;

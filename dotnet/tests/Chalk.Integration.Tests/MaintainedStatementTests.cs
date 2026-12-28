@@ -333,9 +333,9 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         _ = name;
-        foreach (var seed in new[] { 3, 17 })
+        foreach (var (seed, threshold) in new[] { (3, 0.0), (17, 1.0) })
         {
-            await RunAsync(sql, key, seed);
+            await RunAsync(sql, key, seed, threshold: threshold);
         }
     }
 
@@ -358,9 +358,9 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         _ = name;
-        foreach (var seed in new[] { 7, 31 })
+        foreach (var (seed, threshold) in new[] { (7, 0.0), (31, 1.0) })
         {
-            await RunAsync(sql, [0], seed, planned: planned);
+            await RunAsync(sql, [0], seed, planned: planned, threshold: threshold);
         }
     }
 
@@ -425,12 +425,12 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         _ = name;
-        foreach (var seed in new[] { 5, 29 })
+        foreach (var (seed, threshold) in new[] { (5, 0.0), (29, 1.0) })
         {
             // A seek is chosen for a few left rows over many right ones; a hash join, or a whole as-of
             // join over a lookup, for many each side.
             var seek = planned.StartsWith("AsOfLookupJoin", StringComparison.Ordinal);
-            await RunAsync(sql, [0], seed, initial: seek ? 12 : 1_500, planned, marksAtStart: seek ? 4_000 : 0, tagged);
+            await RunAsync(sql, [0], seed, initial: seek ? 12 : 1_500, planned, marksAtStart: seek ? 4_000 : 0, tagged, threshold: threshold);
         }
     }
 
@@ -463,6 +463,11 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
         await RunAsync(sql, [0], 5, initial: 1_500, planned, marksAtStart: 0, tagged, refused: says);
     }
 
+    /// <summary>
+    /// Keeps the statement through 30 random epochs, comparing it with the statement after each; at a
+    /// <paramref name="threshold"/> of zero its filters hand on every batch whole with the rows they
+    /// kept listed, and at one they copy those rows (D62).
+    /// </summary>
     private async Task RunAsync(
         string sql,
         int[] key,
@@ -471,7 +476,8 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
         string? planned = null,
         int marksAtStart = 0,
         bool tagged = false,
-        string? refused = null)
+        string? refused = null,
+        double threshold = 0.5)
     {
         var random = new Random(seed);
         var trades = new List<Trade>();
@@ -535,6 +541,7 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
             Sources = [desk],
             Planner = sidecar.CreatePlanner(),
             Clock = "now",
+            Execution = new ExecutionOptions { SelectionCompactionThreshold = threshold },
         }, Ct);
         await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(now, TimeSpan.Zero)), Ct);
         var prepared = await engine.PrepareAsync(sql, ct: Ct);

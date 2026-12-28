@@ -80,9 +80,9 @@ public sealed class MaintainedWindowTests(SharedSidecar sidecar, ITestOutputHelp
     [MemberData(nameof(Windows))]
     public async Task A_maintained_window_gives_the_statements_rows(string what, string sql)
     {
-        foreach (var maintenance in new[] { ViewMaintenance.Incremental, ViewMaintenance.Recompute })
+        foreach (var (maintenance, threshold) in new[] { (ViewMaintenance.Incremental, 0.0), (ViewMaintenance.Recompute, 1.0) })
         {
-            var (engine, fills) = await DeskAsync();
+            var (engine, fills) = await DeskAsync(threshold: threshold);
             await using var _ = engine;
             await using var view = await engine.MaterializeAsync(sql, Options(maintenance), Ct);
             Assert.Equal(maintenance, view.Maintenance);
@@ -350,7 +350,8 @@ public sealed class MaintainedWindowTests(SharedSidecar sidecar, ITestOutputHelp
         [.. Enumerable.Range(from, count).Select(i => new Fill(
             i, i % Accounts, Open.AddMinutes(i / 2), (i * 37) % 11, i % 13 == 0 ? null : ((i * 7919) % 1000) / 7.0))];
 
-    private async Task<(ChalkEngine Engine, PocoTable<Fill> Fills)> DeskAsync(int rows = 1_000, DateTime? clock = null)
+    private async Task<(ChalkEngine Engine, PocoTable<Fill> Fills)> DeskAsync(
+        int rows = 1_000, DateTime? clock = null, double threshold = 0.5)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var source = new PocoSourceBuilder("desk")
@@ -359,7 +360,14 @@ public sealed class MaintainedWindowTests(SharedSidecar sidecar, ITestOutputHelp
             .AddTable("unkeyed", (IReadOnlyList<Unkeyed>)[.. Fills(0, 100).Select(f => new Unkeyed(f.Seq, f.Account, f.Ts, f.Qty))])
             .Build();
         var engine = await ChalkEngine.CreateAsync(
-            new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+            new ChalkEngineOptions
+            {
+                Sources = [source],
+                Planner = sidecar.CreatePlanner(),
+                Clock = "now",
+                Execution = new ExecutionOptions { SelectionCompactionThreshold = threshold },
+            },
+            Ct);
         await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(clock ?? Open, TimeSpan.Zero)), Ct);
         return (engine, fills);
     }

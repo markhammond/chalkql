@@ -43,9 +43,9 @@ public sealed class SeekingJoinTests(SharedSidecar sidecar)
         _ = name;
         foreach (var indexed in new[] { true, false })
         {
-            foreach (var seed in new[] { 5, 17 })
+            foreach (var (seed, threshold) in new[] { (5, 0.0), (17, 1.0) })
             {
-                await RunAsync(sql, indexed, seed);
+                await RunAsync(sql, indexed, seed, threshold);
             }
         }
     }
@@ -123,8 +123,12 @@ public sealed class SeekingJoinTests(SharedSidecar sidecar)
         Assert.Equal(await StatementAsync(desk, Sql), held);
     }
 
-    /// <summary>Keeps the statement through 40 random epochs, comparing it with the statement after each.</summary>
-    private async Task RunAsync(string sql, bool indexed, int seed)
+    /// <summary>
+    /// Keeps the statement through 40 random epochs, comparing it with the statement after each; at a
+    /// <paramref name="threshold"/> of zero its filters hand on every batch whole with the rows they
+    /// kept listed, and at one they copy those rows (D62).
+    /// </summary>
+    private async Task RunAsync(string sql, bool indexed, int seed, double threshold)
     {
         var random = new Random(seed);
         var items = new Dictionary<long, Item>();
@@ -140,7 +144,7 @@ public sealed class SeekingJoinTests(SharedSidecar sidecar)
             kinds[id] = new Kind(id, $"kind-{id}");
         }
 
-        await using var desk = await DeskAsync([.. items.Values], [.. kinds.Values], indexed);
+        await using var desk = await DeskAsync([.. items.Values], [.. kinds.Values], indexed, threshold);
         await using var maintained = await MaintainAsync(desk, sql);
         Assert.Equal(indexed, maintained.States.OfType<JoinSeekState>().Any());
         var held = new Dictionary<long, object?>();
@@ -308,7 +312,8 @@ public sealed class SeekingJoinTests(SharedSidecar sidecar)
     }
 
     /// <summary>Items under a policy that keeps the items above a floor, every one here, and kinds under none.</summary>
-    private async Task<Desk> DeskAsync(IReadOnlyList<Item> items, IReadOnlyList<Kind> kinds, bool indexed)
+    private async Task<Desk> DeskAsync(
+        IReadOnlyList<Item> items, IReadOnlyList<Kind> kinds, bool indexed, double threshold = 0.5)
     {
         var source = new PocoSourceBuilder("desk")
             .NamingPolicy(PocoNamingPolicy.SnakeCase)
@@ -325,7 +330,13 @@ public sealed class SeekingJoinTests(SharedSidecar sidecar)
             .AddTable("kinds", kinds, t => t.Keyed(x => x.Id))
             .Build();
         var engine = await ChalkEngine.CreateAsync(
-            new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner() }, Ct);
+            new ChalkEngineOptions
+            {
+                Sources = [source],
+                Planner = sidecar.CreatePlanner(),
+                Execution = new ExecutionOptions { SelectionCompactionThreshold = threshold },
+            },
+            Ct);
         return new Desk { Engine = engine, Entitled = engine.WithEntitlements(new EntitlementsOptions()), Source = source };
     }
 

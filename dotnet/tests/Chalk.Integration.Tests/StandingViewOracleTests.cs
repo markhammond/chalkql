@@ -45,11 +45,11 @@ public sealed class StandingViewOracleTests(SharedSidecar sidecar)
     private static readonly DateTime Open = new(2026, 10, 12, 9, 0, 0, DateTimeKind.Utc);
 
     [Theory]
-    [InlineData(ExecutionEngine.Vectorised, 11)]
-    [InlineData(ExecutionEngine.Vectorised, 23)]
-    [InlineData(ExecutionEngine.Reference, 37)]
-    public Task Every_epoch_the_readers_are_the_statement(ExecutionEngine executor, int seed) =>
-        EveryEpochAsync(executor, seed, ViewMaintenance.Recompute);
+    [InlineData(ExecutionEngine.Vectorised, 11, 0)]
+    [InlineData(ExecutionEngine.Vectorised, 23, 1)]
+    [InlineData(ExecutionEngine.Reference, 37, 0.5)]
+    public Task Every_epoch_the_readers_are_the_statement(ExecutionEngine executor, int seed, double threshold) =>
+        EveryEpochAsync(executor, seed, ViewMaintenance.Recompute, threshold);
 
     /// <summary>
     /// The same oracle over a view kept by incremental maintenance (D343, design 68 §9): its join, its
@@ -57,14 +57,15 @@ public sealed class StandingViewOracleTests(SharedSidecar sidecar)
     /// epoch the readers hold exactly what the statement returns.
     /// </summary>
     [Theory]
-    [InlineData(11)]
-    [InlineData(23)]
-    [InlineData(37)]
-    [InlineData(53)]
-    public Task Every_epoch_a_maintained_view_is_the_statement(int seed) =>
-        EveryEpochAsync(ExecutionEngine.Vectorised, seed, ViewMaintenance.Incremental);
+    [InlineData(11, 0)]
+    [InlineData(23, 1)]
+    [InlineData(37, 0)]
+    [InlineData(53, 1)]
+    public Task Every_epoch_a_maintained_view_is_the_statement(int seed, double threshold) =>
+        EveryEpochAsync(ExecutionEngine.Vectorised, seed, ViewMaintenance.Incremental, threshold);
 
-    private async Task EveryEpochAsync(ExecutionEngine executor, int seed, ViewMaintenance maintenance)
+    private async Task EveryEpochAsync(
+        ExecutionEngine executor, int seed, ViewMaintenance maintenance, double threshold)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var random = new Random(seed);
@@ -78,7 +79,7 @@ public sealed class StandingViewOracleTests(SharedSidecar sidecar)
             Sources = [desk],
             Planner = sidecar.CreatePlanner(),
             Clock = "now",
-            Execution = new ExecutionOptions { Engine = executor },
+            Execution = new ExecutionOptions { Engine = executor, SelectionCompactionThreshold = threshold },
         }, Ct);
 
         var now = Open;
