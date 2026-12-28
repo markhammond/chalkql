@@ -25,6 +25,11 @@ namespace Chalk.Tds.Tests;
 /// It listens on the port <c>CHALK_TDS_RECORD_PORT</c> names, 14330 without one, until a file named
 /// <c>stop</c> appears in the folder or <c>CHALK_TDS_RECORD_MINUTES</c> pass, 30 without it.
 /// </para>
+/// <para>
+/// <c>CHALK_TDS_RECORD_DATA=catalog</c> serves two schemas with keys, relations and indexes, and more rows than a
+/// tool shows at first, for a client that browses what there is. <c>CHALK_TDS_SYSTEM_TABLES=1</c> gives it SQL
+/// Server's own tables too.
+/// </para>
 /// </remarks>
 [Collection(SidecarCollection.Name)]
 public sealed class ClientRecorder(SharedSidecar sidecar)
@@ -45,12 +50,9 @@ public sealed class ClientRecorder(SharedSidecar sidecar)
         var stop = Path.Combine(folder!, "stop");
         File.Delete(stop);
 
-        var source = new PocoSourceBuilder("main")
-            .AddTable("trades", Trades(200), t => t.UniqueKey(x => x.Id))
-            .AddTable("currencies", Currencies, t => t.UniqueKey(x => x.Code))
-            .Build();
-        await using var engine = await ChalkEngine.CreateAsync(
-            new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner() }, Ct);
+        await using var engine = Environment.GetEnvironmentVariable("CHALK_TDS_RECORD_DATA") == "catalog"
+            ? await CatalogEngineAsync(sidecar, 1_000)
+            : await TradesAsync();
         await using var host = await TdsHost.StartAsync(
             engine,
             attempt =>
@@ -100,6 +102,15 @@ public sealed class ClientRecorder(SharedSidecar sidecar)
         }
 
         Append(requests, "stopped", File.Exists(stop) ? "asked to" : "time is up");
+    }
+
+    private async Task<ChalkEngine> TradesAsync()
+    {
+        var source = new PocoSourceBuilder("main")
+            .AddTable("trades", Trades(200), t => t.UniqueKey(x => x.Id))
+            .AddTable("currencies", Currencies, t => t.UniqueKey(x => x.Code))
+            .Build();
+        return await ChalkEngine.CreateAsync(new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner() }, Ct);
     }
 
     public sealed record Currency(string Code, string Name);
