@@ -132,9 +132,10 @@ internal sealed class UserScalarExpr : VectorExprBase
             _stableGeneration = context.Generation;
         }
 
-        if (Kind == ColumnKind.Composite)
+        if (Kind == ColumnKind.Composite || ColumnKinds.IsVariableLength(Kind))
         {
-            // D291: the one row a STABLE composite call answered, spread field by field.
+            // The one row a STABLE call answered: a composite's is spread field by field, and text and
+            // bytes have offsets to spread, which the copy of fixed lanes below does not.
             return Scratch.BroadcastRow(stable.FinishWritten(1), length, context.SelectionMask);
         }
 
