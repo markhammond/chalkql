@@ -193,18 +193,22 @@ class SqlServerParserTest {
   @ValueSource(
       strings = {
         "select top 10 percent [a] from [t]",
-        "select top (5) [a] from [t]",
+        "select top (5 + 1) [a] from [t]",
+        "select top ? [a] from [t]",
+        "select top (-5) [a] from [t]",
+        "select top (?, ?) [a] from [t]",
+        "select top () [a] from [t]",
+        "select top (5) with ties [a] from [t]",
+        "select top 5 with ties [a] from [t]",
         "select top (5) percent [a] from [t]",
         "select top -5 [a] from [t]",
         "select top 5.5 [a] from [t]",
         "select top from [t]",
         "select top, 5 from [t]",
-        "select distinct top (5) [a] from [t]",
-        "select all top (5) [a] from [t]",
         "select distinct top 5 percent [a] from [t]",
-        "select [x].[a] from (select top (5) [a] from [t]) as [x]",
+        "select [x].[a] from (select top (5) percent [a] from [t]) as [x]",
       })
-  void a_top_that_is_not_a_plain_count_is_refused(String sql) {
+  void a_top_that_is_not_a_count_of_rows_is_refused(String sql) {
     assertThatThrownBy(() -> parse(sql)).hasStackTraceContaining("TOP is read only as SELECT TOP and a number of rows");
   }
 
@@ -316,5 +320,93 @@ class SqlServerParserTest {
 
   private static String shape(SqlNode node) {
     return node.toSqlString(ANSI).getSql().replaceAll("(?s)_UTF-?8'|N'", "'").replaceAll("(?s)'(?:[^']|'')*'", "'…'");
+  }
+
+  @Test
+  void a_top_may_have_its_number_in_brackets() throws Exception {
+    assertThat(read("select top (5) [a] from [t]")).isEqualTo(read("select top 5 [a] from [t]"));
+    assertThat(read("select distinct top(5) [a] from [t]")).isEqualTo(read("select distinct top 5 [a] from [t]"));
+    assertThat(read("select [x].[a] from (select top (5) [a] from [t]) as [x]"))
+        .isEqualTo(read("select [x].[a] from (select top 5 [a] from [t]) as [x]"));
+  }
+
+  /**
+   * A parameter is known by its place in the text, and the limit is made after the query it belongs to: each
+   * keeps the number of the place it was written in.
+   */
+  @Test
+  void a_parameter_of_a_top_and_those_around_it_keep_their_places() throws Exception {
+    assertThat(places("select top (?) [a] from [t] where [b] = ? and [c] = ?")).isEqualTo("b=1 c=2 limit=0");
+    assertThat(places("select top (?) [a] from (select top (?) [a], [b], [c] from [t] where [d] = ?) as [x] where [b] = ? and [c] = ?"))
+        .isEqualTo("b=3 c=4 d=2 limit=0 limit=1");
+    assertThat(places("select [a] from [t] where [b] = ? and [a] in (select top (?) [a] from [u] where [c] = ? order by [a]) and [d] = ?"))
+        .isEqualTo("b=0 c=2 d=3 limit=1");
+    assertThat(places("select top 5 [a] from [t] where [b] = ? and [c] = ?")).isEqualTo("b=0 c=1");
+    assertThat(places("select top (?) [a] from [t] where [b] = '?' and [c] = ? -- ?")).isEqualTo("c=1 limit=0");
+  }
+
+  /** Each parameter's number, by the column it is compared with or as a limit. */
+  private static String places(String sql) throws SqlParseException {
+    java.util.List<String> found = new java.util.ArrayList<>();
+    parse(sql)
+        .accept(
+            new SqlBasicVisitor<Void>() {
+              @Override
+              public Void visit(org.apache.calcite.sql.SqlCall call) {
+                if (call instanceof org.apache.calcite.sql.SqlOrderBy limited
+                    && limited.fetch instanceof org.apache.calcite.sql.SqlDynamicParam limit) {
+                  found.add("limit=" + limit.getIndex());
+                } else if (call instanceof SqlSelect select
+                    && select.getFetch() instanceof org.apache.calcite.sql.SqlDynamicParam limit) {
+                  found.add("limit=" + limit.getIndex());
+                } else if (call.getKind() == org.apache.calcite.sql.SqlKind.EQUALS
+                    && call.operand(1) instanceof org.apache.calcite.sql.SqlDynamicParam value) {
+                  found.add(call.operand(0).toString() + "=" + value.getIndex());
+                }
+                return super.visit(call);
+              }
+            });
+    return String.join(" ", found.stream().distinct().sorted().toList());
+  }
+
+  /** ChalkQL takes no locks, so a client that asks for none has what it asks for. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "select [a] from [t] with (nolock) where [b] = 1",
+        "select [a] from [t] WITH(NOLOCK) where [b] = 1",
+        "select [a] from [t] with (readuncommitted) where [b] = 1",
+      })
+  void a_hint_to_take_no_lock_is_left_out(String sql) throws Exception {
+    assertThat(read(sql)).isEqualTo(read("select [a] from [t] where [b] = 1"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "select [a] from [t] with (updlock)",
+        "select [a] from [t] with (nolock, index(1))",
+        "select [a] from [t] with (nolock, updlock)",
+        "select [a] from [t] with (tablockx, holdlock)",
+      })
+  void another_hint_is_refused(String sql) {
+    assertThatThrownBy(() -> parse(sql)).hasStackTraceContaining("The one hint read after a table is WITH (NOLOCK)");
+  }
+
+  /** A driver's way of writing an outer join, which says nothing the join does not. */
+  @Test
+  void an_outer_join_between_braces_is_the_join() throws Exception {
+    assertThat(read("select 1 from {oj [t] left outer join [u] on [t].[a] = [u].[a]} where [b] = {d '2026-01-02'}"))
+        .isEqualTo(read("select 1 from [t] left outer join [u] on [t].[a] = [u].[a] where [b] = {d '2026-01-02'}"));
+    assertThat(read("select 1 from [s], {oj [t] left join ([u] left join [v] on [u].[a] = [v].[a]) on [t].[a] = [u].[a]}"))
+        .isEqualTo(read("select 1 from [s], [t] left join ([u] left join [v] on [u].[a] = [v].[a]) on [t].[a] = [u].[a]"));
+    assertThatThrownBy(() -> parse("select 1 from {oj [t] left join [u] on [t].[a] = [u].[a]"))
+        .hasStackTraceContaining("{oj has no } after it");
+    assertThatThrownBy(() -> parse("select 1 from [t] left join [u] on [t].[a] = [u].[a]}")).isInstanceOf(SqlParseException.class);
+  }
+
+  @Test
+  void both_ways_to_write_not_equal_are_one() throws Exception {
+    assertThat(read("select [a] from [t] where [a] != 1")).isEqualTo(read("select [a] from [t] where [a] <> 1"));
   }
 }

@@ -658,7 +658,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     private async Task<IReadOnlyList<Client.ParameterDescriptor>> ParametersOfAsync(string sql, CancellationToken ct)
     {
         await using var connection = Connect();
-        await using var command = new ChalkCommand(sql, connection) { CommandTimeout = StatementSeconds };
+        await using var command = Command(AfterSettings(sql, keep: false), connection);
         return await command.DescribeParametersAsync(ct).ConfigureAwait(false);
     }
 
@@ -671,8 +671,19 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         return connection;
     }
 
+    /// <summary>A command for a client's statement, whose names may begin with the database the client is connected to.</summary>
+    private ChalkCommand Command(string sql, ChalkConnection connection) => new(sql, connection)
+    {
+        CommandTimeout = StatementSeconds,
+        // Said only where the text has it, so that one plan serves clients that call the database different names.
+        Database = sql.Contains(_database, StringComparison.OrdinalIgnoreCase) ? _database : null,
+    };
+
     /// <summary>How long a statement may take, as a command counts it; 0 for no limit.</summary>
     private int StatementSeconds => server.Options.StatementTimeout is { } limit ? (int)Math.Max(1, Math.Ceiling(limit.TotalSeconds)) : 0;
+
+    /// <summary>Says that a result's count of rows is one, unless the client asked not to be told.</summary>
+    private ushort Counted => _settings.NoCount ? TdsWriter.DoneFinal : TdsWriter.DoneCount;
 
     /// <summary>Writes a result the endpoint made itself.</summary>
     private void WriteAnswer(CatalogAnswer answer, TdsWriter writer, bool inProcedure)
@@ -691,11 +702,11 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
 
             if (inProcedure)
             {
-                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), rows, token: 0xFF);
+                writer.Done((ushort)(TdsWriter.DoneMore | Counted), rows, token: 0xFF);
             }
             else
             {
-                writer.Done(TdsWriter.DoneCount, rows);
+                writer.Done(Counted, rows);
             }
         }
     }
@@ -706,7 +717,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         // What a statement gives, asked for without running it: its columns, and no rows.
         if (JdbcDriver.Described(sql) is { } described)
         {
-            await RunAsync(described, values, CommandBehavior.SchemaOnly, writer, inProcedure, ct).ConfigureAwait(false);
+            await RunAsync(AfterSettings(described, keep: false), values, CommandBehavior.SchemaOnly, writer, inProcedure, ct).ConfigureAwait(false);
             return;
         }
 
@@ -715,20 +726,87 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             server.Observe?.Invoke("statement", sql);
         }
 
-        if (_settings.Read(sql, _database) is { } change)
+        var before = _settings;
+        try
         {
-            Set(change, writer, inProcedure);
-            return;
+            sql = AfterSettings(sql, keep: true);
+            if (_settings.Read(sql, _database) is { } change)
+            {
+                Set(change, writer, inProcedure);
+                return;
+            }
+
+            // What there is, the endpoint answers itself, whichever way the client asks.
+            if (await CatalogAdapters.AnswerAsync(sql, values, Asking, ct).ConfigureAwait(false) is { } answer)
+            {
+                WriteAnswer(answer, writer, inProcedure);
+                return;
+            }
+
+            await RunAsync(sql, values, CommandBehavior.Default, writer, inProcedure, ct).ConfigureAwait(false);
+        }
+        catch (ChalkException unread) when (unread.Code == ChalkErrorCodes.SqlSyntax)
+        {
+            // A text SQL Server cannot read it runs no part of, the settings before the mistake included.
+            _settings = before;
+            throw;
+        }
+        finally
+        {
+            if (inProcedure)
+            {
+                // What a call sets, SQL Server puts back when the call ends.
+                _settings = before;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The statement in a text that begins with settings, as <c>SET NOCOUNT ON; SELECT 1</c> does, with nothing but
+    /// spaces where they were, so that a message still says where in the client's text something is. Each setting is
+    /// one this server takes, or the whole is refused.
+    /// </summary>
+    /// <param name="sql">What the client sent.</param>
+    /// <param name="keep">Whether the connection goes on with them, and not only the statement is wanted.</param>
+    private string AfterSettings(string sql, bool keep)
+    {
+        var settings = _settings;
+        var taken = new List<SessionSettings.Change>();
+        var begins = 0;
+        while (SessionSettings.Before(sql, begins) is { } leading)
+        {
+            var change = settings.Read(leading.Setting, _database)
+                ?? throw new TdsRefusal("A setting is not one this server takes, or not as it is written here.");
+            taken.Add(change);
+            settings = change.Settings;
+            begins = leading.Next;
         }
 
-        // What there is, the endpoint answers itself, whichever way the client asks.
-        if (await CatalogAdapters.AnswerAsync(sql, values, Asking, ct).ConfigureAwait(false) is { } answer)
+        if (begins > 0)
         {
-            WriteAnswer(answer, writer, inProcedure);
-            return;
+            sql = string.Create(sql.Length, (sql, begins), static (to, from) =>
+            {
+                from.sql.CopyTo(to);
+                foreach (ref var c in to[..from.begins])
+                {
+                    c = char.IsWhiteSpace(c) ? c : ' ';
+                }
+            });
         }
 
-        await RunAsync(sql, values, CommandBehavior.Default, writer, inProcedure, ct).ConfigureAwait(false);
+        if (keep)
+        {
+            taken.ForEach(Took);
+            _settings = settings;
+        }
+
+        return sql;
+    }
+
+    private void Took(SessionSettings.Change change)
+    {
+        server.Observe?.Invoke("setting", change.Name);
+        TdsErrors.Log.SettingRead(server.StatementLog, _subject, _connection!.Id, change.Name);
     }
 
     /// <summary>Goes on with the settings a statement leaves the connection with. It has no rows to give.</summary>
@@ -740,8 +818,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             throw new TdsRefusal("A setting is a statement of its own here. Send it as text to run, and not as a prepared statement or one with parameters.");
         }
 
-        server.Observe?.Invoke("setting", change.Name);
-        TdsErrors.Log.SettingRead(server.StatementLog, _subject, _connection!.Id, change.Name);
+        Took(change);
         _settings = change.Settings;
         writer.Done(TdsWriter.DoneFinal);
     }
@@ -756,7 +833,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         try
         {
             await using var connection = Connect();
-            await using var command = new ChalkCommand(sql, connection) { CommandTimeout = StatementSeconds };
+            await using var command = Command(sql, connection);
             // SQL Server converts a parameter from the type it was sent as, and only a conversion needs to know it: a
             // statement with none is planned once, however its numbers are sent.
             var converts = sql.Contains("CAST", StringComparison.OrdinalIgnoreCase) || sql.Contains("CONVERT", StringComparison.OrdinalIgnoreCase);
@@ -805,11 +882,11 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
 
             if (inProcedure)
             {
-                writer.Done((ushort)(TdsWriter.DoneMore | TdsWriter.DoneCount), rows, token: 0xFF);
+                writer.Done((ushort)(TdsWriter.DoneMore | Counted), rows, token: 0xFF);
             }
             else
             {
-                writer.Done(TdsWriter.DoneCount, rows);
+                writer.Done(Counted, rows);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

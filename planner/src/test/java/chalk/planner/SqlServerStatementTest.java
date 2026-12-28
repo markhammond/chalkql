@@ -551,6 +551,95 @@ class SqlServerStatementTest {
             plan(catalog, "SELECT tag FROM TABLE(second_tags('BTC'))", StatementDialect.CHALKQL, null));
   }
 
+  /** SQL Server's functions, each as what ChalkQL writes for it. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          isnull([c_nullable_string], 'none') ; COALESCE(c_nullable_string, CAST('none' AS VARCHAR))
+          isnull([c_i32], 2.7) ; COALESCE(c_i32, CAST(TRUNCATE(2.7) AS INTEGER))
+          isnull(null, 2.7) ; COALESCE(NULL, 2.7)
+          iif([c_i32] > 1, 'more', 'not') ; CASE WHEN c_i32 > 1 THEN 'more' ELSE 'not' END
+          charindex('a', [c_string]) ; POSITION('a' IN c_string)
+          charindex([c_string], 'abc') ; CASE WHEN CHAR_LENGTH(c_string) = 0 AND 'abc' IS NOT NULL THEN 0 ELSE POSITION(c_string IN 'abc') END
+          year([c_date]) ; EXTRACT(YEAR FROM c_date)
+          month([c_timestamp]) ; EXTRACT(MONTH FROM c_timestamp)
+          day([c_date]) ; EXTRACT(DAY FROM c_date)
+          datediff(day, [c_date], '2026-12-02') ; CAST(TIMESTAMPDIFF(DAY, CAST(c_date AS DATE), CAST(CAST('2026-12-02' AS TIMESTAMP(7)) AS DATE)) AS INTEGER)
+          datediff(month, [c_date], [c_timestamp]) ; CAST(TIMESTAMPDIFF(MONTH, FLOOR(CAST(c_date AS DATE) TO MONTH), FLOOR(CAST(c_timestamp AS DATE) TO MONTH)) AS INTEGER)
+          datediff(hh, [c_timestamp], [c_timestamp]) ; CAST(TIMESTAMPDIFF(HOUR, FLOOR(CAST(c_timestamp AS TIMESTAMP(7)) TO HOUR), FLOOR(CAST(c_timestamp AS TIMESTAMP(7)) TO HOUR)) AS INTEGER)
+          getdate() ; LOCALTIMESTAMP(3)
+          getutcdate() ; LOCALTIMESTAMP(3)
+          sysdatetime() ; LOCALTIMESTAMP(7)
+          try_convert(int, [c_string]) ; TRY_CAST(c_string AS INTEGER)
+          try_convert(int, [c_decimal]) ; TRY_CAST(TRUNCATE(c_decimal) AS INTEGER)
+          """)
+  void a_function_of_sql_servers_plans_as_what_it_means(String sqlServer, String chalkql) throws Exception {
+    same(TYPES, "select " + sqlServer + " as [v] from [all_types]", "SELECT " + chalkql + " AS v FROM all_types");
+  }
+
+  /** A row limit from a parameter is that parameter's, wherever the others are. */
+  @Test
+  void a_top_from_a_parameter_plans_as_the_limit_it_is() throws Exception {
+    assertThat(plan(TYPES, "select top (?) [c_i32] from [all_types] where [c_string] = ? and [c_i32] > ? order by [c_i32]", StatementDialect.SQL_SERVER, null))
+        .isEqualTo(
+            plan(TYPES, "SELECT c_i32 FROM all_types WHERE c_string = ? AND c_i32 > ? ORDER BY c_i32 LIMIT ?", StatementDialect.CHALKQL, null)
+                .replace("?0", "?a").replace("?1", "?2").replace("?a", "?1")
+                .replaceAll("fetch=\\[\\?2]", "fetch=[?0]"));
+  }
+
+  /** An order that an aggregate's rows would not have is refused where NULL could be in it. */
+  @Test
+  void a_list_in_an_order_that_can_hold_null_is_refused() throws Exception {
+    assertThatThrownBy(
+            () ->
+                plan(TYPES, "select string_agg([c_string], ',') within group (order by [c_nullable_string]) as [v] from [all_types]",
+                    StatementDialect.SQL_SERVER, null))
+        .hasStackTraceContaining("a key that can be NULL")
+        .hasStackTraceContaining("ISNULL");
+    same(
+        TYPES,
+        "select string_agg([c_string], ',') within group (order by [c_i32] desc) as [v] from [all_types]",
+        "SELECT LISTAGG(c_string, ',') WITHIN GROUP (ORDER BY c_i32 DESC) AS v FROM all_types");
+  }
+
+  private static String inDatabase(String database, String sql) throws Exception {
+    try (PlannerPipeline pipeline =
+        PlannerPipeline.create(
+            CORPUS.catalog(),
+            PushdownPolicy.full(),
+            SqlConformanceEnum.SQL_SERVER_2008,
+            StatementDialect.SQL_SERVER,
+            List.of(SqlLibrary.MSSQL),
+            JoinPolicy.DEFAULT,
+            BoundContext.EMPTY,
+            PolicyOptions.DEFAULTS)) {
+      pipeline.statementDatabase(database);
+      return pipeline.plan(sql, true).physicalPlanText().replaceAll(", id = \\d+", "");
+    }
+  }
+
+  /** The database a client is connected to may come before a schema, and no other may. */
+  @Test
+  void a_name_may_begin_with_the_database_it_is_in() throws Exception {
+    String schema = CORPUS.catalog().descriptor().getSchemas(0).getName();
+    String plain =
+        inDatabase("", "select [o].[o_orderkey] from [" + schema + "].[orders] as [o] where [o].[o_custkey] in (select [c_custkey] from [" + schema + "].[customer])");
+    String named =
+        "select [o].[o_orderkey] from [Desk].[" + schema + "].[orders] as [o] where [o].[o_custkey] in (select [c_custkey] from [desk].[" + schema + "].[customer])";
+
+    assertThat(inDatabase("desk", named)).isEqualTo(plain);
+    assertThat(inDatabase("desk", "select [desk].[" + schema + "].[orders].[o_orderkey] from [desk].[" + schema + "].[orders]"))
+        .isEqualTo(inDatabase("", "select [orders].[o_orderkey] from [" + schema + "].[orders]"));
+    // A database called what the schema is: one part is taken off, and not both.
+    assertThat(inDatabase(schema, "select [o_orderkey] from [" + schema + "].[" + schema + "].[orders]"))
+        .isEqualTo(inDatabase("", "select [o_orderkey] from [" + schema + "].[orders]"));
+    assertThatThrownBy(() -> inDatabase("other", named)).hasStackTraceContaining("not found");
+    assertThatThrownBy(() -> inDatabase("", named)).hasStackTraceContaining("not found");
+  }
+
   private static CatalogContext withRowPredicate(String predicate) {
     CatalogContext catalog = TenancyCatalogs.remote();
     chalk.ir.v1.Schema remote = catalog.getSchemas(1);

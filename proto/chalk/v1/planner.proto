@@ -533,6 +533,10 @@ message PlannerOptions {
   // whatever it says. Part of a client's plan-cache key, like `conformance`, and like it not part of
   // GetInfoResponse.planner_config_hash.
   string statement_dialect = 14;
+  // The database a statement may write before a schema, `[chalk].[main].[trades]`, for a dialect whose
+  // names can begin with one: "SQL_SERVER" alone. A name that begins with it is read without it, and
+  // one that begins with another is no table's. Empty means there is none to write.
+  string statement_database = 15;
   // Moved to `chalk.v1.EntitlementsOptions` in entitlements.proto, carried in
   // `PlanRequest.extensions`: the core options message names no entitlement type.
   reserved 8;

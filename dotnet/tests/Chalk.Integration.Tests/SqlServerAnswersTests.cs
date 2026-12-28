@@ -189,6 +189,70 @@ public sealed class SqlServerAnswersTests(SharedSidecar sidecar, SharedPostgres 
         Assert.Equal(["2"], await RowsAsync(engine, "SELECT id FROM lots WHERE id = CAST(@v AS int) AND price < @v", new { v = 2.7m }, fraction));
     }
 
+    /// <summary>SQL Server's own functions, over columns, so that a database under ChalkQL has its part in each answer.</summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task A_function_of_sql_servers_answers_as_there(string place)
+    {
+        await using var engine = await EngineAsync(place);
+        IEnumerable<int> Where(Func<Lot, bool> is_) => Lots.Where(is_).Select(l => l.Id);
+        IEnumerable<string> Each(Func<Lot, object?> value) => Lots.Select(l => $"{l.Id}|{Text(value(l))}");
+        static object? Place(string find, string? text, int from = 1) =>
+            text is null ? null : from > text.Length ? 0 : text.IndexOf(find, from - 1, StringComparison.Ordinal) + 1;
+
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE ISNULL(price, 0) = 0 ORDER BY id", Where(l => (l.Price ?? 0) == 0));
+        await SameAsync(engine, place, "SELECT id, ISNULL(sku, 'none') AS v FROM lots ORDER BY id", Each(l => l.Sku ?? "none"));
+        await SameAsync(engine, place, "SELECT id, ISNULL(CAST(price AS int), 2.7) AS v FROM lots ORDER BY id", Each(l => l.Price is { } p ? (long)decimal.Truncate(p) : 2L));
+        await SameAsync(engine, place, "SELECT id, IIF(price > 1, 'more', 'not') AS v FROM lots ORDER BY id", Each(l => l.Price > 1 ? "more" : "not"));
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE id != 3 AND id < 6 ORDER BY id", Where(l => l.Id != 3 && l.Id < 6));
+
+        await SameAsync(engine, place, "SELECT id, CHARINDEX('Y', sku) AS v FROM lots ORDER BY id", Each(l => Place("Y", l.Sku)));
+        await SameAsync(engine, place, "SELECT id, CHARINDEX('0', sku, 3) AS v FROM lots ORDER BY id", Each(l => Place("0", l.Sku, 3)));
+        await SameAsync(engine, place, "SELECT id, CHARINDEX('Y', sku, -1) AS v FROM lots ORDER BY id", Each(l => Place("Y", l.Sku)));
+        await SameAsync(engine, place, "SELECT id, CHARINDEX('', sku) AS v FROM lots ORDER BY id", Each(l => l.Sku is null ? null : 0));
+        await SameAsync(engine, place, "SELECT id, CHARINDEX(sku, 'x100%JPY') AS v FROM lots ORDER BY id", Each(l => l.Sku is null ? null : Place(l.Sku, "x100%JPY")));
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE CHARINDEX('0', sku) > 0 ORDER BY id", Where(l => l.Sku?.Contains('0') == true));
+
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(day, day, '2026-12-03') AS v FROM lots ORDER BY id", Each(l => new DateOnly(2026, 12, 3).DayNumber - l.Day?.DayNumber));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(month, day, '2026-12-31') AS v FROM lots ORDER BY id", Each(l => ((2026 - l.Day?.Year) * 12) + 12 - l.Day?.Month));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(year, '2025-01-01', day) AS v FROM lots ORDER BY id", Each(l => l.Day?.Year - 2025));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(quarter, day, '2026-12-31') AS v FROM lots ORDER BY id", Each(l => ((2026 - l.Day?.Year) * 4) + 3 - ((l.Day?.Month - 1) / 3)));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(day, at_time, '2026-12-03') AS v FROM lots ORDER BY id", Each(l => l.At is { } at ? new DateOnly(2026, 12, 3).DayNumber - DateOnly.FromDateTime(at).DayNumber : null));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(hour, at_time, '2026-12-03') AS v FROM lots ORDER BY id", Each(l => l.At is { } at ? Begun(new DateTime(2026, 12, 3), TimeSpan.TicksPerHour) - Begun(at, TimeSpan.TicksPerHour) : null));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(minute, at_time, '2026-12-02 10:12:00') AS v FROM lots ORDER BY id", Each(l => l.At is { } at ? Begun(new DateTime(2026, 12, 2, 10, 12, 0), TimeSpan.TicksPerMinute) - Begun(at, TimeSpan.TicksPerMinute) : null));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(second, at_time, '2026-12-02 10:11:13') AS v FROM lots ORDER BY id", Each(l => l.At is { } at ? Begun(new DateTime(2026, 12, 2, 10, 11, 13), TimeSpan.TicksPerSecond) - Begun(at, TimeSpan.TicksPerSecond) : null));
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE DATEDIFF(day, day, '2026-12-03') < 2 ORDER BY id", Where(l => l.Day >= new DateOnly(2026, 12, 2)));
+        await SameAsync(engine, place, "SELECT id, DATEDIFF(day, day, @to) AS v FROM lots ORDER BY id", Each(l => new DateOnly(2026, 12, 3).DayNumber - l.Day?.DayNumber), values: new { to = new DateTime(2026, 12, 3, 23, 0, 0) });
+
+        await SameAsync(engine, place, "SELECT id, DAY(day) AS d, MONTH(day) AS m, YEAR(day) AS y FROM lots ORDER BY id", Lots.Select(l => $"{l.Id}|{Text(l.Day?.Day)}|{Text(l.Day?.Month)}|{Text(l.Day?.Year)}"));
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE DAY(day) = 31 ORDER BY id", Where(l => l.Day?.Day == 31));
+        await SameAsync(engine, place, "SELECT id, DATEFROMPARTS(YEAR(day), MONTH(day), 1) AS v FROM lots ORDER BY id", Each(l => l.Day is { } d ? new DateOnly(d.Year, d.Month, 1) : null));
+
+        await SameAsync(engine, place, "SELECT id, TRY_CONVERT(int, sku) AS v FROM lots ORDER BY id", Each(l => l.Sku is "1000" ? 1000 : null));
+        await SameAsync(engine, place, "SELECT id, TRY_CONVERT(int, price) AS v FROM lots ORDER BY id", Each(l => l.Price is { } p ? (long)decimal.Truncate(p) : null));
+
+        await SameAsync(engine, place, "SELECT STRING_AGG(sku, ',') WITHIN GROUP (ORDER BY id DESC) AS v FROM lots", [string.Join(',', Lots.Reverse().Select(l => l.Sku).OfType<string>())]);
+        await SameAsync(engine, place, "SELECT id FROM lots WHERE day > GETDATE() AND id < 0", Array.Empty<int>());
+    }
+
+    private static long Begun(DateTime at, long unit) => at.Ticks / unit;
+
+    /// <summary>The number of rows in <c>TOP</c>, from a parameter that comes before the others in the text and is asked for after them.</summary>
+    [Theory]
+    [MemberData(nameof(Places))]
+    public async Task Top_takes_its_number_from_a_parameter(string place)
+    {
+        await using var engine = await EngineAsync(place);
+        await SameAsync(
+            engine, place, "SELECT TOP (@n) id FROM lots WHERE id > @from AND sku <> @not ORDER BY id",
+            Lots.Where(l => l.Id > 2 && l.Sku is not null and not "J[Y").Take(4).Select(l => l.Id), values: new { n = 4, from = 2, not = "J[Y" });
+        await SameAsync(
+            engine, place, "SELECT id FROM lots WHERE sku LIKE @like AND id IN (SELECT TOP (@n) id FROM lots WHERE price > @price ORDER BY id) ORDER BY id",
+            [1, 5, 6], values: new { like = "%", n = 4, price = 1m });
+        await SameAsync(engine, place, "SELECT TOP (2) id FROM lots ORDER BY id DESC", [14, 13]);
+        await SameAsync(engine, place, "SELECT TOP (@n) id FROM lots", Array.Empty<int>(), values: new { n = 0 });
+    }
+
     [Theory]
     [MemberData(nameof(Places))]
     public async Task Null_is_the_lowest_value_of_an_order(string place)

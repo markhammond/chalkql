@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.sql.SqlBasicCall;
@@ -25,7 +26,9 @@ import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlUnpivot;
 import org.apache.calcite.sql.SqlUnresolvedFunction;
+import org.apache.calcite.sql.SqlUtil;
 import org.apache.calcite.sql.SqlWindow;
+import org.apache.calcite.sql.fun.SqlCase;
 import org.apache.calcite.sql.fun.SqlCastFunction;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlMonotonicBinaryOperator;
@@ -49,7 +52,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * pattern, a number made whole ({@link SqlServerConversions}), and where NULL goes in an order.
  *
  * <p>The functions here are those Excel was recorded sending ({@code corpus/excel-sqlserver}), with the
- * other names SQL Server gives the same date parts. A function that is not here is refused by name,
+ * other names SQL Server gives the same date parts, and those a program written for SQL Server uses most. A function that is not here is refused by name,
  * by the validator or by this class: never read as something near it.
  */
 final class SqlServerForms extends SqlShuttle {
@@ -109,6 +112,13 @@ final class SqlServerForms extends SqlShuttle {
         }
       };
 
+  /** Whether the {@code CONVERT} that begins somewhere was written {@code TRY_CONVERT}. */
+  private final Predicate<SqlServerParser.At> tries;
+
+  SqlServerForms(Predicate<SqlServerParser.At> tries) {
+    this.tries = tries;
+  }
+
   private static boolean untyped(RelDataType type) {
     return type.getSqlTypeName() == SqlTypeName.NULL || type.getSqlTypeName() == SqlTypeName.UNKNOWN;
   }
@@ -128,20 +138,26 @@ final class SqlServerForms extends SqlShuttle {
     }
 
     if (visited.getOperator() == SqlLibraryOperators.MSSQL_CONVERT) {
-      return SqlServerConversions.read(converted(visited));
+      return SqlServerConversions.read(
+          converted(visited), tries.test(SqlServerParser.At.of(call.getParserPosition())));
     }
 
     if (visited.getOperator() instanceof SqlCastFunction) {
-      return SqlServerConversions.read(visited);
+      return SqlServerConversions.read(visited, false);
     }
 
     if (visited.getOperator() instanceof SqlJdbcFunctionCall
         && visited.getOperator().getName().equalsIgnoreCase("{fn CONVERT}")) {
-      return SqlServerConversions.read(escaped(visited));
+      return SqlServerConversions.read(escaped(visited), false);
     }
 
     if (SqlServerPatterns.isLike(visited)) {
       return SqlServerPatterns.read(visited, call.operand(1));
+    }
+
+    if (visited.getOperator() == SqlLibraryOperators.STRING_AGG && visited.operandCount() == 2) {
+      return SqlStdOperatorTable.LISTAGG.createCall(
+          visited.getFunctionQuantifier(), visited.getParserPosition(), visited.getOperandList());
     }
 
     return visited.getOperator() instanceof SqlUnresolvedFunction ? function(visited) : nullsLowest(visited);
@@ -165,6 +181,12 @@ final class SqlServerForms extends SqlShuttle {
 
     if (call instanceof SqlWindow window) {
       window.setOrderList(nullsLowest(window.getOrderList()));
+    }
+
+    if (call.getKind() == SqlKind.WITHIN_GROUP
+        && call.operand(0) instanceof SqlCall aggregate
+        && aggregate.getOperator() == SqlStdOperatorTable.LISTAGG) {
+      return call.getOperator().createCall(call.getParserPosition(), aggregate, nullsLowest((SqlNodeList) call.operand(1)));
     }
     return call;
   }
@@ -260,9 +282,102 @@ final class SqlServerForms extends SqlShuttle {
           SqlStdOperatorTable.EXTRACT.createCall(at, part(call, given.get(0)), given.get(1));
       case "dateadd/3" ->
           SqlStdOperatorTable.TIMESTAMP_ADD.createCall(at, step(call, given.get(0)), given.get(1), given.get(2));
+      case "datediff/3" -> dateDiff(call);
       case "datefromparts/3" -> dateFromParts(call);
+      case "year/1" -> extract(at, TimeUnit.YEAR, given.get(0));
+      case "month/1" -> extract(at, TimeUnit.MONTH, given.get(0));
+      case "day/1" -> extract(at, TimeUnit.DAY, given.get(0));
+      // ChalkQL has no time zone of its own, and its clock is UTC's: a SQL Server set to UTC.
+      case "getdate/0", "getutcdate/0" -> SqlStdOperatorTable.LOCALTIMESTAMP.createCall(at, number(3, at));
+      case "sysdatetime/0", "sysutcdatetime/0" -> SqlStdOperatorTable.LOCALTIMESTAMP.createCall(at, number(7, at));
+      case "isnull/2" -> isNull(call);
+      case "iif/3" ->
+          new SqlCase(at, null, SqlNodeList.of(given.get(0)), SqlNodeList.of(given.get(1)), given.get(2));
+      case "charindex/2" -> charIndex(at, given.get(0), given.get(1));
+      case "charindex/3" -> charIndex(at, given.get(0), given.get(1), given.get(2));
       default -> isConcat(call) ? joined(call) : call;
     };
+  }
+
+  /**
+   * {@code ISNULL}, whose answer has the type of its first argument, where {@code COALESCE}'s has one that
+   * holds both: {@code ISNULL(Lots, 2.5)} is 2.
+   */
+  private static SqlNode isNull(SqlCall call) {
+    SqlParserPos at = call.getParserPosition();
+    SqlNode value = call.operand(0);
+    SqlNode otherwise = call.operand(1);
+    return SqlStdOperatorTable.COALESCE.createCall(
+        at,
+        value,
+        value instanceof SqlDynamicParam || SqlUtil.isNullLiteral(value, false)
+            ? otherwise
+            : SqlServerConversions.likewise(otherwise, copy(value)));
+  }
+
+  /** Where {@code find} begins in {@code text}, counted from 1, or 0; and SQL Server finds no empty text. */
+  private static SqlNode charIndex(SqlParserPos at, SqlNode find, SqlNode text) {
+    SqlNode place = SqlStdOperatorTable.POSITION.createCall(at, find, text);
+    if (find instanceof SqlCharStringLiteral written && !written.getValueAs(String.class).isEmpty()) {
+      return place;
+    }
+
+    SqlNode nothing =
+        SqlStdOperatorTable.AND.createCall(
+            at,
+            SqlStdOperatorTable.EQUALS.createCall(at, length(at, copy(find)), number(0, at)),
+            SqlStdOperatorTable.IS_NOT_NULL.createCall(at, copy(text)));
+    return new SqlCase(at, null, SqlNodeList.of(nothing), SqlNodeList.of(number(0, at)), place);
+  }
+
+  /** The same from the character at {@code start} on, where one before the first is the first. */
+  private static SqlNode charIndex(SqlParserPos at, SqlNode find, SqlNode text, SqlNode start) {
+    SqlNode from = ChalkOperatorTable.GREATEST.createCall(at, start, number(1, at));
+    SqlNode place = charIndex(at, find, SqlStdOperatorTable.SUBSTRING.createCall(at, text, from));
+    SqlNode counted =
+        SqlStdOperatorTable.MINUS.createCall(
+            at, SqlStdOperatorTable.PLUS.createCall(at, copy(place), copy(from)), number(1, at));
+    return new SqlCase(
+        at,
+        null,
+        SqlNodeList.of(SqlStdOperatorTable.EQUALS.createCall(at, place, number(0, at))),
+        SqlNodeList.of(number(0, at)),
+        counted);
+  }
+
+  /**
+   * {@code DATEDIFF}: how many times the part changes on the way from one date to the other, which is not how
+   * much time is between them. From 23:59 to midnight is a day. SQL Server fails where that is past an int.
+   */
+  private static SqlNode dateDiff(SqlCall call) {
+    SqlParserPos at = call.getParserPosition();
+    SqlIntervalQualifier part = step(call, call.operand(0));
+    SqlNode count =
+        SqlStdOperatorTable.TIMESTAMP_DIFF.createCall(
+            at, part, begun(at, call.operand(1), part.getUnit()), begun(at, call.operand(2), part.getUnit()));
+    return cast(at, count, new SqlBasicTypeNameSpec(SqlTypeName.INTEGER, at));
+  }
+
+  /** When the {@code unit} that {@code date} is in began. */
+  private static SqlNode begun(SqlParserPos at, SqlNode date, TimeUnit unit) {
+    boolean clock = unit == TimeUnit.HOUR || unit == TimeUnit.MINUTE || unit == TimeUnit.SECOND;
+    // A text or a parameter may bring a time with its date, and a date alone is read from neither then.
+    SqlNode typed =
+        clock || date instanceof SqlCharStringLiteral || date instanceof SqlDynamicParam
+            ? cast(at, date, new SqlBasicTypeNameSpec(SqlTypeName.TIMESTAMP, 7, at))
+            : date;
+    if (!clock) {
+      typed = cast(at, typed, new SqlBasicTypeNameSpec(SqlTypeName.DATE, at));
+    }
+    return unit == TimeUnit.DAY ? typed : floor(at, typed, unit);
+  }
+
+  private static SqlNode cast(SqlParserPos at, SqlNode value, SqlBasicTypeNameSpec type) {
+    return SqlStdOperatorTable.CAST.createCall(at, value, new SqlDataTypeSpec(type, at));
+  }
+
+  private static SqlNode extract(SqlParserPos at, TimeUnit part, SqlNode date) {
+    return SqlStdOperatorTable.EXTRACT.createCall(at, new SqlIntervalQualifier(part, null, at), date);
   }
 
   private static SqlNode substring(SqlParserPos at, SqlNode text, SqlNode start, SqlNode length) {
@@ -337,7 +452,7 @@ final class SqlServerForms extends SqlShuttle {
       return plus(at, TimeUnit.MONTH, number(11, at), januarysLast);
     }
 
-    SqlNode end = argument(day, "DAY");
+    SqlNode end = extracted(day, TimeUnit.DAY);
     return same(date, extracted(month, TimeUnit.MONTH)) && end != null && same(date, argument(end, "EOMONTH"))
         ? plus(at, TimeUnit.MONTH, SqlStdOperatorTable.MINUS.createCall(at, month, number(1, at)), januarysLast)
         : null;

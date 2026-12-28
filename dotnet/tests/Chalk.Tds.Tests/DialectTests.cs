@@ -196,7 +196,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [Theory]
     [InlineData("select [Id] from [main].[trades]; select [Id] from [main].[trades]", "Encountered \";\"")]
     [InlineData("select top 10 percent [Id] from [main].[trades]", "TOP is read only as SELECT TOP and a number of rows")]
-    [InlineData("select top (5) [Id] from [main].[trades]", "TOP is read only as SELECT TOP and a number of rows")]
+    [InlineData("select top (5) percent [Id] from [main].[trades]", "TOP is read only as SELECT TOP and a number of rows")]
     public async Task What_is_not_read_is_refused(string sql, string says)
     {
         await using var engine = await EngineAsync(sidecar);
@@ -298,5 +298,146 @@ public sealed class DialectTests(SharedSidecar sidecar)
         }
 
         throw new InvalidOperationException($"the recorded statement '{name}' is not above the test's build output");
+    }
+
+    /// <summary>
+    /// <c>TOP</c> with its number in brackets, or a parameter there. The other parameters keep their values, those
+    /// before it in the text and those after it.
+    /// </summary>
+    [Fact]
+    public async Task Top_takes_a_number_in_brackets_or_a_parameter()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        async Task<IEnumerable<int>> Ids(string sql, params (string, object?)[] values) =>
+            (await host.QueryAsync(sql, values)).Select(row => Convert.ToInt32(row[0], CultureInfo.InvariantCulture));
+
+        Assert.Equal([1, 2, 3], await Ids("SELECT TOP (3) Id FROM trades ORDER BY Id"));
+        Assert.Equal([12, 11], await Ids("SELECT TOP(@n) Id FROM trades ORDER BY Id DESC", ("@n", 2)));
+        Assert.Equal([12, 11], await Ids("SELECT TOP(@n) Id FROM trades ORDER BY Id DESC", ("@n", 2L)));
+        Assert.Equal(2, (await Ids("SELECT TOP (@n) Id FROM trades", ("@n", 2))).Count());
+        Assert.Empty(await Ids("SELECT TOP (@n) Id FROM trades", ("@n", 0)));
+        Assert.Equal([5, 6], await Ids("SELECT TOP (@n) Id FROM trades WHERE Id > @from AND Id < @to ORDER BY Id", ("@from", 4), ("@to", 9), ("@n", 2)));
+        Assert.Equal(
+            [6, 7],
+            await Ids(
+                "SELECT Id FROM trades WHERE Id > @a AND Id IN (SELECT TOP (@n) Id FROM trades WHERE Id > @b ORDER BY Id) AND Id < @c ORDER BY Id",
+                ("@a", 5), ("@b", 4), ("@c", 11), ("@n", 3)));
+        // One parameter in two places is the same value in both.
+        Assert.Equal([3, 4], await Ids("SELECT TOP (@n) Id FROM trades WHERE Id > @n ORDER BY Id", ("@n", 2)));
+
+        foreach (var none in new object?[] { -1, null, 2.5m, "2" })
+        {
+            await Assert.ThrowsAsync<SqlException>(() => Ids("SELECT TOP (@n) Id FROM trades", ("@n", none)));
+        }
+
+        foreach (var sql in new[] { "SELECT TOP (2) PERCENT Id FROM trades", "SELECT TOP (2) WITH TIES Id FROM trades ORDER BY Qty", "SELECT TOP (1 + 1) Id FROM trades", "SELECT TOP @n Id FROM trades" })
+        {
+            var refused = await Assert.ThrowsAsync<SqlException>(() => Ids(sql, ("@n", 2)));
+            Assert.Contains("TOP is read only as", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A name may begin with the database the client is connected to, and with no other.</summary>
+    [Theory]
+    [InlineData("chalk")]
+    [InlineData("Sales Desk")]
+    [InlineData("main")]
+    public async Task A_name_may_begin_with_the_database(string database)
+    {
+        await using var engine = await CatalogEngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync(more: b => b.InitialCatalog = database);
+        var expected = await TdsHost.QueryAsync(connection, "SELECT * FROM main.currencies");
+        Assert.NotEmpty(expected);
+        var column = (await engine.PrepareAsync("SELECT * FROM main.currencies", ct: TestContext.Current.CancellationToken)).Columns[0].Name;
+
+        foreach (var sql in new[]
+        {
+            $"SELECT * FROM [{database}].[main].[currencies]",
+            $"SELECT * FROM [{database.ToUpperInvariant()}].[main].[currencies] AS c",
+            $"SELECT c.* FROM [{database}].[main].[currencies] c WITH (NOLOCK)",
+            $"SELECT * FROM (SELECT * FROM \"{database}\".main.currencies) AS c WHERE EXISTS (SELECT 1 FROM [{database}].main.currencies)",
+        })
+        {
+            Assert.Equal(expected.Count, (await TdsHost.QueryAsync(connection, sql)).Count);
+        }
+
+        Assert.Equal(
+            expected.Select(r => r[0]),
+            (await TdsHost.QueryAsync(connection, $"SELECT [{database}].[main].[currencies].[{column}] FROM [{database}].[main].[currencies]")).Select(r => r[0]));
+        Assert.NotEmpty(await TdsHost.QueryAsync(connection, $"SELECT * FROM [{database}].[main].[currencies] a JOIN [{database}].[main].[currencies] b ON a.[{column}] = b.[{column}]"));
+
+        foreach (var other in new[] { $"SELECT * FROM [other].[main].[currencies] WHERE '{database}' = '{database}'", "SELECT * FROM master.main.currencies", $"SELECT * FROM [{database}].[nowhere].[currencies]" })
+        {
+            var refused = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, other));
+            Assert.Contains("not found", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>What a program written for SQL Server puts in its statements, each with SQL Server's answer.</summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades WITH (NOLOCK) WHERE Id = 5", 5)]
+    [InlineData("SELECT t.Id FROM trades t WITH(NOLOCK) JOIN trades AS u WITH (READUNCOMMITTED) ON t.Id = u.Id WHERE t.Id = 5", 5)]
+    [InlineData("SELECT a.Id FROM {oj trades a LEFT OUTER JOIN trades b ON a.Id = b.Id AND b.Day > {d '2026-01-01'}} WHERE a.Id = 5", 5)]
+    [InlineData("SELECT COUNT(*) FROM trades WHERE Id != 5", 11L)]
+    [InlineData("SELECT ISNULL(CAST(NULL AS int), 2.7)", 2)]
+    [InlineData("SELECT ISNULL(SUM(Qty), 0) FROM trades WHERE Id > 100", 0L)]
+    [InlineData("SELECT ISNULL(Note, 'none') FROM trades WHERE Id = @null", "none")]
+    [InlineData("SELECT IIF(Id = 5, 'five', 'other') FROM trades WHERE Id = 5", "five")]
+    [InlineData("SELECT CHARINDEX('P', Symbol) FROM trades WHERE Id = 1", 2)]
+    [InlineData("SELECT CHARINDEX('b', 'abcabc', 3)", 5)]
+    [InlineData("SELECT CHARINDEX('', 'abc')", 0)]
+    [InlineData("SELECT DATEDIFF(day, '2026-12-31 23:59:59', '2027-01-01')", 1)]
+    [InlineData("SELECT DATEDIFF(year, '2027-01-01', '2026-12-31')", -1)]
+    [InlineData("SELECT DATEDIFF(hour, '2026-12-31 10:59:59', '2026-12-31 11:00:00')", 1)]
+    [InlineData("SELECT DAY(CONVERT(date, '2026-12-31'))", 31L)]
+    [InlineData("SELECT TRY_CONVERT(int, 'x')", null)]
+    [InlineData("SELECT TRY_CONVERT(int, '27')", 27)]
+    [InlineData("SELECT STRING_AGG(Symbol, '-') WITHIN GROUP (ORDER BY Id DESC) FROM trades WHERE Id < 3", "GBP-JPY")]
+    public async Task What_a_program_sends_sql_server_is_read(string sql, object? expected)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        var without = Trades(12).First(t => t.Note is null).Id;
+
+        Assert.Equal(expected, Assert.Single(await host.QueryAsync(sql, ("@null", without)))[0]);
+    }
+
+    /// <summary>
+    /// The clock a client asks for is the engine's, which is UTC: a SQL Server on a machine set to UTC. One statement
+    /// reads one time, however often it asks.
+    /// </summary>
+    [Fact]
+    public async Task The_time_is_the_engines()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        var before = DateTime.UtcNow.AddMilliseconds(-2);
+
+        var row = Assert.Single(await host.QueryAsync("SELECT GETDATE(), GETUTCDATE(), SYSDATETIME(), SYSUTCDATETIME(), CURRENT_TIMESTAMP"));
+
+        Assert.All(row, at => Assert.InRange((DateTime)at!, before, DateTime.UtcNow.AddMilliseconds(2)));
+        Assert.Equal(row[0], row[1]);
+        Assert.Equal(row[2], row[3]);
+        Assert.Equal(0, ((DateTime)row[0]!).Ticks % TimeSpan.TicksPerMillisecond);
+        Assert.Empty(await host.QueryAsync("SELECT Id FROM trades WHERE [At] > DATEADD(year, 100, GETDATE())"));
+    }
+
+    /// <summary>What would be answered otherwise than SQL Server does is refused, and says so.</summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades WITH (UPDLOCK)", "The one hint read after a table is WITH (NOLOCK)")]
+    [InlineData("SELECT Id FROM trades WITH (NOLOCK, INDEX(1))", "The one hint read after a table is WITH (NOLOCK)")]
+    [InlineData("SELECT DATEDIFF(week, Day, Day) FROM trades", "DATEDIFF is read with one of the parts")]
+    [InlineData("SELECT STRING_AGG(Symbol, ',') WITHIN GROUP (ORDER BY Note) FROM trades", "a key that can be NULL")]
+    [InlineData("SELECT DATEDIFF(second, '1900-01-01', '2026-12-02')", "The statement failed")] // past an int
+    public async Task What_would_be_answered_otherwise_is_refused(string sql, string says)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        var refused = await Assert.ThrowsAsync<SqlException>(() => host.QueryAsync(sql));
+
+        Assert.Contains(says, refused.Message, StringComparison.Ordinal);
     }
 }

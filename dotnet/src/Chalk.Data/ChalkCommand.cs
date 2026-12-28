@@ -130,6 +130,9 @@ public sealed class ChalkCommand : DbCommand
     /// </summary>
     internal bool KeepsStatement { get; init; } = true;
 
+    /// <summary>The database the statement may write before a schema, for an endpoint whose clients do; null for none.</summary>
+    internal string? Database { get; init; }
+
     /// <summary>
     /// Whether the statement this command last prepared or ran is totally ordered, and what leaves its order
     /// open (design 86, D385), when the data source prepares with
@@ -327,8 +330,13 @@ public sealed class ChalkCommand : DbCommand
     {
         var declared = DeclaredTypes.For(_text, Parameters, run.Source.Options.Prepare.Dialect);
         var preparedFor = run.PreparedFor;
-        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.PlanKey ?? string.Empty);
+        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.PlanKey ?? string.Empty, Database);
         var options = run.Source.Options.Prepare;
+        if (Database is not null)
+        {
+            options = options with { Database = Database };
+        }
+
         if (declared is not null)
         {
             options = options with { ParameterTypes = declared };

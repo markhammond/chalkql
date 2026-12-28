@@ -2838,6 +2838,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 VerbosePlanText = options.VerbosePlanText,
                 Conformance = options.Conformance,
                 Dialect = options.Dialect,
+                Database = options.Database,
                 Libraries = options.Libraries,
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,

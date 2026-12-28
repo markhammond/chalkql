@@ -2301,6 +2301,20 @@ SQL Server's answer, in process and from every database:
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
 | `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
 
+These forms of its own are read too:
+
+| SQL | What it means here |
+|---|---|
+| `TOP (10)`, `TOP (@n)` | The same as `TOP 10`. `PERCENT` and `WITH TIES` are refused |
+| `[chalk].[main].[trades]` | A name may begin with the database the connection named, and no other |
+| `WITH (NOLOCK)` | Accepted, and `READUNCOMMITTED` too: ChalkQL takes no locks. Any other hint is refused |
+| `SET NOCOUNT ON; SELECT â€¦` | Settings may come before a statement. They last for the connection, or for the one call when the statement has parameters |
+| `GETDATE()`, `SYSDATETIME()` | The time now in UTC, as on a SQL Server set to UTC. `GETUTCDATE()` and `SYSUTCDATETIME()` give the same |
+| `DATEDIFF(day, a, b)` | How many midnights are between them. Also by year, quarter, month, hour, minute and second. `week` is refused |
+| `ISNULL(a, b)` | `b` where `a` is `NULL`, converted to the type of `a` |
+| `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | `b` must be a value that is never `NULL`, such as `ISNULL(b, 0)` |
+| `YEAR`, `MONTH`, `DAY`, `IIF`, `CHARINDEX`, `TRY_CONVERT`, `!=` | As in SQL Server |
+
 What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between
 two `%` signs, and a pattern taken from a column.
 
@@ -2336,7 +2350,8 @@ try (Connection connection = DriverManager.getConnection(url, "alice", key)) { â
 | `lockTimeout` in the URL | Accepted and not applied: ChalkQL takes no locks. A database under it waits as your own connection pool says. Use `queryTimeout` to limit the whole statement |
 | `setString` for a UUID | Accepted as 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12, with hyphens, in either case |
 
-**Quote a name** as `"name"` or `[name]`. A statement may end in a semicolon, and holds one statement.
+**Quote a name** as `"name"` or `[name]`. A text holds one statement, with any settings before it, and may end in
+a semicolon.
 
 Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. Any other setting is refused by name. A
 pooled connection starts again without any.

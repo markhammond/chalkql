@@ -414,6 +414,9 @@ public sealed record PrepareOptions
     /// </summary>
     internal StatementDialect Dialect { get; init; }
 
+    /// <summary>The database the statement may write before a schema, as SQL Server's SQL does; null for none.</summary>
+    internal string? Database { get; init; }
+
     /// <summary>
     /// Which of Calcite's dialect function libraries this statement may call (D60). Empty — the
     /// default — is the standard operators alone; naming <see cref="SqlLibrary.Postgresql"/> is what

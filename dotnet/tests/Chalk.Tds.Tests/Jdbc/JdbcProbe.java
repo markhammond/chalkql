@@ -494,6 +494,13 @@ public final class JdbcProbe {
             "SELECT TOP 1 'Id' FROM 'main'.'trades' ORDER BY 'Id'".replace("'", connection.getMetaData().getIdentifierQuoteString()))));
         c.check("SELECT 1", () -> c.same("SELECT 1, as pools send to test a connection", List.of(1), query(connection, "SELECT 1")));
         c.check("no FROM", () -> c.same("SELECT GETDATE() is not null", false, query(connection, "SELECT GETDATE()").contains(null)));
+        c.check("settings before a query", () -> {
+          c.same("SET NOCOUNT ON; SELECT …", List.of(5), query(connection, "SET NOCOUNT ON; SELECT Id FROM trades WHERE Id = 5"));
+          c.same("SET NOCOUNT ON; SELECT … ?", List.of(5), bound(connection, "SET NOCOUNT ON; SELECT Id FROM trades WHERE Id = ?", s -> s.setInt(1, 5)));
+          try (PreparedStatement described = connection.prepareStatement("SET NOCOUNT ON; SELECT Id FROM trades WHERE Id = ?")) {
+            c.same("its columns", "Id", described.getMetaData().getColumnName(1));
+          }
+        });
         c.check("NOLOCK", () -> c.same("WITH (NOLOCK)", List.of(5), query(connection, "SELECT Id FROM trades WITH (NOLOCK) WHERE Id = 5")));
       }
     });

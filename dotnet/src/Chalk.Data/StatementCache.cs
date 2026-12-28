@@ -3,10 +3,11 @@ using Chalk.Client;
 namespace Chalk.Data;
 
 /// <summary>
-/// What a statement is prepared for: its text, the parameter types the command declared, and the
-/// context its plan was prepared under. Two commands with the same key share one plan.
+/// What a statement is prepared for: its text, the parameter types the command declared, the context its
+/// plan was prepared under, and the database its names may begin with. Two commands with the same key
+/// share one plan.
 /// </summary>
-internal readonly record struct StatementKey(string Sql, string Declared, string Context);
+internal readonly record struct StatementKey(string Sql, string Declared, string Context, string? Database = null);
 
 /// <summary>Whether a command found its statement held, prepared it, or prepared it again because it was stale.</summary>
 internal enum StatementOutcome

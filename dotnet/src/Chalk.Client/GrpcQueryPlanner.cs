@@ -356,6 +356,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
                 StatementDialect = request.Options.Dialect == StatementDialect.SqlServer ? "SQL_SERVER" : string.Empty,
+                StatementDatabase = request.Options.Database ?? string.Empty,
                 TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
             },
         };

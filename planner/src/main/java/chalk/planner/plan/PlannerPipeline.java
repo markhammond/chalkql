@@ -113,6 +113,9 @@ public final class PlannerPipeline implements AutoCloseable {
   /** Whose SQL the statement is written in: how its text is read, and nothing else's. */
   private final StatementDialect dialect;
 
+  /** The database a statement may write before a schema, or empty. */
+  private String statementDatabase = "";
+
   private final List<SqlLibrary> libraries;
   private final JoinPolicy joinPolicy;
 
@@ -681,6 +684,11 @@ public final class PlannerPipeline implements AutoCloseable {
       long validateMicros,
       long convertMicros) {}
 
+  /** Says which database a statement in SQL Server's SQL may write before a schema; empty for none. */
+  public void statementDatabase(String name) {
+    statementDatabase = name;
+  }
+
   /** Runs the whole pipeline. */
   public Result plan(String sql, boolean includePlanText)
       throws SqlParseException, ValidationException, RelConversionException {
@@ -741,6 +749,9 @@ public final class PlannerPipeline implements AutoCloseable {
       throws SqlParseException, ValidationException, RelConversionException {
     long t0 = System.nanoTime();
     SqlNode parsed = planner.parse(sql);
+    if (dialect == StatementDialect.SQL_SERVER && !statementDatabase.isEmpty()) {
+      SqlServerNames.withoutDatabase(parsed, statementDatabase);
+    }
 
     // Everything below assumes a query, and both parsers read statements that are none: an INSERT, and
     // under BABEL a CREATE TABLE or a BEGIN. Refused here by name (D259, F407, ADR 0039 §2).

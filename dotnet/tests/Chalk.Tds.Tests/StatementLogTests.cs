@@ -41,7 +41,7 @@ public sealed class StatementLogTests(SharedSidecar sidecar)
     [Theory]
     [InlineData("select [nope] from [main].[trades] where [Symbol] = 'ACME-4711'", "SqlValidation")]
     [InlineData("select from where [Symbol] = 'ACME-4711'", "SqlSyntax")]
-    [InlineData("select top (5) [Id] from [main].[trades] where [Symbol] = 'ACME-4711' 'BOLT-0815'", "SqlSyntax")]
+    [InlineData("select top (5) percent [Id] from [main].[trades] where [Symbol] = 'ACME-4711' 'BOLT-0815'", "SqlSyntax")]
     public async Task A_statement_that_fails_is_logged_with_its_code_and_no_value(string sql, string code)
     {
         await using var engine = await EngineAsync(sidecar);
@@ -97,6 +97,33 @@ public sealed class StatementLogTests(SharedSidecar sidecar)
         Assert.Contains("failed with ParameterBinding", lines[2], StringComparison.Ordinal);
         TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", lines));
         AssertHolds(host, none: ["ACME", "BOLT", "KESTREL", "[QZ", "QZ]"]);
+    }
+
+    /// <summary>
+    /// The forms a program writes, and what its settings and a parameter of <c>TOP</c> say: the statement is logged
+    /// without a value, and each setting by its name.
+    /// </summary>
+    [Fact]
+    public async Task What_a_program_writes_is_replaced_too()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        await TdsHost.QueryAsync(
+            connection,
+            "set nocount on; set rowcount 1234; select top (@rows) t.[Id], isnull(t.[Note], 'ACME-4711') as [n], iif(t.[Qty] = 90210, 'BOLT', 'KESTREL') as [i],"
+                + " charindex('ZEBRA', t.[Note]) as [c], datediff(day, '2031-07-19', t.[Day]) as [d], try_convert(int, '31337') as [t]"
+                + " from [chalk].[main].[trades] t with (nolock) where t.[Symbol] != @symbol and t.[At] < getdate() order by t.[Id]",
+            ("@rows", 5678), ("@symbol", "MANGO-0815"));
+        await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(connection, "set nocount on; select [nope] from [chalk].[main].[trades] with (nolock) where [Symbol] = 'ACME-4711'"));
+
+        var lines = Lines(host).Where(line => line.Contains("statement", StringComparison.Ordinal) || line.Contains("failed", StringComparison.Ordinal)).ToList();
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join("\n", Lines(host)));
+        Assert.Contains(lines, line => line.Contains("ran a statement", StringComparison.Ordinal) && line.Contains("trades", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Contains("failed with SqlValidation", StringComparison.Ordinal) && line.Contains("REDACTED", StringComparison.Ordinal));
+        AssertHolds(host, none: ["ACME", "4711", "90210", "BOLT", "KESTREL", "ZEBRA", "2031", "31337", "MANGO", "0815", "1234", "5678"]);
     }
 
     private static List<string> Lines(TdsHost host) => [.. host.Log.Lines.Where(l => l.Category == Category).Select(l => l.Text)];

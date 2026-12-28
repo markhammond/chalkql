@@ -146,11 +146,19 @@ public sealed class SettingsTests(SharedSidecar sidecar)
     [InlineData("SET CONCAT_NULL_YIELDS_NULL OFF", "CONCAT_NULL_YIELDS_NULL cannot be turned off")]
     [InlineData("SET ROWCOUNT -1", "ROWCOUNT takes a whole number of rows")]
     [InlineData("SET ROWCOUNT 2147483648", "ROWCOUNT takes a whole number of rows")]
-    [InlineData("SET ROWCOUNT 0; SELECT Id FROM trades", "SET ROWCOUNT is not one this server takes")]
+    [InlineData("SET ROWCOUNT 0; SET LANGUAGE French; SELECT Id FROM trades", "SET LANGUAGE is not one this server takes")]
+    [InlineData("SET ROWCOUNT 0 SET ROWCOUNT many SELECT Id FROM trades", "ROWCOUNT takes a whole number of rows")]
+    [InlineData("SET @a = (SELECT 1) SELECT Id FROM trades", "SET … is not one this server takes")]
+    [InlineData("SET; SELECT Id FROM trades", "A setting is not one this server takes")]
+    [InlineData("SET NOCOUNT ON; SET ROWCOUNT 0; SELECT 'secret", "")]
+    [InlineData("SET ROWCOUNT 0 /* SELECT Id FROM trades", "")]
+    [InlineData("SET NOCOUNT [ON; SELECT Id FROM trades", "")]
+    [InlineData("SET NOCOUNT ON; SELECT 1; SELECT 2", "")]
+    [InlineData("SET NOCOUNT ON; DELETE FROM trades", "")]
     [InlineData("SET LANGUAGE French", "SET LANGUAGE is not one this server takes")]
     [InlineData("SET 'a secret'", "SET … is not one this server takes")]
     [InlineData("USE master", "This server has one database, chalk")]
-    [InlineData("USE [chalk]; SELECT Id FROM trades", "This server has one database, chalk")]
+    [InlineData("USE [other]; SELECT Id FROM trades", "This server has one database, chalk")]
     public async Task What_cannot_be_kept_to_is_refused_by_name_and_changes_nothing(string sql, string says)
     {
         await using var engine = await EngineAsync(sidecar);
@@ -178,6 +186,71 @@ public sealed class SettingsTests(SharedSidecar sidecar)
 
         Assert.Contains("A setting is a statement of its own here", refused.Message, StringComparison.Ordinal);
         Assert.Equal(12, (await IdsAsync(connection, "SELECT Id FROM trades")).Count);
+    }
+
+    /// <summary>
+    /// A client may send its settings before a statement and in one text with it. They stay for the connection where
+    /// the text is a batch, and for the call alone where it is one, as SQL Server has it.
+    /// </summary>
+    [Theory]
+    [InlineData("SET NOCOUNT ON; SET ROWCOUNT 2; SELECT Id FROM trades ORDER BY Id")]
+    [InlineData("set nocount on set rowcount 2 select Id from trades order by Id")]
+    [InlineData("-- quietly\r\nSET NOCOUNT ON -- ; SELECT 1\r\n/* and\nfew */ SET ROWCOUNT 2 ;;\nWITH t AS (SELECT Id FROM trades) SELECT Id FROM t ORDER BY Id;")]
+    [InlineData("USE [chalk] SET ROWCOUNT 2 SELECT Id FROM trades WHERE Note IS NULL OR Note <> 'a; SET ROWCOUNT 0' ORDER BY Id")]
+    public async Task Settings_may_come_before_a_statement(string sql)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var batch = await host.OpenAsync();
+        await using var call = await host.OpenAsync();
+
+        Assert.Equal([1, 2], await IdsAsync(batch, sql));
+        Assert.Equal([1, 2], await IdsAsync(batch, "SELECT Id FROM trades ORDER BY Id"));
+
+        Assert.Equal([1, 2], await IdsAsync(call, sql, ("@unused", 1)));
+        await using var prepared = new SqlCommand(sql, call);
+        prepared.Parameters.Add("@unused", System.Data.SqlDbType.Int).Value = 1;
+        await prepared.PrepareAsync(Ct);
+        Assert.Equal([1, 2], (await TdsHost.QueryAsync(call, prepared)).Select(r => (int)r[0]!));
+        Assert.Equal(12, (await IdsAsync(call, "SELECT Id FROM trades")).Count);
+    }
+
+    /// <summary>A statement after settings is told of its mistakes where they are in the client's text.</summary>
+    [Fact]
+    public async Task A_message_says_where_in_the_whole_text_something_is()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        var refused = await Assert.ThrowsAsync<SqlException>(
+            () => TdsHost.QueryAsync(connection, "SET NOCOUNT ON;\nSET ROWCOUNT 2; SELECT Nothing\nFROM trades"));
+
+        Assert.Contains("line 2, column 24", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>A client that asked not to be told how many rows there were is not, and still gets them.</summary>
+    [Fact]
+    public async Task A_count_is_left_out_where_a_client_wants_none()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        var counts = 0;
+        await using var command = new SqlCommand("SELECT Id FROM trades", connection);
+        command.StatementCompleted += (_, _) => counts++;
+
+        Assert.Equal(12, (await TdsHost.QueryAsync(connection, command)).Count);
+        Assert.Equal(1, counts);
+
+        command.CommandText = "SET NOCOUNT ON; SELECT Id FROM trades";
+        Assert.Equal(12, (await TdsHost.QueryAsync(connection, command)).Count);
+        Assert.Equal(1, counts);
+
+        await SetAsync(connection, "SET NOCOUNT OFF");
+        command.CommandText = "SELECT Id FROM trades";
+        Assert.Equal(12, (await TdsHost.QueryAsync(connection, command)).Count);
+        Assert.Equal(2, counts);
     }
 
     /// <summary>A client may name the database it is in already, in any way a name is written.</summary>

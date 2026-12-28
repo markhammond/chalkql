@@ -14,6 +14,7 @@ import org.apache.calcite.sql.SqlBasicTypeNameSpec;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDynamicParam;
+import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
@@ -71,8 +72,12 @@ final class SqlServerConversions {
 
   private SqlServerConversions() {}
 
-  /** {@code call}, a {@code CAST}, a {@code TRY_CAST} or a {@code CONVERT}, with SQL Server's meaning. */
-  static SqlNode read(SqlCall call) {
+  /**
+   * {@code call}, a {@code CAST}, a {@code TRY_CAST} or a {@code CONVERT}, with SQL Server's meaning.
+   *
+   * @param tries whether a {@code CONVERT} was written {@code TRY_CONVERT}
+   */
+  static SqlNode read(SqlCall call, boolean tries) {
     boolean convert = call.getOperator() == SqlLibraryOperators.MSSQL_CONVERT;
     SqlNode value = call.operand(convert ? 1 : 0);
     if (!(call.operand(convert ? 0 : 1) instanceof SqlDataTypeSpec type)) {
@@ -80,7 +85,7 @@ final class SqlServerConversions {
     }
 
     int style = convert && call.operandCount() > 2 ? style(call.operand(2)) : 0;
-    SqlOperator cast = convert ? SqlStdOperatorTable.CAST : call.getOperator();
+    SqlOperator cast = tries ? SqlLibraryOperators.TRY_CAST : convert ? SqlStdOperatorTable.CAST : call.getOperator();
     if (style == 0 && !isWhole(type)) {
       return convert ? cast.createCall(call.getParserPosition(), value, type) : call;
     }
@@ -145,7 +150,7 @@ final class SqlServerConversions {
         new SqlBasicVisitor<Void>() {
           @Override
           public @Nullable Void visit(SqlCall call) {
-            if (call.getOperator() instanceof Unsettled) {
+            if (call.getOperator() instanceof Unsettled || call.getOperator() == LIKEWISE) {
               throw new IllegalStateException(
                   "the validator did not ask for the type of the conversion at " + call.getParserPosition());
             }
@@ -153,6 +158,31 @@ final class SqlServerConversions {
           }
         });
   }
+
+  /** {@code value} made the type of {@code other}, as SQL Server's {@code CAST} makes it. */
+  static SqlNode likewise(SqlNode value, SqlNode other) {
+    return LIKEWISE.createCall(value.getParserPosition(), value, other);
+  }
+
+  /** {@code CAST(value AS …)} the type of its second operand, until the validator says which that is. */
+  private static final SqlCastFunction LIKEWISE =
+      new SqlCastFunction("LIKEWISE", SqlKind.CAST) {
+        @Override
+        public RelDataType deriveType(SqlValidator validator, SqlValidatorScope scope, SqlCall call) {
+          RelDataType to = validator.deriveType(scope, call.operand(1));
+          SqlParserPos at = call.getParserPosition();
+          if (SqlTypeUtil.isExactNumeric(to) && !SqlTypeUtil.isDecimal(to)) {
+            SqlNode value = call.operand(0);
+            RelDataType from = validator.deriveType(scope, value);
+            if (SqlTypeUtil.isDecimal(from) || SqlTypeUtil.isApproximateNumeric(from)) {
+              call.setOperand(0, SqlStdOperatorTable.TRUNCATE.createCall(at, value));
+            }
+          }
+          call.setOperand(1, SqlTypeUtil.convertTypeToSpec(to).clone(at));
+          ((SqlBasicCall) call).setOperator(SqlStdOperatorTable.CAST);
+          return SqlStdOperatorTable.CAST.deriveType(validator, scope, call);
+        }
+      };
 
   /** A conversion before its operand's type is known. */
   private static final class Unsettled extends SqlCastFunction {

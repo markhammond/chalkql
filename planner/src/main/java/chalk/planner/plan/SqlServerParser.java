@@ -6,14 +6,16 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
-import org.apache.calcite.sql.SqlNumericLiteral;
 import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlSelect;
@@ -38,13 +40,17 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * ({@code corpus/excel-sqlserver}):
  *
  * <ul>
- *   <li>{@code SELECT TOP n} and {@code SELECT DISTINCT TOP n};
+ *   <li>{@code SELECT TOP n} and {@code SELECT DISTINCT TOP n}, with the number in brackets or not, and
+ *       {@code TOP (?)};
  *   <li>spellings the grammar has no production for, handed to it in one it has: {@code 0x1F}, {@code
  *       NCHAR(32)}, {@code DATEPART("yyyy", x)}, the types {@code datetime2} and {@code
  *       nvarchar(max)} in a {@code CONVERT}, and the name before a {@code PIVOT};
- *   <li>{@code %}, which is SQL Server's whatever level the request asked for;
+ *   <li>{@code %} and {@code !=}, which are SQL Server's whatever level the request asked for;
  *   <li>a name in double quotes, beside one in brackets: Microsoft's JDBC driver tells a program to
  *       quote names so;
+ *   <li>{@code WITH (NOLOCK)} after a table, which asks for what ChalkQL does anyway: it takes no locks;
+ *   <li>{@code {oj …}} around an outer join, which is how ODBC writes one;
+ *   <li>{@code TRY_CONVERT}, which is {@code CONVERT} with a NULL where that fails;
  *   <li>a semicolon at a statement's end. Another statement after it is refused, as before;
  *   <li>SQL Server's functions, which {@link SqlServerForms} writes as ChalkQL's.
  * </ul>
@@ -55,9 +61,12 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * {@code TOP n} straight after a {@code SELECT} is kept with that {@code SELECT}'s position, and
  * once the statement is parsed becomes the row limit of the query that began there.
  *
- * <p>Only a recorded form is read. {@code TOP} is a reserved word in SQL Server, so one that is not
+ * <p>A parameter in {@code TOP (?)} is the query's row limit, and the parser never meets it. It numbers
+ * the others without it, so each is given the number of its place in the text once more.
+ *
+ * <p>Only the forms above are read. {@code TOP} is a reserved word in SQL Server, so one that is not
  * quoted, after a {@code SELECT}, is never a column or a function. Every other form of it, {@code TOP
- * (n)} and {@code TOP n PERCENT} among them, is refused by name: the grammar would otherwise read
+ * n PERCENT} and {@code TOP n WITH TIES} among them, is refused by name: the grammar would otherwise read
  * some of them as a call or a column, and return rows nobody asked for.
  */
 final class SqlServerParser extends SqlParserImpl {
@@ -98,6 +107,11 @@ final class SqlServerParser extends SqlParserImpl {
           public boolean isPercentRemainderAllowed() {
             return true;
           }
+
+          @Override
+          public boolean isBangEqualAllowed() {
+            return true;
+          }
         });
   }
 
@@ -119,8 +133,32 @@ final class SqlServerParser extends SqlParserImpl {
 
   /** The parsed statement with its row limits in place and its functions ChalkQL's. */
   private SqlNode read(SqlNode parsed) {
-    SqlNode read = limited(parsed).accept(new SqlServerForms());
+    SqlNode read = limited(numbered(parsed)).accept(new SqlServerForms(tokens.tries::contains));
     return read == null ? parsed : read;
+  }
+
+  /** The parsed statement with each parameter's number its place in the text, where a {@code TOP} has one. */
+  private SqlNode numbered(SqlNode parsed) {
+    if (tokens.places.size() == tokens.parameters) {
+      return parsed;
+    }
+
+    SqlNode numbered =
+        parsed.accept(
+            new SqlShuttle() {
+              @Override
+              public SqlNode visit(SqlDynamicParam parameter) {
+                return new SqlDynamicParam(tokens.places.get(parameter.getIndex()), parameter.getParserPosition());
+              }
+
+              @Override
+              public @Nullable SqlNode visit(SqlCall call) {
+                return call instanceof SqlPivot || call instanceof SqlUnpivot
+                    ? SqlServerForms.pivoted(call, this)
+                    : super.visit(call);
+              }
+            });
+    return numbered == null ? parsed : numbered;
   }
 
   /** The parsed statement with each {@code TOP}'s number as its query's row limit. */
@@ -148,7 +186,12 @@ final class SqlServerParser extends SqlParserImpl {
     return refusal;
   }
 
-  private record At(int line, int column) {}
+  /** Where a token or a node begins. */
+  record At(int line, int column) {
+    static At of(SqlParserPos position) {
+      return new At(position.getLineNum(), position.getColumnNum());
+    }
+  }
 
   /** The statement's characters, with their positions. */
   private static final class Characters extends SimpleCharStream {
@@ -198,7 +241,20 @@ final class SqlServerParser extends SqlParserImpl {
 
   /** Calcite's own tokens, with SQL Server's spellings put in the grammar's. */
   private static final class Tokens extends SqlParserImplTokenManager {
-    final Map<At, SqlNumericLiteral> limits = new HashMap<>();
+    final Map<At, SqlNode> limits = new HashMap<>();
+
+    /** Where each {@code CONVERT} begins that was written {@code TRY_CONVERT}. */
+    final Set<At> tries = new HashSet<>();
+
+    /** For each parameter the parser meets, in order, how many come before it in the text. */
+    final List<Integer> places = new ArrayList<>();
+
+    /** How many parameters were read, a {@code TOP}'s among them. */
+    int parameters;
+
+    /** For each brace that is open, whether it was handed on: one around an outer join is not. */
+    private final Deque<Boolean> braces = new ArrayDeque<>();
+
     private final SqlParserImplTokenManager lexer;
 
     /** Read from the lexer and not looked at yet. */
@@ -228,6 +284,9 @@ final class SqlServerParser extends SqlParserImpl {
     @Override
     public Token getNextToken() {
       Token next = ready.isEmpty() ? read() : ready.poll();
+      if (next.kind == EOF && braces.contains(false)) {
+        throw refused(position(next, next), "{oj has no } after it");
+      }
       last = next.kind;
       return next;
     }
@@ -256,7 +315,35 @@ final class SqlServerParser extends SqlParserImpl {
         case UNSIGNED_INTEGER_LITERAL -> {
           return hexadecimal(next);
         }
-        case IDENTIFIER -> readPart(next);
+        case HOOK -> places.add(parameters++);
+        case IDENTIFIER -> {
+          if (is(next, "try_convert") && peek(0).kind == LPAREN) {
+            tries.add(new At(next.beginLine, next.beginColumn));
+            readType();
+            return token(CONVERT, "CONVERT", next, next);
+          }
+          readPart(next);
+        }
+        case WITH -> {
+          if (peek(0).kind == LPAREN) {
+            dropHint(next);
+            return read();
+          }
+        }
+        case LBRACE -> {
+          boolean joins = is(peek(0), "oj") && (last == FROM || last == COMMA);
+          braces.push(!joins);
+          if (joins) {
+            take();
+            return read();
+          }
+        }
+        case LBRACE_D, LBRACE_T, LBRACE_TS, LBRACE_FN -> braces.push(true);
+        case RBRACE -> {
+          if (!braces.isEmpty() && !braces.pop()) {
+            return read();
+          }
+        }
         case DAY -> {
           // A word SQL reserves, and the name of a function here.
           return peek(0).kind == LPAREN ? token(IDENTIFIER, next.image, next, next) : next;
@@ -285,7 +372,10 @@ final class SqlServerParser extends SqlParserImpl {
       return take();
     }
 
-    /** {@code SELECT [DISTINCT | ALL] TOP n}: the number is kept, and the two tokens are not handed on. */
+    /**
+     * {@code SELECT [DISTINCT | ALL] TOP n}, where the number may be in brackets and then may be a parameter:
+     * it is kept, and its tokens are not handed on.
+     */
     private void readTop(Token select) {
       int at = peek(0).kind == DISTINCT || peek(0).kind == ALL ? 1 : 0;
       Token top = peek(at);
@@ -293,17 +383,38 @@ final class SqlServerParser extends SqlParserImpl {
         return;
       }
 
-      Token count = peek(at + 1);
-      if (count.kind != UNSIGNED_INTEGER_LITERAL || is(peek(at + 2), "PERCENT")) {
+      boolean bracketed = peek(at + 1).kind == LPAREN;
+      Token count = peek(at + (bracketed ? 2 : 1));
+      int after = at + (bracketed ? 4 : 2);
+      if (!(count.kind == UNSIGNED_INTEGER_LITERAL || bracketed && count.kind == HOOK)
+          || bracketed && peek(at + 3).kind != RPAREN
+          || is(peek(after), "PERCENT")
+          || peek(after).kind == WITH) {
         throw refused(
             position(top, top),
-            "TOP is read only as SELECT TOP and a number of rows; to name a column, write [top]");
+            "TOP is read only as SELECT TOP and a number of rows, in brackets or not, or a parameter in brackets;"
+                + " to name a column, write [top]");
       }
 
+      SqlParserPos position = position(count, count);
       limits.put(
           new At(select.beginLine, select.beginColumn),
-          SqlLiteral.createExactNumeric(count.image, position(count, count)));
-      ahead.subList(at, at + 2).clear();
+          count.kind == HOOK
+              ? new SqlDynamicParam(parameters++, position)
+              : SqlLiteral.createExactNumeric(count.image, position));
+      ahead.subList(at, after).clear();
+    }
+
+    /**
+     * {@code WITH (NOLOCK)}: what SQL Server is to do about locks. Nothing after a table is written {@code
+     * WITH (} otherwise, and any other hint is refused: it may say which rows are read.
+     */
+    private void dropHint(Token with) {
+      if (!(is(peek(1), "NOLOCK") || is(peek(1), "READUNCOMMITTED")) || peek(2).kind != RPAREN) {
+        throw refused(
+            position(with, peek(1)), "The one hint read after a table is WITH (NOLOCK): ChalkQL takes no locks");
+      }
+      ahead.subList(0, 3).clear();
     }
 
     /** {@code CONVERT(datetime2, …} and {@code CONVERT(nvarchar(max), …}, each type in the grammar's name. */
@@ -365,7 +476,7 @@ final class SqlServerParser extends SqlParserImpl {
 
     /** {@code DATEPART("yyyy", …} or {@code DATEPART(year, …}: the part's name, handed on as text. */
     private void readPart(Token function) {
-      if (!(is(function, "datepart") || is(function, "dateadd")) || peek(0).kind != LPAREN) {
+      if (!(is(function, "datepart") || is(function, "dateadd") || is(function, "datediff")) || peek(0).kind != LPAREN) {
         return;
       }
 
@@ -418,9 +529,9 @@ final class SqlServerParser extends SqlParserImpl {
 
   /** Puts each number on the query that began at its {@code SELECT}. */
   private static final class Limiting extends SqlShuttle {
-    final Map<At, SqlNumericLiteral> left;
+    final Map<At, SqlNode> left;
 
-    Limiting(Map<At, SqlNumericLiteral> limits) {
+    Limiting(Map<At, SqlNode> limits) {
       this.left = new HashMap<>(limits);
     }
 
@@ -432,7 +543,7 @@ final class SqlServerParser extends SqlParserImpl {
 
       if (call instanceof SqlOrderBy ordered) {
         // TOP takes the first rows of the query's order, so with an ORDER BY the limit goes there.
-        SqlNumericLiteral limit = take(selectOf(ordered.query));
+        SqlNode limit = take(selectOf(ordered.query));
         if (limit != null && (ordered.offset != null || ordered.fetch != null)) {
           throw refused(
               limit.getParserPosition(), "TOP and OFFSET or FETCH are two limits on one query: give one");
@@ -444,7 +555,7 @@ final class SqlServerParser extends SqlParserImpl {
             : visited;
       }
 
-      SqlNumericLiteral limit = call instanceof SqlSelect select ? take(select) : null;
+      SqlNode limit = call instanceof SqlSelect select ? take(select) : null;
       SqlNode visited = super.visit(call);
       if (limit != null && visited instanceof SqlSelect select) {
         select.setFetch(limit);
@@ -452,11 +563,10 @@ final class SqlServerParser extends SqlParserImpl {
       return visited;
     }
 
-    private @Nullable SqlNumericLiteral take(@Nullable SqlSelect select) {
+    private @Nullable SqlNode take(@Nullable SqlSelect select) {
       return select == null
           ? null
-          : left.remove(
-              new At(select.getParserPosition().getLineNum(), select.getParserPosition().getColumnNum()));
+          : left.remove(At.of(select.getParserPosition()));
     }
 
     /** The query an ORDER BY orders, when it is one SELECT and not a set operation over several. */

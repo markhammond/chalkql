@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Chalk.Tds;
 
@@ -25,10 +26,71 @@ namespace Chalk.Tds;
 /// level, <c>READ COMMITTED</c>, promises no more than that. A level that does promise more is refused.
 /// </para>
 /// </remarks>
-internal sealed record SessionSettings
+internal sealed partial record SessionSettings
 {
     /// <summary>The most rows a statement gives, as <c>SET ROWCOUNT</c> says; null for every row.</summary>
     public int? RowLimit { get; private init; }
+
+    /// <summary>Whether the client asked, with <c>SET NOCOUNT ON</c>, not to be told how many rows a statement gave.</summary>
+    public bool NoCount { get; private init; }
+
+    /// <summary>A setting in a client's text, without its comments, and where the statement after it begins.</summary>
+    public readonly record struct Leading(string Setting, int Next);
+
+    /// <summary>
+    /// The setting that begins at <paramref name="start"/> of <paramref name="sql"/> where a statement follows it, as
+    /// in <c>SET NOCOUNT ON; SELECT 1</c>; null when none begins there, or nothing follows. SQL Server needs no
+    /// semicolon between two statements, so a word that begins one ends the other too.
+    /// </summary>
+    public static Leading? Before(string sql, int start)
+    {
+        var setting = new System.Text.StringBuilder();
+        var words = 0;
+        var ended = false;
+        for (var part = Parts().Match(sql, start); part.Success; part = part.NextMatch())
+        {
+            var text = part.Value;
+            if (char.IsWhiteSpace(text[0]) || text.StartsWith("--", StringComparison.Ordinal) || text.StartsWith("/*", StringComparison.Ordinal))
+            {
+                setting.Append(' ');
+                continue;
+            }
+
+            if (text is "[" or "\"" or "'" || (text == "/" && part.Index + 1 < sql.Length && sql[part.Index + 1] == '*'))
+            {
+                // Nothing closes it, so no statement comes after.
+                return null;
+            }
+
+            if (text == ";")
+            {
+                ended = true;
+                continue;
+            }
+
+            if (words == 0 && !text.Equals("SET", StringComparison.OrdinalIgnoreCase) && !text.Equals("USE", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (ended || (words > 0 && Begin.Contains(text)))
+            {
+                return new Leading(setting.ToString().Trim(), part.Index);
+            }
+
+            setting.Append(text);
+            words++;
+        }
+
+        return null;
+    }
+
+    /// <summary>The words that begin a statement a client may send after a setting.</summary>
+    private static readonly HashSet<string> Begin = new(StringComparer.OrdinalIgnoreCase) { "SELECT", "WITH", "SET", "USE", "EXEC", "EXECUTE" };
+
+    /// <summary>A text's comments, spaces, quoted names, texts, words and marks.</summary>
+    [GeneratedRegex("""--[^\r\n]*|/\*.*?\*/|\s+|\[(?:[^\]]|\]\])*\]|"(?:[^"]|"")*"|'(?:[^']|'')*'|[@#\w$]+|.""", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex Parts();
 
     /// <summary>What a statement leaves the connection with: its settings, and what was done, as the log has it.</summary>
     public readonly record struct Change(SessionSettings Settings, string Name);
@@ -49,6 +111,8 @@ internal sealed record SessionSettings
         return words switch
         {
             ["SET", "ROWCOUNT", var rows] => new(this with { RowLimit = Limit(rows) }, "set rowcount"),
+            ["SET", "NOCOUNT", "ON"] => new(this with { NoCount = true }, "set nocount on"),
+            ["SET", "NOCOUNT", "OFF"] => new(this with { NoCount = false }, "set nocount off"),
             ["SET", "IMPLICIT_TRANSACTIONS", "ON"] => new(this, "set implicit_transactions on"),
             ["SET", "IMPLICIT_TRANSACTIONS", "OFF"] => new(this, "set implicit_transactions off"),
             ["SET", "IMPLICIT_TRANSACTIONS", "OFF", .. var then] when Ends(then) => new(this, "set implicit_transactions off"),

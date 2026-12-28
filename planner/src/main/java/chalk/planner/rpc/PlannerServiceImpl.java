@@ -416,6 +416,7 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
           planning.getSessionName(),
           planning.getSessionMaxConcurrency(),
           () -> {
+            pipeline.statementDatabase(options.getStatementDatabase());
             PlannerPipeline.Front front =
                 leased != null
                     ? leased.front()

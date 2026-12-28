@@ -1,5 +1,7 @@
 package chalk.planner.plan;
 
+import chalk.planner.ErrorCode;
+import chalk.planner.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.rel.RelCollation;
@@ -8,6 +10,8 @@ import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelHomogeneousShuttle;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelRoot;
+import org.apache.calcite.rel.core.Aggregate;
+import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.core.Sort;
 import org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.calcite.rex.RexFieldCollation;
@@ -49,6 +53,9 @@ final class SqlServerOrders {
     @Override
     public RelNode visit(RelNode other) {
       RelNode visited = super.visit(other).accept(windows);
+      if (visited instanceof Aggregate aggregate) {
+        return ordered(aggregate);
+      }
       if (!(visited instanceof Sort sort)) {
         return visited;
       }
@@ -57,6 +64,32 @@ final class SqlServerOrders {
           ? sort
           : sort.copy(sort.getTraitSet().replace(order), sort.getInput(), order, sort.offset, sort.fetch);
     }
+  }
+
+  /**
+   * The aggregates that join texts in an order. The executors put a NULL key after every value whatever the
+   * order says, so an order that wants it elsewhere is refused where its key can be NULL.
+   */
+  private static RelNode ordered(Aggregate aggregate) {
+    List<RelDataTypeField> fields = aggregate.getInput().getRowType().getFieldList();
+    List<AggregateCall> calls = new ArrayList<>();
+    for (AggregateCall call : aggregate.getAggCallList()) {
+      RelCollation order = asDeclared(call.collation, fields);
+      for (RelFieldCollation key : order.getFieldCollations()) {
+        if (key.nullDirection != key.getDirection().defaultNullDirection()) {
+          throw new UnsupportedFeatureException(
+              ErrorCode.UNSUPPORTED_FUNCTION,
+              "STRING_AGG in an order with a key that can be NULL",
+              "SQL Server puts NULL before every value there, and ChalkQL would put it after. Order by"
+                  + " ISNULL(…), with a value for NULL that sorts where you want it.");
+        }
+      }
+      calls.add(order == call.collation ? call : call.withCollation(order));
+    }
+    return calls.equals(aggregate.getAggCallList())
+        ? aggregate
+        : aggregate.copy(
+            aggregate.getTraitSet(), aggregate.getInput(), aggregate.getGroupSet(), aggregate.getGroupSets(), calls);
   }
 
   private static final class Windows extends RexShuttle {
