@@ -528,6 +528,37 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect is sent a parameter of an interval type (F501). A year-month interval is bound
+   * as its count of months, a plain number, and a date less a number is a date so many <em>days</em>
+   * earlier in PostgreSQL, DuckDB and Oracle: one month was taken as one day, and no error said so. Each
+   * is sent the parameter written as the interval it is ({@code SourceSql}). Any other dialect is not
+   * sent one, since what it would read a number or a {@code TimeSpan} as is not measured.
+   */
+  public static boolean takesIntervalParameters(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres
+        || dialect instanceof ChalkSqlDialects.DuckDb
+        || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect has to be told that a parameter is an interval (F501). DuckDB chooses an
+   * operator before it knows a parameter's type, and {@code TIMESTAMP - ?} could take a timestamp as
+   * well. PostgreSQL knows the type of a value, and a NULL comes without one.
+   */
+  public static boolean castsIntervalParameters(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
+   * Whether this dialect has to be told the type of a date or a timestamp parameter that an interval
+   * moves (F501). DuckDB binds a NULL without a type, and has a {@code +} of an interval for a date, a
+   * time, a timestamp and another interval: "Could not choose a best candidate function".
+   */
+  public static boolean castsMovedParameters(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether a {@code TIMESTAMP WITH TIME ZONE} is read in UTC by this dialect once {@code AT TIME ZONE
    * 'UTC'} is written beside it (F426, {@link UtcTimestamps}). PostgreSQL and DuckDB both turn an
    * instant into its wall clock there and a wall clock into its instant, measured on 2026-12-23 with

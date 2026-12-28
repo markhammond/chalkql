@@ -135,7 +135,7 @@ class ParameterBesideIntervalTest {
     String sql = "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(3)) >= ? - INTERVAL '6' HOUR";
 
     assertThat(remoteSql(TestCatalogs.sqliteProfile(), sql)).doesNotContain("INTERVAL");
-    assertThat(remoteSql(TestCatalogs.duckDbProfile(), sql)).contains("? - INTERVAL '6' HOUR");
+    assertThat(remoteSql(TestCatalogs.duckDbProfile(), sql)).contains("CAST(? AS TIMESTAMP(3)) - INTERVAL '6' HOUR");
   }
 
   // ---- the scaffolding ----

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Data;
 using System.Data.Common;
 using Chalk.Catalog;
@@ -69,15 +70,28 @@ public static class DuckDbSources
     /// as text for <see cref="DbType.Decimal"/> and <see cref="DbType.DateTime2"/>: DuckDB then refuses it,
     /// or computes with it as text, an integer or a DOUBLE (F498). The two set here are those for which
     /// it sends a DECIMAL and a TIMESTAMP, every digit kept.
+    /// It cannot send a <see cref="TimeSpan"/> below zero at all, so that goes as DuckDB writes one (F501);
+    /// the SQL casts the parameter to an INTERVAL.
     /// </remarks>
     private static readonly AdoProviderTraits Traits = new()
     {
         Text = TextStrategy.String,
-        ConfigureParameter = static (parameter, _) => parameter.DbType = parameter.Value switch
+        ConfigureParameter = static (parameter, _) =>
         {
-            decimal => DbType.Currency,
-            DateTime => DbType.DateTime,
-            _ => parameter.DbType,
+            switch (parameter.Value)
+            {
+                case decimal:
+                    parameter.DbType = DbType.Currency;
+                    break;
+                case DateTime:
+                    parameter.DbType = DbType.DateTime;
+                    break;
+                case TimeSpan span when span < TimeSpan.Zero:
+                    parameter.DbType = DbType.String;
+                    parameter.Value = string.Create(
+                        CultureInfo.InvariantCulture, $"{span.Ticks / TimeSpan.TicksPerMicrosecond} microseconds");
+                    break;
+            }
         },
     };
 

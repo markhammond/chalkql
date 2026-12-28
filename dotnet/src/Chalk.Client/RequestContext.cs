@@ -357,11 +357,14 @@ public sealed class RequestContext
     /// values where <paramref name="canonical"/> leaves a name open, and otherwise the ones it was prepared
     /// with, which are the same values, perhaps in another order.
     /// </summary>
+    /// <param name="canonical">What the plan is prepared for.</param>
+    /// <param name="what">Where the host gave it, for the refusal.</param>
+    /// <param name="advice">What the host can do about one that is refused.</param>
     /// <exception cref="InvalidOperationException">
     /// <paramref name="canonical"/> is not this context in another form: it holds another value, or binds a
     /// name this one does not, or lacks one. Naming the name and never a value.
     /// </exception>
-    internal RequestContext BoundFor(RequestContext canonical, string what)
+    internal RequestContext BoundFor(RequestContext canonical, string what, string advice)
     {
         if (ReferenceEquals(this, canonical))
         {
@@ -409,9 +412,7 @@ public sealed class RequestContext
         };
 
         InvalidOperationException Changed(string how) => new(
-            $"{what} {how}. It may leave a name open, or put a list's rows in another order: "
-            + "it says which callers share a plan, and not what a caller may see, which is for the caller's "
-            + "own context to say. Nothing was run.");
+            $"{what} {how}. {advice} Nothing was run.");
 
         static IReadOnlyDictionary<string, ContextRelation> Filled(
             IReadOnlyDictionary<string, ContextRelation> own, IReadOnlyDictionary<string, ContextRelation> prepared) =>

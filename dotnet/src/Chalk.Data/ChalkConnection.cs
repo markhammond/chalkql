@@ -131,7 +131,16 @@ public sealed class ChalkConnection : DbConnection
         // to. One that carries its values asks for nothing, so it is held here to a context that binds none.
         var run = preparedFor is null || (Context is null && open)
             ? Context
-            : (Context ?? RequestContext.Empty).BoundFor(preparedFor, _preparedFor is null ? ChalkDataSource.CanonicalContextName : nameof(ChalkConnection) + "." + nameof(PreparedFor));
+            : _preparedFor is null
+                ? (Context ?? RequestContext.Empty).BoundFor(
+                    preparedFor,
+                    ChalkDataSource.CanonicalContextName,
+                    "It may leave a name open, or put a list's rows in another order: it says which callers share a plan, "
+                    + "and not what a caller may see, which is for the caller's own context to say.")
+                : (Context ?? RequestContext.Empty).BoundFor(
+                    preparedFor,
+                    nameof(ChalkConnection) + "." + nameof(PreparedFor),
+                    "A plan gives the rows of the caller whose values it carries. Set it again whenever Context changes, or set it to null.");
         return (preparedFor, open ? run : null, open ? null : Context);
     }
 

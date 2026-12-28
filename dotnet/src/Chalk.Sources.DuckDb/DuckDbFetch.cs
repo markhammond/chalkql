@@ -253,6 +253,15 @@ internal static class DuckDbParameters
             case DateOnly v:
                 return NativeMethods.PreparedStatements.DuckDBBindDate(
                     statement, index, ((DuckDBDateOnly)v).ToDuckDBDate());
+            case TimeSpan v:
+                // The count is signed in DuckDB (F501). DuckDB.NET declares it unsigned, and its own
+                // conversion of a TimeSpan throws for one below zero.
+                var microseconds = unchecked((ulong)(v.Ticks / TimeSpan.TicksPerMicrosecond));
+                using (var interval = NativeMethods.Value.DuckDBCreateInterval(new DuckDBInterval(0, 0, microseconds)))
+                {
+                    return NativeMethods.PreparedStatements.DuckDBBindValue(statement, index, interval);
+                }
+
             case TimeOnly v:
                 return NativeMethods.PreparedStatements.DuckDBBindTime(
                     statement, index,

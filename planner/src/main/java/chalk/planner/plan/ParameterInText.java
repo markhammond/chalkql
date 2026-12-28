@@ -55,7 +55,7 @@ final class ParameterInText {
     List<SqlNode> operands = call.getOperandList();
     switch (call.getOperator().getName().toUpperCase(Locale.ROOT)) {
       case "||", "CONCAT", "UPPER", "LOWER", "LTRIM", "RTRIM", "REPLACE", "CHAR_LENGTH",
-          "CHARACTER_LENGTH", "STARTS_WITH", "ENDS_WITH", "TRIM" ->
+          "CHARACTER_LENGTH", "STARTS_WITH", "ENDS_WITH", "TRIM", "INITCAP" ->
           take(operands, text);
       case "SUBSTRING" -> {
         take(operands.subList(0, 1), text);
@@ -69,6 +69,12 @@ final class ParameterInText {
       case "LIKE", "NOT LIKE", "ILIKE", "NOT ILIKE" -> {
         if (operands.get(0) instanceof SqlDynamicParam && operands.get(1) instanceof SqlDynamicParam) {
           take(operands.subList(0, 2), text);
+        }
+      }
+      // How far to move a date, and how many digits to keep, are counts too (F500).
+      case "TIMESTAMPADD", "ROUND", "TRUNCATE" -> {
+        if (operands.size() > 1) {
+          take(operands.subList(1, 2), count);
         }
       }
       default -> {}

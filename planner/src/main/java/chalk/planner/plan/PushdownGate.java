@@ -865,7 +865,10 @@ public final class PushdownGate {
 
   /** A statement parameter, which needs {@code supports_parameters}; a context scalar never travels. */
   private boolean pushableParameter(RexDynamicParam parameter) {
-    return !(parameter instanceof chalk.planner.entitlement.BoundParam) && supportsParameters();
+    return !(parameter instanceof chalk.planner.entitlement.BoundParam)
+        && supportsParameters()
+        && (!org.apache.calcite.sql.type.SqlTypeUtil.isInterval(parameter.getType())
+            || SourceDialects.takesIntervalParameters(dialect()));
   }
 
   /** Whether this source's database stores the empty string as NULL (design 93). */

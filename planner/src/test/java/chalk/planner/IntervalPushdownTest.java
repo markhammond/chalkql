@@ -118,6 +118,47 @@ class IntervalPushdownTest {
     }
   }
 
+  /**
+   * A count of months is bound as a number, which beside a date a database takes for days, so it is
+   * written as so many months (F501). PostgreSQL and DuckDB have to be told what either parameter is.
+   */
+  @Test
+  void an_interval_parameter_is_written_as_the_interval_it_is() {
+    String months = moved("CAST(? AS INTERVAL MONTH)");
+    String days = moved("CAST(? AS INTERVAL DAY TO SECOND)");
+
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(remoteSql(profile, months)).contains("+ CAST(? AS INTEGER) * INTERVAL '1' MONTH");
+      assertThat(remoteSql(profile, days)).contains("+ CAST(? AS INTERVAL)");
+    }
+    assertThat(remoteSql(named("oracle"), months)).contains("+ ? * INTERVAL '1' MONTH");
+  }
+
+  /** DuckDB is told what an interval moves too: a NULL reaches it without a type. */
+  @Test
+  void a_timestamp_parameter_an_interval_moves_is_cast_for_duckdb() {
+    String sql = "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) >= ? - INTERVAL '1' DAY";
+
+    assertThat(remoteSql(TestCatalogs.duckDbProfile(), sql)).contains("CAST(? AS TIMESTAMP(6)) - INTERVAL '1' DAY");
+    assertThat(remoteSql(TestCatalogs.postgresProfile(), sql)).contains("(? - INTERVAL '1' DAY)");
+  }
+
+  /** What another database takes a number or a TimeSpan for is not measured, so neither is sent. */
+  @Test
+  void an_interval_parameter_is_not_sent_where_it_is_not_measured() {
+    for (String dialect : List.of("sqlite", "mysql", "ansi", "mssql")) {
+      for (String type : List.of("INTERVAL MONTH", "INTERVAL DAY TO SECOND")) {
+        assertThat(remoteSql(named(dialect), moved("CAST(? AS " + type + ")")))
+            .as(dialect)
+            .doesNotContain("?");
+      }
+    }
+  }
+
+  private static DialectProfile named(String dialect) {
+    return TestCatalogs.postgresProfile().toBuilder().setDialect(dialect).build();
+  }
+
   private static String moved(String interval) {
     return "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) + " + interval + " >= ?";
   }

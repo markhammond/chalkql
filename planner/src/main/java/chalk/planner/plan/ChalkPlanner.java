@@ -629,6 +629,10 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           parameterUses.tested(comparison, use -> typeOf(use) == null);
         }
         super.inferUnknownTypes(inferredType, scope, node);
+        if (having != null && node == having.getHaving()) {
+          having = null;
+          convertAsGrouped(scope, node);
+        }
       }
 
       /**
@@ -639,18 +643,48 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       @Override
       protected void validateOrderList(org.apache.calcite.sql.SqlSelect select) {
         org.apache.calcite.sql.SqlNodeList order = select.getOrderList();
-        if (order != null && holdsParameter(order)) {
+        if (order != null
+            && (holdsParameter(order) || select.isDistinct() || select.getGroup() != null)) {
           org.apache.calcite.sql.validate.SqlValidatorScope scope = getOrderScope(select);
           List<SqlNode> items = new ArrayList<>();
           for (SqlNode item : order) {
             SqlNode expanded = expand(item, scope);
             inferUnknownTypes(getUnknownType(), scope, expanded);
+            convertAsGrouped(scope, org.apache.calcite.sql.SqlUtil.stripOrderModifiers(expanded));
             items.add(expanded);
           }
           select.setOrderBy(
               new org.apache.calcite.sql.SqlNodeList(items, order.getParserPosition()));
         }
         super.validateOrderList(select);
+      }
+
+      /** The {@code HAVING} being validated, until its types are inferred. */
+      private org.apache.calcite.sql.@Nullable SqlSelect having;
+
+      @Override
+      protected void validateHavingClause(org.apache.calcite.sql.SqlSelect select) {
+        having = select;
+        super.validateHavingClause(select);
+      }
+
+      /**
+       * An expression repeated from {@code GROUP BY} or {@code SELECT DISTINCT} has its values converted
+       * before it is looked for there (F497). Calcite writes the conversions a call needs into the call:
+       * {@code qty IN (3, NULL)} becomes {@code qty IN (3, CAST(NULL AS INTEGER))}. It did so to the
+       * grouped copy first and to this one only after comparing the two, so it refused a statement whose
+       * expressions are written alike: "Expression 'qty' is not being grouped".
+       */
+      private void convertAsGrouped(
+          org.apache.calcite.sql.validate.SqlValidatorScope scope, SqlNode repeated) {
+        if (!(repeated instanceof org.apache.calcite.sql.SqlCall)) {
+          return;
+        }
+        try {
+          deriveType(scope, repeated);
+        } catch (org.apache.calcite.runtime.CalciteException refusal) {
+          // Calcite says what is wrong with it, once it has compared the two.
+        }
       }
 
       /**
