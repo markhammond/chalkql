@@ -2550,6 +2550,16 @@ SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
 ([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
 column doesn't serve a filter like these. Keep a flag you often search by in a column of its own.
 
+### A `NULL` with no type
+
+A `NULL` takes the type of what it meets: the other side of a comparison, another branch of a
+`CASE`, or the same column of a `UNION`. Where it meets nothing, as in `SELECT id, NULL AS note`,
+the column is an `INTEGER`, as in SQL Server and DuckDB. To give it another type, write
+`CAST(NULL AS VARCHAR)`.
+
+A `NULL` gives no type to a parameter. `COALESCE(@x, NULL)` is refused until something else says
+what `@x` is.
+
 ### Text cut to a length
 
 `CAST(x AS VARCHAR(n))` keeps the first `n` characters, whether `x` is a column, a parameter or

@@ -1321,13 +1321,16 @@ public final class PlannerPipeline implements AutoCloseable {
    */
   private RelRoot convert(String sql, SqlNode validated)
       throws SqlParseException, ValidationException, RelConversionException {
+    RelRoot converted;
     try {
-      return planner.rel(validated);
+      converted = planner.rel(validated);
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
     } catch (RuntimeException e) {
       throw outerAggregate(e).orElseThrow(() -> e);
     }
+    // Before the policy step and the writing of a source's SQL, neither of which knows a NULL type.
+    return converted.withRel(UntypedNulls.type(converted.rel));
   }
 
   /**

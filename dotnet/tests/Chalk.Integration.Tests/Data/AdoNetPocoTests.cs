@@ -52,6 +52,25 @@ public sealed class AdoNetPocoTests(SharedSidecar sidecar)
         Assert.False(reader.NextResult());
     }
 
+    /// <summary>A NULL nothing gives a type is an INTEGER column, with every value NULL.</summary>
+    [Fact]
+    public async Task A_null_with_no_type_is_read_as_a_nullable_int()
+    {
+        await using var desk = await DeskAsync();
+        await using var connection = await desk.DataSource.OpenConnectionAsync(Ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id, NULL AS Note FROM trades WHERE Id = 1";
+
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+        Assert.Equal("Note", reader.GetName(1));
+        Assert.Equal(typeof(int), reader.GetFieldType(1));
+        Assert.Equal("INTEGER", reader.GetDataTypeName(1));
+        Assert.True(await reader.ReadAsync(Ct));
+        Assert.True(await reader.IsDBNullAsync(1, Ct));
+        Assert.Null(await reader.GetFieldValueAsync<int?>(1, Ct));
+        Assert.False(await reader.ReadAsync(Ct));
+    }
+
     /// <summary><c>?</c> and <c>$1</c> bind by position in the parameter collection; <c>$1</c> may recur.</summary>
     [Fact]
     public async Task Positional_and_ordinal_parameters_bind_in_collection_order()

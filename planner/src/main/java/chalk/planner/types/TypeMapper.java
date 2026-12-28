@@ -212,6 +212,11 @@ public final class TypeMapper {
           builder.addFields(Field.newBuilder().setName(field.getName()).setType(toIr(fieldType)));
         }
       }
+      case NULL ->
+          throw new UnsupportedFeatureException(
+              ErrorCode.UNSUPPORTED_TYPE,
+              "a NULL that nothing gives a type",
+              "Give it one, as CAST(NULL AS INTEGER).");
       default ->
           throw new UnsupportedFeatureException(
               ErrorCode.UNSUPPORTED_TYPE,
