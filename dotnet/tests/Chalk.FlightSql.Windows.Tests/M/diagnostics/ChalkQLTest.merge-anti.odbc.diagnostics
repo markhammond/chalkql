@@ -1,0 +1,10 @@
+[
+  {
+    "Command": "select \"Code\" from \"main\".\"currencies\"",
+    "IsRegex": false
+  },
+  {
+    "Command": "select \"Id\", \"Symbol\", \"Qty\", \"Price\", \"Day\", \"Desk\" from \"main\".\"trades\"",
+    "IsRegex": false
+  }
+]

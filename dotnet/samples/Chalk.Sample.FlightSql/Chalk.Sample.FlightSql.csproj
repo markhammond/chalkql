@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Sample.FlightSql</RootNamespace>
+    <AssemblyName>Chalk.Sample.FlightSql</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Chalk.Sample.FlightSql.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Chalk.FlightSql/Chalk.FlightSql.csproj" />
+    <ProjectReference Include="../../src/Chalk.Sources.Poco/Chalk.Sources.Poco.csproj" />
+  </ItemGroup>
+
+  <!--
+    The sign-in: OpenID Connect against any provider, with a small development-only provider of the
+    sample's own. The durable key store: SQLite, with the patched SQLite bundle the repository pins.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+</Project>

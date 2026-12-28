@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.FlightSql.Windows.Tests</RootNamespace>
+    <!-- System.Data.Odbc's GetSchema reads its own table of collections as a DataSet with a locale, which
+         the repository's culture-invariant setting refuses ("1033 is an invalid culture identifier"). -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <!--
+    The Windows job's ODBC tests (design 92 §7.3): Apache's Flight SQL ODBC driver, through System.Data.Odbc,
+    against the sample host the job starts on loopback. They build everywhere and run only there: elsewhere
+    each says why it was skipped. They reference nothing of ChalkQL's, since they see it only through the
+    driver, and see the sample host only through its pages and, for a key that has expired, its key database.
+  -->
+  <ItemGroup>
+    <PackageReference Include="System.Data.Odbc" />
+    <!-- For one fixture: a key that has expired, written into the sample host's key database. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/CanonicalCells.cs" Link="CanonicalCells.cs" />
+  </ItemGroup>
+
+  <!-- The M tests and the test-only connector PQTest runs them through: files the job reads, not code. -->
+  <ItemGroup>
+    <None Include="M/**" />
+  </ItemGroup>
+
+</Project>

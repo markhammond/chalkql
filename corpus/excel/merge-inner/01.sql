@@ -1,0 +1,1 @@
+select "OTBL"."Id", "OTBL"."Symbol", "OTBL"."Qty", "OTBL"."Price", "OTBL"."Day", "OTBL"."Desk", "ITBL"."Name" from "main"."trades" as "OTBL" inner join "main"."currencies" as "ITBL" on ("OTBL"."Symbol" = "ITBL"."Code")

@@ -1,0 +1,1 @@
+select count(1) as "$Item" from ( select "Id", "Symbol", "Qty", "Price", "Day", "Desk" from "main"."trades" ) as "$Table"

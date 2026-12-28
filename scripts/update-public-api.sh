@@ -30,6 +30,7 @@ projects=(
   "$root/dotnet/src/Chalk.Entitlements"
   "$root/dotnet/src/Chalk.Entitlements.Tenancy"
   "$root/dotnet/src/Chalk.Incremental"
+  "$root/dotnet/src/Chalk.FlightSql"
 )
 
 log="$(mktemp)"

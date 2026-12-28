@@ -1,0 +1,1 @@
+select "Id", "Symbol" from "main"."trades"

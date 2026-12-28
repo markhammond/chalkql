@@ -1,0 +1,116 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Flight SQL endpoint (design 92, D398): its own package, since it is the only part of ChalkQL that
+    depends on ASP.NET Core and Arrow Flight.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <PackageId>ChalkQL.FlightSql</PackageId>
+    <PackageTags>
+      sql;federated-sql;query-engine;arrow;arrow-flight;flight-sql;odbc;excel;power-query;aspnetcore;read-only
+    </PackageTags>
+    <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageReleaseNotes>
+      ChalkQL.FlightSql $(Version) accompanies ChalkQL $(Version), with no changes of its own.
+
+      Requires exactly ChalkQL $(Version).
+
+      Full release notes:
+      https://github.com/markhammond/chalkql/releases/tag/v$(Version)
+    </PackageReleaseNotes>
+
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <RepositoryUrl>https://github.com/markhammond/chalkql.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+
+    <Authors>Mark Hammond</Authors>
+    <Description>
+      ChalkQL over Arrow Flight SQL, served from the host's ASP.NET Core: Excel through Apache's Flight SQL ODBC driver, and any Flight SQL client, under the host's access policy.
+    </Description>
+
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+
+    <!--
+      Packaging projects deliberately opt out of Central Package Management. They synthesise the
+      dependency manifest for several constituent assemblies.
+    -->
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS2008</NoWarn>
+
+    <RepoRoot Condition="'$(RepoRoot)' == ''">$(MSBuildThisFileDirectory)../../../</RepoRoot>
+    <PackageTfm>net10.0</PackageTfm>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md"
+          Pack="true"
+          PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The repository's own licence, packed at the package's root as the file PackageLicenseFile
+      names: one text, so the package can never carry a copy that has drifted from it, or an empty
+      one.
+    -->
+    <None Include="$(RepoRoot)LICENSE"
+          Pack="true"
+          PackagePath="" />
+  </ItemGroup>
+  
+  <!--
+    Exact-version coupling is intentional: ChalkQL and ChalkQL.FlightSql are one release train.
+    pack.sh packs ChalkQL first and adds the output directory as an additional restore source
+    before restoring/packing this project.
+  -->
+  <ItemGroup>
+    <PackageReference Include="ChalkQL" Version="[$(PackageVersion)]" />
+  </ItemGroup>
+
+  <!-- The endpoint runs in an ASP.NET Core host: the package says so, as a project would. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- Direct third-party dependencies of Chalk.FlightSql: Apache Arrow and Arrow Flight SQL. -->
+  <Import Project="../generated/ChalkQL.FlightSql.Dependencies.props"
+          Condition="Exists('../generated/ChalkQL.FlightSql.Dependencies.props')" />
+  
+  <ItemGroup>
+    <_ManagedAssembly Include="$(RepoRoot)dotnet/src/Chalk.FlightSql/bin/$(Configuration)/$(PackageTfm)/Chalk.FlightSql.dll" />
+
+    <None Include="@(_ManagedAssembly)"
+          Pack="true"
+          PackagePath="lib/$(PackageTfm)/" />
+
+    <None Include="$(RepoRoot)dotnet/src/Chalk.FlightSql/bin/$(Configuration)/$(PackageTfm)/Chalk.FlightSql.xml"
+          Pack="true" PackagePath="lib/$(PackageTfm)/"
+          Condition="Exists('$(RepoRoot)dotnet/src/Chalk.FlightSql/bin/$(Configuration)/$(PackageTfm)/Chalk.FlightSql.xml')" />
+  </ItemGroup>
+
+  <Target Name="ValidateChalkQLFlightSqlPackageInputs" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('../generated/ChalkQL.FlightSql.Dependencies.props')"
+           Text="Missing generated/ChalkQL.FlightSql.Dependencies.props. Run scripts/nuget-package-dependencies.py (pack.sh does this)." />
+    
+    <Error Condition="!Exists('%(_ManagedAssembly.Identity)')"
+           Text="Missing ChalkQL.FlightSql package input: %(_ManagedAssembly.Identity). Build dotnet/Chalk.slnx first." />
+  </Target>
+  <!-- A package whose licence is empty states no terms at all; refuse to pack it. -->
+  <Target Name="RequireLicenceText" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(RepoRoot)LICENSE')"
+           Text="The licence to pack, $(RepoRoot)LICENSE, does not exist." />
+    <Error Condition="Exists('$(RepoRoot)LICENSE') And '$([System.IO.File]::ReadAllText(`$(RepoRoot)LICENSE`).Trim())' == ''"
+           Text="The licence to pack, $(RepoRoot)LICENSE, is empty." />
+  </Target>
+
+</Project>

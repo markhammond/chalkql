@@ -1,0 +1,14 @@
+{
+  "errors": [
+    {
+      "sqlState": "HY000",
+      "nativeError": 100,
+      "message": "[Apache Arrow][Flight SQL] (100) gRPC returned precondition failed error, with message: Sign in at https://localhost:5443/sign-in, then refresh."
+    },
+    {
+      "sqlState": "HY000",
+      "nativeError": 100,
+      "message": "[Apache Arrow][Flight SQL] (100) gRPC returned precondition failed error, with message: Sign in at https://localhost:5443/sign-in, then refresh.[Apache Arrow][Flight SQL] (100) gRPC returned precondition failed error, with message: Sign in at https://localhost:5443/sign-in, then refresh."
+    }
+  ]
+}

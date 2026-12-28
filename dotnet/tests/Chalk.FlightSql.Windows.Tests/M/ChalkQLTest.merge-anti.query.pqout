@@ -1,0 +1,3 @@
+#table( type table [Id = number, Symbol = text, Qty = number, Price = number, Day = date, Desk = number] , {
+
+})

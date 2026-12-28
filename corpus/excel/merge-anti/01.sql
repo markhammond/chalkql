@@ -1,0 +1,1 @@
+select "Code" from "main"."currencies"

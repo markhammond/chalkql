@@ -1,0 +1,5 @@
+#table( type table [Symbol = text] , {
+    {"GBP"},
+    {"JPY"},
+    {"EUR"}
+})

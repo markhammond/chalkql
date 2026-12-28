@@ -1,0 +1,1 @@
+select "Id", "Price" from "main"."trades" order by "Price" desc, "Id"

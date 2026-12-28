@@ -1,0 +1,1 @@
+select "Id", "Day" from "main"."trades"

@@ -6,6 +6,7 @@ using CatalogContext = Chalk.Catalog.CatalogContext;
 using Chalk.Client;
 using Chalk.Data;
 using Chalk.EntityFrameworkCore;
+using Chalk.FlightSql;
 using Chalk.Entitlements;
 using Chalk.Entitlements.Tenancy;
 using Chalk.Incremental;
@@ -36,6 +37,14 @@ public sealed class ArchitectureTests
         typeof(ViewCursor).Assembly,           // Chalk.Incremental
         typeof(ChalkDataSource).Assembly,      // Chalk.Data
         typeof(ChalkOptionsExtension).Assembly, // Chalk.EntityFrameworkCore
+        typeof(ChalkFlightSqlOptions).Assembly, // Chalk.FlightSql
+    ];
+
+    /// <summary>The assemblies the <c>ChalkQL</c> package carries.</summary>
+    private static readonly string[] ChalkQLPackage =
+    [
+        "Chalk.Ir", "Chalk.Catalog", "Chalk.Sources.Abstractions", "Chalk.Execution", "Chalk.Client",
+        "Chalk.Entitlements", "Chalk.Entitlements.Tenancy", "Chalk.Incremental", "Chalk.Data",
     ];
 
     private static Assembly ExecutionAssembly =>
@@ -143,6 +152,14 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Entitlements", "Chalk.EntityFrameworkCore")]
     [InlineData("Chalk.Incremental", "Chalk.EntityFrameworkCore")]
     [InlineData("Chalk.Data", "Chalk.EntityFrameworkCore")]
+    // D398: the Flight SQL endpoint sits above the ADO.NET provider and the entitlement wrapper, and nothing
+    // of ours below it knows it exists.
+    [InlineData("Chalk.Client", "Chalk.FlightSql")]
+    [InlineData("Chalk.Entitlements", "Chalk.FlightSql")]
+    [InlineData("Chalk.Entitlements.Tenancy", "Chalk.FlightSql")]
+    [InlineData("Chalk.Incremental", "Chalk.FlightSql")]
+    [InlineData("Chalk.Data", "Chalk.FlightSql")]
+    [InlineData("Chalk.EntityFrameworkCore", "Chalk.FlightSql")]
     public void The_package_graph_has_no_reverse_edge(string lower, string higher)
     {
         var lowerAssembly = ClientAssemblies.Single(a => a.GetName().Name == lower);
@@ -190,6 +207,48 @@ public sealed class ArchitectureTests
             .ToArray();
 
         Assert.True(offenders.Length == 0, "EF Core is referenced by " + string.Join(", ", offenders));
+    }
+
+    /// <summary>
+    /// D398 (g): ASP.NET Core and Arrow Flight are dependencies of <c>ChalkQL.FlightSql</c> alone. No assembly
+    /// in the <c>ChalkQL</c> package references either, so a host that serves no Flight SQL loads neither.
+    /// </summary>
+    [Fact]
+    public void The_ChalkQL_package_takes_no_ASP_NET_Core_or_Flight_dependency()
+    {
+        var offenders = ClientAssemblies
+            .Where(a => ChalkQLPackage.Contains(a.GetName().Name))
+            .SelectMany(a => a.GetReferencedAssemblies()
+                .Where(r => r.Name!.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal)
+                    || r.Name.StartsWith("Grpc.AspNetCore", StringComparison.Ordinal)
+                    || r.Name.StartsWith("Apache.Arrow.Flight", StringComparison.Ordinal))
+                .Select(r => $"{a.GetName().Name} references {r.Name}"))
+            .ToArray();
+
+        Assert.True(ChalkQLPackage.All(name => ClientAssemblies.Any(a => a.GetName().Name == name)), "an assembly of the ChalkQL package is not loaded here");
+        Assert.True(offenders.Length == 0, string.Join("; ", offenders));
+    }
+
+    /// <summary>
+    /// The Flight SQL endpoint (D398) is built on the ADO.NET provider and what is below it: the client, the
+    /// entitlement wrapper, the catalog, the IR and the sources' contract. Not the executor, not the
+    /// incremental views, not a source.
+    /// </summary>
+    [Fact]
+    public void The_flight_sql_endpoint_references_only_the_ado_net_provider_and_what_is_below_it()
+    {
+        Assert.Empty(
+            Ours(typeof(ChalkFlightSqlOptions).Assembly)
+                .Except(
+                    [
+                        "Chalk.Catalog",
+                        "Chalk.Client",
+                        "Chalk.Data",
+                        "Chalk.Entitlements",
+                        "Chalk.Ir",
+                        "Chalk.Sources.Abstractions",
+                    ],
+                    StringComparer.Ordinal));
     }
 
     /// <summary><c>Chalk.Ir</c> depends on the protobuf runtime and nothing else of ours.</summary>
@@ -424,6 +483,7 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Entitlements")]
     [InlineData("Chalk.Incremental")]
     [InlineData("Chalk.Data")]
+    [InlineData("Chalk.FlightSql")]
     public void Public_types_are_sealed_or_abstract(string assemblyName)
     {
         var assembly = ClientAssemblies.Single(a => a.GetName().Name == assemblyName);

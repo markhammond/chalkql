@@ -1,0 +1,335 @@
+name: flight-sql-windows
+
+# What only Windows can test (design 92 §7.3): Apache's Flight SQL ODBC driver, and Power Query's engine
+# through Microsoft's PQTest. The sample host runs on loopback TCP, the one place a test listens on a port,
+# because the driver takes only a host and a port. Every other test runs in ci.yml, on any OS, opening none.
+
+on:
+  workflow_dispatch:
+    inputs:
+      record:
+        description: Record the Excel corpus again, and upload it for a maintainer to read and commit.
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - dotnet/src/Chalk.FlightSql/**
+      - dotnet/samples/Chalk.Sample.FlightSql/**
+      - dotnet/tests/Chalk.FlightSql.Windows.Tests/**
+      - corpus/excel/**
+      - scripts/flightsql-windows/**
+      - .github/workflows/flight-sql-windows.yml
+  push:
+    branches: [main]
+    paths:
+      - dotnet/src/Chalk.FlightSql/**
+      - dotnet/samples/Chalk.Sample.FlightSql/**
+      - dotnet/tests/Chalk.FlightSql.Windows.Tests/**
+      - corpus/excel/**
+      - scripts/flightsql-windows/**
+      - .github/workflows/flight-sql-windows.yml
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  # Apache Arrow's Flight SQL ODBC driver, from the Arrow 27.0.0 release.
+  ODBC_MSI_URL: https://github.com/apache/arrow/releases/download/apache-arrow-27.0.0/Apache-Arrow-Flight-SQL-ODBC-27.0.0-win64.msi
+  # SHA-256 from GitHub's metadata for that release asset, read on 2026-12-22 with
+  #   gh api repos/apache/arrow/releases/tags/apache-arrow-27.0.0 --jq '.assets[] | select(.name|endswith(".msi")) | .digest'
+  # (9449472 bytes). Not computed from a download: the job checks the file it downloads against it.
+  ODBC_MSI_SHA256: aa2b423cd5b0af5c08f82d53424059d6b89876556af902a8bafd8f505b06e078
+  ODBC_DRIVER: Apache Arrow Flight SQL ODBC Driver
+  # Microsoft's Power Query SDK tools (PQTest.exe), from nuget.org.
+  SDKTOOLS_VERSION: 2.160.2
+  # SHA-512 of microsoft.powerquery.sdktools.2.160.2.nupkg: nuget.org's catalog entry gives packageHash as
+  # base64 SHA-512 (it publishes no SHA-256), read on 2026-12-22 from
+  #   https://api.nuget.org/v3/catalog0/data/2026.10.21.16.30.56/microsoft.powerquery.sdktools.2.160.2.json
+  # and decoded to hex (148747841 bytes). Not computed from a download: the job checks the file against it.
+  SDKTOOLS_SHA512: b90448c71b123c945ebdabd7a710b077f62f23cf33a77e895b1df75d5ccbc6525a819d5f0de58dc3430835325738683ad30b7eae9259e14b59a486bc7195b21b
+  BASE_URL: https://localhost:5443
+
+jobs:
+  excel:
+    name: excel (ODBC driver and Power Query)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: dotnet/global.json
+
+      - name: build the planner and the solution
+        run: |
+          ./planner/gradlew.bat -p planner shadowJar -q
+          dotnet build dotnet/Chalk.slnx -c Release
+
+      - name: install Apache's ODBC driver, checked against its pinned SHA-256
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'flight-sql-odbc.msi'
+          Invoke-WebRequest -Uri $env:ODBC_MSI_URL -OutFile $msi
+          $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+          if ($hash -ne $env:ODBC_MSI_SHA256) { throw "The driver's MSI hashes to $hash, not the pinned $env:ODBC_MSI_SHA256." }
+          $install = Start-Process msiexec.exe -ArgumentList '/i', $msi, '/qn', '/norestart', '/l*v', (Join-Path $env:RUNNER_TEMP 'msi.log') -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "msiexec exited $($install.ExitCode)." }
+          Get-OdbcDriver -Name $env:ODBC_DRIVER -Platform 64-bit
+
+      - name: unpack Microsoft's Power Query SDK tools, checked against their pinned SHA-512
+        run: |
+          $nupkg = Join-Path $env:RUNNER_TEMP 'sdktools.nupkg'
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.powerquery.sdktools/$env:SDKTOOLS_VERSION/microsoft.powerquery.sdktools.$env:SDKTOOLS_VERSION.nupkg" -OutFile $nupkg
+          $hash = (Get-FileHash -Algorithm SHA512 $nupkg).Hash.ToLowerInvariant()
+          if ($hash -ne $env:SDKTOOLS_SHA512) { throw "The SDK tools hash to $hash, not the pinned $env:SDKTOOLS_SHA512." }
+          $tools = Join-Path $env:RUNNER_TEMP 'sdktools'
+          Expand-Archive -Path $nupkg -DestinationPath $tools
+          "PQTEST=$(Join-Path $tools 'tools/PQTest.exe')" >> $env:GITHUB_ENV
+
+      - name: make a certificate for this run
+        # Made here and gone with the runner: no certificate is committed. Named for localhost, this machine
+        # and 127.0.0.1, since the driver resolves an address it is given to a name before it verifies one.
+        run: |
+          $cert = New-SelfSignedCertificate -Subject 'CN=localhost' -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddDays(1) `
+            -TextExtension @("2.5.29.17={text}DNS=localhost&DNS=$env:COMPUTERNAME&IPAddress=127.0.0.1")
+          $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+          "::add-mask::$password"
+          $pfx = Join-Path $env:RUNNER_TEMP 'tls.pfx'
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          $pem = Join-Path $env:RUNNER_TEMP 'tls.pem'
+          "-----BEGIN CERTIFICATE-----`n$([Convert]::ToBase64String($cert.RawData, 'InsertLineBreaks'))`n-----END CERTIFICATE-----" | Set-Content -Path $pem -Encoding ascii
+          Import-Certificate -FilePath $pem -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          "TLS_PFX=$pfx" >> $env:GITHUB_ENV
+          "TLS_PFX_PASSWORD=$password" >> $env:GITHUB_ENV
+          "TLS_PEM=$pem" >> $env:GITHUB_ENV
+          "TLS_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: start the sample host on loopback
+        run: |
+          $env:ASPNETCORE_ENVIRONMENT = 'Development'
+          # 127.0.0.1 alone, not localhost: every client then reaches the host over IPv4, so the address a
+          # person signed in from is the address the driver connects from, which the session rule compares.
+          $env:Kestrel__Endpoints__Https__Url = 'https://127.0.0.1:5443'
+          $env:Kestrel__Endpoints__Https__Protocols = 'Http1AndHttp2'
+          $env:Kestrel__Endpoints__Https__Certificate__Path = $env:TLS_PFX
+          $env:Kestrel__Endpoints__Https__Certificate__Password = $env:TLS_PFX_PASSWORD
+          $env:FlightSql__PublicUrl = $env:BASE_URL
+          $env:Keys__Database = Join-Path $env:RUNNER_TEMP 'keys.db'
+          "KEYS_DB=$env:Keys__Database" >> $env:GITHUB_ENV
+          $env:DataProtection__Keys = Join-Path $env:RUNNER_TEMP 'data-protection'
+          $env:Logging__LogLevel__Chalk = 'Debug'
+          # Each request's first line, so that a failed step shows how far a sign-in got.
+          ${env:Logging__LogLevel__Microsoft.AspNetCore.Hosting.Diagnostics} = 'Information'
+          $log = Join-Path $env:RUNNER_TEMP 'sample.log'
+          $bin = Resolve-Path 'dotnet/samples/Chalk.Sample.FlightSql/bin/Release/net10.0'
+          # Started through cmd in a hidden window of its own, with cmd writing its output to the log: the host
+          # then shares neither this step's console nor its handles, and outlives the step. SAMPLE_PID is cmd's;
+          # stopping its tree stops the host and the planner it started.
+          $dll = Join-Path $bin 'Chalk.Sample.FlightSql.dll'
+          $host_ = Start-Process cmd -ArgumentList '/c', "dotnet `"$dll`" > `"$log`" 2> `"$log.err`"" `
+            -WorkingDirectory $bin -WindowStyle Hidden -PassThru
+          "SAMPLE_PID=$($host_.Id)" >> $env:GITHUB_ENV
+          for ($i = 0; $i -lt 120; $i++) {
+            try { Invoke-WebRequest -Uri "$env:BASE_URL/" -UseBasicParsing | Out-Null; Write-Output 'the sample host answers'; exit 0 } catch { Start-Sleep -Seconds 1 }
+          }
+          Get-Content $log, "$log.err"
+          throw 'The sample host did not answer within two minutes.'
+
+      - name: sign in and create a connection key
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'key.txt'
+          ./scripts/flightsql-windows/sign-in.ps1 -BaseUrl $env:BASE_URL -User u-alice -KeyFile $key
+          "KEY_FILE=$key" >> $env:GITHUB_ENV
+
+      - name: create the DSN
+        run: |
+          # Written to the registry, where the driver manager and the driver read a data source, and not with
+          # Add-OdbcDsn. At 27.0.0 the driver's own setup routine, called with no window, keeps only the first
+          # attribute it is handed and then replaces the name with its default: a scripted add reports success
+          # and registers "Apache Arrow Flight SQL", with no host, and no data source of the name asked for.
+          $library = (Get-OdbcDriver -Name $env:ODBC_DRIVER -Platform 64-bit).Attribute['Driver']
+          if (-not $library -or -not (Test-Path $library)) { throw "The driver's library was not found: '$library'." }
+          $root = 'HKLM:\SOFTWARE\ODBC\ODBC.INI'
+          if (-not (Test-Path "$root\ODBC Data Sources")) { New-Item -Path "$root\ODBC Data Sources" | Out-Null }
+          New-ItemProperty -Path "$root\ODBC Data Sources" -Name ChalkQL -Value $env:ODBC_DRIVER -PropertyType String -Force | Out-Null
+          if (Test-Path "$root\ChalkQL") { Remove-Item -Path "$root\ChalkQL" -Recurse }
+          New-Item -Path "$root\ChalkQL" | Out-Null
+          $settings = [ordered]@{
+            Driver = $library; host = 'localhost'; port = '5443'
+            useEncryption = 'true'; useSystemTrustStore = 'false'; trustedCerts = $env:TLS_PEM
+          }
+          foreach ($name in $settings.Keys) {
+            New-ItemProperty -Path "$root\ChalkQL" -Name $name -Value $settings[$name] -PropertyType String | Out-Null
+          }
+          # The data source as Windows now lists it: a failure here is the registration's, not a test's.
+          Get-OdbcDsn -Name ChalkQL -DsnType System -Platform 64-bit | Format-List Name, DriverName, Attribute
+
+      - name: the ODBC tests
+        # The refusal tests compare what the driver reports with corpus/excel/refusals. With none recorded
+        # yet, or with the "record" input, this run records them instead, for a maintainer to read and commit.
+        env:
+          RECORD_INPUT: ${{ inputs.record }}
+        run: |
+          $key = Get-Content $env:KEY_FILE -Raw
+          $env:CHALK_FLIGHTSQL_DSN = 'ChalkQL'
+          $env:CHALK_FLIGHTSQL_ODBC = "DSN=ChalkQL;UID=alice@example.com;PWD=$key"
+          $env:CHALK_FLIGHTSQL_BASE_URL = $env:BASE_URL
+          $env:CHALK_FLIGHTSQL_KEYS_DB = $env:KEYS_DB
+          if ($env:RECORD_INPUT -eq 'true' -or -not (Get-ChildItem corpus/excel/refusals -Filter '*.json' -ErrorAction SilentlyContinue)) {
+            Write-Output '::warning::Recording what the driver reports for each refusal. Commit the recording artifact after reading it.'
+            $env:CHALK_FLIGHTSQL_RECORD = '1'
+            "REFUSALS_RECORDED=1" >> $env:GITHUB_ENV
+          }
+          dotnet test dotnet/tests/Chalk.FlightSql.Windows.Tests -c Release --no-build --logger "console;verbosity=detailed" --filter 'FullyQualifiedName!~CorpusRecorder'
+
+      - name: build the test-only connector and give PQTest the credentials
+        run: |
+          $extension = Join-Path $env:RUNNER_TEMP 'ChalkQLTest.mez'
+          $zip = Join-Path $env:RUNNER_TEMP 'ChalkQLTest.zip'
+          Compress-Archive -Path dotnet/tests/Chalk.FlightSql.Windows.Tests/M/ChalkQLTest.pq -DestinationPath $zip -Force
+          Move-Item $zip $extension -Force
+          "PQ_EXTENSION=$extension" >> $env:GITHUB_ENV
+          $query = 'dotnet/tests/Chalk.FlightSql.Windows.Tests/M/ChalkQLTest.row-count.query.pq'
+          $template = & $env:PQTEST credential-template -e $extension -q $query -p -ak UsernamePassword | Out-String
+          $key = Get-Content $env:KEY_FILE -Raw
+          $template.Replace('$$USERNAME$$', 'alice@example.com').Replace('$$PASSWORD$$', $key) | & $env:PQTEST set-credential -e $extension -q $query -p | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "PQTest set-credential exited $LASTEXITCODE." }
+
+      - name: the M tests, compared with the recorded corpus
+        if: ${{ !inputs.record }}
+        run: |
+          $tests = 'dotnet/tests/Chalk.FlightSql.Windows.Tests/M'
+          if (-not (Get-ChildItem $tests -Filter '*.pqout')) {
+            Write-Output '::warning::There is no recorded corpus yet: recording one. Commit the recording artifact after reading it.'
+            "RECORD=1" >> $env:GITHUB_ENV
+            exit 0
+          }
+          $results = Join-Path $env:RUNNER_TEMP 'pqtest'
+          $diagnostics = Join-Path (Resolve-Path $tests).Path 'diagnostics'
+          # The settings go in a file: PQTest 2.160.2 refused the documented -dc on the command line. The
+          # recorded SQL is compared because its folder is named, with -dfp.
+          New-Item -ItemType Directory -Force -Path $results | Out-Null
+          $settings = Join-Path $results 'compare.settings.json'
+          @{
+            ExtensionPaths = @("$env:PQ_EXTENSION")
+            QueryFilePath = (Resolve-Path $tests).Path
+            DiagnosticChannels = @('Odbc')
+            IntermediateTestResultsFolder = "$results"
+            PersistIntermediateTestResults = $true
+          } | ConvertTo-Json | Set-Content -Path $settings
+          # PQTest prints one line for each test as it ends, "testEnd: " and a JSON object with the test's
+          # file, status and reason, as its recording runs showed.
+          $lines = @(& $env:PQTEST run-compare -sf $settings -dfp $diagnostics -p 2>&1 | ForEach-Object { "$_" })
+          $lines | Set-Content (Join-Path $env:RUNNER_TEMP 'pqtest.json')
+          $ended = @($lines | Where-Object { $_ -like 'testEnd: *' } | ForEach-Object { $_.Substring(9) | ConvertFrom-Json })
+          $queries = @(Get-ChildItem $tests -Filter '*.query.pq')
+          if ($ended.Count -ne $queries.Count) {
+            $lines | Write-Output
+            throw "PQTest reported $($ended.Count) tests of $($queries.Count): its output is above."
+          }
+          $failed = @($ended | Where-Object { $_.status -ne 'Passed' })
+          foreach ($test in $failed) {
+            $name = (Split-Path $test.filePath -Leaf) -replace '\.query\.pq$', ''
+            Write-Output "::error::${name}: $($test.status) $($test.reason)"
+            Write-Output ($test | ConvertTo-Json -Depth 8)
+            # What differs: the recorded result and SQL against this run's, which PQTest keeps in its
+            # intermediate folder.
+            foreach ($actual in Get-ChildItem $results -Recurse -File | Where-Object { $_.Name -like "${name}.*" -and $_.Extension -in '.pqout', '.diagnostics' }) {
+              $expected = if ($actual.Extension -eq '.pqout') { Join-Path $tests "${name}.query.pqout" } else { Join-Path $diagnostics "${name}.odbc.diagnostics" }
+              if (Test-Path $expected) { git diff --no-index -- $expected $actual.FullName }
+            }
+          }
+          if ($failed.Count -gt 0) { throw "$($failed.Count) M tests differ from the recorded corpus." }
+          # A test with no recording yet is recorded by this run, and printed: its result, then the SQL
+          # Power Query sent for it. It is uploaded for a maintainer to read and commit.
+          $new = @($ended | Where-Object { $_.reason -eq 'OutputFileGenerated' })
+          foreach ($test in $new) {
+            $name = (Split-Path $test.filePath -Leaf) -replace '\.query\.pq$', ''
+            foreach ($file in (Join-Path $tests "${name}.query.pqout"), (Join-Path $diagnostics "${name}.odbc.diagnostics")) {
+              Write-Output "::group::newly recorded: $(Split-Path $file -Leaf)"
+              if (Test-Path $file) {
+                $text = Get-Content $file -Raw
+                if ($text.Length -gt 6000) { $text = $text.Substring(0, 6000) + "`n... ($($text.Length) characters in all)" }
+                Write-Output $text
+              } else {
+                Write-Output 'PQTest wrote no such file: no SQL was sent for this test.'
+              }
+              Write-Output '::endgroup::'
+            }
+          }
+          if ($new.Count -gt 0) {
+            Write-Output "::warning::$($new.Count) M tests had no recording and were recorded by this run. Read them above and commit them from the artifact."
+            "NEW_RECORDED=1" >> $env:GITHUB_ENV
+          }
+          Write-Output "$($ended.Count - $new.Count) M tests match the recorded corpus."
+          $global:LASTEXITCODE = 0
+
+      - name: record the corpus
+        if: ${{ inputs.record || env.RECORD == '1' }}
+        run: |
+          $key = Get-Content $env:KEY_FILE -Raw
+          $env:CHALK_FLIGHTSQL_ODBC = "DSN=ChalkQL;UID=alice@example.com;PWD=$key"
+          ./scripts/flightsql-windows/record-excel-corpus.ps1 -PQTest $env:PQTEST -Extension $env:PQ_EXTENSION -Results (Join-Path $env:RUNNER_TEMP 'pqtest')
+
+      - name: upload the recording
+        # Also when recording failed part-way: what it did write shows why.
+        if: ${{ !cancelled() && (inputs.record || env.RECORD == '1' || env.REFUSALS_RECORDED == '1' || env.NEW_RECORDED == '1') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: excel-corpus
+          path: |
+            corpus/excel/**
+            dotnet/tests/Chalk.FlightSql.Windows.Tests/M/*.pqout
+            dotnet/tests/Chalk.FlightSql.Windows.Tests/M/diagnostics/**
+          if-no-files-found: warn
+
+      - name: show the sample host's state and log
+        if: failure()
+        run: |
+          # What a failed step needs to be understood from the job's log alone. The host logs no key, no
+          # bearer and no statement's values.
+          if ($env:SAMPLE_PID) {
+            $running = Get-Process -Id $env:SAMPLE_PID -ErrorAction SilentlyContinue
+            Write-Output ("the sample host's process tree (cmd " + $env:SAMPLE_PID + "): " + $(if ($running) { 'running' } else { 'gone' }))
+          }
+          Write-Output 'listening on port 5443:'
+          netstat -ano | Select-String -Pattern ':5443\s' | ForEach-Object { $_.Line }
+          foreach ($file in (Join-Path $env:RUNNER_TEMP 'sample.log'), (Join-Path $env:RUNNER_TEMP 'sample.log.err')) {
+            if (Test-Path $file) {
+              Write-Output "::group::$(Split-Path $file -Leaf), its last 300 lines"
+              Get-Content $file -Tail 300
+              Write-Output '::endgroup::'
+            }
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: stop the sample host and remove the certificate
+        if: always()
+        run: |
+          # The host and what it started, its planner among them. A host that is already gone is not a failure
+          # of this step: the step that needed it has said so.
+          if ($env:SAMPLE_PID) { taskkill /PID $env:SAMPLE_PID /T /F 2>&1 | Out-Null; $global:LASTEXITCODE = 0 }
+          if ($env:TLS_THUMBPRINT) {
+            Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\My | Where-Object Thumbprint -eq $env:TLS_THUMBPRINT | Remove-Item
+          }
+
+      - name: upload the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flight-sql-windows-logs
+          path: |
+            ${{ runner.temp }}/sample.log*
+            ${{ runner.temp }}/msi.log
+            ${{ runner.temp }}/pqtest.json
+            ${{ runner.temp }}/pqtest/**
+          if-no-files-found: ignore
