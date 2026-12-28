@@ -565,7 +565,7 @@ public sealed class WindowOperatorTests
 
     /// <summary>
     /// <c>ARRAY_AGG</c> over a frame: the values as a LIST, NULL elements kept, and a frame with no
-    /// value in it at all NULL rather than an empty list (§3).
+    /// row in it NULL rather than an empty list (§3).
     /// </summary>
     [Theory]
     [MemberData(nameof(Exclusions))]

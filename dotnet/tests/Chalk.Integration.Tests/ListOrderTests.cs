@@ -69,11 +69,21 @@ public sealed class ListOrderTests(SharedSidecar sidecar, SharedPostgres postgre
         // The values themselves in order, so the NULL is one of them.
         { "SELECT ARRAY_AGG(rank ORDER BY rank DESC) FROM notes WHERE book = 'A'", "[3,2,1,NULL]" },
         { "SELECT ARRAY_AGG(rank ORDER BY rank DESC NULLS FIRST) FROM notes WHERE book = 'A'", "[NULL,3,2,1]" },
+        { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank NULLS FIRST) FROM notes", "[NULL,1,2,3]" },
 
         // A text has no way to show a NULL, so a list of texts leaves it out; an array keeps it, and FILTER takes it out.
         { "SELECT LISTAGG(text, ',') WITHIN GROUP (ORDER BY id) FROM notes WHERE book = 'A'", "two,none,one" },
         { "SELECT ARRAY_AGG(text ORDER BY id) FROM notes WHERE book = 'A'", "[two,none,one,NULL]" },
         { "SELECT ARRAY_AGG(text ORDER BY id) FILTER (WHERE text IS NOT NULL) FROM notes WHERE book = 'A'", "[two,none,one]" },
+
+        // A group with only NULLs is a list of them, and one with no rows has no list. DISTINCT keeps one NULL.
+        { "SELECT book, ARRAY_AGG(text ORDER BY id) FROM notes WHERE id > 5 GROUP BY book", "B:[y] C:[NULL,NULL]" },
+        { "SELECT ARRAY_AGG(text), LISTAGG(text, ',') FROM notes WHERE id > 6", "[NULL,NULL]:NULL" },
+        { "SELECT ARRAY_AGG(text), ARRAY_AGG(id) FILTER (WHERE id > 99) FROM notes WHERE id > 99", "NULL:NULL" },
+        { "SELECT ARRAY_AGG(DISTINCT text) FROM notes WHERE id > 6", "[NULL]" },
+        { "SELECT ARRAY_AGG(DISTINCT rank ORDER BY rank), COUNT(DISTINCT rank) FROM notes WHERE id > 3", "[1,2,3,NULL]:3" },
+        { "SELECT id, ARRAY_AGG(rank) OVER (ORDER BY id ROWS CURRENT ROW) FROM notes WHERE id BETWEEN 4 AND 5", "4:[3] 5:[NULL]" },
+        { "SELECT id, ARRAY_AGG(rank) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) FROM notes WHERE id > 6", "7:[2] 8:NULL" },
 
         // Inside a sub-query, a WITH and a HAVING, and once for each group.
         { "SELECT b, l FROM (SELECT book AS b, LISTAGG(CAST(id AS VARCHAR), ',') WITHIN GROUP (ORDER BY rank DESC) AS l FROM notes GROUP BY book) AS t", "A:4,1,3,2 B:5,6 C:8,7" },

@@ -86,7 +86,7 @@ internal static class Holistic
             case AggregateFunctionId.ArrayAgg:
             {
                 var ordered = Ordered(measure, entries, descending).ToArray();
-                return ordered.Length == 0 || ordered.All(v => v is null) ? null : ordered;
+                return ordered.Length == 0 ? null : ordered;
             }
 
             case AggregateFunctionId.Mode:

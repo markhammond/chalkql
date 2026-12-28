@@ -250,9 +250,9 @@ internal sealed class ListAggAccumulator : HolisticAccumulator
 /// <c>ARRAY_AGG</c> (D57): the group's values as a <c>LIST</c>, in the {@code ORDER BY} order.
 /// </summary>
 /// <remarks>
-/// Unlike its siblings this one keeps NULL <em>elements</em> — PostgreSQL's rule, and the only way a
-/// list can record that a row had no value — but an empty or all-NULL group is still NULL rather than
-/// an empty list, which is also PostgreSQL's.
+/// Unlike its siblings this one keeps NULL <em>elements</em>, as PostgreSQL and DuckDB do: it is the
+/// only way a list can record that a row had no value, and it holds where no row had one. A group with
+/// no rows is NULL rather than an empty list, which is also theirs.
 /// </remarks>
 internal sealed class ArrayAggAccumulator : HolisticAccumulator
 {
@@ -260,23 +260,13 @@ internal sealed class ArrayAggAccumulator : HolisticAccumulator
         ChalkType resultType, ChalkType valueType, ChalkType? keyType, bool descending, bool nullsFirst)
         : base(resultType, valueType, keyType, descending, nullsFirst) => HasOrderKey = keyType is not null;
 
+    public override bool KeepsNulls => true;
+
     public override void Emit(ColumnCopier copier, int group)
     {
         // Ordered() drops the NULLs, which ARRAY_AGG keeps, so the ordering is done here instead.
         var collected = Collect(group, out var entries);
         if (collected == 0)
-        {
-            copier.AppendNulls(1);
-            return;
-        }
-
-        var anyValue = false;
-        for (var i = 0; i < collected; i++)
-        {
-            anyValue |= Store.IsValid(entries[i]);
-        }
-
-        if (!anyValue)
         {
             copier.AppendNulls(1);
             return;

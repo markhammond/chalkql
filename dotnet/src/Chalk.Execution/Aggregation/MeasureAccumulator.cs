@@ -60,6 +60,9 @@ internal abstract class MeasureAccumulator : ArenaScratch
     /// </summary>
     public virtual bool NeedsOrderKey => false;
 
+    /// <summary>Whether a NULL is part of the answer, so <c>DISTINCT</c> has to tell a second one apart.</summary>
+    public virtual bool KeepsNulls => false;
+
     /// <summary>Folds one row in, with the key it is ordered by. Only the ordered holistics take one.</summary>
     public virtual void AddOrdered(
         int group, ReadOnlySpan<byte> lane, bool valid, ReadOnlySpan<byte> key, bool keyValid) =>

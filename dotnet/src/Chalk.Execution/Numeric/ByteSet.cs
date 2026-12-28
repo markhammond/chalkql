@@ -10,6 +10,7 @@ internal sealed class ByteSet
     private byte[]?[] _slots;
     private int _mask;
     private int _count;
+    private bool _null;
 
     public ByteSet(int capacity = 8)
     {
@@ -47,6 +48,14 @@ internal sealed class ByteSet
         _slots[slot] = value.ToArray();
         _count++;
         return true;
+    }
+
+    /// <summary>Adds a NULL, which is no value and isn't counted; true when it was not already present.</summary>
+    public bool AddNull()
+    {
+        var added = !_null;
+        _null = true;
+        return added;
     }
 
     public bool Contains(ReadOnlySpan<byte> value)

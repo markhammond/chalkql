@@ -1188,7 +1188,7 @@ internal sealed class HashAggregateOperator : OperatorBase
                 ? LaneAccess.Read(argument, row, plan.ArgumentKind, plan.ArgumentWidth, scratch)
                 : default;
 
-            if (plan.Distinct && valid)
+            if (plan.Distinct && (valid || plan.Accumulator.KeepsNulls))
             {
                 while (plan.Seen.Count <= group)
                 {
@@ -1196,7 +1196,7 @@ internal sealed class HashAggregateOperator : OperatorBase
                 }
 
                 var seen = plan.Seen[group] ??= new ByteSet();
-                if (!seen.Add(lane))
+                if (!(valid ? seen.Add(lane) : seen.AddNull()))
                 {
                     continue;
                 }

@@ -360,9 +360,8 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
     }
 
     /// <summary>
-    /// <c>ARRAY_AGG</c>: the frame's values as one LIST cell. NULL elements are kept, but a frame
-    /// with no value in it at all — empty, or every row NULL — is NULL rather than an empty list,
-    /// which is PostgreSQL's rule and §3's (D57).
+    /// <c>ARRAY_AGG</c>: the frame's values as one LIST cell. NULL elements are kept, and a frame
+    /// with no row in it is NULL rather than an empty list, as in PostgreSQL and DuckDB (D57).
     /// </summary>
     /// <remarks>
     /// The frame is walked twice because the answer's validity is only known at the end and a row
@@ -373,7 +372,7 @@ internal sealed class WindowCollectingEvaluator : WindowCallEvaluator
         var any = false;
         for (var r = run.FrameLo[row]; r <= run.FrameHi[row] && !any; r++)
         {
-            any = !run.Excluded(row, r) && column.IsValid(r);
+            any = !run.Excluded(row, r);
         }
 
         if (!any)

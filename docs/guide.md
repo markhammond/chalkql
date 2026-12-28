@@ -2213,7 +2213,7 @@ SQL's own functions, these need none:
 | `POW(x, y)` | `POWER(x, y)`. |
 | `TRUNC(x)`, `TRUNC(x, n)` | `TRUNCATE`, for numbers. For a date, write `DATE_TRUNC`. |
 | `DATE_TRUNC('month', x)` | The start of the year, quarter, month, week, day, hour, minute or second that holds `x`, in `x`'s own type. A week starts on a Monday. Write the unit out: it may not be a column or a parameter. |
-| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array. |
+| `STRING_AGG(x, ', ' ORDER BY y)`, `ARRAY_AGG(x ORDER BY y)` | A group's values as one text or one array ([below](#listagg-string_agg-and-array_agg)). |
 | `BOOL_OR(x)`, `BOOL_AND(x)` | Whether any row's `x` is true, or every row's ([below](#bool_or-and-bool_and)). |
 | `MAX_BY(value, key)`, `MIN_BY(value, key)` | The value in the row with the greatest or the least key ([below](#max_by-and-min_by)). |
 
@@ -2539,6 +2539,21 @@ Where the source takes `MIN` and `MAX`, the aggregate runs in the database: as `
 `BOOL_AND` in PostgreSQL, and as `MAX` and `MIN` of the boolean in DuckDB, MySQL and SQLite. For any
 other dialect ChalkQL computes it from the rows. An access policy may allow all four names over a
 column that may only be aggregated. It may not allow `MIN` or `MAX`, which report one row's value.
+
+### `LISTAGG`, `STRING_AGG` and `ARRAY_AGG`
+
+```sql
+SELECT book, ARRAY_AGG(id ORDER BY rank DESC) AS ids
+FROM trades
+GROUP BY book
+```
+
+- **Order:** ascending unless you write `DESC`. A row whose key is NULL comes last either way, unless you
+  write `NULLS FIRST`. A statement's own `ORDER BY rank DESC` is different: it puts NULL first.
+- **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
+  `ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
+- **`DISTINCT`** keeps one of each value, and one NULL.
+- A group with no rows gives NULL.
 
 ### `MAX_BY` and `MIN_BY`
 

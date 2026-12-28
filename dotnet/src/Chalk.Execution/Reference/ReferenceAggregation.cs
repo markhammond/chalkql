@@ -203,7 +203,12 @@ internal static class ReferenceAggregation
 
             if (Holistic.Applies(measure.Function))
             {
-                _holistic.Add((value, key));
+                if (_seen is null || !_seen.Any(previous => ReferenceValues.GroupEquals(previous, value)))
+                {
+                    _seen?.Add(value);
+                    _holistic.Add((value, key));
+                }
+
                 return;
             }
 
