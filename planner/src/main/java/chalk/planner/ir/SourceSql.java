@@ -520,11 +520,15 @@ public final class SourceSql {
                   inUtc,
                   rel -> chalk.planner.plan.TimestampDigits.shuttle(rel.getCluster().getRexBuilder()))
               : inUtc;
+      // After the cut, so that a value cut to milliseconds is not written out.
+      RelNode listed =
+          substitute(
+              cut, rel -> chalk.planner.plan.FineTimeLists.shuttle(rel.getCluster().getRexBuilder()));
 
       // Design 93: a UTF-16 column ordered, searched or transformed through the dialect's conversion
       // to a character set that orders by code point; compared for equality as stored.
       SqlOperator conversion = SourceDialects.utf16Conversion(dialect);
-      RelNode converted = conversion == null ? cut : Utf16Converted.apply(cut, conversion);
+      RelNode converted = conversion == null ? listed : Utf16Converted.apply(listed, conversion);
 
       return substitute(converted, rel -> new Coalesced(rel.getCluster().getRexBuilder()));
     }

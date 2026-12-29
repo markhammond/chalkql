@@ -81,6 +81,78 @@ class TimeAndTextTest {
     }
   }
 
+  // ---- every digit of a second ----
+
+  /**
+   * A list or a range of timestamps is sent with every digit, to every dialect. One no finer than a
+   * millisecond is still sent as before.
+   */
+  @Test
+  void a_list_or_a_range_of_timestamps_is_sent_with_every_digit() {
+    String at = "TIMESTAMP '2026-01-01 09:04:07";
+    String where = "SELECT symbol FROM db.bars WHERE CAST(ts AS TIMESTAMP(6)) ";
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(remoteSql(profile, where + "BETWEEN " + at + ".1234' AND " + at + ".123499'"))
+          .as(profile.getDialect())
+          .contains(">= " + at + ".1234", "<= " + at + ".123499'");
+      assertThat(remoteSql(profile, where + "IN (" + at + ".123456', " + at + "')"))
+          .as(profile.getDialect())
+          .contains(" IN (" + at + "', " + at + ".123456')");
+      assertThat(remoteSql(profile, where + "NOT IN (" + at + ".123456', " + at + "')"))
+          .as(profile.getDialect())
+          .contains(" NOT IN (" + at + "', " + at + ".123456')");
+      assertThat(remoteSql(profile, where + "IN (" + at + ".123', " + at + "')"))
+          .as(profile.getDialect())
+          .contains(" IN (" + at + ".000', " + at + ".123')");
+    }
+  }
+
+  /** No provider's interval is read as one, so one a statement gives is worked out here. */
+  @Test
+  void an_interval_is_not_asked_of_a_database() {
+    String since = "(CAST(ts AS TIMESTAMP(6)) - TIMESTAMP '2026-01-01 00:00:00') DAY TO SECOND";
+    for (DialectProfile profile : List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(remoteSql(profile, "SELECT " + since + " AS i FROM db.bars"))
+          .as(profile.getDialect())
+          .doesNotContain("2026");
+      assertThat(remoteSql(profile, "SELECT symbol FROM db.bars WHERE " + since + " > INTERVAL '1' HOUR"))
+          .as(profile.getDialect())
+          .contains("2026");
+    }
+  }
+
+  /** A constant time is in the plan in microseconds, and so is one worked out from constants. */
+  @Test
+  void a_constant_time_is_planned_in_microseconds() {
+    for (String time :
+        List.of(
+            "TIME '09:04:07.123456'",
+            "CAST(TIMESTAMP '2026-01-01 09:04:07.123456' AS TIME(6))",
+            "TIME '10:04:07.123456' - INTERVAL '1' HOUR")) {
+      assertThat(plan(TestCatalogs.declared(), "SELECT " + time + " AS t FROM bars").getRoot().toString())
+          .as(time)
+          .contains("time_value: 32647123456");
+    }
+  }
+
+  /** What Calcite would work out in whole milliseconds is left to the executor. */
+  @Test
+  void a_constant_is_not_worked_out_where_its_digits_would_be_lost() {
+    String at = "TIMESTAMP '2026-01-01 09:04:07.123456'";
+    for (String expression :
+        List.of(
+            "EXTRACT(MICROSECOND FROM " + at + ")",
+            "FLOOR(" + at + " TO MICROSECOND)",
+            "CEIL(" + at + " TO SECOND)",
+            "(" + at + " - TIMESTAMP '2026-01-01 09:04:07') DAY TO SECOND")) {
+      assertThat(plan(TestCatalogs.declared(), "SELECT " + expression + " AS t FROM bars").getRoot().toString())
+          .as(expression)
+          .contains("timestamp_value: 1767258247123456");
+    }
+    assertThat(plan(TestCatalogs.declared(), "SELECT EXTRACT(YEAR FROM " + at + ") AS y FROM bars").getRoot().toString())
+        .contains("i64_value: 2026");
+  }
+
   // ---- F240: text read as a date or a time ----
 
   /**
