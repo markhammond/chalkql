@@ -103,7 +103,10 @@ public final class CatalogValidator {
 
     // M5 (D104): the policy travels with the catalog, so a contradictory one is caught here rather
     // than at the first join that reads it.
-    validateJoinPolicy(catalog.getJoinPolicy(), "join_policy");
+    String wrong = whatIsWrongWith(catalog.getJoinPolicy(), catalog);
+    if (wrong != null) {
+      throw new InvalidCatalogException(ErrorCode.INVALID_JOIN_POLICY, "join_policy", wrong);
+    }
   }
 
   /**
@@ -685,41 +688,51 @@ public final class CatalogValidator {
     }
   }
 
-  /** The cross-source join policy's limits (D104): every one is zero (inherit) or positive. */
-  private static void validateJoinPolicy(chalk.ir.v1.CrossSourceJoinPolicy policy, String path) {
+  /**
+   * What is wrong with a join policy over {@code catalog}, the catalog's own or one request's, or null:
+   * every limit is zero (inherit) or positive, a rule prefers what it allows, and the sources a rule
+   * names are the catalog's (D104). A rule for a source there is none of would do nothing at all, and a
+   * host that misspelled one would go on believing nothing is looked up there.
+   */
+  public static @org.checkerframework.checker.nullness.qual.Nullable String whatIsWrongWith(
+      chalk.ir.v1.CrossSourceJoinPolicy policy, CatalogContext catalog) {
     if (policy.getBroadcastMaxRows() < 0
         || policy.getLookupMaxCalls() < 0
         || policy.getLocalJoinMaxRows() < 0
         || policy.getUnknownRowCountAssumption() < 0) {
-      throw new InvalidCatalogException(
-          ErrorCode.INVALID_JOIN_POLICY,
-          path,
-          "every join-policy limit must be zero (the planner's default) or positive; "
-              + "broadcast_max_rows="
-              + policy.getBroadcastMaxRows()
-              + ", lookup_max_calls="
-              + policy.getLookupMaxCalls()
-              + ", local_join_max_rows="
-              + policy.getLocalJoinMaxRows()
-              + ", unknown_row_count_assumption="
-              + policy.getUnknownRowCountAssumption());
+      return "every join-policy limit must be zero (the planner's default) or positive; "
+          + "broadcast_max_rows="
+          + policy.getBroadcastMaxRows()
+          + ", lookup_max_calls="
+          + policy.getLookupMaxCalls()
+          + ", local_join_max_rows="
+          + policy.getLocalJoinMaxRows()
+          + ", unknown_row_count_assumption="
+          + policy.getUnknownRowCountAssumption();
     }
     for (chalk.ir.v1.SourcePairRule rule : policy.getPairsList()) {
+      String pair = "pair rule '" + rule.getLeftSource() + "' -> '" + rule.getRightSource() + "'";
       if (rule.getAllowedCount() > 0
           && rule.getPreferred() != chalk.ir.v1.JoinStrategy.JOIN_STRATEGY_UNSPECIFIED
           && !rule.getAllowedList().contains(rule.getPreferred())) {
-        throw new InvalidCatalogException(
-            ErrorCode.INVALID_JOIN_POLICY,
-            path,
-            "pair rule '"
-                + rule.getLeftSource()
-                + "' -> '"
-                + rule.getRightSource()
-                + "' prefers "
-                + rule.getPreferred()
-                + ", which is not in its allowed list");
+        return pair + " prefers " + rule.getPreferred() + ", which is not in its allowed list";
+      }
+      for (String named : java.util.List.of(rule.getLeftSource(), rule.getRightSource())) {
+        if (!named.isEmpty()
+            && catalog.getSchemasList().stream().noneMatch(s -> s.getSourceId().equals(named))) {
+          return pair
+              + " names the source '"
+              + named
+              + "', and there is none of that id. The sources are "
+              + catalog.getSchemasList().stream()
+                  .map(s -> "'" + s.getSourceId() + "'")
+                  .distinct()
+                  .collect(java.util.stream.Collectors.joining(", "))
+              + "; an empty id is any of them";
+        }
       }
     }
+    return null;
   }
 
   /** Whether a descriptor claims any work at all beyond a plain scan. */

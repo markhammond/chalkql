@@ -202,6 +202,25 @@ class CrossSourceJoinRuleTest {
     assertThat(plan).contains("ChalkLookupJoin");
   }
 
+  /** A rule for a source there is none of would hold nothing back, so the catalog is refused. */
+  @Test
+  public void a_pair_rule_that_names_no_source_of_the_catalog_is_refused() {
+    chalk.ir.v1.CatalogContext catalog =
+        TestCatalogs.withRemote("db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.duckDbProfile())
+            .toBuilder()
+            .setJoinPolicy(
+                pair(
+                    SourcePairRule.newBuilder()
+                        .setLeftSource("mem")
+                        .setRightSource("DB")
+                        .addAllowed(JoinStrategy.JOIN_STRATEGY_LOCAL)))
+            .build();
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CatalogRegistry().register(catalog))
+        .isInstanceOf(chalk.planner.catalog.InvalidCatalogException.class)
+        .hasMessageContaining("names the source 'DB', and there is none of that id");
+  }
+
   /** A same-source join is still one query the source runs: this rule must not touch it. */
   @Test
   public void a_same_source_join_is_untouched() {
