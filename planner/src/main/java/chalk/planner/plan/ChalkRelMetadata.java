@@ -198,8 +198,10 @@ public final class ChalkRelMetadata {
    *
    * <p>A lookup <em>is</em> the predicate: its ranges are what the optimiser turned the filter into,
    * so a plan whose tenancy filter became a lookup still enforces it, and clause 3 has to be able to
-   * see that. Each range becomes a conjunction of bounds on the index's leading key columns, and the
-   * ranges are OR-ed; a lookup with no range constrains nothing and says so.
+   * see that. So it says what the filter said, word for word. It used to be worked out again from the
+   * ranges, and came out untrue (F563): each bound was given to every column of the key, so that
+   * {@code a = 1 AND b > 5} became {@code a > 1 AND a <= 1 AND b > 5}, which no row satisfies and
+   * which therefore proves anything; and a descending key's bounds were the wrong way round.
    */
   public static final class Predicates implements MetadataHandler<BuiltInMetadata.Predicates> {
     @Override
@@ -230,59 +232,12 @@ public final class ChalkRelMetadata {
 
     public org.apache.calcite.plan.RelOptPredicateList getPredicates(
         ChalkIndexLookup rel, RelMetadataQuery mq) {
-      RexBuilder rexBuilder = rel.getCluster().getRexBuilder();
-      List<RexNode> disjuncts = new java.util.ArrayList<>();
-      for (chalk.planner.plan.IndexMatcher.Range range : rel.ranges()) {
-        List<RexNode> bounds = new java.util.ArrayList<>();
-        for (int i = 0; i < range.lower().size(); i++) {
-          RexNode field = keyRef(rel, i, rexBuilder);
-          if (field == null) {
-            return org.apache.calcite.plan.RelOptPredicateList.EMPTY;
-          }
-          bounds.add(
-              rexBuilder.makeCall(
-                  range.lowerInclusive()
-                      ? SqlStdOperatorTable.GREATER_THAN_OR_EQUAL
-                      : SqlStdOperatorTable.GREATER_THAN,
-                  field,
-                  range.lower().get(i)));
-        }
-        for (int i = 0; i < range.upper().size(); i++) {
-          RexNode field = keyRef(rel, i, rexBuilder);
-          if (field == null) {
-            return org.apache.calcite.plan.RelOptPredicateList.EMPTY;
-          }
-          bounds.add(
-              rexBuilder.makeCall(
-                  range.upperInclusive()
-                      ? SqlStdOperatorTable.LESS_THAN_OR_EQUAL
-                      : SqlStdOperatorTable.LESS_THAN,
-                  field,
-                  range.upper().get(i)));
-        }
-        if (bounds.isEmpty()) {
-          return org.apache.calcite.plan.RelOptPredicateList.EMPTY;
-        }
-        disjuncts.add(org.apache.calcite.rex.RexUtil.composeConjunction(rexBuilder, bounds));
-      }
-      if (disjuncts.isEmpty()) {
-        return org.apache.calcite.plan.RelOptPredicateList.EMPTY;
-      }
-      return org.apache.calcite.plan.RelOptPredicateList.of(
-          rexBuilder,
-          ImmutableList.of(org.apache.calcite.rex.RexUtil.composeDisjunction(rexBuilder, disjuncts)));
-    }
-
-    /** The lookup's own output position of the index's i-th key column, as a reference. */
-    private static @Nullable RexNode keyRef(ChalkIndexLookup rel, int key, RexBuilder rexBuilder) {
-      if (key >= rel.index().getColumnsCount()) {
-        return null;
-      }
-      int position = rel.projection().indexOf(rel.index().getColumns(key));
-      if (position < 0) {
-        return null;
-      }
-      return rexBuilder.makeInputRef(rel, position);
+      return rel.condition() == null
+          ? org.apache.calcite.plan.RelOptPredicateList.EMPTY
+          : org.apache.calcite.plan.RelOptPredicateList.of(
+              rel.getCluster().getRexBuilder(),
+              org.apache.calcite.rex.RexUtil.retainDeterministic(
+                  RelOptUtil.conjunctions(rel.condition())));
     }
   }
 
