@@ -124,6 +124,10 @@ internal static partial class TdsErrors
             Message = "subject {Subject} on connection {Connection}: a question about what there is was answered: {Name}")]
         public static partial void CatalogAnswered(ILogger logger, string subject, string connection, string name);
 
+        [LoggerMessage(EventId = 26, Level = LogLevel.Warning,
+            Message = "the host has a schema named sys, so its callers read that one, and ChalkTdsOptions.SystemTables gives them no other")]
+        public static partial void SystemTablesNotServed(ILogger logger);
+
         /// <summary>A setting's name, and never the rest of the statement.</summary>
         [LoggerMessage(EventId = 25, Level = LogLevel.Debug,
             Message = "subject {Subject} on connection {Connection}: {Setting}")]

@@ -27,6 +27,7 @@ fill's haircut, `GapFillHaircut` (5 s): the one gap fill reads at _g_ + _h_.
 | 9 | Lag alerts | `since < @now − n` and `since < until − n`; a wait with no end runs `until` 9999, held in microseconds (nanoseconds reach only 2262) | a wait of exactly _n_ does not fire; a microsecond more does; a database row held at exactly _n_ never fires | `Lag_alerts_…` |
 | 10 | Count alerts | a slice is counted while `slice_start > @now − W`; slices are max(1 s, ⌈W ÷ 60⌉) wide; none is judged once `@now >= began + W`; the engine's clock is set on going live; an order counts once a refresh, at its newest version | two versions in two refreshes count twice, in one refresh once; a match leaves the window exactly _W_ after its slice starts; none fires on the boundary of its first window, not before; a count added before anything has arrived runs | `Count_alerts_…` |
 | 11 | Alert sessions | sounds once `now − sounded >= Throttle`; a browser's alerts go once unattended `> KeepFor` (10 min); counts are not throttled | on the throttle: sounds; within it: gathers. Unattended for exactly KeepFor: kept | `Alert_sessions_…` |
+| 14 | How far the streams were read | an open view's `OrdersThrough` is the last order version read, once the turn that read it ends | the database wrote it after the host read it, or before, so that the tail gains nothing: the view has the same time, and an order placed by then counts as one that was there | `Arrivals_…` |
 
 ## The head of every fetch
 

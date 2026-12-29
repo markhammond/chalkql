@@ -128,19 +128,17 @@ class HepBudgetTest {
   }
 
   /**
-   * The inference still does its work. Moving {@code JOIN_PUSH_TRANSITIVE_PREDICATES} into a phase
-   * of its own is not the same as dropping it: it still fires, and what it infers still reaches the
-   * side it was inferred for, because the pass after decorrelation pushes and merges filters and
-   * carries no reduce rule to undo them.
+   * The inference still does its work. Moving it out of the collection is not the same as dropping
+   * it: what it infers still reaches the side it was inferred for, because the pass after
+   * decorrelation pushes and merges filters and carries no reduce rule to undo them.
    */
   @Test
   void the_inference_still_reaches_the_side_it_was_inferred_for() throws Exception {
     Planned planned = plan(REGISTERED, JOIN, PARTICIPANT);
 
-    assertThat(planned.byRule()).anyMatch(line -> line.startsWith("JoinPushTransitivePredicates"));
-    // `members` is read only where its own row predicate pins it, and the join key the inference
-    // carried over from `orders` is what leaves the scan reading one row rather than the table.
-    assertThat(planned.plan()).contains("main, members");
+    // `orders` is filtered by its own row predicate and by the key `members` is pinned to.
+    assertThat(planned.plan())
+        .contains("condition=[AND(OR(AND(=($1, 3), =($2, 2)), =($3, 3)), =($1, 3))]");
   }
 
   /**

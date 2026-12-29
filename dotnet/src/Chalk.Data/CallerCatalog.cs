@@ -25,6 +25,15 @@ internal sealed class CallerCatalog(ChalkDataSource dataSource, Action<string, s
     /// <summary>The schema a table's name belongs to when a statement gives none: the catalog's first.</summary>
     public string DefaultSchema => Catalog.Schemas[0].Name;
 
+    /// <summary>Whether an access policy decides what a caller sees.</summary>
+    public bool IsEntitled => _listing is not null;
+
+    /// <summary>
+    /// What everything told here to a caller turns on: callers with one key are told the same. It is read before the
+    /// catalog is, so that an answer read while the catalog changes is taken for the older one, and read again.
+    /// </summary>
+    public CallerRights RightsOf(RequestContext? caller) => CallerRights.Of(dataSource, caller);
+
     /// <summary>The tables a caller may see among those <paramref name="wanted"/>, by schema and then by name.</summary>
     public async Task<IReadOnlyList<CallerTable>> TablesAsync(RequestContext? caller, TablesWanted wanted, CancellationToken ct)
     {
@@ -121,6 +130,18 @@ internal sealed class CallerCatalog(ChalkDataSource dataSource, Action<string, s
 
     private static CallerTable Whole(SchemaDescriptor schema, TableDescriptor table) =>
         CallerTable.Of(schema, table, [.. table.Columns.Select(c => new CallerColumn(c.Name, c.Type, Disclosure: null))]);
+}
+
+/// <summary>
+/// One version of the catalog, and one set of rights to it: the canonical context's plan key, which is empty for a caller
+/// without a context. The key can hold values of the context, so it is never logged or told.
+/// </summary>
+internal readonly record struct CallerRights(long Epoch, long ShapeEpoch, string Context)
+{
+    public static CallerRights Of(ChalkDataSource dataSource, RequestContext? caller) =>
+        new(dataSource.Engine.Catalog.Epoch, dataSource.Engine.ShapeEpoch, dataSource.Canonical(caller)?.PlanKey ?? string.Empty);
+
+    public override string ToString() => $"catalog version {Epoch}";
 }
 
 /// <summary>The tables a question is about, by schema and name.</summary>

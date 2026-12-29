@@ -1559,7 +1559,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
                 _namesClock = ViewBinding.NamesClock(prepared, _engine.ClockName);
             }
 
-            // The plan is a new one, and its reads are in new places: read them all again.
+            // The plan is a new one, over tables that may have changed shape: read them all again.
             _reads?.Clear();
             await AttachAsync(prepared, ct).ConfigureAwait(false);
         }

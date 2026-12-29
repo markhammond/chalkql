@@ -554,7 +554,10 @@ public sealed class BlotterHost : IAsyncDisposable
         }
         else
         {
-            (OrdersThrough, FillsThrough) = (ordersThrough, fillsThrough);
+            // The database holds all of it already, so the tables gain nothing. The views still learn how
+            // far the streams have been read: one held now would otherwise take these orders for orders
+            // placed since, and count them wrong as they change.
+            await RefreshAsync(_ => { }, ordersThrough, fillsThrough, ct).ConfigureAwait(false);
         }
 
         await KeepWithinBudgetAsync().ConfigureAwait(false);

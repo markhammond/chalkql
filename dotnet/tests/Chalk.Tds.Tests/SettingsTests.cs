@@ -213,6 +213,44 @@ public sealed class SettingsTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// A setting that changes nothing has nothing to put back, so a call may make it. A client that prepares every
+    /// statement names its database this way as it connects.
+    /// </summary>
+    [Theory]
+    [InlineData("use chalk")]
+    [InlineData("USE [chalk];")]
+    [InlineData("SET ROWCOUNT 2")]
+    [InlineData("SET IMPLICIT_TRANSACTIONS OFF")]
+    public async Task A_setting_within_a_call_that_changes_nothing_is_answered(string sql)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        await SetAsync(connection, "SET ROWCOUNT 2");
+
+        await using (var command = new SqlCommand(sql, connection))
+        {
+            command.Parameters.AddWithValue("@unused", 1);
+            Assert.Equal(-1, await command.ExecuteNonQueryAsync(Ct));
+        }
+
+        Assert.Equal([1, 2], await IdsAsync(connection, "SELECT Id FROM trades ORDER BY Id"));
+    }
+
+    /// <summary>A call that names another database is refused as a statement of its own is.</summary>
+    [Fact]
+    public async Task Another_database_within_a_call_is_refused()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        var refused = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, "USE master", ("@unused", 1)));
+
+        Assert.Contains("This server has one database, chalk", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A client may send its settings before a statement and in one text with it. They stay for the connection where
     /// the text is a batch, and for the call alone where it is one, as SQL Server has it.
     /// </summary>

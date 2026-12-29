@@ -2415,9 +2415,13 @@ it gives no context is refused at login. The Navigator then lists what the calle
   is removed or grouped.
 - **No row counts**: a count would be of every caller's rows.
 
+A table is left out when the caller may use none of its columns. If its policy hides the columns alone, a query that
+names the table still runs: it gives a row of `NULL`s for each row there is, and so tells how many. Give the table a row
+condition too, to hide that.
+
 **Every client is told the same**, however it asks: Excel's connector, SQL Server's catalog procedures
 (`sp_tables`, `sp_columns_100`, `sp_pkeys`, `sp_fkeys`, `sp_statistics` and the rest that Microsoft's drivers
-call), and `DatabaseMetaData` in Microsoft's JDBC driver. A key, an index or a relation is listed when the
+call), `DatabaseMetaData` in Microsoft's JDBC driver, and [SQL Server's own tables](#sql-servers-own-tables) where they are on. A key, an index or a relation is listed when the
 caller may use each of its columns as a value. A table that is not theirs is answered as one there is not.
 Excel alone is not told of relations: it would add a column of related rows to every table it opens.
 
@@ -2553,10 +2557,94 @@ with paging, row counts, filters and sorting; and queries in the SQL editor. **A
 without step 4, and DBeaver shows why. The cell stays marked as unsaved until you cancel it.
 
 **What shows an error** is what ChalkQL has none of: the *Sequences*, *Synonyms* and *Table Triggers* folders, and
-a table's description when you open its properties. Close the box and carry on.
+a table's description when you open its properties. Close the box and carry on. A server that has
+[SQL Server's own tables](#sql-servers-own-tables) shows none of these errors.
 
-**Use the driver above, and not DBeaver's own *SQL Server* connection.** That one reads SQL Server's `sys` tables as
-it connects. There are none here, so it stops.
+**DBeaver's own *SQL Server* connection needs those tables.** It reads `sys` as it connects, and stops where there is
+none. Where there are, use either: that one needs no driver of your own, and does all of the above. Its folders for
+what ChalkQL has none of are empty, and every table's size is 0 bytes. Two of its pages show an error: *Sessions*, under
+*Administer*, and *Source*, for an index.
+
+### SQL Server's own tables
+
+Many tools that read SQL Server do it through its catalog: `sys.tables`, `sys.columns`, `OBJECT_ID`. A host can
+turn these on:
+
+```csharp
+new ChalkTdsOptions
+{
+    // …
+    SystemTables = true,
+}
+```
+
+**It is off unless you ask.** A statement that reads `sys` is then refused, but for those Excel and Microsoft's JDBC
+driver are known to send, which are answered either way.
+
+| There are | With what in them |
+|---|---|
+| `schemas`, `tables`, `objects`, `columns`, `types`, `key_constraints`, `indexes`, `index_columns`, `foreign_keys`, `foreign_key_columns` | The catalog, as the caller may see it |
+| `all_objects`, `all_columns`, `system_objects`, `system_columns`, `system_views` | The same, and these tables themselves. `sys.system_views` lists every one there is |
+| `extended_properties` | A column's description, as `MS_Description`: which aggregates it is for |
+| `partitions`, `allocation_units`, `dm_db_partition_stats` | A table's row count. Pages are 0 |
+| `databases`, `server_principals`, `database_principals` | One row: the database the connection named, and the caller |
+| `sysobjects`, `syscolumns`, `systypes`, `sysindexes`, `sysindexkeys`, `sysforeignkeys`, `sysdatabases`, `sysusers` | The same, by their older names |
+| `views`, `procedures`, `parameters`, `triggers`, `sequences`, `synonyms`, `check_constraints`, `default_constraints`, `computed_columns`, `identity_columns`, `sql_modules`, `table_types`, `filegroups`, `database_files` and others like them | Nothing: ChalkQL has none |
+
+Each has the columns SQL Server 2022 gives it. A value ChalkQL does not have is `NULL`.
+
+**These functions answer from the same tables:** `DB_NAME`, `DB_ID`, `SCHEMA_NAME`, `SCHEMA_ID`, `OBJECT_ID`, `OBJECT_NAME`,
+`OBJECT_SCHEMA_NAME`, `COL_NAME`, `COLUMNPROPERTY`, `TYPE_ID`, `TYPE_NAME`, `ORIGINAL_LOGIN`, `SERVERPROPERTY`,
+`SQL_VARIANT_PROPERTY`, `HAS_PERMS_BY_NAME`, `QUOTENAME`, `fn_listextendedproperty`, `@@VERSION`, `@@SERVERNAME` and `@@TRANCOUNT`.
+
+**What a caller can learn** is what every client is told (see [What a caller sees](#what-a-caller-sees)):
+
+- **A table or column that is not theirs is in none of these**, and nor is a key, index or relation that names one.
+  `OBJECT_ID` gives `NULL` for it, as for a table there is not.
+- **Under an access policy every table has 0 rows**: a count would be of every caller's.
+- **Nothing of the policy is there**: no condition, mask or value. A masked column is listed like any other.
+- **No dates, and no other person**: not who else is connected, or who else there is.
+- **An `object_id` is made from the table's name**, so it is the same each time and leaves no gap where one is hidden.
+  Two people may see different numbers for a table in the rare case that two names make one number.
+
+A change in what a caller may see takes effect at their next statement.
+
+**What is refused, by name:**
+
+- **A table, column or function that is not listed above**, such as `sys.dm_exec_sessions`.
+- **A statement that reads these and your own tables together.** Read them apart.
+- **`FOR XML`, `FOR JSON`, a collation of its own, and `SELECT name = value`.**
+- **Any change to them.**
+
+If your catalog has a schema named `sys`, callers read that one, and none of this is there. The log says so.
+
+**Each set of rights in use has a small engine of its own** on your planner, from the first statement that reads `sys`
+until the last connection that used it closes. Callers with the same rights share one. It takes about 8 MB of memory,
+so this suits people who browse, and not thousands connected at once with rights of their own. Each new statement
+takes a few tens of milliseconds the first time, and about one after that.
+
+### Classes from the tables, with EF Core
+
+EF Core writes C# classes from a database's tables, and reads them through SQL Server's own, so a host has to
+[turn those on](#sql-servers-own-tables):
+
+```bash
+dotnet ef dbcontext scaffold Name=ConnectionStrings:Desk Microsoft.EntityFrameworkCore.SqlServer --no-onconfiguring
+```
+
+`Name=` and `--no-onconfiguring` keep your connection key out of the code it writes. It finds the tables and columns
+you may see, with their types, keys, relations and indexes. `--table` and `--schema` work. It warns that you lack
+`VIEW DEFINITION` rights, which is so: it cannot tell what else there is.
+
+**To query from a program, prefer ChalkQL's own provider** (see [EF Core: LINQ over ChalkQL](#ef-core-linq-over-chalkql)).
+The written classes compile, and most queries answer through Microsoft's provider, but these fail with an error:
+
+| LINQ | Why |
+|---|---|
+| `Count()` as a result, and `date.Month` or any other part of a date | Each is a `bigint` here, and Microsoft's provider reads an `int`. `LongCount()` works, and so does `Count()` in a condition |
+| `Where(t => t.Live)`, and `Any(…)` and `All(…)` as a result | It writes `CAST(1 AS bit)`, which is not read |
+| A number joined to text | It writes `CAST(n AS nvarchar(max))`, which is not read |
+| `SaveChanges` and `BeginTransaction` | ChalkQL only reads |
 
 ### Behind a load balancer
 

@@ -1,12 +1,13 @@
 using Apache.Arrow;
 using Chalk.Client;
+using Chalk.Ir;
 using Chalk.Sources;
 
 namespace Chalk.Incremental;
 
 /// <summary>
 /// What a view keeps of its reads of databases (D340, <c>docs/design/65-views-over-databases.md</c>
-/// §4): for each read, by its place in the plan, the batches it returned, copied out of the
+/// §4): for each read, by what it asks, the batches it returned, copied out of the
 /// execution's memory, with the values it was bound with and the epoch it was read at. A read is
 /// replayed until a refresh names one of its tables, or its values change.
 /// </summary>
@@ -19,9 +20,19 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
 {
     private readonly ChalkEngine _engine;
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Read> _kept = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Read> _staged = new(StringComparer.Ordinal);
+    private readonly Dictionary<ReadSite, Read> _kept = new(ReadSite.ByWhatIsAsked);
+
+    /// <summary>What this update read whole, to be kept when it applies.</summary>
+    private readonly Dictionary<ReadSite, Read> _staged = new(ReadSite.ByWhatIsAsked);
+
+    /// <summary>What this update is reading, by the place that reads it: two that ask the same may at once.</summary>
+    private readonly Dictionary<ReadSite, Read> _running = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What an earlier attempt of this update staged and a refresh has since overtaken.</summary>
+    private readonly List<Read> _superseded = [];
+
     private readonly Dictionary<string, long> _reads = new(StringComparer.Ordinal);
+    private Plan? _plan;
     private EpochStamp? _stamp;
     private long _budget;
 
@@ -66,31 +77,70 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
 
     /// <inheritdoc />
     /// <remarks>
-    /// A read staged by an earlier attempt of this update is replayed like a kept one. Returning
-    /// null starts the read afresh: what was staged for its place gives way.
+    /// Before the update reads anything, so that what the new plan reads instead is not counted against
+    /// the budget beside it.
+    /// </remarks>
+    public void Runs(Plan plan)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_plan, plan))
+            {
+                return;
+            }
+
+            _plan = plan;
+            if (_kept.Count == 0)
+            {
+                return;
+            }
+
+            var asked = PlanWalker.ExecutedRels(plan)
+                .Select(rel => (object?)rel.RemoteQuery ?? rel.Read)
+                .OfType<object>()
+                .ToHashSet();
+            foreach (var (site, read) in _kept.Where(kept => !asked.Contains(kept.Key.Asks)).ToList())
+            {
+                _kept.Remove(site);
+                read.Dispose();
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A read staged earlier in this update is replayed like a kept one: by an attempt of it that was
+    /// overtaken, or for another place in the plan that asks the same. Returning null starts the read
+    /// afresh.
     /// </remarks>
     public IReadOnlyList<RecordBatch>? Replay(ReadSite site, object?[] values)
     {
         lock (_gate)
         {
-            if (_staged.TryGetValue(site.Path, out var staged))
+            if (_staged.TryGetValue(site, out var staged))
             {
-                if (staged.Whole && Current(staged, values))
+                if (Current(staged, values))
                 {
                     return staged.Batches;
                 }
 
-                _staged.Remove(site.Path);
-                staged.Dispose();
+                // Let go with the update: another place that asks the same may be reading it now.
+                _staged.Remove(site);
+                _superseded.Add(staged);
             }
 
-            if (_kept.TryGetValue(site.Path, out var kept) && Current(kept, values))
+            if (_kept.TryGetValue(site, out var kept) && Current(kept, values))
             {
                 return kept.Batches;
             }
 
             var stamp = _stamp ?? throw new InvalidOperationException("a view's read was made outside an update.");
-            _staged[site.Path] = new Read(site, values, stamp.Epoch, stamp.Version, DateTimeOffset.UtcNow);
+            if (_running.Remove(site, out var partial))
+            {
+                partial.Dispose();
+            }
+
+            _running[site] = new Read(site, values, stamp.Epoch, stamp.Version, DateTimeOffset.UtcNow);
             _reads[site.SourceId] = _reads.GetValueOrDefault(site.SourceId) + 1;
             return null;
         }
@@ -101,7 +151,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         lock (_gate)
         {
-            if (!_staged.TryGetValue(site.Path, out var read))
+            if (!_running.TryGetValue(site, out var read))
             {
                 return;
             }
@@ -129,9 +179,10 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         lock (_gate)
         {
-            if (_staged.TryGetValue(site.Path, out var read))
+            // Two places that ask the same may read at once: the first to end is the one kept.
+            if (_running.Remove(site, out var read) && !_staged.TryAdd(site, read))
             {
-                read.Whole = true;
+                read.Dispose();
             }
         }
     }
@@ -141,24 +192,18 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         lock (_gate)
         {
-            foreach (var (path, read) in _staged)
+            foreach (var (site, read) in _staged)
             {
-                if (!read.Whole)
-                {
-                    read.Dispose();
-                    continue;
-                }
-
-                if (_kept.Remove(path, out var replaced))
+                if (_kept.Remove(site, out var replaced))
                 {
                     replaced.Dispose();
                 }
 
-                _kept[path] = read;
+                _kept[site] = read;
             }
 
             _staged.Clear();
-            _stamp = null;
+            Ended();
         }
     }
 
@@ -167,13 +212,27 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         lock (_gate)
         {
-            foreach (var read in _staged.Values)
-            {
-                read.Dispose();
-            }
-
+            LetGo(_staged.Values);
             _staged.Clear();
-            _stamp = null;
+            Ended();
+        }
+    }
+
+    /// <summary>The update is over: no read of it runs, and none is replayed.</summary>
+    private void Ended()
+    {
+        LetGo(_running.Values);
+        _running.Clear();
+        LetGo(_superseded);
+        _superseded.Clear();
+        _stamp = null;
+    }
+
+    private static void LetGo(IEnumerable<Read> reads)
+    {
+        foreach (var read in reads)
+        {
+            read.Dispose();
         }
     }
 
@@ -182,13 +241,11 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         lock (_gate)
         {
-            foreach (var read in _kept.Values.Concat(_staged.Values))
-            {
-                read.Dispose();
-            }
-
+            LetGo(_kept.Values.Concat(_staged.Values).Concat(_running.Values).Concat(_superseded));
             _kept.Clear();
             _staged.Clear();
+            _running.Clear();
+            _superseded.Clear();
         }
     }
 
@@ -241,15 +298,16 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     private long Holding()
     {
         var bytes = 0L;
-        foreach (var (path, read) in _kept)
+        foreach (var (site, read) in _kept)
         {
-            if (!_staged.ContainsKey(path))
+            // What the update reads again gives way to it.
+            if (!_staged.ContainsKey(site) && !_running.Keys.Any(running => ReadSite.ByWhatIsAsked.Equals(running, site)))
             {
                 bytes += read.Bytes;
             }
         }
 
-        foreach (var read in _staged.Values)
+        foreach (var read in _staged.Values.Concat(_running.Values))
         {
             bytes += read.Bytes;
         }
@@ -324,7 +382,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
         return bytes;
     }
 
-    /// <summary>One read: where it is, what it was bound with, when it was made, and what it returned.</summary>
+    /// <summary>One read: what it asked, what it was bound with, when it was made, and what it returned.</summary>
     private sealed class Read(ReadSite site, object?[] values, long epoch, long version, DateTimeOffset at)
     {
         public ReadSite Site { get; } = site;
@@ -335,7 +393,6 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
         public List<RecordBatch> Batches { get; } = [];
         public long Bytes { get; set; }
         public long Rows { get; set; }
-        public bool Whole { get; set; }
 
         public void Dispose()
         {

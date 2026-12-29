@@ -33,7 +33,8 @@ your web page from the same address. What Power Query folds runs in ChalkQL, und
 Everything that would change data is refused by name.
 
 It is not SQL Server, and is not a way to run SQL Server's tools against ChalkQL: it answers what Excel's
-connector asks, and refuses the rest by name.
+connector asks, and refuses the rest by name. For other tools that read SQL Server's catalog, a host can turn on
+its `sys` tables, which hold what the caller may see and no more.
 
 See the [guide](https://github.com/markhammond/chalkql/blob/main/docs/guide.md) for signing in, load
 balancers, deployment on Linux, and setting Excel up.

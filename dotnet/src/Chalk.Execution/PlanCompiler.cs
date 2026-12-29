@@ -405,6 +405,7 @@ internal static class PlanCompiler
                     // Zero on the wire means "nothing above said", which is null here.
                     RowGoal = read.RowGoal > 0 ? read.RowGoal : null,
                 },
+                read,
                 schema,
                 columnTypes);
         }
@@ -1016,6 +1017,8 @@ internal static class PlanCompiler
                     Prefix = range.Prefix,
                     Lexicographic = range.Lexicographic,
                     PrefixIndex = index.Kind == IndexKind.Prefix,
+                    PrefixDescending = range.Prefix
+                        && index.DirectionAt(range.Lower.Count - 1) is SortDirection.DescNullsFirst or SortDirection.DescNullsLast,
                     Escape = range.Escape.Length > 0 ? range.Escape : null,
                     IndexName = index.Name,
                     Table = descriptor.Table.Name,

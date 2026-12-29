@@ -82,11 +82,11 @@ public static class Desk
     /// An engine with something of everything a listing tells of: keys of one column and of two, relations
     /// within a schema and from one to another, and indexes.
     /// </summary>
-    public static async Task<ChalkEngine> CatalogEngineAsync(SharedSidecar sidecar)
+    public static async Task<ChalkEngine> CatalogEngineAsync(SharedSidecar sidecar, int count = 12)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var desk = new PocoSourceBuilder("desk")
-            .AddTable("trades", Trades(12), t => t
+            .AddTable("trades", Trades(count), t => t
                 .UniqueKey(x => x.Id)
                 .ForeignKey(x => x.Symbol, to: "currencies", "Code", verify: true)
                 .Index("by_day", IndexKind.Ordered, unique: false, [SortDirection.DescNullsLast, SortDirection.AscNullsLast], x => x.Day, x => x.Symbol))

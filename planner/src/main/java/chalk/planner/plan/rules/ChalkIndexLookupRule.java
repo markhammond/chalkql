@@ -113,9 +113,10 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
         continue;
       }
 
+      RexNode consumed = consumed(condition, result.residual(), rexBuilder);
       ChalkSelectivity.Estimate selectivity =
           ChalkSelectivity.of(
-              consumed(condition, result.residual(), rexBuilder),
+              consumed,
               scan.chalkTable(),
               projection,
               scan.getCluster());
@@ -131,7 +132,7 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
       RexNode recheck = result.lookupResidual();
 
       ChalkIndexLookup lookup =
-          ChalkIndexLookup.create(scan, index, ranges, selectivity, false, recheck);
+          ChalkIndexLookup.create(scan, index, ranges, selectivity, false, recheck, consumed);
       offer(call, residual == null ? lookup : ChalkFilter.create(lookup, residual));
 
       // D283: the same rows in the reverse of the index's key order, offered beside the forward
@@ -139,7 +140,7 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
       // takes it only when a parent wants that order.
       if (ChalkIndexLookup.canReverse(index, ranges)) {
         ChalkIndexLookup backwards =
-            ChalkIndexLookup.create(scan, index, ranges, selectivity, true, recheck);
+            ChalkIndexLookup.create(scan, index, ranges, selectivity, true, recheck, consumed);
         offer(call, residual == null ? backwards : ChalkFilter.create(backwards, residual));
       }
     }
@@ -177,17 +178,18 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
             scan.chalkTable(),
             scan.projection(),
             scan.getCluster());
+    // The range may hold rows the condition doesn't want, so the lookup says nothing of them.
     ImmutableList<IndexMatcher.Range> ranges = ImmutableList.of(match.range());
     offer(
         call,
         ChalkFilter.create(
-            ChalkIndexLookup.create(scan, index, ranges, selectivity, false, null),
+            ChalkIndexLookup.create(scan, index, ranges, selectivity, false, null, null),
             filter.getCondition()));
     if (ChalkIndexLookup.canReverse(index, ranges)) {
       offer(
           call,
           ChalkFilter.create(
-              ChalkIndexLookup.create(scan, index, ranges, selectivity, true, null),
+              ChalkIndexLookup.create(scan, index, ranges, selectivity, true, null, null),
               filter.getCondition()));
     }
   }
@@ -253,7 +255,8 @@ public final class ChalkIndexLookupRule extends RelRule<ChalkRuleConfig> {
   }
 
   /**
-   * The part of the condition the ranges enforce, which is what the lookup's row count estimates.
+   * The part of the condition the ranges enforce, which is what the lookup's row count estimates and
+   * what its rows are known to satisfy.
    * Stated as "the whole condition unless the residual is the whole condition" rather than rebuilt
    * from the ranges: the ranges hold bounds, and selectivity is a question about predicates.
    */

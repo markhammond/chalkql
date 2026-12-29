@@ -1,9 +1,15 @@
 package chalk.planner.plan;
 
+import java.util.function.Function;
+import java.util.function.Supplier;
+import org.apache.calcite.plan.RelOptCluster;
+import org.apache.calcite.plan.RelOptTable;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.RelShuttleImpl;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.logical.LogicalJoin;
+import org.apache.calcite.rel.metadata.RelMetadataQuery;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * How a query's joins are ordered (D44).
@@ -42,7 +48,43 @@ public final class JoinOrdering {
 
   /** For {@code PlannerConfig.configHash}. */
   public static String summary() {
-    return "volcanoMaxJoins=" + VOLCANO_MAX_JOINS;
+    return "volcanoMaxJoins=" + VOLCANO_MAX_JOINS + ";bothSides=kept";
+  }
+
+  /**
+   * Runs the heuristic ordering over {@code rel} with {@link KeepsBothSides} for its metadata, and
+   * gives the cluster its own back.
+   */
+  static RelNode order(RelNode rel, Function<RelNode, RelNode> pass) {
+    RelOptCluster cluster = rel.getCluster();
+    Supplier<RelMetadataQuery> own = cluster.getMetadataQuerySupplier();
+    cluster.setMetadataQuerySupplier(KeepsBothSides::new);
+    cluster.invalidateMetadataQuery();
+    try {
+      return pass.apply(rel);
+    } finally {
+      cluster.setMetadataQuerySupplier(own);
+      cluster.invalidateMetadataQuery();
+    }
+  }
+
+  /**
+   * Says of no relation which table it comes from (F568). {@code LoptOptimizeJoinRule} asks only to
+   * find a table joined to itself on a key. It takes the two sides of such a join for one row, and
+   * reads the columns of one from the other.
+   *
+   * <p>What it asks doesn't prove that. {@code getTableOrigin} looks at the first column, so a
+   * sub-query over two tables passes for the first of them, and the second one's columns are read from
+   * the wrong table. And the key need only be one on one side: {@code (SELECT * FROM t LIMIT 1)} has a
+   * single row, so any column is a key of it, but not of the {@code t} it is joined to.
+   *
+   * <p>Nothing is lost by it. The rule keeps the join either way.
+   */
+  private static final class KeepsBothSides extends RelMetadataQuery {
+    @Override
+    public @Nullable RelOptTable getTableOrigin(RelNode rel) {
+      return null;
+    }
   }
 
   private static final class Counter extends RelShuttleImpl {
