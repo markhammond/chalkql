@@ -3,6 +3,7 @@ package chalk.planner;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import chalk.ir.v1.Plan;
+import chalk.ir.v1.Rel;
 import chalk.planner.entitlement.BoundContext;
 import chalk.planner.entitlement.PolicyOptions;
 import chalk.planner.ir.IrVersionGate;
@@ -83,5 +84,27 @@ class ExecutablePlanTest {
 
       assertThat(plan(SqlConformanceEnum.DEFAULT, sql).hasRoot()).isTrue();
     }
+  }
+
+  /** A window that reads no column stands on a constant, since no executor runs rows of no columns. */
+  @Test
+  void a_window_that_reads_no_column_has_rows_to_count() throws Exception {
+    for (String sql :
+        List.of(
+            "SELECT COUNT(*) OVER () FROM orders",
+            "SELECT COUNT(*) OVER () FROM orders WHERE o_orderkey = 4",
+            "SELECT NTILE(2) OVER () FROM orders WHERE o_orderkey = 4",
+            "SELECT ROW_NUMBER() OVER () AS n, o_clerk FROM orders WHERE o_clerk = 'x'",
+            "SELECT COUNT(*) OVER () FROM orders WHERE FALSE")) {
+      Plan plan = plan(SqlConformanceEnum.DEFAULT, sql);
+
+      assertThat(emptyProjections(plan.getRoot())).as(sql).isZero();
+      assertThat(plan.getOutputType().getFieldsCount()).as(sql).isEqualTo(sql.contains("AS n") ? 2 : 1);
+    }
+  }
+
+  private static long emptyProjections(Rel rel) {
+    long here = rel.hasProject() && rel.getProject().getExprsCount() == 0 ? 1 : 0;
+    return here + IrNodes.inputs(rel).stream().mapToLong(ExecutablePlanTest::emptyProjections).sum();
   }
 }

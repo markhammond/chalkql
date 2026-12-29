@@ -80,7 +80,7 @@ included.
 |---|---|---|
 | 08, 17, 18 | F58 — **fixed**, ADR 0038 | An expression over a redacted column is resolved against the base column's declared nullability rather than the stand-in's: `IS NOT NULL` is true for every visible row where the oracle says none, `COALESCE(c, 'x')` answers NULL, and `CHAR_LENGTH(c)` answers 0. An entitled table now publishes to the validator and the converter a row type in which a column any rule can withhold is nullable, so the statement's own expressions are simplified under the stand-in's nullability |
 | 14 | F59 | `STRING_AGG`/`LISTAGG` over an entitled table whose row predicate folded to FALSE fails with "a non-constant separator" |
-| 16 | F60 | A window whose order key folds to a constant stand-in fails inside Calcite with "Expected identity mapping" |
+| 16 | F60 — **fixed** | A window whose order key folds to a constant stand-in failed inside Calcite with "Expected identity mapping". The rows below it had no column left; they now have a constant. Out of `KnownDefects`, held to the oracle and the detector as every principal, its golden recorded |
 | 23 | F61 | A correlated `IN` over two occurrences of one entitled table did not finish planning for `u3`. **Closed by the F66 fix** (ADR 0050): the same pair of Hep rules undoing each other, `JOIN_PUSH_TRANSITIVE_PREDICATES` and `PruneEmptyFilter`. Out of `NotPlanned` since 2026-09-16, held to the oracle and the detector as every principal, its golden recorded |
 | 24, 25 | F62 | A sub-query over a table with a population-only column is refused even where the sub-query never reads that column |
 | 27 | F63 | Pinning a `through` child's correlation key to a literal trips the taint check's own parent-join clause |
