@@ -70,9 +70,9 @@ public sealed class ExcelStatementTests(SharedSidecar sidecar)
         ["append-second"] = new(All.Where(t => t.Id > 197).Select(t => new object?[] { t.Id, t.Symbol }), Ordered: true),
 
         ["group"] = new(
-            Grouped(g => [g.Key, (long)g.Count(), g.Sum(t => t.Qty), g.Max(t => t.Price), g.Min(t => t.Price), (double)g.Average(t => t.Price)]), Ordered: false),
+            Grouped(g => [g.Key, g.Count(), g.Sum(t => t.Qty), g.Max(t => t.Price), g.Min(t => t.Price), (double)g.Average(t => t.Price)]), Ordered: false),
         ["load-group"] = new(
-            Grouped(g => [g.Key, (long)g.Count(), g.Sum(t => t.Qty), (double)g.Average(t => t.Price)]), Ordered: false),
+            Grouped(g => [g.Key, g.Count(), g.Sum(t => t.Qty), (double)g.Average(t => t.Price)]), Ordered: false),
         ["filter-after-group"] = new(
             Grouped(g => [g.Key, g.Sum(t => t.Qty)]).Where(r => (long)r[1]! > 665_000), Ordered: false),
         ["pivot"] = new(

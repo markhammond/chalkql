@@ -253,7 +253,7 @@ public sealed class StatementTests(SharedSidecar sidecar)
 
         Assert.Contains(refusal, refused.Message, StringComparison.Ordinal);
         Assert.Equal([TradeOf(3).Qty], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Qty FROM trades WHERE Id = 3")));
-        Assert.Equal([12L], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT COUNT(*) FROM trades")));
+        Assert.Equal([12], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT COUNT(*) FROM trades")));
     }
 
     [Fact]

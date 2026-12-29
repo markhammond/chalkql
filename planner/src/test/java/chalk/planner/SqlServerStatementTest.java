@@ -90,9 +90,9 @@ class SqlServerStatementTest {
           left([o_clerk], 3) ; SUBSTRING(o_clerk, 1, 3)
           right([o_clerk], 3) ; SUBSTRING(o_clerk, GREATEST(CHAR_LENGTH(o_clerk) - 3 + 1, 1), 3)
           len([o_clerk]) ; CHAR_LENGTH(RTRIM(o_clerk))
-          datepart("yyyy", [o_orderdate]) ; EXTRACT(YEAR FROM o_orderdate)
-          datepart(MM, [o_orderdate]) ; EXTRACT(MONTH FROM o_orderdate)
-          datepart(dayofyear, [o_orderdate]) ; EXTRACT(DOY FROM o_orderdate)
+          datepart("yyyy", [o_orderdate]) ; CAST(EXTRACT(YEAR FROM o_orderdate) AS INTEGER)
+          datepart(MM, [o_orderdate]) ; CAST(EXTRACT(MONTH FROM o_orderdate) AS INTEGER)
+          datepart(dayofyear, [o_orderdate]) ; CAST(EXTRACT(DOY FROM o_orderdate) AS INTEGER)
           dateadd("d", 7, [o_orderdate]) ; TIMESTAMPADD(DAY, 7, o_orderdate)
           dateadd(dy, 7, [o_orderdate]) ; TIMESTAMPADD(DAY, 7, o_orderdate)
           dateadd("m", 1, [o_orderdate]) ; o_orderdate + INTERVAL '1' MONTH
@@ -102,7 +102,7 @@ class SqlServerStatementTest {
           datefromparts(datepart("yyyy", [o_orderdate]), 3 * datepart("qq", [o_orderdate]) - 2, 1) ; CAST(FLOOR(o_orderdate TO QUARTER) AS DATE)
           datefromparts(datepart("yyyy", [o_orderdate]), 1, 1) ; CAST(FLOOR(o_orderdate TO YEAR) AS DATE)
           datefromparts(datepart("yyyy", [o_orderdate]), 12, 31) ; CAST(TIMESTAMPADD(MONTH, 11, TIMESTAMPADD(DAY, 30, FLOOR(o_orderdate TO YEAR))) AS DATE)
-          datefromparts(datepart("yyyy", [o_orderdate]), datepart("m", [o_orderdate]), day(eomonth([o_orderdate]))) ; CAST(TIMESTAMPADD(MONTH, EXTRACT(MONTH FROM o_orderdate) - 1, TIMESTAMPADD(DAY, 30, FLOOR(o_orderdate TO YEAR))) AS DATE)
+          datefromparts(datepart("yyyy", [o_orderdate]), datepart("m", [o_orderdate]), day(eomonth([o_orderdate]))) ; CAST(TIMESTAMPADD(MONTH, CAST(EXTRACT(MONTH FROM o_orderdate) AS INTEGER) - 1, TIMESTAMPADD(DAY, 30, FLOOR(o_orderdate TO YEAR))) AS DATE)
           convert(datetime2, [o_orderdate]) ; CAST(o_orderdate AS TIMESTAMP(7))
           convert(nvarchar(max), [o_orderkey]) ; CAST(o_orderkey AS VARCHAR)
           [o_clerk] + '-' + [o_comment] ; o_clerk || '-' || o_comment
@@ -191,7 +191,7 @@ class SqlServerStatementTest {
         "select cast([o_totalprice] as int) as [v], count(1) as [n] from [orders] where cast([o_totalprice] as int) > 3"
             + " group by cast([o_totalprice] as int) having max(cast([o_totalprice] as int)) > 4"
             + " order by cast([o_totalprice] as int)",
-        "SELECT CAST(TRUNCATE(o_totalprice) AS INTEGER) AS v, COUNT(1) AS n FROM orders"
+        "SELECT CAST(TRUNCATE(o_totalprice) AS INTEGER) AS v, CAST(COUNT(1) AS INTEGER) AS n FROM orders"
             + " WHERE CAST(TRUNCATE(o_totalprice) AS INTEGER) > 3 GROUP BY CAST(TRUNCATE(o_totalprice) AS INTEGER)"
             + " HAVING MAX(CAST(TRUNCATE(o_totalprice) AS INTEGER)) > 4"
             + " ORDER BY CAST(TRUNCATE(o_totalprice) AS INTEGER)");
@@ -267,10 +267,21 @@ class SqlServerStatementTest {
           select convert(varchar(10), [c_date], 108) as [v] from [all_types] ; converts DATE as a text with the style 108
           select convert(varchar(10), [c_i32], 101) as [v] from [all_types] ; converts INTEGER as a text with the style 101
           select convert(date, [c_string], 126) as [v] from [all_types] ; converts a text as DATE with the style 126
+          select cast([c_time] as time(8)) as [v] from [all_types] ; time has at most 7 digits of a second
+          select convert(datetime2(9), [c_timestamp]) as [v] from [all_types] ; datetime2 has at most 7 digits of a second
+          select cast([c_uuid] as varchar(35)) as [v] from [all_types] ; A uniqueidentifier as text takes 36 characters
+          select round([c_decimal], 1, [c_i32]) as [v] from [all_types] ; third argument of ROUND is read only as a whole number, written out
+          select cast([c_i32] as money) as [v] from [all_types] ; Unknown identifier 'money'
+          select 1 & [c_string] | 1.5 as [v] from [all_types] ; Cannot apply 'BITOR'
+          select [c_i32] @ 3 as [v] from [all_types] ; @ is not read where this statement has it
+          select [c_i32] @ [c_i32] as [v] from [all_types] ; @ is not read where this statement has it
+          select @4.5 as [v] from [all_types] ; @ is not read where this statement has it
+          select @0x0F as [v] from [all_types] ; Cannot apply 'BITNOT'
           """)
   void what_is_not_read_is_refused_by_name(String sql, String because) {
-    assertThatThrownBy(() -> plan(TYPES, sql, StatementDialect.SQL_SERVER, null))
-        .hasStackTraceContaining(because)
+    // The list is quoted by a character that one statement has, so it has another in its place.
+    assertThatThrownBy(() -> plan(TYPES, sql.replace('@', '~'), StatementDialect.SQL_SERVER, null))
+        .hasStackTraceContaining(because.replace("@", "~"))
         .satisfies(refusal -> assertThat(column(refusal)).isGreaterThan(1));
   }
 
@@ -437,7 +448,7 @@ class SqlServerStatementTest {
     same(
         "select [o_clerk] + 'x' as [c], count(1) as [n] from [orders] where [o_clerk] + 'y' <> 'zy'"
             + " group by [o_clerk] + 'x' having max([o_clerk] + 'w') > 'a' order by [o_clerk] + 'x'",
-        "SELECT o_clerk || 'x' AS c, COUNT(1) AS n FROM orders WHERE o_clerk || 'y' <> 'zy'"
+        "SELECT o_clerk || 'x' AS c, CAST(COUNT(1) AS INTEGER) AS n FROM orders WHERE o_clerk || 'y' <> 'zy'"
             + " GROUP BY o_clerk || 'x' HAVING MAX(o_clerk || 'w') > 'a' ORDER BY o_clerk || 'x'");
   }
 
@@ -594,9 +605,15 @@ class SqlServerStatementTest {
           iif([c_i32] > 1, 'more', 'not') ; CASE WHEN c_i32 > 1 THEN 'more' ELSE 'not' END
           charindex('a', [c_string]) ; POSITION('a' IN c_string)
           charindex([c_string], 'abc') ; CASE WHEN CHAR_LENGTH(c_string) = 0 AND 'abc' IS NOT NULL THEN 0 ELSE POSITION(c_string IN 'abc') END
-          year([c_date]) ; EXTRACT(YEAR FROM c_date)
-          month([c_timestamp]) ; EXTRACT(MONTH FROM c_timestamp)
-          day([c_date]) ; EXTRACT(DAY FROM c_date)
+          year([c_date]) ; CAST(EXTRACT(YEAR FROM c_date) AS INTEGER)
+          month([c_timestamp]) ; CAST(EXTRACT(MONTH FROM c_timestamp) AS INTEGER)
+          day([c_date]) ; CAST(EXTRACT(DAY FROM c_date) AS INTEGER)
+          datepart(ms, [c_timestamp]) ; CAST(TIMESTAMPDIFF(MILLISECOND, FLOOR(c_timestamp TO SECOND), c_timestamp) AS INTEGER)
+          datepart(microsecond, [c_timestamp]) ; CAST(TIMESTAMPDIFF(MICROSECOND, FLOOR(c_timestamp TO SECOND), c_timestamp) AS INTEGER)
+          round([c_decimal], 2) ; ROUND(c_decimal, 2)
+          round([c_decimal], 2, 0) ; ROUND(c_decimal, 2)
+          round([c_decimal], 2, 1) ; TRUNCATE(c_decimal, 2)
+          concat([c_bool], [c_uuid]) ; COALESCE(FLAG(c_bool), '') || COALESCE(UPPER(CAST(c_uuid AS VARCHAR)), '')
           datediff(day, [c_date], '2026-12-02') ; CAST(TIMESTAMPDIFF(DAY, CAST(c_date AS DATE), CAST(CAST('2026-12-02' AS TIMESTAMP(7)) AS DATE)) AS INTEGER)
           datediff(month, [c_date], [c_timestamp]) ; CAST(TIMESTAMPDIFF(MONTH, FLOOR(CAST(c_date AS DATE) TO MONTH), FLOOR(CAST(c_timestamp AS DATE) TO MONTH)) AS INTEGER)
           datediff(hh, [c_timestamp], [c_timestamp]) ; CAST(TIMESTAMPDIFF(HOUR, FLOOR(CAST(c_timestamp AS TIMESTAMP(7)) TO HOUR), FLOOR(CAST(c_timestamp AS TIMESTAMP(7)) TO HOUR)) AS INTEGER)
@@ -607,7 +624,150 @@ class SqlServerStatementTest {
           try_convert(int, [c_decimal]) ; TRY_CAST(TRUNCATE(c_decimal) AS INTEGER)
           """)
   void a_function_of_sql_servers_plans_as_what_it_means(String sqlServer, String chalkql) throws Exception {
-    same(TYPES, "select " + sqlServer + " as [v] from [all_types]", "SELECT " + chalkql + " AS v FROM all_types");
+    same(TYPES, "select " + sqlServer + " as [v] from [all_types]", "SELECT " + chalkql.replaceAll("FLAG\\((.*?)\\)", FLAG_AS_TEXT) + " AS v FROM all_types");
+  }
+
+  /** A flag as SQL Server writes one: 1, 0, or NULL where it is NULL. */
+  private static final String FLAG_AS_TEXT = "CAST(CASE WHEN $1 THEN '1' WHEN NOT $1 THEN '0' END AS VARCHAR)";
+
+  /** The types the grammar has no name for, in each of the four ways to convert. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          [c_i32] ; bit ; c_i32 <> 0 ; BOOLEAN
+          [c_decimal] ; BIT ; c_decimal <> 0 ; BOOLEAN
+          [c_bool] ; bit ; c_bool ; BOOLEAN
+          [c_i32] ; nvarchar(max) ; c_i32 ; VARCHAR
+          [c_i32] ; nvarchar ; c_i32 ; VARCHAR
+          [c_string] ; nvarchar(5) ; c_string ; VARCHAR(5)
+          [c_string] ; nvarchar ( 5 ) ; c_string ; VARCHAR(5)
+          [c_i32] ; varchar(MAX) ; c_i32 ; VARCHAR
+          [c_string] ; nchar(5) ; c_string ; CHAR(5)
+          [c_binary] ; varbinary(max) ; c_binary ; VARBINARY
+          [c_timestamp] ; datetime2 ; c_timestamp ; TIMESTAMP(7)
+          [c_timestamp] ; datetime2(3) ; c_timestamp ; TIMESTAMP(3)
+          [c_timestamp] ; time ; c_timestamp ; TIME(7)
+          [c_timestamp] ; time(2) ; c_timestamp ; TIME(2)
+          [c_timestamp] ; datetimeoffset(3) ; c_timestamp ; TIMESTAMP(3) WITH LOCAL TIME ZONE
+          [c_string] ; uniqueidentifier ; c_string ; UUID
+          [c_bool] ; int ; CASE WHEN c_bool THEN 1 WHEN NOT c_bool THEN 0 END ; INTEGER
+          [c_bool] ; decimal(3, 1) ; CASE WHEN c_bool THEN 1 WHEN NOT c_bool THEN 0 END ; DECIMAL(3, 1)
+          [c_bool] ; varchar(1) ; CASE WHEN c_bool THEN '1' WHEN NOT c_bool THEN '0' END ; VARCHAR(1)
+          """)
+  void a_type_of_sql_servers_is_chalkqls(String value, String type, String read, String chalkql) throws Exception {
+    String expected = "SELECT %s(" + read + " AS " + chalkql + ") AS v FROM all_types";
+    same(TYPES, "select cast(" + value + " as " + type + ") as [v] from [all_types]", expected.formatted("CAST"));
+    same(TYPES, "select convert(" + type + ", " + value + ") as [v] from [all_types]", expected.formatted("CAST"));
+    same(TYPES, "select try_cast(" + value + " as " + type + ") as [v] from [all_types]", expected.formatted("TRY_CAST"));
+    same(TYPES, "select try_convert(" + type + ", " + value + ") as [v] from [all_types]", expected.formatted("TRY_CAST"));
+  }
+
+  /** A flag written out is that flag, so that a filter by one is the filter it is in ChalkQL. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          [c_bool] = cast(1 as bit) ; c_bool = TRUE
+          [c_bool] = cast(0 as bit) ; c_bool = FALSE
+          [c_bool] <> convert(bit, 1) ; c_bool <> TRUE
+          cast(1 as bit) = cast(0 as bit) ; TRUE = FALSE
+          @[c_bool] = cast(1 as bit) ; NOT c_bool = TRUE
+          [c_i32] & 4 = 4 ; BITAND(c_i32, 4) = 4
+          [c_i32] & 4 <> 0 and [c_i32] | 1 > 3 ; BITAND(c_i32, 4) <> 0 AND BITOR(c_i32, 1) > 3
+          """)
+  void a_filter_on_bits_plans_as_chalkqls_own(String sqlServer, String chalkql) throws Exception {
+    same(TYPES, "select [c_i32] from [all_types] where " + sqlServer.replace('@', '~'), "SELECT c_i32 FROM all_types WHERE " + chalkql);
+  }
+
+  /** SQL Server takes these with + and -, from left to right and after * and /, and ~ before them all. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      quoteCharacter = '~',
+      textBlock =
+          """
+          [c_i32] & 6 ; BITAND(c_i32, 6)
+          [c_i64] | [c_i16] ; BITOR(c_i64, c_i16)
+          [c_i32] ^ 6 ; BITXOR(c_i32, 6)
+          @[c_i32] ; BITNOT(c_i32)
+          1 | 3 & [c_i32] ; BITAND(BITOR(1, 3), c_i32)
+          [c_i32] + 1 & 3 ; BITAND(c_i32 + 1, 3)
+          [c_i32] & 3 + 1 ; BITAND(c_i32, 3) + 1
+          [c_i32] & 3 * 2 ; BITAND(c_i32, 3 * 2)
+          [c_i32] ^ 1 - 2 | 4 ; BITOR(BITXOR(c_i32, 1) - 2, 4)
+          @[c_i32] & @[c_i64] ; BITAND(BITNOT(c_i32), BITNOT(c_i64))
+          [c_i32] + @[c_i32] ; c_i32 + BITNOT(c_i32)
+          @@[c_i32] ; BITNOT(BITNOT(c_i32))
+          [c_i32] & @4 ; BITAND(c_i32, BITNOT(4))
+          @4 | @@1 ; BITOR(BITNOT(4), BITNOT(BITNOT(1)))
+          case when [c_bool] = 1 then @1 else (@2) end ; CASE WHEN c_bool = 1 THEN BITNOT(1) ELSE BITNOT(2) END
+          -@[c_i32] ; -BITNOT(c_i32)
+          @([c_i32] | 1) * 2 ; BITNOT(BITOR(c_i32, 1)) * 2
+          [c_i32] & (([c_i64]) + 1) ; BITAND(c_i32, c_i64 + 1)
+          [c_i32] & ((1 | [c_i64])) ; BITAND(c_i32, BITOR(1, c_i64))
+          [c_i32] & (select 1) ; BITAND(c_i32, (SELECT 1))
+          [c_i32] & cast([c_string] as int) ; BITAND(c_i32, CAST(c_string AS INTEGER))
+          [c_i32] & case when [c_bool] = 1 then 2 else 3 end ; BITAND(c_i32, CASE WHEN c_bool = 1 THEN 2 ELSE 3 END)
+          [c_string] + '@&|^' + /* @ & */ 'x' ; c_string || '@&|^' || 'x'
+          @[c_bool] ; NOT c_bool
+          [c_bool] ^ cast(1 as bit) ; c_bool <> TRUE
+          [c_bool] & [c_i32] ; BITAND(CASE WHEN c_bool THEN 1 WHEN NOT c_bool THEN 0 END, c_i32)
+          """)
+  void an_operator_on_bits_plans_as_chalkqls_function(String sqlServer, String chalkql) throws Exception {
+    // The list is quoted by the character it is about, so it has another in its place.
+    same(
+        TYPES,
+        "select " + sqlServer.replace('@', '~') + " as [v] from [all_types]",
+        "SELECT " + chalkql.replace('@', '~') + " AS v FROM all_types");
+  }
+
+  /** A count is an int and a big one a bigint, in every clause and over a window, and one expression throughout. */
+  @Test
+  void a_count_is_an_int() throws Exception {
+    same(
+        "select [o_clerk], count(*) as [n], count(distinct [o_custkey]) + 1 as [d], count_big(*) as [b] from [orders]"
+            + " group by [o_clerk] having count(*) > 5 order by count(*) desc, [o_clerk]",
+        "SELECT o_clerk, CAST(COUNT(*) AS INTEGER) AS n, CAST(COUNT(DISTINCT o_custkey) AS INTEGER) + 1 AS d, COUNT(*) AS b"
+            + " FROM orders GROUP BY o_clerk HAVING CAST(COUNT(*) AS INTEGER) > 5 ORDER BY CAST(COUNT(*) AS INTEGER) DESC, o_clerk");
+    same(
+        "select distinct count(*) as [n] from [orders] group by [o_clerk] order by count(*)",
+        "SELECT DISTINCT CAST(COUNT(*) AS INTEGER) AS n FROM orders GROUP BY o_clerk ORDER BY CAST(COUNT(*) AS INTEGER)");
+    same(
+        "select [o_orderkey], count(*) over (partition by [o_custkey]) as [n], count_big([o_clerk]) over (order by [o_orderkey]) as [b] from [orders]",
+        "SELECT o_orderkey, CAST(COUNT(*) OVER (PARTITION BY o_custkey) AS INTEGER) AS n, COUNT(o_clerk) OVER (ORDER BY o_orderkey) AS b FROM orders");
+  }
+
+  /** A pivot takes an aggregate and nothing around it, so its count is a bigint. */
+  @Test
+  void a_count_in_a_pivot_is_a_bigint() throws Exception {
+    same(
+        "select [p].[F], [p].[O] from (select [o_orderstatus], [o_orderkey] from [orders])"
+            + " [$Pivot] pivot (count([o_orderkey]) for [o_orderstatus] in ([F], [O])) as [p]",
+        "SELECT p.\"F\", p.\"O\" FROM (SELECT o_orderstatus, o_orderkey FROM orders)"
+            + " PIVOT (COUNT(o_orderkey) FOR o_orderstatus IN ('F' AS \"F\", 'O' AS \"O\")) AS p");
+  }
+
+  /** What is made an int or a flag here is still filtered on in the database that has it. */
+  @Test
+  void a_database_is_still_sent_the_filter() throws Exception {
+    RegisteredCatalog remote =
+        new CatalogRegistry()
+            .register(TestCatalogs.withRemote("db", TestCatalogs.fullSqlCapabilities().build(), TestCatalogs.postgresProfile()));
+
+    assertThat(
+            plan(
+                remote,
+                "select [o_custkey], count(*) as [n] from [db].[orders] where [o_custkey] > 7 group by [o_custkey] having count(*) > 5",
+                StatementDialect.SQL_SERVER,
+                null))
+        .startsWith("SourceToLocalConverter")
+        .contains("SourceFilter(condition=[>(CAST($1):INTEGER NOT NULL, 5)])", "SourceAggregate")
+        .doesNotContain("Chalk");
   }
 
   /** A row limit from a parameter is that parameter's, wherever the others are. */
