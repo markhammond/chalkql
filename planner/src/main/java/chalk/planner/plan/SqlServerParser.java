@@ -1,18 +1,23 @@
 package chalk.planner.plan;
 
+import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.runtime.CalciteContextException;
+import org.apache.calcite.sql.SqlBasicTypeNameSpec;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlDataTypeSpec;
 import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
@@ -31,6 +36,7 @@ import org.apache.calcite.sql.parser.impl.SimpleCharStream;
 import org.apache.calcite.sql.parser.impl.SqlParserImpl;
 import org.apache.calcite.sql.parser.impl.SqlParserImplTokenManager;
 import org.apache.calcite.sql.parser.impl.Token;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.validate.SqlConformance;
 import org.apache.calcite.sql.validate.SqlDelegatingConformance;
@@ -46,8 +52,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  *   <li>{@code SELECT TOP n} and {@code SELECT DISTINCT TOP n}, with the number in brackets or not, and
  *       {@code TOP (?)};
  *   <li>spellings the grammar has no production for, handed to it in one it has: {@code 0x1F}, {@code
- *       NCHAR(32)}, {@code DATEPART("yyyy", x)}, the types {@code datetime2} and {@code
- *       nvarchar(max)} in a {@code CONVERT}, and the name before a {@code PIVOT};
+ *       NCHAR(32)}, {@code DATEPART("yyyy", x)}, and the name before a {@code PIVOT};
+ *   <li>the types {@code bit}, {@code nvarchar}, {@code nchar}, {@code datetime2}, {@code
+ *       datetimeoffset}, {@code time}, {@code uniqueidentifier} and any length {@code (max)}, in a {@code CAST} or a {@code CONVERT}: see {@link #type};
+ *   <li>{@code &}, {@code |}, {@code ^} and {@code ~}, which take their turn with {@code +} and {@code -} as SQL
+ *       Server's do: see {@link Tokens#between};
  *   <li>{@code %} and {@code !=}, which are SQL Server's whatever level the request asked for;
  *   <li>a name in double quotes, beside one in brackets: Microsoft's JDBC driver tells a program to
  *       quote names so;
@@ -93,7 +102,7 @@ final class SqlServerParser extends SqlParserImpl {
   private SqlServerParser(Characters characters) {
     super(new Lexer(characters));
     this.characters = characters;
-    tokens = new Tokens(token_source);
+    tokens = new Tokens(token_source, characters.tildes);
     ReInit(tokens);
   }
 
@@ -143,8 +152,28 @@ final class SqlServerParser extends SqlParserImpl {
 
   /** The parsed statement with its row limits in place and its functions ChalkQL's. */
   private SqlNode read(SqlNode parsed) {
-    SqlNode read = limited(numbered(parsed)).accept(new SqlServerForms(tokens.tries::contains));
+    Set<Token> left = Collections.newSetFromMap(new IdentityHashMap<>());
+    left.addAll(tokens.between.values());
+    left.addAll(tokens.before.values());
+    SqlNode read =
+        limited(numbered(parsed))
+            .accept(
+                new SqlServerForms(
+                    tokens.tries::contains,
+                    tokens.types::get,
+                    value -> found(tokens.between.get(value), left),
+                    at -> found(tokens.before.get(at), left)));
+    for (Token operator : left) {
+      // Each stands in the tree as a + until it is read, and none may be left one.
+      throw refused(
+          Tokens.position(operator, operator), operator.image + " is not read where this statement has it");
+    }
     return read == null ? parsed : read;
+  }
+
+  private static @Nullable Token found(@Nullable Token operator, Set<Token> left) {
+    left.remove(operator);
+    return operator;
   }
 
   /** The parsed statement with each parameter's number its place in the text, where a {@code TOP} has one. */
@@ -203,10 +232,27 @@ final class SqlServerParser extends SqlParserImpl {
     }
   }
 
-  /** The statement's characters, with their positions. */
+  /**
+   * The statement's characters, with their positions. Calcite's lexer has no {@code ~}, so one that begins a token
+   * is handed to it as a {@code +}, which stands before a value as {@code ~} does and begins nothing longer. In a
+   * text or a name it is left alone: no token begins there.
+   */
   private static final class Characters extends SimpleCharStream {
+    /** Where each {@code ~} is. */
+    final Set<At> tildes = new HashSet<>();
+
     Characters(Reader reader) {
       super(reader, 1, 1);
+    }
+
+    @Override
+    public char BeginToken() throws IOException {
+      char first = super.BeginToken();
+      if (first != '~') {
+        return first;
+      }
+      tildes.add(new At(getBeginLine(), getBeginColumn()));
+      return '+';
     }
 
     void countTabsAs(int columns) {
@@ -265,6 +311,25 @@ final class SqlServerParser extends SqlParserImpl {
     /** How many parameters were read, a {@code TOP}'s among them. */
     int parameters;
 
+    /** For each type the grammar has not, where it is written, what it is to ChalkQL. */
+    final Map<At, SqlDataTypeSpec> types = new HashMap<>();
+
+    /**
+     * {@code &}, {@code |} and {@code ^}, each by where the value after it begins, and by each bracket before that,
+     * since the grammar puts some values at their brackets: no two operators have the same one. The parser meets a {@code +} in place of each, and what it was is put right in the
+     * tree. SQL Server gives all three the turn of {@code +} and {@code -}, from left to right, where the grammar gives
+     * them turns of their own.
+     */
+    final Map<At, Token> between = new HashMap<>();
+
+    /** Each {@code ~}, by where it is. */
+    final Map<At, Token> before = new HashMap<>();
+
+    private final Set<At> tildes;
+
+    /** For each round bracket that is open, whether it is a {@code CAST}'s, where a type comes after {@code AS}. */
+    private final Deque<Boolean> casts = new ArrayDeque<>();
+
     /** For each brace that is open, whether it was handed on: one around an outer join is not. */
     private final Deque<Boolean> braces = new ArrayDeque<>();
 
@@ -284,9 +349,10 @@ final class SqlServerParser extends SqlParserImpl {
     /** Whether what is read is a statement, which a semicolon may end, and not a part of one. */
     private boolean endsWithSemicolon;
 
-    Tokens(SqlParserImplTokenManager lexer) {
+    Tokens(SqlParserImplTokenManager lexer, Set<At> tildes) {
       super(new SimpleCharStream(new StringReader("")));
       this.lexer = lexer;
+      this.tildes = tildes;
     }
 
     @Override
@@ -306,6 +372,11 @@ final class SqlServerParser extends SqlParserImpl {
       At at = new At(next.beginLine, next.beginColumn);
       if (last == LPAREN && (next.kind == SELECT || next.kind == LPAREN)) {
         opened.put(lastAt, at);
+      }
+      if (next.kind == LPAREN) {
+        casts.push(last == CAST || last == TRY_CAST || last == SAFE_CAST);
+      } else if (next.kind == RPAREN) {
+        casts.poll();
       }
       last = next.kind;
       lastAt = at;
@@ -345,6 +416,33 @@ final class SqlServerParser extends SqlParserImpl {
       switch (next.kind) {
         case SELECT -> readTop(next);
         case CONVERT -> readType();
+        case AS -> {
+          if (Boolean.TRUE.equals(casts.peek())) {
+            readType(0);
+          }
+        }
+        case AMPERSAND, VERTICAL_BAR, CARET -> {
+          return between(next);
+        }
+        case PLUS -> {
+          At at = new At(next.beginLine, next.beginColumn);
+          if (tildes.contains(at)) {
+            boolean afterValue =
+                switch (last) {
+                  case IDENTIFIER, BRACKET_QUOTED_IDENTIFIER, QUOTED_IDENTIFIER, RPAREN, UNSIGNED_INTEGER_LITERAL, QUOTED_STRING, HOOK -> true;
+                  default -> false;
+                };
+            if (!afterValue && peek(0).kind == UNSIGNED_INTEGER_LITERAL) {
+              // The parser makes one number of a sign and a number, and would leave nothing of this.
+              Token number = read();
+              ready.add(token(LPAREN, "(", number, number));
+              ready.add(number);
+              ready.add(token(RPAREN, ")", number, number));
+              return token(IDENTIFIER, ChalkOperatorTable.BITNOT.getName(), next, next);
+            }
+            before.put(at, token(PLUS, "~", next, next));
+          }
+        }
         case NCHAR -> {
           return character(next);
         }
@@ -461,20 +559,79 @@ final class SqlServerParser extends SqlParserImpl {
       ahead.subList(0, 3).clear();
     }
 
-    /** {@code CONVERT(datetime2, …} and {@code CONVERT(nvarchar(max), …}, each type in the grammar's name. */
-    private void readType() {
-      Token open = peek(0);
-      Token type = peek(1);
-      if (open.kind != LPAREN) {
-        return;
+    /** {@code &}, {@code |} or {@code ^} as the {@code +} it takes the turn of. */
+    private Token between(Token operator) {
+      int next = 0;
+      do {
+        between.put(new At(peek(next).beginLine, peek(next).beginColumn), operator);
+      } while (peek(next++).kind == LPAREN);
+      return token(PLUS, "+", operator, operator);
+    }
+
+    /**
+     * The type at {@code at}, where the grammar has no such name: it is given one it has, and {@link #type} says
+     * what it is in the tree.
+     */
+    private void readType(int at) {
+      Token name = peek(at);
+      boolean sized =
+          peek(at + 1).kind == LPAREN
+              && (peek(at + 2).kind == UNSIGNED_INTEGER_LITERAL || is(peek(at + 2), "max"))
+              && peek(at + 3).kind == RPAREN;
+      SqlDataTypeSpec type = type(name, sized ? peek(at + 2) : null, sized ? peek(at + 3) : name);
+      if (type != null) {
+        types.put(new At(name.beginLine, name.beginColumn), type);
+        replace(at, sized ? 4 : 1, token(VARCHAR, "VARCHAR", name, sized ? peek(at + 3) : name));
+      }
+    }
+
+    /**
+     * What {@code name} is to ChalkQL, or null where the grammar reads the type as it is. With no number a {@code
+     * datetime2}, a {@code datetimeoffset} and a {@code time} keep seven digits of a second, as SQL Server's do:
+     * ChalkQL's {@code TIME} keeps none.
+     */
+    private static @Nullable SqlDataTypeSpec type(Token name, @Nullable Token size, Token end) {
+      if (name.kind == BRACKET_QUOTED_IDENTIFIER || name.kind == QUOTED_IDENTIFIER) {
+        return null;
       }
 
-      if (is(type, "datetime2") && peek(2).kind == COMMA) {
-        // Its precision is added to the parsed call: the grammar reads TIMESTAMP(7) here as a function.
-        replace(1, 1, token(TIMESTAMP, "TIMESTAMP", type, type));
-      } else if (is(type, "nvarchar") && peek(2).kind == LPAREN && is(peek(3), "max") && peek(4).kind == RPAREN) {
-        replace(1, 4, token(VARCHAR, "VARCHAR", type, peek(4)));
+      SqlParserPos at = position(name, end);
+      boolean most = size != null && is(size, "max");
+      int digits = size == null || most ? -1 : Integer.parseInt(size.image.length() > 9 ? "999999999" : size.image);
+      String word = name.image.toLowerCase(Locale.ROOT);
+      SqlTypeName type =
+          switch (word) {
+            case "bit" -> size == null ? SqlTypeName.BOOLEAN : null;
+            case "uniqueidentifier" -> size == null ? SqlTypeName.UUID : null;
+            case "nvarchar" -> SqlTypeName.VARCHAR;
+            case "varchar" -> most ? SqlTypeName.VARCHAR : null;
+            case "varbinary" -> most ? SqlTypeName.VARBINARY : null;
+            case "nchar" -> most ? null : SqlTypeName.CHAR;
+            case "datetime2" -> most ? null : SqlTypeName.TIMESTAMP;
+            case "datetimeoffset" -> most ? null : SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE;
+            case "time" -> most ? null : SqlTypeName.TIME;
+            default -> null;
+          };
+      if (type == null) {
+        return null;
       }
+
+      if (SqlTypeName.DATETIME_TYPES.contains(type)) {
+        if (digits > 7) {
+          throw refused(at, word + " has at most 7 digits of a second");
+        }
+        digits = digits < 0 ? 7 : digits;
+      }
+      return new SqlDataTypeSpec(
+          digits < 0 ? new SqlBasicTypeNameSpec(type, at) : new SqlBasicTypeNameSpec(type, digits, at), at);
+    }
+
+    /** The type a {@code CONVERT} begins with. */
+    private void readType() {
+      if (peek(0).kind != LPAREN) {
+        return;
+      }
+      readType(1);
 
       // What is left is a type, and nothing here is looked for in one: nchar(10) there is not a character.
       ready.add(take());
@@ -566,7 +723,7 @@ final class SqlServerParser extends SqlParserImpl {
       return token;
     }
 
-    private static SqlParserPos position(Token first, Token last) {
+    static SqlParserPos position(Token first, Token last) {
       return new SqlParserPos(first.beginLine, first.beginColumn, last.endLine, last.endColumn);
     }
   }

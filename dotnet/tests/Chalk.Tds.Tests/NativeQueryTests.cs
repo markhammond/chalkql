@@ -1,5 +1,6 @@
 using Chalk.Catalog;
 using Chalk.Client;
+using Chalk.Data;
 using Chalk.Entitlements;
 using Chalk.Sources.Ado;
 using Microsoft.Data.Sqlite;
@@ -73,6 +74,26 @@ public sealed class NativeQueryTests(SharedSidecar sidecar) : IAsyncDisposable
         // A caller whose context has no desks can read neither what is filtered by them nor the table under the policy.
         await using var guest = await host.OpenAsync("guest");
         Assert.Equal(["largest"], (await TdsHost.QueryAsync(guest, "EXEC sp_tables")).Select(r => r[2]));
+    }
+
+    /// <summary>SQL Server's own tables tell of the same ones, with a policy and without.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_system_tables_have_the_same_list(bool policy)
+    {
+        await using var engine = await EngineAsync(policy);
+        await using var host = policy
+            ? await TdsHost.StartAsync(engine.WithEntitlements(), Login, new ChalkDataSourceOptions(), systemTables: true)
+            : await TdsHost.StartWithSystemTablesAsync(engine, Login);
+        await using var trader = await host.OpenAsync("trader");
+
+        Assert.Equal(["largest", "mine", "trades"], (await TdsHost.QueryAsync(trader, "SELECT name FROM sys.tables ORDER BY name")).Select(r => r[0]));
+        Assert.Equal(
+            ["id", "desk", "qty"],
+            (await TdsHost.QueryAsync(trader, "SELECT c.name FROM sys.columns c WHERE c.object_id = OBJECT_ID('main.largest') ORDER BY c.column_id")).Select(r => r[0]));
+        Assert.Null(Assert.Single(await TdsHost.QueryAsync(trader, "SELECT OBJECT_ID('main.above')"))[0]);
+        Assert.Empty(await TdsHost.QueryAsync(trader, "SELECT * FROM sys.all_objects WHERE name = 'above'"));
     }
 
     /// <summary>The trader has a desk; every other caller has a name and no desks.</summary>

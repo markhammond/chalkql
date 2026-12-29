@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using Chalk.Arrow;
+using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Sources;
 using Chalk.Sources.Poco;
@@ -54,6 +55,63 @@ public sealed class UserFunctionEngineTests(SharedSidecar sidecar)
         Assert.Equal(100, values.Count);
         Assert.Single(values.Distinct());
         Assert.Equal(CorpusFunctions.AsOfTicks, values[0]);
+    }
+
+    /// <summary>
+    /// A STABLE call of constants that returns text or bytes, NULL among them: alone, over rows, over rows a filter
+    /// left some of, and as what the filter compares.
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionEngine.Vectorised)]
+    [InlineData(ExecutionEngine.Reference)]
+    public async Task A_stable_call_may_return_text(ExecutionEngine kind)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        const string Desk = "a desk's name, longer than a view holds inline";
+        var calls = 0;
+        var source = new PocoSourceBuilder("mem")
+            .AddTable("readings", Enumerable.Range(1, 5000).Select(i => new Reading(i, i)).ToArray())
+            .AddFunction("desk", f => f.Scalar<string>().Stable().Client())
+            .AddFunction("nobody", f => f.Scalar().Returns(ChalkType.String(nullable: true)).Stable().Client())
+            .AddFunction("echo", f => f.Scalar<string, string>("text").Strict().Stable().Client())
+            .AddFunction("key", f => f.Scalar<byte[]>().Stable().Client())
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+        {
+            Sources = [source],
+            Functions = registry =>
+            {
+                registry.AddScalar("desk", () =>
+                {
+                    calls++;
+                    return Desk;
+                });
+                registry.AddScalar<string?>("nobody", static () => null);
+                registry.AddScalar<string, string>("echo", static text => text);
+                registry.AddScalar<byte[]>("key", static () => [1, 0, 2]);
+            },
+            Execution = new ExecutionOptions { Engine = kind, BatchSize = 512 },
+            Planner = sidecar.CreatePlanner(),
+        });
+
+        var alone = await RowsAsync(engine, await engine.PrepareAsync("SELECT desk() AS d, nobody() AS n, echo('x') AS e, key() AS k"));
+        Assert.Equal([Desk, null, "x"], Assert.Single(alone)[..3]);
+        Assert.Equal([1, 0, 2], (byte[])alone[0][3]!);
+
+        var many = await RowsAsync(engine, await engine.PrepareAsync("SELECT id, desk() AS d, nobody() AS n, key() AS k FROM readings"));
+        Assert.Equal(5000, many.Count);
+        Assert.All(many, r => Assert.Equal([Desk, null], r[1..3]));
+        Assert.All(many, r => Assert.Equal([1, 0, 2], (byte[])r[3]!));
+
+        calls = 0;
+        var some = await RowsAsync(
+            engine, await engine.PrepareAsync("SELECT id, desk() || '!' AS d FROM readings WHERE MOD(id, 3) = 1 AND (desk() = echo('no') OR nobody() IS NULL)"));
+        Assert.Equal(1667, some.Count);
+        Assert.All(some, r => Assert.Equal(Desk + "!", r[1]));
+        if (kind == ExecutionEngine.Vectorised)
+        {
+            Assert.InRange(calls, 1, 2);
+        }
     }
 
     /// <summary>

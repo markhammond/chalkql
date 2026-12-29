@@ -59,7 +59,7 @@ internal sealed partial class PolicyCorpus
     /// </summary>
     private static readonly HashSet<string> KnownToFail = new(StringComparer.Ordinal)
     {
-        "14_probe_string_agg", "16_probe_window_rank", "24_correlated_exists_on_a_shared_value", "25_not_exists_over_an_invisible_child",
+        "14_probe_string_agg", "24_correlated_exists_on_a_shared_value", "25_not_exists_over_an_invisible_child",
         "27_messages_through_an_invisible_thread", "31_intersect_with_a_probe_list",
     };
 

@@ -171,6 +171,16 @@ class SqlServerParserTest {
         .isEqualTo("SELECT `datepart`, `left`, `len`, `datetime2`, `max`, `pivot` FROM `t` AS `nchar`");
   }
 
+  /** A type's name is one only where a type is written: anywhere else it names a column or an answer. */
+  @Test
+  void a_type_after_as_is_one_only_in_a_cast() throws Exception {
+    assertThat(read("select [a] as [bit], (select [b] as [time] from [u]) as [datetime2] from [t]"))
+        .isEqualTo("SELECT `a` AS `bit`, (SELECT `b` AS `time` FROM `u`) AS `datetime2` FROM `t`");
+    assertThat(read("select cast((select [b] as uniqueidentifier from [u]) as bit) as nvarchar from [t]"))
+        .isEqualTo("SELECT CAST((SELECT `b` AS `uniqueidentifier` FROM `u`) AS BOOLEAN) AS `nvarchar` FROM `t`");
+    assertThat(read("select cast(cast([a] as bit) as [bit]) from [t]")).isEqualTo("SELECT CAST(CAST(`a` AS BOOLEAN) AS `bit`) FROM `t`");
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {

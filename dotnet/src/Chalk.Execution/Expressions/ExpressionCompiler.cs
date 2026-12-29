@@ -516,7 +516,7 @@ internal sealed class ExpressionCompiler
 
         if (target.Kind == TypeKind.String
             && (sourceNumeric || source.Kind is TypeKind.Bool or TypeKind.Date or TypeKind.Time or TypeKind.Timestamp
-                or TypeKind.TimestampTz))
+                or TypeKind.TimestampTz or TypeKind.Uuid))
         {
             return new CastToStringExpr(target, operand, failure);
         }

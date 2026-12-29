@@ -39,7 +39,9 @@ internal static class ViewPrepare
         }
 
         var policy = host.JoinPolicy;
-        if (policy is { LocalJoinMaxRows: > 0 } && policy.LocalJoinMaxRows != options.LocalJoinMaxRows)
+        if (options.LocalJoinMaxRows > 0
+            && policy is { LocalJoinMaxRows: > 0 }
+            && policy.LocalJoinMaxRows != options.LocalJoinMaxRows)
         {
             throw new ArgumentException(
                 $"the view's LocalJoinMaxRows is {options.LocalJoinMaxRows}, and its Prepare.JoinPolicy sets "
@@ -63,7 +65,7 @@ internal static class ViewPrepare
                 DefaultStrategy = policy?.DefaultStrategy ?? JoinStrategy.Unspecified,
                 BroadcastMaxRows = policy?.BroadcastMaxRows ?? 0,
                 LookupMaxCalls = policy?.LookupMaxCalls ?? 0,
-                LocalJoinMaxRows = options.LocalJoinMaxRows,
+                LocalJoinMaxRows = options.LocalJoinMaxRows > 0 ? options.LocalJoinMaxRows : policy?.LocalJoinMaxRows ?? 0,
                 UnknownRowCountAssumption = policy?.UnknownRowCountAssumption ?? 0,
                 Pairs = pairs,
             },

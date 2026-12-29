@@ -339,11 +339,12 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
                 nameof(options));
         }
 
-        // A view that reads databases is planned under its own cap on local joins; one made from a
-        // prepared statement holds the statement to it.
+        // A view that reads databases is planned under its own cap on local joins, where it has one; one
+        // made from a prepared statement holds the statement to it.
         var cap = prepared.Options.JoinPolicy?.LocalJoinMaxRows ?? 0;
         if (options.DatabaseReads == ViewDatabaseReads.WhenRefreshed
             && ViewPlan.ReadsOutsideEpochs(engine, prepared.Plan)
+            && options.LocalJoinMaxRows > 0
             && cap != options.LocalJoinMaxRows)
         {
             throw new ArgumentException(
@@ -443,14 +444,13 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
                 nameof(options));
         }
 
-        if (options.LocalJoinMaxRows <= 0)
+        if (options.LocalJoinMaxRows < 0)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options),
                 options.LocalJoinMaxRows,
-                "a view's LocalJoinMaxRows is a number of rows, more than none: the most a cross-source join "
-                + "may fetch to join locally. StandingViews.DefaultLocalJoinMaxRows is the value to pass "
-                + "without a better one.");
+                "a view's LocalJoinMaxRows is a number of rows, the most a join may fetch from one database "
+                + "to join locally, or zero to leave it to the engine's join policy.");
         }
 
         binding.Refuse(engine.ClockName);
@@ -2476,9 +2476,9 @@ internal sealed class ViewBinding
 public static class StandingViews
 {
     /// <summary>
-    /// The value to pass as <see cref="ViewOptions{TKey, TRow}.LocalJoinMaxRows"/> without a better
-    /// one (D340): a million rows, the planner's assumption for a table of unknown size, so one such
-    /// table a join is admitted.
+    /// A value for <see cref="ViewOptions{TKey, TRow}.LocalJoinMaxRows"/> where a limit is wanted (D340):
+    /// a million rows, the planner's assumption for a table of unknown size, so one such table of each
+    /// database is admitted to a join. A view that gives none has none of its own.
     /// </summary>
     public const long DefaultLocalJoinMaxRows = 1_000_000;
 

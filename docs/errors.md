@@ -203,9 +203,11 @@ planner does not know.
 SQLSTATE `42P17` (invalid object definition).
 
 A join policy whose limits are negative, or a pair rule that prefers a strategy it does not
-allow.
+allow, or that names a source the engine does not have. The engine's own policy is checked when
+the engine is created and at every refresh, and a statement's when it is prepared.
 
-**What to do:** Correct the join policy.
+**What to do:** Correct the join policy. A source's id is the one it was built with, in the same
+case, and an empty id stands for any source.
 
 ### InvalidZone
 
@@ -481,10 +483,12 @@ fraction, a LISTAGG separator, a window's size or slide. Or a LIKE pattern reads
 
 SQLSTATE `54000` (program limit exceeded).
 
-A join across two sources, or one kept in the engine, would fetch more rows into the engine than
-the join policy's `local_join_max_rows` allows.
+A join made in the engine would fetch more rows from one database than the join policy's
+`local_join_max_rows` allows. The message names the database, the estimate, and any table whose
+size nobody has counted.
 
-**What to do:** Narrow the join, or raise the join policy's limit.
+**What to do:** Narrow the join, or raise the join policy's limit. Where the message says a table
+hasn't been counted, give it a row count: it is taken to be large until then.
 
 ### NotTotallyOrdered
 

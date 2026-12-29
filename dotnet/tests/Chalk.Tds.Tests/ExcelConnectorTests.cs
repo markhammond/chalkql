@@ -203,6 +203,7 @@ public sealed class ExcelConnectorTests(SharedSidecar sidecar)
     [InlineData("SELECT name FROM sys.databases")]
     public async Task A_statement_that_was_not_recorded_is_refused(string sql)
     {
+        Assert.SkipWhen(TdsHost.SystemTablesEverywhere, "Every host of this run has SQL Server's own tables, which answer it.");
         await using var engine = await EngineAsync(sidecar);
         await using var host = await TdsHost.StartAsync(engine);
         await using var connection = await host.OpenAsync();

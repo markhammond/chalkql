@@ -127,7 +127,7 @@ public static class CatalogValidator
             }
         }
 
-        ValidateJoinPolicy(catalog.JoinPolicy, "join_policy");
+        ValidateJoinPolicy(catalog, "join_policy");
     }
 
     /// <summary>
@@ -173,7 +173,7 @@ public static class CatalogValidator
 
         if (change.JoinPolicyMoved)
         {
-            ValidateJoinPolicy(catalog.JoinPolicy, "join_policy");
+            ValidateJoinPolicy(catalog, "join_policy");
         }
     }
 
@@ -314,9 +314,14 @@ public static class CatalogValidator
             _path ?? $"schemas[{_table.Schema}] ({_schema!.Name}).tables[{_table.Table}] ({_table.After.Name})";
     }
 
-    /// <summary>The cross-source join policy's limits (D104): every one is zero or positive.</summary>
-    private static void ValidateJoinPolicy(CrossSourceJoinPolicy policy, string path)
+    /// <summary>
+    /// The cross-source join policy (D104): every limit is zero or positive, a rule prefers what it
+    /// allows, and the sources a rule names are the catalog's. A rule for a source there is none of would
+    /// do nothing at all, and a host that misspelled one would go on believing nothing is looked up there.
+    /// </summary>
+    private static void ValidateJoinPolicy(CatalogContext catalog, string path)
     {
+        var policy = catalog.JoinPolicy;
         if (policy.BroadcastMaxRows < 0
             || policy.LookupMaxCalls < 0
             || policy.LocalJoinMaxRows < 0
@@ -343,7 +348,25 @@ public static class CatalogValidator
                     $"pair rule '{pair.LeftSource}' -> '{pair.RightSource}' prefers {pair.Preferred}, "
                     + "which is not in its allowed list");
             }
+
+            ValidateNamed(pair, pair.LeftSource, catalog, path);
+            ValidateNamed(pair, pair.RightSource, catalog, path);
         }
+    }
+
+    private static void ValidateNamed(SourcePairRule pair, string source, CatalogContext catalog, string path)
+    {
+        if (source.Length == 0 || catalog.Schemas.Any(schema => schema.SourceId == source))
+        {
+            return;
+        }
+
+        throw new CatalogValidationException(
+            ChalkErrorCodes.InvalidJoinPolicy,
+            path,
+            $"pair rule '{pair.LeftSource}' -> '{pair.RightSource}' names the source '{source}', and there is "
+            + $"none of that id. The sources are {string.Join(", ", catalog.Schemas.Select(schema => $"'{schema.SourceId}'").Distinct())}; "
+            + "an empty id is any of them");
     }
 
     private static void Validate(SchemaDescriptor schema, string path, CatalogContext catalog)

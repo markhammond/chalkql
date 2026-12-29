@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.rel.type.RelDataType;
@@ -22,6 +24,7 @@ import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
+import org.apache.calcite.sql.SqlNumericLiteral;
 import org.apache.calcite.sql.SqlOrderBy;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlUnpivot;
@@ -34,6 +37,7 @@ import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlMonotonicBinaryOperator;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
 import org.apache.calcite.sql.parser.SqlParserPos;
+import org.apache.calcite.sql.parser.impl.Token;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
 import org.apache.calcite.sql.util.SqlShuttle;
@@ -115,8 +119,30 @@ final class SqlServerForms extends SqlShuttle {
   /** Whether the {@code CONVERT} that begins somewhere was written {@code TRY_CONVERT}. */
   private final Predicate<SqlServerParser.At> tries;
 
-  SqlServerForms(Predicate<SqlServerParser.At> tries) {
+  /** The type written somewhere, where the grammar has none by its name. */
+  private final Function<SqlServerParser.At, @Nullable SqlDataTypeSpec> types;
+
+  /** The operator on bits that a {@code +} stands for, by where the value after it begins. */
+  private final Function<SqlServerParser.At, @Nullable Token> between;
+
+  /** The {@code ~} that a {@code +} before a value stands for, by where it is. */
+  private final Function<SqlServerParser.At, @Nullable Token> before;
+
+  SqlServerForms(
+      Predicate<SqlServerParser.At> tries,
+      Function<SqlServerParser.At, @Nullable SqlDataTypeSpec> types,
+      Function<SqlServerParser.At, @Nullable Token> between,
+      Function<SqlServerParser.At, @Nullable Token> before) {
     this.tries = tries;
+    this.types = types;
+    this.between = between;
+    this.before = before;
+  }
+
+  @Override
+  public SqlNode visit(SqlDataTypeSpec type) {
+    SqlDataTypeSpec written = types.apply(SqlServerParser.At.of(type.getParserPosition()));
+    return written == null ? type : written;
   }
 
   private static boolean untyped(RelDataType type) {
@@ -134,12 +160,26 @@ final class SqlServerForms extends SqlShuttle {
     }
 
     if (visited.getOperator() == SqlStdOperatorTable.PLUS) {
-      return JOINS_OR_ADDS.createCall(visited.getParserPosition(), visited.getOperandList());
+      Token written = between.apply(SqlServerParser.At.of(call.operand(1).getParserPosition()));
+      return (written == null ? JOINS_OR_ADDS : SqlServerBits.of(written.image))
+          .createCall(visited.getParserPosition(), visited.getOperandList());
+    }
+
+    if (visited.getOperator() == SqlStdOperatorTable.UNARY_PLUS
+        && before.apply(SqlServerParser.At.of(call.getParserPosition())) != null) {
+      return SqlServerBits.NOT.createCall(visited.getParserPosition(), visited.getOperandList());
+    }
+
+    if (AGGREGATED.contains(visited.getKind()) && isInt(visited.operand(0))) {
+      // What is made an int is the count over the window, not the count that is told its window.
+      List<SqlNode> operands = new ArrayList<>(visited.getOperandList());
+      operands.set(0, ((SqlCall) visited.operand(0)).operand(0));
+      return SqlServerConversions.asInt(
+          nullsLowest(visited.getOperator().createCall(visited.getParserPosition(), operands)));
     }
 
     if (visited.getOperator() == SqlLibraryOperators.MSSQL_CONVERT) {
-      return SqlServerConversions.read(
-          converted(visited), tries.test(SqlServerParser.At.of(call.getParserPosition())));
+      return SqlServerConversions.read(visited, tries.test(SqlServerParser.At.of(call.getParserPosition())));
     }
 
     if (visited.getOperator() instanceof SqlCastFunction) {
@@ -244,19 +284,15 @@ final class SqlServerForms extends SqlShuttle {
     return copy == null ? node : copy;
   }
 
-  /** {@code CONVERT(datetime2, x)}, with the seven digits SQL Server keeps when none are written. */
-  private static SqlCall converted(SqlCall call) {
-    if (!(call.operand(0) instanceof SqlDataTypeSpec type
-        && type.getTypeNameSpec() instanceof SqlBasicTypeNameSpec name
-        && name.getTypeName().getSimple().equals(SqlTypeName.TIMESTAMP.name())
-        && name.getPrecision() < 0)) {
-      return call;
-    }
+  /** What an aggregate stands in when it is told which rows, or in what order. */
+  private static final Set<SqlKind> AGGREGATED = Set.of(SqlKind.OVER, SqlKind.FILTER, SqlKind.WITHIN_GROUP);
 
-    SqlParserPos at = type.getParserPosition();
-    List<SqlNode> operands = new ArrayList<>(call.getOperandList());
-    operands.set(0, new SqlDataTypeSpec(new SqlBasicTypeNameSpec(SqlTypeName.TIMESTAMP, 7, at), at));
-    return call.getOperator().createCall(call.getParserPosition(), operands);
+  /** Whether {@code node} is a count this class made an int of. One a client makes an int of is not settled yet. */
+  private static boolean isInt(SqlNode node) {
+    return node instanceof SqlCall cast
+        && cast.getOperator() == SqlStdOperatorTable.CAST
+        && cast.operand(0) instanceof SqlCall count
+        && count.getOperator().getName().equalsIgnoreCase("COUNT");
   }
 
   private static SqlNode function(SqlCall call) {
@@ -277,9 +313,12 @@ final class SqlServerForms extends SqlShuttle {
       }
       // LEN counts no space at the end.
       case "len/1" -> length(at, SqlLibraryOperators.RTRIM.createCall(at, given.get(0)));
+      // ChalkQL counts in BIGINT, as COUNT_BIG does. COUNT is an int, and fails where there are more.
+      case "count/1" ->
+          SqlServerConversions.asInt(SqlStdOperatorTable.COUNT.createCall(call.getFunctionQuantifier(), at, given));
       case "count_big/1" -> SqlStdOperatorTable.COUNT.createCall(call.getFunctionQuantifier(), at, given);
-      case "datepart/2" ->
-          SqlStdOperatorTable.EXTRACT.createCall(at, part(call, given.get(0)), given.get(1));
+      case "round/3" -> round(call);
+      case "datepart/2" -> datePart(call);
       case "dateadd/3" ->
           SqlStdOperatorTable.TIMESTAMP_ADD.createCall(at, step(call, given.get(0)), given.get(1), given.get(2));
       case "datediff/3" -> dateDiff(call);
@@ -376,8 +415,41 @@ final class SqlServerForms extends SqlShuttle {
     return SqlStdOperatorTable.CAST.createCall(at, value, new SqlDataTypeSpec(type, at));
   }
 
+  /** {@code DATEPART}, an int. A part of a second is counted from the second before it. */
+  private static SqlNode datePart(SqlCall call) {
+    SqlParserPos at = call.getParserPosition();
+    String name = call.operand(0) instanceof SqlCharStringLiteral text ? text.getValueAs(String.class).toLowerCase(Locale.ROOT) : "";
+    TimeUnit fraction =
+        switch (name) {
+          case "millisecond", "ms" -> TimeUnit.MILLISECOND;
+          case "microsecond", "mcs" -> TimeUnit.MICROSECOND;
+          default -> null;
+        };
+    if (fraction == null) {
+      return extract(at, part(call, call.operand(0)).getUnit(), call.operand(1));
+    }
+
+    SqlNode second =
+        SqlStdOperatorTable.FLOOR.createCall(
+            at, copy(call.operand(1)), new SqlIntervalQualifier(TimeUnit.SECOND, null, at));
+    return SqlServerConversions.asInt(
+        SqlStdOperatorTable.TIMESTAMP_DIFF.createCall(
+            at, new SqlIntervalQualifier(fraction, null, at), second, call.operand(1)));
+  }
+
   private static SqlNode extract(SqlParserPos at, TimeUnit part, SqlNode date) {
-    return SqlStdOperatorTable.EXTRACT.createCall(at, new SqlIntervalQualifier(part, null, at), date);
+    return SqlServerConversions.asInt(
+        SqlStdOperatorTable.EXTRACT.createCall(at, new SqlIntervalQualifier(part, null, at), date));
+  }
+
+  /** {@code ROUND(x, digits, how)}, which cuts the other digits off where {@code how} is anything but 0. */
+  private static SqlNode round(SqlCall call) {
+    if (!(call.operand(2) instanceof SqlNumericLiteral how && how.isInteger())) {
+      throw SqlServerParser.refused(
+          call.operand(2).getParserPosition(), "The third argument of ROUND is read only as a whole number, written out");
+    }
+    return (how.bigDecimalValue().signum() == 0 ? SqlStdOperatorTable.ROUND : SqlStdOperatorTable.TRUNCATE)
+        .createCall(call.getParserPosition(), call.operand(0), call.operand(1));
   }
 
   private static SqlNode substring(SqlParserPos at, SqlNode text, SqlNode start, SqlNode length) {
@@ -403,6 +475,7 @@ final class SqlServerForms extends SqlShuttle {
           name.getParserPosition(),
           call.getOperator().getName().toUpperCase(Locale.ROOT)
               + " is read with one of the parts year, quarter, month, dayofyear, day, hour, minute and second,"
+              + (call.getOperator().getName().equalsIgnoreCase("DATEPART") ? " or millisecond and microsecond," : "")
               + " or SQL Server's short names for them");
     }
     return new SqlIntervalQualifier(unit, null, name.getParserPosition());
@@ -497,7 +570,9 @@ final class SqlServerForms extends SqlShuttle {
   }
 
   private static @Nullable SqlNode extracted(@Nullable SqlNode node, TimeUnit unit) {
-    return node instanceof SqlCall call
+    return node instanceof SqlCall made
+            && made.getOperator() == SqlStdOperatorTable.CAST
+            && made.operand(0) instanceof SqlCall call
             && call.getOperator() == SqlStdOperatorTable.EXTRACT
             && call.operand(0) instanceof SqlIntervalQualifier part
             && part.getUnit() == unit
@@ -529,10 +604,7 @@ final class SqlServerForms extends SqlShuttle {
       SqlParserPos here = piece.getParserPosition();
       SqlNode text =
           SqlStdOperatorTable.COALESCE.createCall(
-              here,
-              SqlStdOperatorTable.CAST.createCall(
-                  here, piece, new SqlDataTypeSpec(new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, here), here)),
-              SqlLiteral.createCharString("", here));
+              here, SqlServerConversions.asText(piece), SqlLiteral.createCharString("", here));
       joined = joined == null ? text : SqlStdOperatorTable.CONCAT.createCall(at, joined, text);
     }
     return joined;
@@ -569,12 +641,26 @@ final class SqlServerForms extends SqlShuttle {
                   name));
     }
 
+    SqlNodeList aggregates = new SqlNodeList(pivot.aggList.getParserPosition());
+    for (SqlNode aggregate : pivot.aggList) {
+      // A pivot takes an aggregate and nothing around it, so a count in one stays a bigint.
+      aggregates.add(uncounted(visit(aggregate, visitor)));
+    }
+
     return new SqlPivot(
         pivot.getParserPosition(),
         visit(pivot.query, visitor),
-        (SqlNodeList) visit(pivot.aggList, visitor),
+        aggregates,
         pivot.axisList,
         new SqlNodeList(values, pivot.inList.getParserPosition()));
+  }
+
+  private static SqlNode uncounted(SqlNode aggregate) {
+    if (aggregate.getKind() == SqlKind.AS) {
+      SqlCall named = (SqlCall) aggregate;
+      return named.getOperator().createCall(named.getParserPosition(), uncounted(named.operand(0)), named.operand(1));
+    }
+    return isInt(aggregate) ? ((SqlCall) aggregate).operand(0) : aggregate;
   }
 
   private static SqlNode visit(SqlNode node, SqlShuttle visitor) {

@@ -12,22 +12,46 @@ using Microsoft.Extensions.Logging;
 namespace Chalk.Tds;
 
 /// <summary>What every connection of the endpoint shares: the data source statements run through, and the options.</summary>
-internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions options, ILoggerFactory loggers, IServiceProvider services) : IAsyncDisposable
+internal sealed class TdsServer : IAsyncDisposable
 {
-    public ChalkDataSource DataSource { get; } = dataSource;
+    public TdsServer(ChalkDataSource dataSource, ChalkTdsOptions options, ILoggerFactory loggers, IServiceProvider services)
+    {
+        DataSource = dataSource;
+        Options = options;
+        Services = services;
+        Log = loggers.CreateLogger(TdsErrors.Log.Category);
+        StatementLog = loggers.CreateLogger(TdsErrors.Log.Statements);
+        Catalog = new CallerCatalog(dataSource, (schema, table, reason) => TdsErrors.Log.TableNotListed(Log, schema, table, reason));
+        Authenticator = new ConnectionAuthenticator(options.Authentication, options.Environment, services);
+        if (options.SystemTables)
+        {
+            SystemTables = new SystemEngines(dataSource, Catalog);
+            if (SystemTables.HostHasItsOwn)
+            {
+                TdsErrors.Log.SystemTablesNotServed(Log);
+            }
+        }
+    }
 
-    public ChalkTdsOptions Options { get; } = options;
+    public ChalkDataSource DataSource { get; }
 
-    public ILogger Log { get; } = loggers.CreateLogger(TdsErrors.Log.Category);
+    public ChalkTdsOptions Options { get; }
+
+    public ILogger Log { get; }
 
     /// <summary>What each caller may be told there is.</summary>
-    public CallerCatalog Catalog { get; } = new(
-        dataSource, (schema, table, reason) => TdsErrors.Log.TableNotListed(loggers.CreateLogger(TdsErrors.Log.Category), schema, table, reason));
+    public CallerCatalog Catalog { get; }
+
+    /// <summary>
+    /// What answers statements that read SQL Server's own tables; null unless the host asks for it, and nothing is then
+    /// made or kept.
+    /// </summary>
+    public SystemEngines? SystemTables { get; }
 
     /// <summary>Where statements are logged, redacted.</summary>
-    public ILogger StatementLog { get; } = loggers.CreateLogger(TdsErrors.Log.Statements);
+    public ILogger StatementLog { get; }
 
-    public IServiceProvider Services { get; } = services;
+    public IServiceProvider Services { get; }
 
     /// <summary>
     /// A statement's text as it may be logged, for one that never was prepared: most often one that does not
@@ -54,7 +78,7 @@ internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions opti
     }
 
     /// <summary>Decides each login, and each request after it, by the host's modules.</summary>
-    public ConnectionAuthenticator Authenticator { get; } = new(options.Authentication, options.Environment, services);
+    public ConnectionAuthenticator Authenticator { get; }
 
     /// <summary>
     /// The host's data source options, for statements a client of this protocol wrote: in SQL Server's SQL,
@@ -80,7 +104,15 @@ internal sealed class TdsServer(ChalkDataSource dataSource, ChalkTdsOptions opti
     /// <summary>For tests and for recording what a client sends: each request as it arrived. Never set in a deployment.</summary>
     internal Action<string, string>? Observe { get; set; }
 
-    public ValueTask DisposeAsync() => DataSource.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        if (SystemTables is not null)
+        {
+            await SystemTables.DisposeAsync().ConfigureAwait(false);
+        }
+
+        await DataSource.DisposeAsync().ConfigureAwait(false);
+    }
 }
 
 /// <summary>
@@ -102,6 +134,10 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     private RequestContext? _context;
     private AuthenticatedConnection? _connection;
     private string _serverName = string.Empty;
+    private readonly SystemEngines.Lease? _system = server.SystemTables?.Hold();
+
+    /// <summary>The caller logged in with their Windows sign-in, and not with a connection key.</summary>
+    private bool _windows;
 
     /// <summary>The client may still answer the sign-in token its login was accepted with: some always do.</summary>
     private bool _tokenMayFollow;
@@ -144,6 +180,11 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         }
         finally
         {
+            if (_system is not null)
+            {
+                await _system.DisposeAsync().ConfigureAwait(false);
+            }
+
             if (_tls is not null)
             {
                 await _tls.DisposeAsync().ConfigureAwait(false);
@@ -225,6 +266,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             number = decision.Refusal is LoginRefusal.NotIdentified ? CredentialsRefused : TdsErrors.Number;
             _connection = decision.Connection;
             _subject = decision.Connection?.Subject ?? string.Empty;
+            _windows = login.Integrated;
         }
 
         if (refusal is not null || _connection is null)
@@ -657,9 +699,37 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
 
     private async Task<IReadOnlyList<Client.ParameterDescriptor>> ParametersOfAsync(string sql, CancellationToken ct)
     {
-        await using var connection = Connect();
-        await using var command = Command(AfterSettings(sql, keep: false), connection);
+        sql = AfterSettings(sql, keep: false);
+        var system = await SystemAsync(sql, ct).ConfigureAwait(false);
+        system?.Caller.Enter();
+        await using var connection = system?.Connect() ?? Connect();
+        await using var command = Command(system?.Sql ?? sql, connection);
         return await command.DescribeParametersAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>A statement that reads SQL Server's own tables: its text as ChalkQL reads it, the engine that answers it, and whom for.</summary>
+    private sealed record SystemRun(string Sql, ChalkDataSource Engine, SystemCaller Caller)
+    {
+        /// <summary>A connection to that engine. It has no policy, and no more in it than the caller may see.</summary>
+        public ChalkConnection Connect()
+        {
+            var connection = Engine.CreateConnection();
+            connection.Open();
+            return connection;
+        }
+    }
+
+    /// <summary>The statement as one that reads SQL Server's own tables; null when it is not, or the host has not asked for them.</summary>
+    private async ValueTask<SystemRun?> SystemAsync(string sql, CancellationToken ct)
+    {
+        if (_system is null || server.SystemTables!.Read(sql, _database) is not { } text)
+        {
+            return null;
+        }
+
+        var (engine, rows) = await _system.ForAsync(_context, ct).ConfigureAwait(false);
+        server.Observe?.Invoke("system", text);
+        return new SystemRun(text, engine, new SystemCaller(rows, _subject, _windows, _database, server.Options));
     }
 
     /// <summary>A connection to the engine that runs statements as this connection's caller.</summary>
@@ -812,15 +882,40 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
     /// <summary>Goes on with the settings a statement leaves the connection with. It has no rows to give.</summary>
     private void Set(SessionSettings.Change change, TdsWriter writer, bool inProcedure)
     {
-        if (inProcedure)
+        if (inProcedure && change.Settings != _settings)
         {
-            // SQL Server puts such a setting back when the call ends, so it would limit nothing.
+            // SQL Server puts such a setting back when the call ends, so it would limit nothing. One that leaves
+            // things as they were, as USE does here with its one database, has nothing to put back.
             throw new TdsRefusal("A setting is a statement of its own here. Send it as text to run, and not as a prepared statement or one with parameters.");
         }
 
         Took(change);
         _settings = change.Settings;
-        writer.Done(TdsWriter.DoneFinal);
+        if (inProcedure)
+        {
+            writer.Done(TdsWriter.DoneMore, token: 0xFF);
+        }
+        else
+        {
+            writer.Done(TdsWriter.DoneFinal);
+        }
+    }
+
+    /// <summary>
+    /// Starts a statement. What is wrong with the statement is said first, and then which of its parameters was
+    /// sent no value: the engine's own words for that are for a .NET host, and a client would not be given them.
+    /// </summary>
+    private static async Task<ChalkDataReader> ReadAsync(
+        ChalkCommand command, StatementParameters uses, IReadOnlyList<TdsParameter> values, CommandBehavior behavior, CancellationToken ct)
+    {
+        try
+        {
+            return await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);
+        }
+        catch (ArgumentException) when (uses.Lacks(values) is { } lacks)
+        {
+            throw new TdsRefusal(lacks);
+        }
     }
 
     private async Task RunAsync(
@@ -832,19 +927,24 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         long Elapsed() => (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         try
         {
-            await using var connection = Connect();
-            await using var command = Command(sql, connection);
+            var system = await SystemAsync(sql, ct).ConfigureAwait(false);
+            system?.Caller.Enter();
+            await using var connection = system?.Connect() ?? Connect();
+            await using var command = Command(system?.Sql ?? sql, connection);
             // SQL Server converts a parameter from the type it was sent as, and only a conversion needs to know it: a
             // statement with none is planned once, however its numbers are sent.
             var converts = sql.Contains("CAST", StringComparison.OrdinalIgnoreCase) || sql.Contains("CONVERT", StringComparison.OrdinalIgnoreCase);
-            foreach (var value in values)
+            var uses = StatementParameters.Of(sql);
+            foreach (var value in values.Where(uses.Takes))
             {
                 command.Parameters.Add(new ChalkParameter(value.Name, value.Value) { ChalkType = converts ? value.Sent : null });
             }
 
-            await using var reader = await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);
+            await using var reader = await ReadAsync(command, uses, values, behavior, ct).ConfigureAwait(false);
             redacted = reader.RedactedSql;
-            var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>().Select(c => TdsTypes.Column(c.ColumnName, c.ChalkType)).ToList();
+            var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>()
+                .Select(c => system is null ? TdsTypes.Column(c.ColumnName, c.ChalkType) : TdsTypes.SystemColumn(c.ColumnName, c.ChalkType))
+                .ToList();
             TdsTypes.WriteColumns(writer, columns);
             // Past the client's own limit nothing more is read, and what the statement still has to do is stopped.
             var most = _settings.RowLimit ?? long.MaxValue;
@@ -852,6 +952,7 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             {
                 try
                 {
+                    TdsTypes.Check(columns, batch);
                     for (var row = 0; row < batch.Length && rows < most; row++)
                     {
                         try

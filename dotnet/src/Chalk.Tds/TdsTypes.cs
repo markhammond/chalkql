@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using Apache.Arrow;
 using Apache.Arrow.Types;
@@ -16,6 +17,9 @@ internal sealed record TdsColumn(string Name, TypeKind Kind, int Precision, int 
 {
     /// <summary>The column's values are written as text by <see cref="TextValues"/>, not as they are held.</summary>
     public bool Converted => Kind == TypeKind.String && Type.Kind != TypeKind.String;
+
+    /// <summary>For a decimal sent as a whole number, how many bytes that number has.</summary>
+    public int? WholeBytes { get; init; }
 }
 
 /// <summary>
@@ -58,6 +62,51 @@ internal static class TdsTypes
         _ => throw new TdsRefusal($"The column '{name}' is {type.Kind}, which this endpoint has no way to send."),
     };
 
+    /// <summary>
+    /// The column a type is sent as by a statement that reads SQL Server's own tables. Those hold <c>tinyint</c>, which
+    /// ChalkQL has as a decimal of three digits, and a client reads its columns as SQL Server types them: so a decimal
+    /// with no fraction is sent as a whole number. Where a <c>tinyint</c> meets a wider whole number, in a <c>UNION</c>,
+    /// a <c>CASE</c> or a sum, SQL Server gives the wider type, and the digits say which that was: a <c>smallint</c>
+    /// has 5, an <c>int</c> 10 and a <c>bigint</c> 19, and adding a <c>tinyint</c> or multiplying by one adds 4 at most.
+    /// </summary>
+    public static TdsColumn SystemColumn(string name, ChalkType type) => Column(name, type) with
+    {
+        WholeBytes = type is { Kind: TypeKind.Decimal, Scale: 0 } ? type.Precision switch { 1 or 2 or 3 => 1, 4 or 5 => 2, > 5 and <= 14 => 4, > 14 and <= 23 => 8, _ => null } : null,
+    };
+
+    /// <summary>
+    /// Refuses rows with a value its column cannot be sent as, before any of them is written: a <c>tinyint</c> is 0 to
+    /// 255, and three digits are more. SQL Server refuses such a value too, as an overflow.
+    /// </summary>
+    public static void Check(IReadOnlyList<TdsColumn> columns, RecordBatch rows)
+    {
+        for (var c = 0; c < columns.Count; c++)
+        {
+            if (columns[c].WholeBytes is not { } size)
+            {
+                continue;
+            }
+
+            (string Type, Int128 Least, Int128 Most) holds = size switch
+            {
+                1 => ("a tinyint", byte.MinValue, byte.MaxValue),
+                2 => ("a smallint", short.MinValue, short.MaxValue),
+                4 => ("an int", int.MinValue, int.MaxValue),
+                _ => ("a bigint", long.MinValue, long.MaxValue),
+            };
+            var values = (Decimal128Array)rows.Column(c);
+            for (var row = 0; row < rows.Length; row++)
+            {
+                if (!values.IsNull(row) && Unscaled(values, row) is var value && (value < holds.Least || value > holds.Most))
+                {
+                    throw new TdsRefusal(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A value of the column '{columns[c].Name}' is not from {holds.Least} to {holds.Most}, which is all {holds.Type} holds."));
+                }
+            }
+        }
+    }
+
     /// <summary>The result's columns, as the token that precedes its rows.</summary>
     public static void WriteColumns(TdsWriter writer, IReadOnlyList<TdsColumn> columns)
     {
@@ -93,6 +142,10 @@ internal static class TdsTypes
                 case TypeKind.Fp64:
                     writer.Byte(FloatN);
                     writer.Byte(8);
+                    break;
+                case TypeKind.Decimal when column.WholeBytes is { } bytes:
+                    writer.Byte(IntN);
+                    writer.Byte((byte)bytes);
                     break;
                 case TypeKind.Decimal:
                     writer.Byte(DecimalN);
@@ -217,6 +270,31 @@ internal static class TdsTypes
                 writer.Int64(BitConverter.DoubleToInt64Bits(((DoubleArray)array).GetValue(row)!.Value));
                 return;
 
+            case TypeKind.Decimal when column.WholeBytes is { } size:
+                if (isNull)
+                {
+                    writer.Byte(0);
+                    return;
+                }
+
+                var whole = (long)Unscaled((Decimal128Array)array, row);
+                writer.Byte((byte)size);
+                switch (size)
+                {
+                    case 1:
+                        writer.Byte((byte)whole);
+                        return;
+                    case 2:
+                        writer.UInt16((ushort)(short)whole);
+                        return;
+                    case 4:
+                        writer.Int32((int)whole);
+                        return;
+                    default:
+                        writer.Int64(whole);
+                        return;
+                }
+
             case TypeKind.Decimal:
                 WriteDecimal(writer, column, (Decimal128Array)array, row, isNull);
                 return;
@@ -332,8 +410,7 @@ internal static class TdsTypes
             return;
         }
 
-        var raw = array.ValueBuffer.Span.Slice((array.Offset + row) * 16, 16);
-        var value = new Int128(BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]), BinaryPrimitives.ReadUInt64LittleEndian(raw));
+        var value = Unscaled(array, row);
         var negative = value < 0;
         var magnitude = (UInt128)(negative ? -value : value);
         var length = MagnitudeBytes(column.Precision);
@@ -347,6 +424,13 @@ internal static class TdsTypes
         writer.Byte((byte)(1 + length));
         writer.Byte(negative ? (byte)0 : (byte)1);
         writer.Bytes(bytes[..length]);
+    }
+
+    /// <summary>A decimal's digits, as the whole number they are without the point.</summary>
+    private static Int128 Unscaled(Decimal128Array array, int row)
+    {
+        var raw = array.ValueBuffer.Span.Slice((array.Offset + row) * 16, 16);
+        return new Int128(BinaryPrimitives.ReadUInt64LittleEndian(raw[8..]), BinaryPrimitives.ReadUInt64LittleEndian(raw));
     }
 
     /// <summary>How many bytes a decimal's digits take on the wire, by its precision.</summary>

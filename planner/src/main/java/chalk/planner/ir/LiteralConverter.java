@@ -11,21 +11,23 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoField;
 import java.util.UUID;
 import org.apache.calcite.rex.RexLiteral;
+import org.apache.calcite.util.TimeString;
 import org.apache.calcite.util.TimestampString;
 
 /**
  * {@code RexLiteral} → IR {@code Literal}, at the precision and scale the IR type carries
  * (docs/design/03-planner.md §5.2, docs/design/02-ir.md §3).
  *
- * <p>Calcite's own storage is lossier than the IR in two places, both handled here: a TIMESTAMP
- * literal's {@code getValueAs(Long.class)} is milliseconds, so nanosecond literals go through {@link
- * TimestampString}; and day-time intervals are milliseconds, so they are rescaled to microseconds.
+ * <p>Calcite's own storage is lossier than the IR in two places, both handled here: a TIME or TIMESTAMP
+ * literal's {@code getValueAs} a number is milliseconds, so finer literals go through {@link TimeString}
+ * and {@link TimestampString}; and day-time intervals are milliseconds, so they are rescaled to microseconds.
  */
 public final class LiteralConverter {
   private LiteralConverter() {}
@@ -59,8 +61,7 @@ public final class LiteralConverter {
           builder.setBinaryValue(
               ByteString.copyFrom(value(literal, org.apache.calcite.avatica.util.ByteString.class).getBytes()));
       case TYPE_KIND_DATE -> builder.setDateValue(value(literal, Integer.class));
-      // Calcite holds TIME literals as milliseconds since midnight; the IR is microseconds.
-      case TYPE_KIND_TIME -> builder.setTimeValue(value(literal, Integer.class) * 1_000L);
+      case TYPE_KIND_TIME -> builder.setTimeValue(timeOfDay(literal));
       case TYPE_KIND_TIMESTAMP ->
           builder.setTimestampValue(timestampUnits(literal, type.getPrecision()));
       case TYPE_KIND_TIMESTAMP_TZ ->
@@ -83,6 +84,11 @@ public final class LiteralConverter {
               "literal of type " + type.getKind(), "There is no IR literal encoding for it.");
     }
     return builder.build();
+  }
+
+  /** Microseconds since midnight. As an integer, Calcite's own value is whole milliseconds. */
+  private static long timeOfDay(RexLiteral literal) {
+    return LocalTime.parse(value(literal, TimeString.class).toString()).toNanoOfDay() / 1_000L;
   }
 
   /**
@@ -226,7 +232,7 @@ public final class LiteralConverter {
       return "a date";
     }
 
-    if (clazz == org.apache.calcite.util.TimeString.class || clazz == org.apache.calcite.util.TimestampString.class) {
+    if (clazz == TimeString.class || clazz == TimestampString.class) {
       return "a time";
     }
 

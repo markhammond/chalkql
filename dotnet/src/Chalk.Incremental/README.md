@@ -42,7 +42,6 @@ await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows, // required: the most a cross-source join may fetch
     Map = Cells.Map,          // (in ViewRow row, out CellKey key, out Cell cell)
     RowHash = Cells.Hash,     // optional: a hash of each mapped row, summed as the checksum
 });
@@ -118,7 +117,6 @@ A key the result gives twice faults the view, naming the key, until the view is 
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
     Maintenance = ViewMaintenance.Incremental,  // compute only what changed
     Map = Cells.Map,
 });

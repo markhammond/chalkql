@@ -673,6 +673,18 @@ public final class PushdownGate {
   }
 
   /**
+   * A UUID written as text is Chalk's text too, in lower case. SQL Server's is in upper case, SQLite and MySQL
+   * give back the text or the bytes they stored, and Oracle writes no hyphens. So the cast stays with Chalk
+   * but where the dialect writes one as Chalk does.
+   */
+  private boolean writesUuidAsText(RexCall cast) {
+    return capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+        && org.apache.calcite.sql.type.SqlTypeUtil.isCharacter(cast.getType())
+        && cast.getOperands().get(0).getType().getSqlTypeName() == SqlTypeName.UUID
+        && !SourceDialects.writesUuidAsChalkDoes(dialect());
+  }
+
+  /**
    * F240: text read as a date, a time or a timestamp is read as Chalk reads it, the same whichever
    * source holds the text: a zone the text writes is applied for an instant and dropped for a wall
    * clock, as DuckDB and PostgreSQL read it, and text without one is UTC. A source reads its own
@@ -711,10 +723,12 @@ public final class PushdownGate {
   /**
    * Whether every projected expression may be evaluated by the source: each pushable, and none a
    * condition where the source's SQL has no boolean value to hold it in (Oracle before 23, design
-   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one.
+   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one. An interval is
+   * worked out here, since no provider's is read back as one.
    */
   public boolean canPushProjection(List<RexNode> projects) {
-    if (!allPushable(projects)) {
+    if (!allPushable(projects)
+        || projects.stream().anyMatch(p -> org.apache.calcite.sql.type.SqlTypeUtil.isInterval(p.getType()))) {
       return false;
     }
     return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL
@@ -856,6 +870,7 @@ public final class PushdownGate {
       case CAST ->
           !truncates(call.getType())
               && !writesDatetimeAsText(call)
+              && !writesUuidAsText(call)
               && !readsDatetimeFromText(call)
               && !readsTheSessionsZone(call)
               && !roundsDigitsOfASecond(call)

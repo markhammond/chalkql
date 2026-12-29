@@ -882,14 +882,22 @@ public sealed class CrossSourceJoinPolicy
     public int LookupMaxCalls { get; init; }
 
     /// <summary>
-    /// A plan that would fetch more than this into a local join fails at planning, naming the join
-    /// and the estimate. Zero is unlimited, which is the default.
+    /// The most rows one local join may fetch from any one database. A plan that would fetch more fails
+    /// at planning, naming the join, the source and the estimate. Zero is unlimited, which is the default.
     /// </summary>
+    /// <remarks>
+    /// A local join is one Chalk makes itself, over rows it fetches from the sources. Each source is
+    /// counted by itself, for every read of it the join is made of, and by the rows fetched: not by those
+    /// left once Chalk has filtered or grouped them, nor by the rows the join gives. An in-process source
+    /// is never fetched from, so it never counts. A table of unknown size counts as
+    /// <see cref="UnknownRowCountAssumption"/>. A join that would choose while it runs, and could then
+    /// fetch more than this, is planned as a lookup instead.
+    /// </remarks>
     public long LocalJoinMaxRows { get; init; }
 
     /// <summary>
-    /// What an unknown remote cardinality is taken to be (D99). Zero means the planner's default,
-    /// one million.
+    /// The rows a database's table is taken to have, against <see cref="LocalJoinMaxRows"/>, where its
+    /// source doesn't know (D99). Zero means the planner's default, one million.
     /// </summary>
     public long UnknownRowCountAssumption { get; init; }
 

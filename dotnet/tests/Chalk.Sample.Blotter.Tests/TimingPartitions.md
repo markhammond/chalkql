@@ -27,6 +27,9 @@ fill's haircut, `GapFillHaircut` (5 s): the one gap fill reads at _g_ + _h_.
 | 9 | Lag alerts | `since < @now − n` and `since < until − n`; a wait with no end runs `until` 9999, held in microseconds (nanoseconds reach only 2262) | a wait of exactly _n_ does not fire; a microsecond more does; a database row held at exactly _n_ never fires | `Lag_alerts_…` |
 | 10 | Count alerts | a slice is counted while `slice_start > @now − W`; slices are max(1 s, ⌈W ÷ 60⌉) wide; none is judged once `@now >= began + W`; the engine's clock is set on going live; an order counts once a refresh, at its newest version | two versions in two refreshes count twice, in one refresh once; a match leaves the window exactly _W_ after its slice starts; none fires on the boundary of its first window, not before; a count added before anything has arrived runs | `Count_alerts_…` |
 | 11 | Alert sessions | sounds once `now − sounded >= Throttle`; a browser's alerts go once unattended `> KeepFor` (10 min); counts are not throttled | on the throttle: sounds; within it: gathers. Unattended for exactly KeepFor: kept | `Alert_sessions_…` |
+| 14 | How far the streams were read | an open view's `OrdersThrough` is the last order version read, once the turn that read it ends | the database wrote it after the host read it, or before, so that the tail gains nothing: the view has the same time, and an order placed by then counts as one that was there | `Arrivals_…` |
+| 15 | A version the database held first | in the tail as a confirmed one, for EvictAfter from when the host read it; a window read before the database had it is used for WindowFor, a second less | a new order, and a newer version of one the page has: shown at once, until the window goes, and after the tail lets it go. Read by a gap fill: not taken; a window from before a refusal is read again | `A_page_shows_…`, `Serving_again_…` |
+| 16 | What arrived is told once the views have it | a view held before the refresh, between the views and the telling, or after it | the count has each batch once: the view held shows it, or it is counted | `A_view_held_as_a_batch_is_told_…` |
 
 ## The head of every fetch
 
@@ -37,12 +40,12 @@ row; it loses the row where nothing does. Every fetch the host makes:
 | Fetch | What covers a row in transit at its head | Verdict |
 |---|---|---|
 | The gap fill (`order_versions` since _g_ − GapFill, read at _g_ + _h_) | the haircut: it reads once what was in transit at _g_ has landed | covered within _h_; partition 1d past it |
-| A page's read (`orders_current`, `fills`) | the tail, which holds what the stream sent until the database is seen to hold it | covered, but for what the gap fill missed |
+| A page's read (`orders_current`, `fills`) | the tail, which holds what the stream sent until the database is seen to hold it, and for EvictAfter then | covered, but for what the gap fill missed |
 | The merge's lookup of tail rows a read did not reach | the tail's own version stands | covered |
 | The lookup as a version arrives, and the confirmation | a row not seen yet only waits longer in the tail | conservative |
 | An order's fills, history and tail-only versions | the tail's fills and versions | covered |
 | The resume check (newest order in `orders_current`) | it resumes later | conservative |
-| An order as of the hold instant (`ArrivalsAbove`) | nothing | **exposed**, but only the count of rows new above a held view |
+| An order as of the hold instant (`ArrivalsAbove`) | nothing | **exposed**, but only the count of rows new above a held view; the other way too: a row the database has and the stream has not brought yet is counted as new, though the view held shows it |
 | Counts, estimates, rank, offset | approximate by design | not a correctness rule |
 
 ## The house

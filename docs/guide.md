@@ -1385,10 +1385,38 @@ Chalk calls it when the engine is created, and again on every catalog refresh, a
 passes it the catalog it is about to describe. One statement can override it with
 `PrepareOptions.JoinPolicy`, which is merged over the catalog's policy field by field.
 That is how you forbid a strategy for one report without changing anything else.
+A rule that names a source the engine doesn't have is refused, in either place: it would
+do nothing, and the keys it was meant to hold back would be sent.
 
-`LocalJoinMaxRows` is a guardrail, checked at planning. If a plan would pull more rows
-than this across a source boundary into a local join, it fails **at planning**, naming
-the join and the estimate. That is better than running for a minute and then answering.
+`LocalJoinMaxRows` is a guardrail, checked at planning. It is the most rows one join made in
+ChalkQL may fetch from any one database. A plan that would fetch more fails **at planning**,
+naming the join, the database and the estimate. That is better than running for a minute and
+then answering.
+
+- **Each database is counted by itself.** Under a limit of a million, a join of two databases
+  may fetch a million rows from each. A database the join reads twice is counted for both reads.
+- **What counts is the rows fetched**, before ChalkQL filters, groups or unites them.
+- **A source in memory is never counted**, since nothing is fetched from it.
+
+A statement can be allowed more, or less, than the engine. So one engine serves people who
+wait and reports that run at night:
+
+```csharp
+var report = await engine.PrepareAsync(sql, new PrepareOptions
+{
+    JoinPolicy = new CrossSourceJoinPolicy { LocalJoinMaxRows = 50_000_000 },
+});
+```
+
+The limit is compared with an **estimate**. A database source that isn't told to count its
+tables doesn't know their sizes, and each is then taken to have `UnknownRowCountAssumption`
+rows, a million unless you say. Have it count them (`.RowCounts(RowCountMode.Exact)`) to let
+small ones through and hold large ones back. A lookup join isn't limited: it asks for the rows
+its keys match, however many they turn out to be.
+
+An adaptive join can turn to fetching the other table whole while it runs. Where that would
+be more than the limit allows, it isn't used, and a lookup join takes its place. If the keys
+turn out to be many, that is many calls to the database, never the whole table in one.
 
 ### Zones: one catalog is one zone
 
@@ -2391,9 +2419,13 @@ it gives no context is refused at login. The Navigator then lists what the calle
   is removed or grouped.
 - **No row counts**: a count would be of every caller's rows.
 
+A table is left out when the caller may use none of its columns. If its policy hides the columns alone, a query that
+names the table still runs: it gives a row of `NULL`s for each row there is, and so tells how many. Give the table a row
+condition too, to hide that.
+
 **Every client is told the same**, however it asks: Excel's connector, SQL Server's catalog procedures
 (`sp_tables`, `sp_columns_100`, `sp_pkeys`, `sp_fkeys`, `sp_statistics` and the rest that Microsoft's drivers
-call), and `DatabaseMetaData` in Microsoft's JDBC driver. A key, an index or a relation is listed when the
+call), `DatabaseMetaData` in Microsoft's JDBC driver, and [SQL Server's own tables](#sql-servers-own-tables) where they are on. A key, an index or a relation is listed when the
 caller may use each of its columns as a value. A table that is not theirs is answered as one there is not.
 Excel alone is not told of relations: it would add a column of related rows to every table it opens.
 
@@ -2454,6 +2486,9 @@ SQL Server's answer, in process and from every database:
 | `LIKE @p` | A value that holds a `[` is refused, escaped or not. Write a pattern with a set out in the statement |
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
 | `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
+| `COUNT(*)`, `YEAR(Day)`, `DATEPART(hour, At)` | An `int`. A count past 2,147,483,647 is an error, so write `COUNT_BIG` for one. In a `PIVOT`, `COUNT` is a `bigint` |
+| `CAST(Live AS nvarchar(5))`, `CONCAT(Live, '')` | A `bit` as text or as a number is 1 or 0, not `true` or `false` |
+| `CAST(Ref AS varchar(36))` | A `uniqueidentifier` as text is in upper case. Fewer than 36 characters is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
 | `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
 
@@ -2469,6 +2504,11 @@ These forms of its own are read too:
 | `DATEDIFF(day, a, b)` | How many midnights are between them. Also by year, quarter, month, hour, minute and second. `week` is refused |
 | `ISNULL(a, b)` | `b` where `a` is `NULL`, converted to the type of `a` |
 | `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | A row where `b` is `NULL` comes first when ascending, and last when descending |
+| `CAST(1 AS bit)` | True, as any number but 0 is. Text may be `'1'`, `'0'`, `'true'` or `'false'` |
+| `CAST(a AS nvarchar(max))`, `CONVERT(datetime2(3), a)` | The types `bit`, `uniqueidentifier`, `nchar`, `nvarchar`, `varchar(max)`, `varbinary(max)`, `time`, `datetime2` and `datetimeoffset` are read. `money`, `datetime`, `smalldatetime` and `float(24)` are not |
+| `a & b`, <code>a &#124; b</code>, `a ^ b`, `~a` | The [bits of whole numbers](#bits-of-a-whole-number), or of two `bit`s, with SQL Server's precedence: `&`, <code>&#124;</code> and `^` go with `+` and `-`, from left to right |
+| `ROUND(a, 2, 1)` | Cut to two places, not rounded. The third argument must be written as a number |
+| `DATEPART(millisecond, At)`, `DATEPART(microsecond, At)` | The fraction of a second, for a date and a time. For a `time` alone it is refused |
 | `YEAR`, `MONTH`, `DAY`, `IIF`, `CHARINDEX`, `TRY_CONVERT`, `!=` | As in SQL Server |
 
 What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between
@@ -2529,10 +2569,95 @@ with paging, row counts, filters and sorting; and queries in the SQL editor. **A
 without step 4, and DBeaver shows why. The cell stays marked as unsaved until you cancel it.
 
 **What shows an error** is what ChalkQL has none of: the *Sequences*, *Synonyms* and *Table Triggers* folders, and
-a table's description when you open its properties. Close the box and carry on.
+a table's description when you open its properties. Close the box and carry on. A server that has
+[SQL Server's own tables](#sql-servers-own-tables) shows none of these errors.
 
-**Use the driver above, and not DBeaver's own *SQL Server* connection.** That one reads SQL Server's `sys` tables as
-it connects. There are none here, so it stops.
+**DBeaver's own *SQL Server* connection needs those tables.** It reads `sys` as it connects, and stops where there is
+none. Where there are, use either: that one needs no driver of your own, and does all of the above. Its folders for
+what ChalkQL has none of are empty, and every table's size is 0 bytes. Two of its pages show an error: *Sessions*, under
+*Administer*, and *Source*, for an index.
+
+### SQL Server's own tables
+
+Many tools that read SQL Server do it through its catalog: `sys.tables`, `sys.columns`, `OBJECT_ID`. A host can
+turn these on:
+
+```csharp
+new ChalkTdsOptions
+{
+    // …
+    SystemTables = true,
+}
+```
+
+**It is off unless you ask.** A statement that reads `sys` is then refused, but for those Excel and Microsoft's JDBC
+driver are known to send, which are answered either way.
+
+| There are | With what in them |
+|---|---|
+| `schemas`, `tables`, `objects`, `columns`, `types`, `key_constraints`, `indexes`, `index_columns`, `foreign_keys`, `foreign_key_columns` | The catalog, as the caller may see it |
+| `all_objects`, `all_columns`, `system_objects`, `system_columns`, `system_views` | The same, and these tables themselves. `sys.system_views` lists every one there is |
+| `extended_properties` | A column's description, as `MS_Description`: which aggregates it is for |
+| `partitions`, `allocation_units`, `dm_db_partition_stats` | A table's row count. Pages are 0 |
+| `databases`, `server_principals`, `database_principals` | One row: the database the connection named, and the caller |
+| `sysobjects`, `syscolumns`, `systypes`, `sysindexes`, `sysindexkeys`, `sysforeignkeys`, `sysdatabases`, `sysusers` | The same, by their older names |
+| `views`, `procedures`, `parameters`, `triggers`, `sequences`, `synonyms`, `check_constraints`, `default_constraints`, `computed_columns`, `identity_columns`, `sql_modules`, `table_types`, `filegroups`, `database_files` and others like them | Nothing: ChalkQL has none |
+
+Each has the columns SQL Server 2022 gives it. A value ChalkQL does not have is `NULL`.
+
+**These functions answer from the same tables:** `DB_NAME`, `DB_ID`, `SCHEMA_NAME`, `SCHEMA_ID`, `OBJECT_ID`, `OBJECT_NAME`,
+`OBJECT_SCHEMA_NAME`, `COL_NAME`, `COLUMNPROPERTY`, `TYPE_ID`, `TYPE_NAME`, `ORIGINAL_LOGIN`, `SERVERPROPERTY`,
+`SQL_VARIANT_PROPERTY`, `HAS_PERMS_BY_NAME`, `QUOTENAME`, `fn_listextendedproperty`, `@@VERSION`, `@@SERVERNAME` and `@@TRANCOUNT`.
+
+**What a caller can learn** is what every client is told (see [What a caller sees](#what-a-caller-sees)):
+
+- **A table or column that is not theirs is in none of these**, and nor is a key, index or relation that names one.
+  `OBJECT_ID` gives `NULL` for it, as for a table there is not.
+- **Under an access policy every table has 0 rows**: a count would be of every caller's.
+- **Nothing of the policy is there**: no condition, mask or value. A masked column is listed like any other.
+- **No dates, and no other person**: not who else is connected, or who else there is.
+- **An `object_id` is made from the table's name**, so it is the same each time and leaves no gap where one is hidden.
+  Two people may see different numbers for a table in the rare case that two names make one number.
+
+A change in what a caller may see takes effect at their next statement.
+
+**What is refused, by name:**
+
+- **A table, column or function that is not listed above**, such as `sys.dm_exec_sessions`.
+- **A statement that reads these and your own tables together.** Read them apart.
+- **`FOR XML`, `FOR JSON`, a collation of its own, and `SELECT name = value`.**
+- **Any change to them.**
+
+If your catalog has a schema named `sys`, callers read that one, and none of this is there. The log says so.
+
+**Each set of rights in use has a small engine of its own** on your planner, from the first statement that reads `sys`
+until the last connection that used it closes. Callers with the same rights share one. It takes about 8 MB of memory,
+so this suits people who browse, and not thousands connected at once with rights of their own. Each new statement
+takes a few tens of milliseconds the first time, and about one after that.
+
+### Classes from the tables, with EF Core
+
+EF Core writes C# classes from a database's tables, and reads them through SQL Server's own, so a host has to
+[turn those on](#sql-servers-own-tables):
+
+```bash
+dotnet ef dbcontext scaffold Name=ConnectionStrings:Desk Microsoft.EntityFrameworkCore.SqlServer --no-onconfiguring
+```
+
+`Name=` and `--no-onconfiguring` keep your connection key out of the code it writes. It finds the tables and columns
+you may see, with their types, keys, relations and indexes. `--table` and `--schema` work. It warns that you lack
+`VIEW DEFINITION` rights, which is so: it cannot tell what else there is.
+
+**To query from a program, prefer ChalkQL's own provider** (see [EF Core: LINQ over ChalkQL](#ef-core-linq-over-chalkql)).
+The written classes compile, and ordinary queries answer through Microsoft's provider: filters, joins, `Include`,
+groups, counts, pages, dates, flags and text. These fail with an error:
+
+| LINQ | Why |
+|---|---|
+| `Math.Sign(t.Qty)` of a `long` | `SIGN` of a `bigint` is a `bigint`, as in SQL Server, and the provider reads an `int` |
+| `EF.Functions.Collate(…)` | ChalkQL compares text as it is written. Write `t.Symbol.ToLower() == "jpy"` |
+| `t.Clock.Millisecond` of a `TimeOnly` | Not read. A `DateTime`'s is |
+| `SaveChanges` and `BeginTransaction` | ChalkQL only reads |
 
 ### Behind a load balancer
 
@@ -3012,7 +3137,8 @@ bitwise filter reaches the database beside the policy's.
 
 The operators `&`, `|` and `^` are refused, naming these functions. Databases read them
 differently: `1 | 3 & 4` is 1 in MySQL and 0 in PostgreSQL, and `^` is a power in PostgreSQL
-and DuckDB.
+and DuckDB. Only a client of the [SQL Server endpoint](#where-answers-follow-sql-server) may
+write them, and they mean what they do there.
 
 SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
 ([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
@@ -3040,6 +3166,9 @@ library, and `n` may be a number, a parameter or a column. A shorter text comes 
 negative `n` is refused, because databases disagree on what it means. With `n` written as a
 number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
 Oracle too.
+
+A `UUID` cast to `VARCHAR` is its 36 characters in lower case, whichever source holds it. A filter
+on that text is sent to DuckDB and PostgreSQL, which write it the same way, and to no other source.
 
 ### Bytes
 
@@ -3113,6 +3242,9 @@ to a source, which would write its own: SQLite gives back the text it stored. A 
 outside 1 to 9999 has no such text, and fails the cast. A `TIMESTAMP WITH LOCAL TIME ZONE` is
 written as its wall clock in UTC and the zone, `2026-01-08 10:00:00+00`, as PostgreSQL and
 DuckDB write one in a session at UTC, and reads back as the same instant.
+
+`EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
+part of one is refused.
 
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
@@ -3803,7 +3935,6 @@ one past the last.
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],   // the result's key columns
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,   // required: see below
     Map = Cells.Map,                   // (in ViewRow row, out CellKey key, out Cell cell)
     RowHash = Cells.Hash,              // optional: summed over the live rows as the checksum
     Parameters = new { venue = "LMAX" },
@@ -3830,9 +3961,9 @@ var outcome = view.Drain(ref cursor, sink, 4096); // copies what changed since t
 - **A view of a prepared statement.** `engine.MaterializeAsync(prepared, options)` makes a view of
   a statement the host has already prepared on the engine, and runs its plan: a run of that
   statement at the view's epoch gives the view's rows bit for bit, `DOUBLE` sums included, so a
-  host can check a view by its checksum. `ViewOptions.Prepare` is refused beside it, and a view of a
-  prepared statement that reads a database needs the statement planned with the view's
-  `LocalJoinMaxRows`. Two plans of one statement can sum `DOUBLE`s in different orders, and so
+  host can check a view by its checksum. `ViewOptions.Prepare` is refused beside it, and where a view
+  of a prepared statement that reads a database sets `LocalJoinMaxRows`, the statement has to be
+  planned with the same. Two plans of one statement can sum `DOUBLE`s in different orders, and so
   differ in the last bits; one plan, run twice over the same rows, does not.
 - **A statement prepared again.** Once a table its statement reads has changed shape (see
   [Preparing again](#preparing-again)), a view prepares the statement again at its next update. If
@@ -3847,11 +3978,11 @@ var outcome = view.Drain(ref cursor, sink, 4096); // copies what changed since t
   as to any new plan (see [Plans a view takes](#plans-a-view-takes)). Only a statement the background
   cannot plan again, one an extension decorated without a check on later plans, is prepared anew for
   a drift.
-- **The local-join cap** is required of every view: `LocalJoinMaxRows`, the most rows a
-  cross-source join may fetch to join locally, by the planner's estimate. A statement whose plan
-  would fetch more is refused when the view is made, and zero or less is refused outright.
-  `StandingViews.DefaultLocalJoinMaxRows`, a million rows, is the planner's assumption for a table
-  of unknown size.
+- **What a view may read from a database** is bounded by `StateBudget`, 64 MB unless you say. It
+  is counted as the rows arrive, so a read that grows past it stops there, and the view keeps what
+  it held. To be told before anything is read, set `LocalJoinMaxRows`: the most rows a join may
+  fetch from any one database, by the planner's estimate. A statement whose plan would fetch more
+  is refused when the view is made. A view that sets none is held to the engine's, if it has one.
 
 ### Views and refreshes
 
@@ -4065,8 +4196,8 @@ await view.UpdateAsync(); // reads instruments again, and replays what else it r
   it, for which version, how many times it has, and the rows it keeps.
 - **Joins are local.** Every cross-source join runs in ChalkQL, so no database read takes values
   from the rest of the statement; a join the view's own `Prepare.JoinPolicy` asks to look up is
-  refused. The database side is read whole after its own filters and kept: `LocalJoinMaxRows`
-  bounds it by estimate, and `StateBudget` in bytes.
+  refused. The database side is read whole after its own filters and kept: `StateBudget` bounds it
+  in bytes, and `LocalJoinMaxRows`, where it is set, by estimate.
 - **The clock.** `CURRENT_TIMESTAMP` is never pushed into a database, so a comparison with it
   filters what the view kept. The clock's parameter can be pushed, and a read compared with it is
   read again when the clock moves.
@@ -4084,7 +4215,6 @@ incremental maintenance:
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
     Exactness = ViewExactness.EqualUpToRounding,   // the statement sums DOUBLE
     Maintenance = ViewMaintenance.Incremental,
     Map = Cells.Map,

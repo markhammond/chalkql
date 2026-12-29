@@ -279,7 +279,6 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
         Pushdown = pushdown,
         JoinPolicy = new CrossSourceJoinPolicy
         {
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Pairs = [new SourcePairRule { Allowed = [JoinStrategy.Local], Preferred = JoinStrategy.Local }],
         },
     };
@@ -287,7 +286,6 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
     private static ViewOptions<long, Pair> Options(PushdownLevel? pushdown = null) => new()
     {
         Key = ["k"],
-        LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
         DatabaseReads = ViewDatabaseReads.WhenRefreshed,
         Prepare = pushdown is { } level ? new PrepareOptions { Pushdown = level } : null,
         Map = static (in ViewRow row, out long key, out Pair value) =>
