@@ -64,9 +64,9 @@ It does assume records are append-only:
   only to a higher version.
 - **Each stream sends everything after a reader subscribes**, mostly in order. A row may arrive late,
   after later rows or after the database has written it, and pages stay correct; but the count of
-  arrivals above a held view is right only once late rows land, and the gap fill reaches back 30 s, so
-  no row should be later than that. A version sent just before the host subscribes reaches the database
-  within the gap fill's 5 s haircut.
+  arrivals above a held view can be off by the rows that were late as it was held, and the gap fill
+  reaches back 30 s, so no row should be later than that. A version sent just before the host
+  subscribes reaches the database within the gap fill's 5 s haircut.
 - **Keys are never reused.**
 
 In exchange, the host takes on:
@@ -432,7 +432,9 @@ Each tab merges two halves:
 tail's version or later, or a held fill, is confirmed and leaves the tail five seconds later: a second
 longer than a window lives (below), so no page merges a database read from before a version landed with
 a tail that has already released it. A version the database already holds when the stream sends it
-never enters the tail.
+enters the tail as a confirmed one, and leaves with the same delay: a page may be using a window read
+before the database had it. The gap fill's need not, as no page has read yet; after a refusal, the
+windows from before it are read again.
 
 A page, as the grid asks for it:
 

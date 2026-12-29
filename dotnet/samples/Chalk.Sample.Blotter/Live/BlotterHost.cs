@@ -192,9 +192,10 @@ public sealed class BlotterHost : IAsyncDisposable
     public event Action<long>? Published;
 
     /// <summary>
-    ///     Raised with every batch the host reads off the streams, as it reads it: each order version and
-    ///     fill sent, whether or not the tail takes it (it does not, when the database holds it already).
-    ///     On the catch-up loop: a handler only takes note.
+    ///     Raised with every batch the host reads off the streams, once the scopes have it and before
+    ///     <see cref="Published" />: each order version and fill sent. So a handler added at any moment that
+    ///     then takes a scope's state misses no batch: the state has it, or the handler is still to be told.
+    ///     It may get both. On the catch-up loop: a handler only takes note.
     /// </summary>
     public event Action<IReadOnlyList<Order>, IReadOnlyList<Fill>>? Arrived;
 
@@ -460,14 +461,22 @@ public sealed class BlotterHost : IAsyncDisposable
     ///     besides (the gap fill, and what was kept while refusing), into the tail: each order version the
     ///     database does not hold yet, and each fill. Returns how many versions it took.
     /// </summary>
+    /// <remarks>
+    ///     A version the database held first goes into the tail too, as one the database has been seen to
+    ///     hold: a page may be using rows read before the database had it
+    ///     (<see cref="Live.Pages.WindowFor" />), and would show it from neither. Going live
+    ///     (<paramref name="afresh" />) no page has such rows, and those versions are passed over: the gap
+    ///     fill is mostly of them.
+    /// </remarks>
     private async Task<int> IngestAsync(IReadOnlyList<Order> moreOrders, IReadOnlyList<Fill> moreFills,
-        CancellationToken ct)
+        CancellationToken ct, bool afresh = false)
     {
         // The two streams are read apart: a fill can come before the order it fills, or before the
         // version that counts it, and is taken as it comes.
         var versionsIn = new List<Order>(moreOrders);
         var fillsIn = new List<Fill>(moreFills);
         var (ordersThrough, fillsThrough) = (OrdersThrough, FillsThrough);
+        Action? arrived = null;
         if (_orderFeed is not null && _fillFeed is not null)
         {
             var sent = versionsIn.Count;
@@ -490,8 +499,9 @@ public sealed class BlotterHost : IAsyncDisposable
             // What the streams sent, not what a gap fill or a resume takes again.
             if (versionsIn.Count > sent || fillsIn.Count > sentFills)
             {
-                Arrived?.Invoke(versionsIn[sent..], fillsIn[sentFills..]);
-                _alerts!.Note(versionsIn[sent..], fillsIn[sentFills..]);
+                var (sentVersions, sentFillsIn) = (versionsIn[sent..], fillsIn[sentFills..]);
+                arrived = () => Arrived?.Invoke(sentVersions, sentFillsIn);
+                _alerts!.Note(sentVersions, sentFillsIn);
             }
         }
 
@@ -507,20 +517,25 @@ public sealed class BlotterHost : IAsyncDisposable
             }
 
         // An order new to the tail is looked up: the database may hold this version already, or a
-        // later one, and then the tail has nothing to add. Ids are UUIDs, in no order the host relies
-        // on, so every order it has not seen is looked up.
+        // later one. Ids are UUIDs, in no order the host relies on, so every order it has not seen is
+        // looked up.
         var unknown = versionsIn.Where(v => _tail.Get(v.OrderId) is null).Select(v => v.OrderId).Distinct().ToList();
         var current = unknown.Count == 0 ? [] : await Queries.CurrentAsync(unknown, ct).ConfigureAwait(false);
 
         var upserts = new Dictionary<Guid, TailRow>();
         var versions = new List<Order>();
+        var heldFirst = new Dictionary<Guid, Order>();
         foreach (var version in versionsIn.OrderBy(v => v.OrderId).ThenBy(v => v.Version))
         {
             var entry = _tail.Get(version.OrderId);
             if (entry is null)
             {
                 var stored = current.GetValueOrDefault(version.OrderId);
-                if (stored is not null && stored.Version >= version.Version) continue;
+                if (stored is not null && stored.Version >= version.Version)
+                {
+                    heldFirst[version.OrderId] = version;
+                    continue;
+                }
 
                 entry = new TailEntry(version, stored);
             }
@@ -536,29 +551,35 @@ public sealed class BlotterHost : IAsyncDisposable
             upserts[version.OrderId] = TailRow.Of(version, entry.Base);
         }
 
-        // What the streams sent goes into the alert tables in the same refresh as the tail.
-        if (upserts.Count > 0 || fills.Count > 0 || _alerts!.Pending)
+        // Held first by the database, and with no newer version to show: the tail keeps it as long as any
+        // other the database has been seen to hold, which outlasts the rows a page may be using.
+        var now = Now;
+        foreach (var version in heldFirst.Values)
         {
-            var tailRows = upserts.Values.ToList();
-            await RefreshAsync(refresh =>
-            {
-                if (tailRows.Count > 0) refresh.Upsert(_tailTable!, tailRows).Upsert(_versionsTable!, versions);
+            if (afresh || _tail.Get(version.OrderId) is not null) continue;
 
-                if (fills.Count > 0) refresh.Upsert(_fillsTable!, fills);
-            }, ordersThrough, fillsThrough, ct).ConfigureAwait(false);
-            Status = Status with
-            {
-                LastRefreshMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                LastRefreshVersions = versions.Count + fills.Count
-            };
+            var entry = new TailEntry(version, current[version.OrderId]);
+            _tail.Set(entry, version);
+            _tail.Confirm(entry, now);
+            versions.Add(version);
+            upserts[version.OrderId] = TailRow.Of(version, entry.Base);
         }
-        else
+
+        // What the streams sent goes into the alert tables in the same refresh as the tail. Where the
+        // tables gain nothing, the views still learn how far the streams have been read: one held now
+        // would otherwise take what was sent for orders placed since, and count them wrong as they change.
+        var tailRows = upserts.Values.ToList();
+        await RefreshAsync(refresh =>
         {
-            // The database holds all of it already, so the tables gain nothing. The views still learn how
-            // far the streams have been read: one held now would otherwise take these orders for orders
-            // placed since, and count them wrong as they change.
-            await RefreshAsync(_ => { }, ordersThrough, fillsThrough, ct).ConfigureAwait(false);
-        }
+            if (tailRows.Count > 0) refresh.Upsert(_tailTable!, tailRows).Upsert(_versionsTable!, versions);
+
+            if (fills.Count > 0) refresh.Upsert(_fillsTable!, fills);
+        }, ordersThrough, fillsThrough, ct, arrived).ConfigureAwait(false);
+        Status = Status with
+        {
+            LastRefreshMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+            LastRefreshVersions = versions.Count + fills.Count
+        };
 
         await KeepWithinBudgetAsync().ConfigureAwait(false);
         return versions.Count;
@@ -706,9 +727,11 @@ public sealed class BlotterHost : IAsyncDisposable
         _keptOrders.Clear();
         _keptFills.Clear();
 
+        // What the pages kept from before a refusal may lack what the database has written since.
+        Pages.ReadAfresh();
         State = BlotterState.Live;
         Refusal = null;
-        var taken = await IngestAsync([.. gap, .. kept], keptFills, ct).ConfigureAwait(false);
+        var taken = await IngestAsync([.. gap, .. kept], keptFills, ct, afresh: true).ConfigureAwait(false);
 
         // Nothing taken, nothing refreshed: the views that read the engine's clock need it set before they open.
         if (_version == 0) await RefreshAsync(_ => { }, OrdersThrough, FillsThrough, ct).ConfigureAwait(false);
@@ -804,9 +827,12 @@ public sealed class BlotterHost : IAsyncDisposable
     private StreamMark Mark() => new StreamMark(OrdersThrough, FillsThrough, Interlocked.Read(ref _ordersRead),
             Interlocked.Read(ref _fillsRead));
 
-    /// <summary>One refresh of the engine, then every scope brought to it, then the pages told.</summary>
+    /// <summary>
+    ///     One refresh of the engine, then every scope brought to it, then what arrived told
+    ///     (<paramref name="arrived" />), then the pages.
+    /// </summary>
     private async Task RefreshAsync(Action<RefreshBuilder> changes, DateTime ordersThrough, DateTime fillsThrough,
-        CancellationToken ct)
+        CancellationToken ct, Action? arrived = null)
     {
         var next = _version + 1;
         var now = Now;
@@ -827,6 +853,9 @@ public sealed class BlotterHost : IAsyncDisposable
 
         await _alerts!.UpdateAsync(_tail, ct).ConfigureAwait(false);
 
+        // After the scopes, so that a view held at any moment has these or is told of them; before the
+        // pages, so that what they draw next counts them.
+        arrived?.Invoke();
         Published?.Invoke(_version);
     }
 

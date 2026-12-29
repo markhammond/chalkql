@@ -10,8 +10,8 @@ namespace Chalk.Sample.Blotter.Live;
 /// </summary>
 /// <remarks>
 ///     <para>
-///         The streams, not the tail: the tail does not take a version the database holds already, which,
-///         written promptly, it often does. What a row was is what this last saw of it: the tail's rows when
+///         The streams, not the tail: a row leaves the tail once the database has held it a while, which
+///         moves nothing on the grid. What a row was is what this last saw of it: the tail's rows when
 ///         the view is held, then every version the streams send. A row not seen yet was in the database, as
 ///         it was when the view was held: an order at its latest version sent by then, looked up by key in
 ///         <c>order_versions</c>; an order placed since, or a fill, is new.
@@ -36,7 +36,8 @@ public sealed class ArrivalsAbove : IDisposable
 
     /// <summary>
     ///     Starts counting at <paramref name="state" />, the state the view was held at: what is above the top
-    ///     row then is placed. Notes the streams from before taking the state, so that nothing falls between.
+    ///     row then is placed. Notes the streams from before taking the state, so that nothing falls between:
+    ///     the host tells what arrived once its views have it (<see cref="BlotterHost.Arrived" />).
     /// </summary>
     public ArrivalsAbove(BlotterHost host, SortSpec order, Func<ScopeState> state)
     {

@@ -108,7 +108,8 @@ public readonly record struct Reconciliation(IRow Row, DateTime Since, DateTime?
 /// <summary>
 ///     The live tail: every order whose latest version from the stream the database has not been seen to
 ///     hold yet, and every fill the database has not been seen to hold. A row leaves once a lookup has
-///     found it in the database and some time has passed since (<see cref="BlotterOptions.EvictAfter" />).
+///     found it in the database and some time has passed since (<see cref="BlotterOptions.EvictAfter" />);
+///     an order version the database held first comes in as one so found, and leaves likewise.
 ///     Changed only by the host's catch-up loop.
 /// </summary>
 public sealed class Tail
