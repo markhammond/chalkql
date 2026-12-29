@@ -941,7 +941,7 @@ internal sealed class ReferenceExecutor
         foreach (var row in scanned)
         {
             ct.ThrowIfCancellationRequested();
-            if (Matches(row, keyFields, lookup.Ranges, interpreter))
+            if (Matches(row, keyFields, index, lookup.Ranges, interpreter))
             {
                 kept.Add(row);
             }
@@ -988,12 +988,13 @@ internal sealed class ReferenceExecutor
     private static bool Matches(
         object?[] row,
         IReadOnlyList<int> keyFields,
+        IndexDescriptor index,
         IReadOnlyList<IndexRange> ranges,
         ReferenceInterpreter interpreter)
     {
         foreach (var range in ranges)
         {
-            if (InRange(row, keyFields, range, interpreter))
+            if (InRange(row, keyFields, index, range, interpreter))
             {
                 return true;
             }
@@ -1003,7 +1004,7 @@ internal sealed class ReferenceExecutor
     }
 
     private static bool InRange(
-        object?[] row, IReadOnlyList<int> keyFields, IndexRange range, ReferenceInterpreter interpreter)
+        object?[] row, IReadOnlyList<int> keyFields, IndexDescriptor index, IndexRange range, ReferenceInterpreter interpreter)
     {
         var bounded = Math.Max(range.Lower.Count, range.Upper.Count);
         for (var i = 0; i < bounded; i++)
@@ -1025,12 +1026,8 @@ internal sealed class ReferenceExecutor
             return InPrefix(row, keyFields, range, interpreter);
         }
 
-        if (!Side(row, keyFields, range.Lower, range.LowerInclusive, below: true, interpreter))
-        {
-            return false;
-        }
-
-        return Side(row, keyFields, range.Upper, range.UpperInclusive, below: false, interpreter);
+        return Side(row, keyFields, index, range.Lower, range.LowerInclusive, below: true, interpreter)
+            && Side(row, keyFields, index, range.Upper, range.UpperInclusive, below: false, interpreter);
     }
 
     /// <summary>
@@ -1065,10 +1062,14 @@ internal sealed class ReferenceExecutor
             && text.StartsWith(start, StringComparison.Ordinal);
     }
 
-    /// <summary>One side of a range, compared column by column until the first difference.</summary>
+    /// <summary>
+    /// One side of a range, compared column by column until the first difference, in the index's own order:
+    /// down a descending column a larger value comes first, so it is below a smaller one (D281, F570).
+    /// </summary>
     private static bool Side(
         object?[] row,
         IReadOnlyList<int> keyFields,
+        IndexDescriptor index,
         IReadOnlyList<Expr> bound,
         bool inclusive,
         bool below,
@@ -1090,7 +1091,8 @@ internal sealed class ReferenceExecutor
             var comparison = ReferenceValues.Compare(row[keyFields[i]]!, value);
             if (comparison != 0)
             {
-                return below ? comparison > 0 : comparison < 0;
+                var descending = index.DirectionAt(i) is SortDirection.DescNullsFirst or SortDirection.DescNullsLast;
+                return (comparison > 0) != descending == below;
             }
         }
 
@@ -1131,7 +1133,7 @@ internal sealed class ReferenceExecutor
         // A standing view over a database keeps this read and replays it until a refresh names the
         // table (D340), as the vectorised scan does.
         var keeper = source is IRefreshableSource ? null : _settings.Reads;
-        var site = keeper is null ? null : new ReadSite(path, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
+        var site = keeper is null ? null : new ReadSite(rel.Read, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
         if (keeper?.Replay(site!, NoValues) is { } kept)
         {
             foreach (var batch in kept)

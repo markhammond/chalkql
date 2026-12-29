@@ -1214,8 +1214,10 @@ public final class TaintCheck {
     if (map != null) {
       RexNode predicate = rowPredicates.get(map.qualifiedName());
       if (predicate != null) {
+        // The leaf itself first: where the filter became an index lookup, nothing above it need say
+        // so, and a projection straight above it may have dropped the column (F563).
         checkPulledUp(
-            consumers.isEmpty() ? List.of(rel) : consumers,
+            prepend(rel, consumers),
             map,
             predicate,
             contextTables,

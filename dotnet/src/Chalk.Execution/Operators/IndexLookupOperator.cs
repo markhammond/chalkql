@@ -245,6 +245,12 @@ internal sealed class IndexLookupOperator : OperatorBase
         /// </summary>
         public bool PrefixIndex { get; init; }
 
+        /// <summary>
+        /// The prefix's column is one the index reads from the largest value down, so its range starts
+        /// at the text above the prefix and ends at the prefix (F569).
+        /// </summary>
+        public bool PrefixDescending { get; init; }
+
         /// <summary>The prefix pattern's escape character, or null when its LIKE had none (D313).</summary>
         public string? Escape { get; init; }
 
@@ -371,6 +377,10 @@ internal sealed class IndexLookupOperator : OperatorBase
         /// ordinary ordered string index serves a <c>LIKE</c> with no change at all.
         /// </para>
         /// <para>
+        /// A range is stated in the index's own order (D281), so where that reads the column downwards
+        /// the two ends change places: after <c>next(p)</c>, down to <c>p</c>.
+        /// </para>
+        /// <para>
         /// A pattern that is not a bare prefix — a parameter bound to <c>'%BLK'</c>, say, or to
         /// <c>'KB-%-BLK'</c> — gets the range over its literal start, which holds every row it
         /// matches and some it does not, and <paramref name="decided"/> is false: the lookup's
@@ -402,13 +412,7 @@ internal sealed class IndexLookupOperator : OperatorBase
             // fall outside it, and the lookup would answer nothing (F153).
             if (prefix.Length == 0)
             {
-                return new IndexKeyRange
-                {
-                    Lower = lower[..^1].Append((object?)string.Empty).ToArray(),
-                    LowerInclusive = true,
-                    Upper = lower[..^1],
-                    UpperInclusive = true,
-                };
+                return Between(At(string.Empty), lower[..^1], aboveInclusive: true);
             }
 
             if (!IndexPrefix.TryNext(prefix, out var next))
@@ -417,28 +421,16 @@ internal sealed class IndexLookupOperator : OperatorBase
                 // code point there is — so the range can only be open above, which covers rows the
                 // pattern does not match. The residual decides them; without one, the lookup refuses.
                 decided = false;
-                return new IndexKeyRange
-                {
-                    Lower = lower[..^1].Append((object?)prefix).ToArray(),
-                    LowerInclusive = true,
-                    Upper = lower[..^1],
-                    UpperInclusive = true,
-                };
+                return Between(At(prefix), lower[..^1], aboveInclusive: true);
             }
 
-            var start = lower.ToArray();
-            start[^1] = prefix;
+            return Between(At(prefix), At(next), aboveInclusive: false);
 
-            var end = lower.ToArray();
-            end[^1] = next;
+            object?[] At(string text) => [.. lower[..^1], text];
 
-            return new IndexKeyRange
-            {
-                Lower = start,
-                LowerInclusive = true,
-                Upper = end,
-                UpperInclusive = false,
-            };
+            IndexKeyRange Between(object?[] from, object?[] above, bool aboveInclusive) => PrefixDescending
+                ? new() { Lower = above, LowerInclusive = aboveInclusive, Upper = from, UpperInclusive = true }
+                : new() { Lower = from, LowerInclusive = true, Upper = above, UpperInclusive = aboveInclusive };
         }
     }
 

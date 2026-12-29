@@ -1580,22 +1580,20 @@ public final class PlannerPipeline implements AutoCloseable {
    * choice is made here, on the tree as it arrives, because it decides whether an expansion rule
    * runs at all rather than which of two rewrites wins.
    *
-   * <p>Two phases, not one collection: {@link RuleSets#transitivePredicates} says why, and
-   * {@link #orderJoins} is the same argument about a different pair (F66).
+   * <p>What a join's sides make of each other is inferred once those rules have finished, and not by
+   * one of them: {@link InferredPredicates} says why, and {@link #orderJoins} is the same argument
+   * about a different pair (F66).
    */
   private static RelNode hep(RelNode rel) {
     HepProgramBuilder builder = new HepProgramBuilder();
     builder.addMatchOrder(HepMatchOrder.BOTTOM_UP);
     builder.addRuleCollection(RuleSets.hep(DistinctStrategy.of(rel)));
-    for (RelOptRule rule : RuleSets.transitivePredicates()) {
-      builder.addRuleInstance(rule);
-    }
     HepProgram program = builder.build();
 
     HepPlanner hepPlanner = new HepPlanner(program);
     chalk.planner.diag.HepTransformations.attach(hepPlanner);
     hepPlanner.setRoot(LiteralLists.gather(rel));
-    RelNode reduced = hepPlanner.findBestExp();
+    RelNode reduced = InferredPredicates.infer(hepPlanner.findBestExp());
 
     RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(reduced.getCluster(), null);
 
@@ -1741,10 +1739,12 @@ public final class PlannerPipeline implements AutoCloseable {
       builder.addRuleInstance(rule);
     }
 
-    HepPlanner planner = new HepPlanner(builder.build());
-    chalk.planner.diag.HepTransformations.attach(planner);
-    planner.setRoot(rel);
-    return planner.findBestExp();
+    return JoinOrdering.order(rel, joins -> {
+      HepPlanner planner = new HepPlanner(builder.build());
+      chalk.planner.diag.HepTransformations.attach(planner);
+      planner.setRoot(joins);
+      return planner.findBestExp();
+    });
   }
 
   /** Whether anything under {@code rel} is still correlated. */
