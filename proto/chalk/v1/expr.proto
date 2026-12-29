@@ -378,6 +378,12 @@ enum FunctionId {
   FUNCTION_ID_BIT_OR = 92;
   FUNCTION_ID_BIT_XOR = 93;
   FUNCTION_ID_BIT_NOT = 94;
+  // (value, I64 rows) -> value's type, nullable: the value of a sub-query that stands for one, given how
+  // many rows it has for this row. The value where rows is 1; NULL where it is 0 or NULL, which is a row
+  // the sub-query's join found nothing for; an error where it is more. It is an error only for a row that
+  // is evaluated, as a division by zero is, so a CASE branch that is not taken raises none. A statement
+  // cannot write it. It is not a source function in any dialect, so it never pushes.
+  FUNCTION_ID_ONE_ROW = 95;
 }
 
 // Aggregate functions. Argument and result types are on the Measure.

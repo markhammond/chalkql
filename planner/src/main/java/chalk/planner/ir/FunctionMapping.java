@@ -122,6 +122,8 @@ public final class FunctionMapping {
     map.put("PRESENT", FunctionId.FUNCTION_ID_PRESENT);
     // The pass's own guard round a rule's condition (F302), never a statement's.
     map.put("$CHALK$GUARDED", FunctionId.FUNCTION_ID_GUARDED);
+    // The one value of a sub-query, or an error for a second row; the planner's own too.
+    map.put("$CHALK$ONE_ROW", FunctionId.FUNCTION_ID_ONE_ROW);
     // F465: a cast's cut to its length, the first characters of a text.
     map.put("$CHALK$CUT", FunctionId.FUNCTION_ID_SUBSTRING);
     return Map.copyOf(map);

@@ -273,6 +273,17 @@ public sealed class MaintainedStatementTests(SharedSidecar sidecar)
             [0]
         },
         {
+            "a subquery that stands for one value, pinned by a key",
+            "SELECT t.seq, (SELECT b.name FROM books b WHERE b.id = t.book) AS book FROM trades t",
+            [0]
+        },
+        {
+            // The same one row, which no key shows: its value and its count are kept, and the count read.
+            "a subquery that stands for one value, its rows counted",
+            "SELECT t.seq, (SELECT b.name FROM books b WHERE b.id + 1 = t.book + 1) AS book FROM trades t WHERE t.qty > 0",
+            [0]
+        },
+        {
             // Planned as a left join to a distinct key set, the row kept where it met nothing.
             "books with no trade bought",
             """

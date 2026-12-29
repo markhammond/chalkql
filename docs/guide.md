@@ -2836,6 +2836,32 @@ only under `C`). DuckDB folds a Turkish capital that `LOWER` leaves alone. Calci
 runtime folds ASCII only. So Chalk always evaluates an `ILIKE` itself, over the rows a
 source returns, and no index answers it, because an index is case-sensitive.
 
+### A subquery for one value
+
+A subquery may stand where a value does, in a select list, a condition or an order:
+
+```sql
+SELECT o.id, (SELECT c.name FROM customers c WHERE c.id = o.customer_id) AS customer
+FROM orders o
+```
+
+It gives its value where it has one row, NULL where it has none, and an error where it has
+more: "A subquery that stands for one value gave more than one row." SQLite gives the first
+row's value instead. ChalkQL does not, even for a table in SQLite.
+
+- **A second row is an error only where the statement asks about it.** If one customer is
+  listed twice, an order of theirs fails the statement above. The same statement with
+  `WHERE o.id = 7` fails only if order 7 is theirs. A branch of a `CASE` that is not taken
+  does not fail either.
+- **A subquery inside another** is worked out for every row of the one around it. So a second
+  row there may be an error, even if no row of the outer query uses it.
+- **Declare the table's key.** If the subquery compares a declared key with `=`, as `c.id`
+  above, it has one row at most, and it is planned as an ordinary join with nothing to count.
+- **An array, a composite value or an interval** needs a subquery that a key holds to one row,
+  or that ends with `LIMIT 1`. Any other is refused when the statement is prepared.
+
+In a standing view, an update that finds a second row fails, and the view keeps what it had.
+
 ### `ASOF JOIN`
 
 An `ASOF JOIN` pairs each left row with the last right row its `MATCH_CONDITION` allows,

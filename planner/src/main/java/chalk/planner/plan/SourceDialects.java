@@ -358,6 +358,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of a {@code UUID} were measured to be ChalkQL's,
+   * which orders them by their bytes. PostgreSQL 16 has neither, and SQL Server has both, but orders a
+   * {@code UNIQUEIDENTIFIER} by its last six bytes first.
+   */
+  public static boolean hasAnExtremumOfUuids(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether functions over binary values were measured on this dialect's database, so that {@link
    * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
    * ({@code binary_functions_count_bytes}).

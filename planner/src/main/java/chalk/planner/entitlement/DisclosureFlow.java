@@ -14,6 +14,7 @@ import chalk.planner.plan.rel.SourceToLocalConverter;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Aggregate;
 import org.apache.calcite.rel.core.AggregateCall;
 import org.apache.calcite.rel.core.Correlate;
+import org.apache.calcite.rel.core.CorrelationId;
 import org.apache.calcite.rel.core.Filter;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.Project;
@@ -33,9 +35,13 @@ import org.apache.calcite.rel.core.TableScan;
 import org.apache.calcite.rel.core.Uncollect;
 import org.apache.calcite.rel.core.Values;
 import org.apache.calcite.rel.core.Window;
+import org.apache.calcite.rex.RexCorrelVariable;
+import org.apache.calcite.rex.RexFieldAccess;
 import org.apache.calcite.rex.RexInputRef;
 import org.apache.calcite.rex.RexNode;
+import org.apache.calcite.rex.RexSubQuery;
 import org.apache.calcite.rex.RexVisitorImpl;
+import org.apache.calcite.sql.SqlKind;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -62,6 +68,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 final class DisclosureFlow {
   private final Map<RelNode, Disclosed[]> leaves;
   private final Map<RelNode, Disclosed[]> computed = new IdentityHashMap<>();
+
+  /** The row each correlation variable names, which a subquery or a lateral side reads columns of. */
+  private final Map<CorrelationId, Disclosed[]> outer = new HashMap<>();
 
   private DisclosureFlow(Map<RelNode, Disclosed[]> leaves) {
     this.leaves = leaves;
@@ -294,10 +303,13 @@ final class DisclosureFlow {
   private static Disclosed[] project(DisclosureFlow flow, RelNode rel, int width) {
     Project project = (Project) rel;
     Disclosed[] in = flow.at(project.getInput());
+    for (CorrelationId id : project.getVariablesSet()) {
+      flow.outer.put(id, in);
+    }
     Disclosed[] out = new Disclosed[width];
     List<RexNode> exprs = project.getProjects();
     for (int i = 0; i < width; i++) {
-      out[i] = meetOfRefs(exprs.get(i), in);
+      out[i] = flow.meetOfRefs(exprs.get(i), in);
     }
     return out;
   }
@@ -337,7 +349,11 @@ final class DisclosureFlow {
   private static Disclosed[] join(DisclosureFlow flow, RelNode rel, int width) {
     List<Disclosed> all = new ArrayList<>(width);
     for (RelNode input : rel.getInputs()) {
-      all.addAll(List.of(flow.at(input)));
+      Disclosed[] in = flow.at(input);
+      if (rel instanceof Correlate correlate && input == correlate.getLeft()) {
+        flow.outer.put(correlate.getCorrelationId(), in);
+      }
+      all.addAll(List.of(in));
     }
     Disclosed[] out = filled(width, Disclosed.FULL);
     for (int i = 0; i < width && i < all.size(); i++) {
@@ -390,7 +406,7 @@ final class DisclosureFlow {
     for (Window.Group group : window.groups) {
       for (RexNode call : group.aggCalls) {
         if (at < width) {
-          out[at++] = meetOfRefs(call, in);
+          out[at++] = flow.meetOfRefs(call, in);
         }
       }
     }
@@ -473,8 +489,13 @@ final class DisclosureFlow {
    * {@code SUM(salary) OVER (…)} that discloses a salary; a {@code ROW_NUMBER() OVER (PARTITION BY
    * salary)} discloses a position, and a masked value used as a key is ordinary untainted data
    * (§3.1).
+   *
+   * <p>The pass also runs before a subquery becomes a join, so one that stands in the expression is
+   * read here: its value, or the values an {@code IN} compares with, are what its own columns
+   * disclose. An {@code EXISTS} reads whether there is a row, which is no column's value. A subquery
+   * reads the row around it through a correlation variable, and that is a read of that row's column.
    */
-  private static Disclosed meetOfRefs(RexNode expr, Disclosed[] in) {
+  private Disclosed meetOfRefs(RexNode expr, Disclosed[] in) {
     Disclosed[] meet = {Disclosed.FULL};
     RexVisitorImpl<@Nullable Void> reads =
         new RexVisitorImpl<@Nullable Void>(true) {
@@ -492,6 +513,31 @@ final class DisclosureFlow {
               operand.accept(this);
             }
             return null;
+          }
+
+          @Override
+          public @Nullable Void visitSubQuery(RexSubQuery subQuery) {
+            if (subQuery.getKind() == SqlKind.EXISTS || subQuery.getKind() == SqlKind.UNIQUE) {
+              return null;
+            }
+            meet[0] = meet[0].meet(meetOf(at(subQuery.rel)));
+            return super.visitSubQuery(subQuery);
+          }
+
+          @Override
+          public @Nullable Void visitFieldAccess(RexFieldAccess access) {
+            if (access.getReferenceExpr() instanceof RexCorrelVariable variable) {
+              Disclosed[] row = outer.get(variable.id);
+              int column = access.getField().getIndex();
+              if (row == null) {
+                // No node said whose row this is, so nothing says that its column is full.
+                meet[0] = meet[0].meet(Disclosed.PER_ROW);
+              } else if (column < row.length) {
+                meet[0] = meet[0].meet(row[column]);
+              }
+              return null;
+            }
+            return super.visitFieldAccess(access);
           }
         };
     expr.accept(reads);

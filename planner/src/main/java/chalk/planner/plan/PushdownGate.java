@@ -1525,6 +1525,13 @@ public final class PushdownGate {
           && !claimedOverBytes()) {
         return false;
       }
+      if (type.getSqlTypeName() == SqlTypeName.UUID
+          && (id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MIN
+              || id == AggregateFunctionId.AGGREGATE_FUNCTION_ID_MAX)
+          && capabilities.getQueryLanguage() == QueryLanguage.QUERY_LANGUAGE_SQL
+          && !SourceDialects.hasAnExtremumOfUuids(dialect())) {
+        return false;
+      }
     }
     return true;
   }

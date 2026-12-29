@@ -102,6 +102,37 @@ public sealed class DisclosureReportTests(SharedSidecar sidecar)
             ReportedDisclosure.Masked);
 
     /// <summary>
+    /// A subquery that stands in an expression discloses what its own columns do. The label was read
+    /// off the outer row alone, so a withheld value was called full, and one over a masked column was
+    /// refused as a fault of the planner's.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT (SELECT MAX(m.first_name) FROM members m) AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT (SELECT MAX(m.first_name) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT (SELECT m.first_name FROM members m WHERE m.org_id = o.id ORDER BY m.id LIMIT 1) AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT UPPER((SELECT MAX(m.first_name) FROM members m WHERE m.org_id = o.id)) || 'x' AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT (SELECT MAX(m.first_name) FROM members m WHERE m.org_id = o.id) = 'T' AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT (SELECT MAX(m.national_id) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+    [InlineData("SELECT MAX((SELECT MAX(m.national_id) FROM members m WHERE m.org_id = o.id)) AS v FROM orgs o", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+    [InlineData("SELECT x.v FROM (SELECT (SELECT MAX(m.national_id) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o) x ORDER BY x.v", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+    [InlineData("SELECT o.name IN (SELECT m.first_name FROM members m) AS v FROM orgs o", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT o.name IN (SELECT m.national_id FROM members m) AS v FROM orgs o", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+
+    // The subquery is over a table with no policy, and reads the masked column of the row around it.
+    [InlineData("SELECT (SELECT MAX(m.first_name || o.name) FROM orgs o WHERE o.id = m.org_id) AS v FROM members m", ReportedDisclosure.Masked, ReportedDisclosure.PerRow)]
+    [InlineData("SELECT (SELECT MAX(COALESCE(m.national_id, o.name)) FROM orgs o WHERE o.id = m.org_id) AS v FROM members m", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+    [InlineData("SELECT l.v FROM members m CROSS JOIN LATERAL (SELECT COALESCE(m.national_id, o.name) AS v FROM orgs o WHERE o.id = m.org_id) l", ReportedDisclosure.Redacted, ReportedDisclosure.Redacted)]
+
+    // How many rows there are, and whether there is one, are no column's value.
+    [InlineData("SELECT (SELECT COUNT(*) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o", ReportedDisclosure.Full, ReportedDisclosure.Full)]
+    [InlineData("SELECT EXISTS (SELECT m.national_id FROM members m WHERE m.org_id = o.id) AS v FROM orgs o", ReportedDisclosure.Full, ReportedDisclosure.Full)]
+    public async Task A_subquery_in_an_expression_discloses_what_its_columns_do(string sql, ReportedDisclosure agent, ReportedDisclosure mixed)
+    {
+        await AssertReportAsync(sql, TenancyFixture.U2, agent);
+        await AssertReportAsync(sql, TenancyFixture.U1, mixed);
+    }
+
+    /// <summary>
     /// An <c>UNNEST</c> flattens the list it was given and discloses what that list disclosed;
     /// a masked column standing beside it is unaffected, and neither borrows the other's name.
     /// </summary>

@@ -2458,6 +2458,12 @@ public static class PlanValidator
                 return;
             }
 
+            if (call.Function == FunctionId.OneRow)
+            {
+                CheckOneRow(call, path, declared);
+                return;
+            }
+
             if (Array.IndexOf(HomogeneousFunctions, call.Function) < 0 || call.Args.Count < 2)
             {
                 return;
@@ -2481,6 +2487,24 @@ public static class PlanValidator
             }
 
             CheckArithmeticResult(call, path, declared, first.Kind);
+        }
+
+        /// <summary>
+        /// A subquery's one value: the value, of the call's own kind, and the count of its rows. The call may be NULL,
+        /// since the subquery may have no row.
+        /// </summary>
+        private void CheckOneRow(ScalarCall call, string path, Type? declared)
+        {
+            if (call.Args.Count != 2 || call.Args[1].Type?.Kind != TypeKind.I64)
+            {
+                throw Invalid("I-IR-2", path, $"{call.Function} takes a value and an I64 count of rows");
+            }
+
+            RequireSameKind(call.Args[0].Type!, declared, path, $"args[0]'s type {IrTypes.Describe(call.Args[0].Type!)}");
+            if (declared is { Nullable: false })
+            {
+                throw Invalid("I-IR-4", path, $"{call.Function} is NULL where the subquery has no row, and its type says it is never NULL");
+            }
         }
 
         /// <summary>
