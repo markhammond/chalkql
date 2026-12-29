@@ -107,7 +107,8 @@ internal sealed record RenderedStatement(string Sql, IReadOnlyList<PlaceholderSl
 /// <para>
 /// It tokenizes just enough SQL to know what is *not* a parameter — <c>'…'</c> string literals with
 /// <c>''</c> escapes, <c>"…"</c> quoted identifiers, <c>--</c> line comments and <c>/* */</c> block
-/// comments — and scans everything else for <c>?</c>, <c>$n</c> and <c>@name</c>.
+/// comments — and scans everything else for <c>?</c>, <c>$n</c> and <c>@name</c>. In SQL Server's
+/// dialect a name is quoted by <c>[…]</c>, with <c>]]</c> for a bracket inside it.
 /// </para>
 /// </summary>
 internal sealed class ParameterRewriter
@@ -133,14 +134,14 @@ internal sealed class ParameterRewriter
     /// rendered one, stands at 1-based <paramref name="line"/> and <paramref name="column"/>, counting
     /// from 0; or -1 when none does. A planner reports a position in the statement it was sent.
     /// </summary>
-    public static int PlaceholderAt(string sql, int line, int column) =>
-        PlaceholderWithin(sql, new SqlPosition(line, column, line, column));
+    public static int PlaceholderAt(string sql, int line, int column, StatementDialect dialect = StatementDialect.ChalkQL) =>
+        PlaceholderWithin(sql, new SqlPosition(line, column, line, column), dialect);
 
     /// <summary>
     /// As <see cref="PlaceholderAt"/>, for the one <c>?</c> anywhere in <paramref name="span"/>; or -1
     /// when none stands there, or more than one does.
     /// </summary>
-    public static int PlaceholderWithin(string sql, SqlPosition span)
+    public static int PlaceholderWithin(string sql, SqlPosition span, StatementDialect dialect = StatementDialect.ChalkQL)
     {
         var first = OffsetOf(sql, span.Line, span.Column);
         var last = OffsetOf(sql, span.EndLine, span.EndColumn);
@@ -151,7 +152,7 @@ internal sealed class ParameterRewriter
 
         var found = -1;
         var position = 0;
-        foreach (var segment in Parse(sql)._segments)
+        foreach (var segment in Parse(sql, dialect)._segments)
         {
             if (segment.Occurrence < 0)
             {
@@ -189,12 +190,12 @@ internal sealed class ParameterRewriter
     }
 
     /// <summary>
-    /// As <see cref="PlaceholderAt(string, int, int)"/>, or the <c>?</c> that directly follows what
+    /// As <see cref="PlaceholderAt(string, int, int, StatementDialect)"/>, or the <c>?</c> that directly follows what
     /// <paramref name="at"/> spans: a parser stops at <c>IN ?</c> on the <c>IN</c>.
     /// </summary>
-    public static int PlaceholderAt(string sql, SqlPosition at)
+    public static int PlaceholderAt(string sql, SqlPosition at, StatementDialect dialect = StatementDialect.ChalkQL)
     {
-        var placeholder = PlaceholderAt(sql, at.Line, at.Column);
+        var placeholder = PlaceholderAt(sql, at.Line, at.Column, dialect);
         if (placeholder >= 0 || at.EndLine < 1 || sql.Split('\n').ElementAtOrDefault(at.EndLine - 1) is not { } line)
         {
             return placeholder;
@@ -206,18 +207,18 @@ internal sealed class ParameterRewriter
             next++;
         }
 
-        return PlaceholderAt(sql, at.EndLine, next + 1);
+        return PlaceholderAt(sql, at.EndLine, next + 1, dialect);
     }
 
     /// <summary>Whether a parameter directly follows <c>IN</c> or <c>NOT IN</c> anywhere, a list's place.</summary>
     public bool FollowsIn(int parameter) => _occurrences.Exists(o => o.ParameterIndex == parameter && o.FollowsIn);
 
     /// <summary>Parses a statement and returns its rewriter, or throws naming the problem.</summary>
-    public static ParameterRewriter Parse(string sql)
+    public static ParameterRewriter Parse(string sql, StatementDialect dialect = StatementDialect.ChalkQL)
     {
         ArgumentNullException.ThrowIfNull(sql);
 
-        var scanner = new Scanner(sql);
+        var scanner = new Scanner(sql, dialect);
         scanner.Run();
 
         var style = scanner.Style;
@@ -373,7 +374,7 @@ internal sealed class ParameterRewriter
     private readonly record struct Occurrence(
         int ParameterIndex, bool FollowsIn, bool NegatedIn, bool TestedForNull, bool StandsAlone);
 
-    private sealed class Scanner(string sql)
+    private sealed class Scanner(string sql, StatementDialect dialect)
     {
         private readonly List<Segment> _segments = [];
         private readonly List<Occurrence> _occurrences = [];
@@ -416,6 +417,9 @@ internal sealed class ParameterRewriter
                         continue;
                     case '"':
                         i = SkipQuoted(i, '"');
+                        continue;
+                    case '[' when dialect == StatementDialect.SqlServer:
+                        i = SkipQuoted(i, ']');
                         continue;
                     case '-' when i + 1 < sql.Length && sql[i + 1] == '-':
                         i = SkipLineComment(i);
@@ -616,7 +620,7 @@ internal sealed class ParameterRewriter
                 i++;
             }
 
-            _previousWord = quote == '"' ? "\"id\"" : "'literal'";
+            _previousWord = quote == '\'' ? "'literal'" : "\"id\"";
             return i;
         }
 

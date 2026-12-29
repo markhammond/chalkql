@@ -75,6 +75,15 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     private long _policyEpoch;
 
     /// <summary>
+    /// The epoch of the last change that put plans out of use, written before anything else of it is. While the
+    /// catalog is not yet at it, what is planned and what is held can be of two epochs: see <see cref="WholeAsync"/>.
+    /// </summary>
+    private long _changingTo;
+
+    /// <summary>The policies the host has given since the engine was created. Written only under the refresh lock.</summary>
+    private GivenPolicies _policies = GivenPolicies.None;
+
+    /// <summary>
     /// The epoch at which each table's shape last changed (D271 (d)). Replaced wholesale under the
     /// refresh lock and never mutated in place, so a reader sees one consistent map; a table absent
     /// from it has never changed shape since the engine was created, and a table the catalog no
@@ -858,7 +867,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         options ??= new PrepareOptions();
         context = context?.Bound(Binding);
 
-        var rewriter = ParameterRewriter.Parse(sql);
+        var rewriter = ParameterRewriter.Parse(sql, options.Dialect);
         ParameterBinder.CheckDeclared(rewriter.Parameters, rewriter.Style, options.ParameterTypes);
         var rendered = rewriter.Render(rewriter.PrepareShape());
         var result = await PlanAsync(
@@ -960,7 +969,66 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A statement planned, and planned again where a refresh put its plan out of use before it was finished: one
+    /// that changed a policy, or the shape of a table it reads. Each turn is owed to another such refresh.
+    /// </summary>
     private async ValueTask<PreparedQuery> PrepareCoreAsync(
+        string sql,
+        RequestContext? context,
+        PrepareOptions? options,
+        object? parameterValueHints,
+        PrepareReason reason,
+        int[]? answered,
+        CancellationToken ct)
+    {
+        while (true)
+        {
+            var epoch = Catalog.Epoch;
+            try
+            {
+                return await PrepareOnceAsync(sql, context, options, parameterValueHints, reason, answered, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (StalePlanException)
+            {
+                if (!await MovedPastAsync(epoch, ct).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the engine has gone on from <paramref name="epoch"/>, so that what was out of use there is worth
+    /// planning again; false where nothing changed, and it would be out of use again.
+    /// </summary>
+    internal async ValueTask<bool> MovedPastAsync(long epoch, CancellationToken ct)
+    {
+        await WholeAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return Catalog.Epoch != epoch;
+    }
+
+    /// <summary>
+    /// Completes when no change is part-way through. Part-way, plans are out of use already and the planner makes
+    /// new ones, while the catalog is still the old one. What is left of the change then is a few writes, which
+    /// nothing interrupts.
+    /// </summary>
+    private async ValueTask WholeAsync(CancellationToken ct)
+    {
+        while (Volatile.Read(ref _changingTo) > Catalog.Epoch)
+        {
+            ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
+
+    /// <summary>For tests: called part-way through a change, before the engine has its new catalog.</summary>
+    internal Action? BeforeCatalog { get; set; }
+
+    private async ValueTask<PreparedQuery> PrepareOnceAsync(
         string sql,
         RequestContext? context,
         PrepareOptions? options,
@@ -985,7 +1053,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // at the call that binds them — and the prepared query keeps the bound copy.
         context = context?.Bound(Binding);
 
-        var rewriter = ParameterRewriter.Parse(sql);
+        var rewriter = ParameterRewriter.Parse(sql, options.Dialect);
 
         // What the caller expects each parameter to be worth, resolved against this statement's own
         // parameters (D284). Every refusal — an unknown name, an empty list, a value with no IR type —
@@ -1009,7 +1077,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 .ConfigureAwait(false);
         }
         catch (PlanningException refusal)
-            when ((Untyped(refusal, rewriter, rendered) ?? ListAsOneValue(refusal, rewriter, rendered)) is { } named)
+            when ((Untyped(refusal, rewriter, rendered, options.Dialect) ?? ListAsOneValue(refusal, rewriter, rendered, options.Dialect)) is { } named)
         {
             throw named;
         }
@@ -1066,7 +1134,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// A planner's refusal of a parameter that nothing beside it gives a type, as in <c>SELECT @level AS
     /// level</c>, said again naming the parameter as the statement writes it; null for any other.
     /// </summary>
-    private static PlanningException? Untyped(PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
+    private static PlanningException? Untyped(
+        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered, StatementDialect dialect)
     {
         if (rewriter.Style is not (ParameterStyle.Named or ParameterStyle.Ordinal)
             || refusal.Position is not { Line: > 0 } position)
@@ -1078,9 +1147,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         // call's operand of no type: Cannot apply 'ABS' to arguments of type 'ABS(<UNKNOWN>)'.
         var placeholder =
             refusal.Message.Contains("Illegal use of dynamic parameter", StringComparison.Ordinal)
-                ? ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column)
+                ? ParameterRewriter.PlaceholderAt(rendered.Sql, position.Line, position.Column, dialect)
                 : refusal.Message.Contains("<UNKNOWN>", StringComparison.Ordinal)
-                    ? ParameterRewriter.PlaceholderWithin(rendered.Sql, position)
+                    ? ParameterRewriter.PlaceholderWithin(rendered.Sql, position, dialect)
                     : -1;
         if (placeholder < 0 || placeholder >= rendered.Slots.Count)
         {
@@ -1108,11 +1177,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// it is a list, and the statement also uses it as one value (F452). Null for any other refusal.
     /// </summary>
     private static PlanningException? ListAsOneValue(
-        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered)
+        PlanningException refusal, ParameterRewriter rewriter, RenderedStatement rendered, StatementDialect dialect)
     {
         if (refusal.Kind != PlanErrorKinds.Parse
             || refusal.Position is not { Line: > 0 } position
-            || ParameterRewriter.PlaceholderAt(rendered.Sql, position) is not (>= 0 and var placeholder)
+            || ParameterRewriter.PlaceholderAt(rendered.Sql, position, dialect) is not (>= 0 and var placeholder)
             || placeholder >= rendered.Slots.Count)
         {
             return null;
@@ -1534,6 +1603,11 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     {
         const string plan = "plan";
         var deferred = builder.PlanningDeferred;
+        if (builder.Policies.Count > 0)
+        {
+            return await RunPolicyRefreshAsync(builder, plan, ct).ConfigureAwait(false);
+        }
+
         if (builder.Entries.Count == 0
             && builder.Scopes.Count == 0
             && builder.VersionGiven is null
@@ -1767,6 +1841,75 @@ public sealed partial class ChalkEngine : IAsyncDisposable
 
         ObserveTakenIn(taken, published, version);
         return published;
+    }
+
+    /// <summary>
+    /// A refresh that changes policies, and so nothing else: no source is read again, and the policies are
+    /// checked by the catalog's rules and by the planner before the epoch that has them is published.
+    /// </summary>
+    private async ValueTask<long> RunPolicyRefreshAsync(RefreshBuilder builder, string parameterName, CancellationToken ct)
+    {
+        if (builder.Entries.Count > 0 || builder.Scopes.Count > 0 || builder.ClockGiven is not null
+            || builder.BarrierGiven || builder.PlanningDeferred)
+        {
+            throw new ArgumentException(
+                "the refresh changes an access policy and something else. A policy that is refused must leave "
+                + "everything as it was, so change it in a refresh of its own; that one may be numbered with Version.",
+                parameterName);
+        }
+
+        var given = new Dictionary<TableKey, Chalk.Entitlements.TableEntitlementDescriptor>();
+        foreach (var (target, policy) in builder.Policies)
+        {
+            var table = Declared(Resolve(target, parameterName), target.Table);
+            if (!given.TryAdd(table, policy))
+            {
+                throw new ArgumentException(
+                    $"the refresh gives '{table}' two policies. A table has one: put what each says in one descriptor.",
+                    parameterName);
+            }
+        }
+
+        await _refreshing.WaitAsync(ct).ConfigureAwait(false);
+        TakenIn? taken;
+        long published;
+        long version;
+        try
+        {
+            CheckStamp(builder.VersionGiven, clock: null);
+            BeginChanges();
+            try
+            {
+                using var shared = _orderedSharedSourceStates.Length == 0
+                    ? null
+                    : await AcquireSharedSourcesAsync(ct).ConfigureAwait(false);
+                taken = AdmitBackgroundPlanning();
+                (published, _) = await PublishAsync(
+                    builder.VersionGiven, clock: null, deferStatistics: false, ct, _policies.With(given)).ConfigureAwait(false);
+                version = Version;
+                NamedEvery(published);
+                CaptureSharedRevisions();
+            }
+            finally
+            {
+                EndChanges();
+            }
+        }
+        finally
+        {
+            _refreshing.Release();
+        }
+
+        ObserveTakenIn(taken, published, version);
+        return published;
+    }
+
+    /// <summary>A table a source is known to declare, by the name the catalog has for it.</summary>
+    private TableKey Declared(ISourceRuntime source, string table)
+    {
+        var schema = Catalog.Schemas.First(s =>
+            string.Equals(s.SourceId, source.SourceId, StringComparison.Ordinal) && s.FindTable(table) is not null);
+        return new TableKey(schema.SourceId, schema.Name, schema.FindTable(table)!.Name);
     }
 
     /// <summary>The entry a refresh that defers its planning applies: the same, with its statistics deferred.</summary>
@@ -2217,15 +2360,17 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// to <paramref name="clock"/> when given (D339): one past the last version and the clock where
     /// it was otherwise. With <paramref name="deferStatistics"/>, no table's numbers are sent to the
     /// planner: a background run sends them (design 69 §4), and <c>Behind</c> says whether some
-    /// table's are now ahead of the planner's.
+    /// table's are now ahead of the planner's. <paramref name="given"/>, when it is not null, replaces the
+    /// policies the host has given, once they are published.
     /// </summary>
     private async ValueTask<(long Epoch, bool Behind)> PublishAsync(
-        long? version, DateTimeOffset? clock, bool deferStatistics, CancellationToken ct)
+        long? version, DateTimeOffset? clock, bool deferStatistics, CancellationToken ct, GivenPolicies? given = null)
     {
+        var policies = given ?? _policies;
         var schemas = new List<SchemaDescriptor>(_sourceRegistrations.Length);
         foreach (var registration in _sourceRegistrations)
         {
-            schemas.Add(registration.Source.DescribeSchema());
+            schemas.Add(policies.Over(registration.Source.DescribeSchema()));
         }
 
         var current = Catalog;
@@ -2309,11 +2454,14 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 epochs.Remove(table);
             }
 
+            // Worked out before the first write: whoever reads _changingTo waits for the last one.
+            var policyMoved = PolicyRoutes.Moved(current, next, changed, removed);
+            Volatile.Write(ref _changingTo, next.Epoch);
             Volatile.Write(ref _shape, shape);
             _shapeVersion = nextShapeVersion;
             Volatile.Write(ref _tableShapeEpochs, epochs);
             Volatile.Write(ref _shapeEpoch, next.Epoch);
-            if (PolicyRoutes.Moved(current, next, changed, removed))
+            if (policyMoved)
             {
                 Volatile.Write(ref _policyEpoch, next.Epoch);
             }
@@ -2330,6 +2478,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             }
         }
 
+        _policies = policies;
+        BeforeCatalog?.Invoke();
         Volatile.Write(ref _catalog, next);
         Stamped(next.Epoch, version, clock);
         _log.LogInformation(
@@ -2687,6 +2837,8 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 IncludePlanText = options.IncludePlanText,
                 VerbosePlanText = options.VerbosePlanText,
                 Conformance = options.Conformance,
+                Dialect = options.Dialect,
+                Database = options.Database,
                 Libraries = options.Libraries,
                 DisabledCapabilities = options.DisabledCapabilities,
                 JoinPolicy = options.JoinPolicy,
@@ -2777,7 +2929,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             return result;
         }
 
-        //The entitlement invariant, re-established from *this* catalog and never from the planner's claim,
+        // A plan is checked, and compiled, against the catalog it was made on or a later one, never an earlier.
+        await WholeAsync(ct).ConfigureAwait(false);
+
+        // The entitlement invariant, re-established from *this* catalog and never from the planner's claim,
         // before anything executes. It is given the client's own answer to "is this table entitled,
         // and how many columns has it", and it walks the physical plan to see whether that can be believed.
         // The clause that compares the plan against a *report* needs the report, so it is the entitlement
@@ -2800,6 +2955,12 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             throw new PlanningException(
                 ChalkErrorCodes.PlanTooDeep,
                 PlanErrorKinds.Internal, tooDeep.Message, position: null, planningState: null, tooDeep);
+        }
+        catch (ChalkException) when (!IsCurrent(result.Plan))
+        {
+            // Right for the policy it was made under, which has changed since: out of use, and to be made again.
+            RequireCurrentCatalog(result.Plan);
+            throw;
         }
 
         result.PlannedOn = plannedOn;
@@ -2905,8 +3066,13 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     /// The same, saying which dialect the text is written in (D34, D259), so the token fallback
     /// lexes it with the grammar a prepare would have used.
     /// </summary>
-    public async ValueTask<RedactedSql> RedactSqlAsync(
-        string sql, SqlConformance conformance, CancellationToken ct = default)
+    public ValueTask<RedactedSql> RedactSqlAsync(
+        string sql, SqlConformance conformance, CancellationToken ct = default) =>
+        RedactSqlAsync(sql, conformance, StatementDialect.ChalkQL, ct);
+
+    /// <summary>The same, for text written in another database's SQL.</summary>
+    internal async ValueTask<RedactedSql> RedactSqlAsync(
+        string sql, SqlConformance conformance, StatementDialect dialect, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sql);
 
@@ -2918,7 +3084,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         IReadOnlyList<string>? names = null;
         try
         {
-            var rewriter = ParameterRewriter.Parse(sql);
+            var rewriter = ParameterRewriter.Parse(sql, dialect);
             if (rewriter.Style == ParameterStyle.Named)
             {
                 var rendered = rewriter.Render(rewriter.PrepareShape());
@@ -2936,6 +3102,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             {
                 Sql = text,
                 Conformance = conformance,
+                Dialect = dialect,
                 Redaction = new RedactionRequest
                 {
                     Salt = Salt(),

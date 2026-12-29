@@ -244,6 +244,7 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
           chalk.planner.redact.SqlRedactor.redact(
               request.getSql(),
               SqlConfigs.conformance(request.getConformance()),
+              chalk.planner.plan.StatementDialect.named(request.getStatementDialect()),
               policy,
               labels);
       observer.onNext(
@@ -305,6 +306,9 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
     // Per request, and checked before anything is parsed: a dialect this planner does not know is
     // an INVALID_ARGUMENT naming the value, not a statement quietly planned as something else (D34).
     SqlConformanceEnum conformance = SqlConfigs.conformance(options.getConformance());
+    // Whose SQL the statement's text is written in: ChalkQL's unless the request says otherwise.
+    chalk.planner.plan.StatementDialect dialect =
+        chalk.planner.plan.StatementDialect.named(options.getStatementDialect());
     // The same rule for the dialect function libraries (D60): unknown value, named error.
     java.util.List<org.apache.calcite.sql.fun.SqlLibrary> libraries =
         SqlConfigs.libraries(options.getLibrariesList());
@@ -387,7 +391,14 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
         leased != null
             ? leased.pipeline()
             : PlannerPipeline.create(
-                catalog, policy, conformance, libraries, joinPolicy, boundContext, extensionContext);
+                catalog,
+                policy,
+                conformance,
+                dialect,
+                libraries,
+                joinPolicy,
+                boundContext,
+                extensionContext);
     java.util.concurrent.atomic.AtomicBoolean keep = new java.util.concurrent.atomic.AtomicBoolean();
     // The call's own cancellation, and the loss of its session, observed for exactly as long as this
     // request is being planned (D236). gRPC cancels the request Context on both, so one listener
@@ -405,6 +416,7 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
           planning.getSessionName(),
           planning.getSessionMaxConcurrency(),
           () -> {
+            pipeline.statementDatabase(options.getStatementDatabase());
             PlannerPipeline.Front front =
                 leased != null
                     ? leased.front()
@@ -431,7 +443,11 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
                 redaction == null
                     ? null
                     : chalk.planner.redact.SqlRedactor.redact(
-                        request.getSql(), conformance, redaction);
+                        request.getSql(),
+                        conformance,
+                        dialect,
+                        redaction,
+                        chalk.planner.redact.Labels.NONE);
             PlannerPipeline.Result result =
                 pipeline.finish(
                     front,
@@ -461,7 +477,12 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
                         .getDisabledCapabilitiesList()
                         .contains(chalk.planner.rpc.v1.DisabledCapability.DISABLED_CAPABILITY_IN_LIST));
             Plan plan =
-                toIr.toPlan(result.physical(), parameterRowType, catalog.contextId(), catalog.epoch());
+                toIr.toPlan(
+                    result.physical(),
+                    parameterRowType,
+                    catalog.contextId(),
+                    catalog.epoch(),
+                    front.setPatternParameters());
             long irMicros = (System.nanoTime() - convertStart) / 1_000L;
 
             PlanningStats.Builder stats =

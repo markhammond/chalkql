@@ -1,5 +1,6 @@
 using Chalk.Catalog;
 using Chalk.Execution;
+using TypeKind = Chalk.Ir.TypeKind;
 
 namespace Chalk.Client;
 
@@ -11,6 +12,7 @@ namespace Chalk.Client;
 internal sealed class ValueBinding
 {
     private readonly Dictionary<Type, BindingConverter> _converters;
+    private readonly bool _readsUuids;
 
     /// <summary>No converters: the rule alone.</summary>
     public static ValueBinding None { get; } = new([]);
@@ -46,6 +48,19 @@ internal sealed class ValueBinding
         }
     }
 
+    private ValueBinding(ValueBinding rule, bool readsUuids)
+    {
+        _converters = rule._converters;
+        _readsUuids = readsUuids;
+    }
+
+    /// <summary>
+    /// The rule for the parameters of a statement written in <paramref name="dialect"/>. SQL Server reads text
+    /// where a <c>uniqueidentifier</c> is wanted, and Java programs send one as text, so there a UUID takes text
+    /// in its standard form too, after the host's converters.
+    /// </summary>
+    public ValueBinding For(StatementDialect dialect) => dialect == StatementDialect.SqlServer ? new(this, readsUuids: true) : this;
+
     /// <summary>Whether a converter takes <paramref name="value"/>, and so may make it NULL.</summary>
     public bool Converts(object? value) =>
         _converters.Count > 0 && value is not null && _converters.ContainsKey(value.GetType());
@@ -80,7 +95,7 @@ internal sealed class ValueBinding
 
         if (!_converters.TryGetValue(value.GetType(), out var converter))
         {
-            return ParameterValues.Exact(value, type, what);
+            return Exact(value, type, what);
         }
 
         bool handled;
@@ -100,7 +115,7 @@ internal sealed class ValueBinding
 
         if (!handled)
         {
-            return ParameterValues.Exact(value, type, what);
+            return Exact(value, type, what);
         }
 
         if (converted is null or DBNull)
@@ -114,5 +129,43 @@ internal sealed class ValueBinding
         }
 
         return ParameterValues.Exact(converted, type, what, converter.ToString());
+    }
+
+    private object Exact(object value, ChalkType type, string what)
+    {
+        if (!_readsUuids || type.Kind != TypeKind.Uuid || value is not string text)
+        {
+            return ParameterValues.Exact(value, type, what);
+        }
+
+        return IsUuid(text)
+            ? Guid.ParseExact(text, "D")
+            : throw new ParameterBindingException(
+                what,
+                $"{what} is {type}, and the text bound to it is not written as one: 32 hexadecimal digits in "
+                + "groups of 8, 4, 4, 4 and 12, with a hyphen between them.");
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> is a UUID as RFC 9562 writes one, in either case. Which version and
+    /// variant it is of is not asked: a column may hold any. .NET's own reading also takes signs, spaces and
+    /// <c>0x</c>, which are not digits of one.
+    /// </summary>
+    private static bool IsUuid(string text)
+    {
+        if (text.Length != 36)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (i is 8 or 13 or 18 or 23 ? text[i] != '-' : !char.IsAsciiHexDigit(text[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

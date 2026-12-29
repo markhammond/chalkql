@@ -3,10 +3,11 @@ using Chalk.Client;
 namespace Chalk.Data;
 
 /// <summary>
-/// What a statement is prepared for: its text, the parameter types the command declared, and the
-/// context its plan was prepared under. Two commands with the same key share one plan.
+/// What a statement is prepared for: its text, the parameter types the command declared, the context its
+/// plan was prepared under, and the database its names may begin with. Two commands with the same key
+/// share one plan.
 /// </summary>
-internal readonly record struct StatementKey(string Sql, string Declared, string Context);
+internal readonly record struct StatementKey(string Sql, string Declared, string Context, string? Database = null);
 
 /// <summary>Whether a command found its statement held, prepared it, or prepared it again because it was stale.</summary>
 internal enum StatementOutcome
@@ -17,7 +18,8 @@ internal enum StatementOutcome
 }
 
 /// <summary>
-/// A data source's prepared statements, by key, the least recently used dropped first (D379).
+/// A data source's prepared statements: a cache for each context they are prepared for, and so for each
+/// distinct set of entitlements where the host's canonical context says no more than that (D379).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,6 +27,12 @@ internal enum StatementOutcome
 /// host holds its <see cref="PreparedQuery"/> objects. So the data source holds them for its commands.
 /// EF Core keeps the text of one LINQ shape stable, and Dapper sends the text it was given, so the same
 /// text comes back and finds its plan.
+/// </para>
+/// <para>
+/// The contexts share one capacity. When it is reached, a context with more than a quarter of it gives up its
+/// own least recently used statement, so that a caller who never asks the same thing twice does not empty the
+/// others' caches. Otherwise the context used longest ago gives up its own, so that the statements of a
+/// context nobody has any more, a caller's before their grants changed, are the first to go.
 /// </para>
 /// <para>
 /// A statement is prepared again when <see cref="PreparedQuery.IsStale"/> says so, as the guide's host
@@ -35,9 +43,11 @@ internal enum StatementOutcome
 /// </remarks>
 internal sealed class StatementCache(int capacity)
 {
-    private readonly Dictionary<StatementKey, LinkedListNode<(StatementKey Key, PreparedQuery Query)>> _byKey = [];
-    private readonly LinkedList<(StatementKey Key, PreparedQuery Query)> _byUse = new();
+    private readonly Dictionary<string, LinkedListNode<ContextStatements>> _byContext = new(StringComparer.Ordinal);
+    private readonly LinkedList<ContextStatements> _byUse = new();
+    private readonly int _share = Math.Max(1, capacity / 4);
     private readonly Lock _gate = new();
+    private int _count;
     private long _hits;
     private long _misses;
     private long _evictions;
@@ -51,7 +61,19 @@ internal sealed class StatementCache(int capacity)
         {
             lock (_gate)
             {
-                return _byKey.Count;
+                return _count;
+            }
+        }
+    }
+
+    /// <summary>How many contexts have a statement held.</summary>
+    public int Contexts
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _byContext.Count;
             }
         }
     }
@@ -86,10 +108,9 @@ internal sealed class StatementCache(int capacity)
     {
         lock (_gate)
         {
-            if (_byKey.TryGetValue(key, out var node) && ReferenceEquals(node.Value.Query, query))
+            if (_byContext.TryGetValue(key.Context, out var context) && ReferenceEquals(context.Value.Find(key), query))
             {
-                _byKey.Remove(key);
-                _byUse.Remove(node);
+                Remove(context, key);
             }
         }
     }
@@ -98,8 +119,9 @@ internal sealed class StatementCache(int capacity)
     {
         lock (_gate)
         {
-            _byKey.Clear();
+            _byContext.Clear();
             _byUse.Clear();
+            _count = 0;
         }
     }
 
@@ -107,21 +129,20 @@ internal sealed class StatementCache(int capacity)
     {
         lock (_gate)
         {
-            if (!_byKey.TryGetValue(key, out var node))
+            if (!_byContext.TryGetValue(key.Context, out var context) || context.Value.Find(key) is not { } query)
             {
                 return (null, false);
             }
 
-            if (node.Value.Query.IsStale)
+            if (query.IsStale)
             {
-                _byKey.Remove(key);
-                _byUse.Remove(node);
+                Remove(context, key);
                 return (null, true);
             }
 
-            _byUse.Remove(node);
-            _byUse.AddFirst(node);
-            return (node.Value.Query, false);
+            Used(context);
+            context.Value.Used(key);
+            return (query, false);
         }
     }
 
@@ -134,21 +155,83 @@ internal sealed class StatementCache(int capacity)
 
         lock (_gate)
         {
-            if (_byKey.TryGetValue(key, out var node))
+            if (!_byContext.TryGetValue(key.Context, out var context))
             {
-                _byUse.Remove(node);
+                context = _byUse.AddFirst(new ContextStatements(key.Context));
+                _byContext.Add(key.Context, context);
             }
 
-            node = _byUse.AddFirst((key, query));
-            _byKey[key] = node;
-            while (_byKey.Count > Capacity)
+            Used(context);
+            if (context.Value.Put(key, query))
             {
-                var last = _byUse.Last!;
-                _byUse.RemoveLast();
-                _byKey.Remove(last.Value.Key);
+                _count++;
+            }
+
+            while (_count > Capacity)
+            {
+                var from = context.Value.Count > _share ? context : _byUse.Last!;
+                Remove(from, from.Value.Oldest);
                 Interlocked.Increment(ref _evictions);
                 DataMetrics.CacheEvictions.Add(1);
             }
+        }
+    }
+
+    private void Used(LinkedListNode<ContextStatements> context)
+    {
+        _byUse.Remove(context);
+        _byUse.AddFirst(context);
+    }
+
+    private void Remove(LinkedListNode<ContextStatements> context, StatementKey key)
+    {
+        context.Value.Remove(key);
+        _count--;
+        if (context.Value.Count == 0)
+        {
+            _byContext.Remove(context.Value.Context);
+            _byUse.Remove(context);
+        }
+    }
+
+    /// <summary>One context's statements, the least recently used last.</summary>
+    private sealed class ContextStatements(string context)
+    {
+        private readonly Dictionary<StatementKey, LinkedListNode<(StatementKey Key, PreparedQuery Query)>> _byKey = [];
+        private readonly LinkedList<(StatementKey Key, PreparedQuery Query)> _byUse = new();
+
+        public string Context => context;
+
+        public int Count => _byKey.Count;
+
+        public StatementKey Oldest => _byUse.Last!.Value.Key;
+
+        public PreparedQuery? Find(StatementKey key) => _byKey.TryGetValue(key, out var node) ? node.Value.Query : null;
+
+        public void Used(StatementKey key)
+        {
+            var node = _byKey[key];
+            _byUse.Remove(node);
+            _byUse.AddFirst(node);
+        }
+
+        /// <summary>Whether the statement is one more, and not in place of another for its key.</summary>
+        public bool Put(StatementKey key, PreparedQuery query)
+        {
+            var added = !_byKey.Remove(key, out var old);
+            if (old is not null)
+            {
+                _byUse.Remove(old);
+            }
+
+            _byKey.Add(key, _byUse.AddFirst((key, query)));
+            return added;
+        }
+
+        public void Remove(StatementKey key)
+        {
+            _byKey.Remove(key, out var node);
+            _byUse.Remove(node!);
         }
     }
 }

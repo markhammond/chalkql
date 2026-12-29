@@ -35,6 +35,7 @@ unit_projects=(
   "$root/dotnet/tests/Chalk.Sources.Ado.Tests"
   "$root/dotnet/tests/Chalk.Execution.Tests"
   "$root/dotnet/tests/Chalk.Architecture.Tests"
+  "$root/dotnet/tests/Chalk.Sessions.Tests"
 )
 
 run dotnet build "$root/dotnet/Chalk.slnx" -c "$config"
@@ -47,6 +48,9 @@ if [[ "$integration" == "1" ]]; then
   run dotnet test "$root/dotnet/tests/Chalk.Integration.Tests" -c "$config" --no-build
   # The Akade source's tests plan through a sidecar, so they run here, after the jar is exported.
   run dotnet test "$root/dotnet/tests/Chalk.Sources.Akade.Tests" -c "$config" --no-build
+  # So do the SQL Server protocol endpoint's, and those of the sample that hosts it.
+  run dotnet test "$root/dotnet/tests/Chalk.Tds.Tests" -c "$config" --no-build
+  run dotnet test "$root/dotnet/tests/Chalk.Sample.Excel.Tests" -c "$config" --no-build
 else
   echo
   echo "Skipped Chalk.Integration.Tests (--no-integration)."

@@ -32,6 +32,8 @@ ChalkQL is split between your .NET application and the Calcite planner:
 host application · .NET
   Chalk.Client                SQL in, Arrow RecordBatch out; IQueryPlanner, gRPC transport
   Chalk.Data                  ChalkQL through ADO.NET: a DbDataSource over an engine
+  Chalk.Tds                   ChalkQL over SQL Server's protocol, for Excel
+  Chalk.Sessions              connection keys and live sign-ins, which that endpoint asks for
   Chalk.Ir                    Plan IR (protobuf) + validator, walker, printer, digest
   Chalk.Catalog               CatalogContext, TableDescriptor, capabilities
   Chalk.Execution             internal: vectorised operators, kernels, reference executor
@@ -1810,9 +1812,11 @@ using var connection = new ChalkConnection("Data Source=rates");
 source keeps what it prepares, keyed by the text, the parameter types the command declares and
 the context it was prepared for. The same text runs again without planning, until the statement
 goes stale (see [Preparing again](#preparing-again)), when it is prepared again.
-`ChalkDataSourceOptions.StatementCacheSize` bounds how many are kept, 256 by default, and
-`ChalkDataSourceOptions.Prepare` is the `PrepareOptions` every statement is prepared with, its
-conformance among them.
+`ChalkDataSourceOptions.StatementCacheSize` bounds how many are kept over every context, 256 by
+default, and `ChalkDataSourceOptions.Prepare` is the `PrepareOptions` every statement is prepared
+with, its conformance among them. When the cache is full, a context that has more than a quarter of
+it makes room out of its own statements, so a caller who never asks the same thing twice does not
+empty the others'. Otherwise the context used longest ago gives up its oldest.
 
 **Parameters.** The text chooses the style: `@name` binds by name, regardless of case or a leading
 `@`, and `?` and `$1` bind by position in `Parameters`. A value binds exactly, as every ChalkQL
@@ -1903,15 +1907,84 @@ await using var connection = await dataSource.OpenConnectionAsync();
 connection.Context = principalContext;
 ```
 
-Each command is prepared for `connection.PreparedFor`, which is the context's shape unless you
-set it, so every principal of one shape shares one plan and runs it with its own values. Set
-`PreparedFor` to the context itself to fold its values into the plan, or to
-`Context.Shape(names)` to leave only those names open (see [Binding the
-context](#binding-the-context)). Set it again whenever `Context` changes, or to null: a command
-whose `PreparedFor` carries another caller's values is refused. The policy's rules hold
-unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes` schema
-collections are refused under a policy, since nothing yet says which tables and columns a
+Each command is planned for the principal's context as it is, so each is given all that the policy gives
+them, and two principals share a plan only when their contexts hold the same values.
+[Who shares a plan](#who-shares-a-plan) says how to have fewer plans. The policy's
+rules hold unchanged; the provider adds none of its own. The `Tables`, `Columns` and `Indexes`
+schema collections are refused under a policy, since nothing yet says which tables and columns a
 context may read across the whole catalog: a statement's shape says what it may read.
+
+#### Who shares a plan
+
+`ChalkDataSourceOptions.CanonicalContext` is your function from a caller's context to its canonical
+form. A statement is planned for the canonical form, so callers whose forms are equal share its plan:
+
+```csharp
+new ChalkDataSourceOptions
+{
+    // Who the caller is stays open. What is left is what they may see.
+    CanonicalContext = context => context.Shape(["user", "mask_key"]),
+}
+```
+
+| The function | Plans for each statement | What a caller is given |
+|---|---|---|
+| `context => context` | One for each context. Two people share only when every value is the same. | All that the policy gives them |
+| `context => context.Shape(["user", "mask_key"])` | One for each distinct set of entitlements | All that the policy gives them |
+| `context => context.Shape()` | One | Less, for some: see below |
+
+The first is the default: over ADO.NET, for EF Core, and for the
+[SQL Server endpoint](#what-a-caller-sees). Until 0.10 the default was the last. A host that wants it back
+sets `CanonicalContext = context => context.Shape()`.
+
+- **Leave open what says who a caller is**, and keep what says what they may see: their roles, their
+  organisations, their flags. A role or a flag left open is planned for the most restricted of its
+  values. The names above are those the tenancy package binds. Where a name is
+  NULL, such as the `user` of a caller who owns nothing, keep it: it is then the same for all of them.
+- **Leave open what changes from one request to the next**, such as a time or a request's number. Kept, it
+  makes every request plan its statements again, and no plan is ever found.
+- **Put a list in one order** if yours does not come in one. `[1, 2]` and `[2, 1]` are the same
+  entitlements, and two plans.
+- **It cannot change what a caller sees.** Each run is given the caller's own values. A form that has
+  another value, or a name more or fewer, is refused before anything runs, naming the name. What a
+  caller may see is for `connection.Context` to say.
+- **It is called at each run**, so keep it quick.
+- **Every run is audited as itself**, with its own purpose and actor, whoever the plan was made for.
+
+**One plan for everyone cannot know who will run it**, so it is made for the most restricted:
+
+- A column that the policy lets *any* caller only aggregate is refused as a value to all of them, those
+  who may read it included, and so is `SELECT *` over its table. Name the other columns.
+- An aggregate over such a column, withheld from one caller when a group is small, is withheld from all.
+
+**More plans take more memory and more planning.** In a test of 109 statements under a policy, a plan took
+about 0.1 MB. Each statement is planned at its first use by each context. In another test, on a busy machine,
+that took some 70 ms for a small statement, against 1 or 2 ms where the plan was there. So a host with many callers does one of two things, or both:
+
+- It leaves open who the caller is, as above, so that people with the same entitlements share.
+- It sets `StatementCacheSize` for the statements in use times the contexts that then differ. It is 256 by
+  default. Watch `chalkql.statement_cache.evictions`: a count that keeps rising says that it is too small.
+
+**Keep a caller's context between requests** where you can. ChalkQL reads its values once for each object, to
+find the plan. For lists of a thousand values that does not show; for one of 10,000 it is some milliseconds.
+
+**A change in what a caller may see takes effect at their next command.** You have nothing to invalidate:
+
+- **Their grants.** A plan is found by the values of the context, so changed grants never find the plan of the
+  old ones. Set `connection.Context` to what the caller has now. If you keep contexts in a cache of your own,
+  drop the changed one there.
+- **The policy.** Once it is changed (see
+  [Changing the policy while the engine runs](#changing-the-policy-while-the-engine-runs)), no plan made
+  before runs again.
+- **A result already being read** finishes under the old grants, and a standing view keeps the grants it was
+  made with (see [A view under an access policy](#a-view-under-an-access-policy)).
+
+Plans for grants nobody has any more are never used again, and are the first dropped when the cache is full.
+
+One connection can choose for itself: set `connection.PreparedFor` to a form of its context (see
+[Binding the context](#binding-the-context)). It is held to the same check, so a form left from another
+caller is refused, and so is one left after `connection.Context` is cleared. Set it again with each change
+of `Context`, or to null.
 
 **What ChalkQL does not have is refused by name:** `ExecuteNonQuery`, since no statement changes
 data; transactions, since ChalkQL cannot yet hold one version of the tables across commands, and
@@ -2057,7 +2130,8 @@ var live = await db.Trades
 database's own provider.
 
 **Under an access policy,** make the data source from the entitled engine, and give each context its
-principal. A context made per request takes it in `UseChalk`; a pooled one, whose options are fixed, takes
+principal. Its queries are planned for that principal; [Who shares a plan](#who-shares-a-plan) says how
+principals share. A context made per request takes it in `UseChalk`; a pooled one, whose options are fixed, takes
 it per request:
 
 ```csharp
@@ -2164,6 +2238,345 @@ services.AddGraphQL()
             .Build()
         : error);
 ```
+
+## Excel: ChalkQL as a SQL Server
+
+`ChalkQL.Tds` serves an engine over SQL Server's protocol (TDS) from your own ASP.NET Core host. Excel's
+Power Query reaches it through its own SQL Server connector, so nothing is installed on a desktop.
+
+```csharp
+using Chalk.Sessions;
+using Chalk.Tds;
+
+builder.Services.AddSingleton<IConnectionKeyStore>(new MyDatabaseKeyStore(...));
+builder.Services.AddSingleton<ISignInStore, InMemorySignInStore>();
+builder.Services.AddChalkSessions(new ChalkSessionOptions { SignInUrl = new Uri("https://chalk.example/sign-in") });
+builder.Services.AddChalkTds(engine.WithEntitlements(), new ChalkTdsOptions
+{
+    Certificate = certificate,
+    Authentication = new ConnectionAuthentication
+    {
+        Identify = [new ConnectionKeyModule()],
+        Require = [new LiveSignInRequirement()],
+    },
+    ContextFor = (caller, ct) => directory.ContextOfAsync(caller.Subject, ct),
+});
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(1433, listen => listen.UseChalkTds()));
+```
+
+`dotnet/samples/Chalk.Sample.Excel` is a whole host: the endpoint, a sign-in page, sessions and a key store.
+
+**It is not SQL Server.** It answers what its clients have been recorded asking, and refuses the rest by
+name. Statements are SQL Server's as Power Query writes them, and run in ChalkQL, through the
+[ADO.NET data source](#adonet-chalkql-as-a-data-source): one statement cache, and the same rules for
+parameters, stale plans and refusals. What was recorded came from Excel for Mac, from version 13.6.3 of
+Microsoft's JDBC driver, and from DBeaver 26.0.1 over that driver. Try your own steps in Excel on Windows
+before you rely on them.
+
+**Every connection is encrypted.** The endpoint speaks TDS 7.4 and 8.0, and refuses a client that will not
+encrypt before it sends a login. TLS begins inside the protocol, so give the endpoint its certificate in
+`ChalkTdsOptions`, and do not call `UseHttps` on its port.
+
+**Nothing changes data.** Statements that would change rows or tables, transactions begun by name, bulk loads and
+batches of several statements are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
+
+### Signing in
+
+Excel keeps credentials in its own store. So what Excel holds is kept apart from what proves the person:
+
+| | Held by | Lives | Proves |
+|---|---|---|---|
+| **Connection key** | Excel, as the password | 90 days | This Excel was given a key by that person |
+| **Live sign-in** | The server | 8 hours, from the sign-in | That person passed multi-factor sign-in, from this address |
+
+A connection is let in only with both. When a sign-in lapses, Excel shows "Sign in at …, then refresh." The
+person signs in on your page and refreshes. That refusal is not a failed login, so Excel has no reason to ask for
+the password again.
+
+**Your sign-in page** signs a person in with OpenID Connect and hands ChalkQL the result:
+`ChalkSessions.SignInAsync(grant, address)`. The grant holds the subject, the user name, the attributes you
+want back at connection time (such as a tenant or roles, each becoming a claim of its name), and the
+provider's proof: `amr`, `acr` and `auth_time`. A sign-in makes a session only when `amr` names one of
+`RequiredAmr` (`mfa` by default) or `acr` is one of `RequiredAcr`. Otherwise it makes none, and the result
+says why. PingOne names the completed sign-on policy in `acr`: put one that always asks for a second factor in
+`RequiredAcr`, and send its name as `acr_values`. To ask for a fresh sign-in for every session, set
+`MaxSignInAge` and send the provider `max_age`. Using a session never extends it, since a workbook that
+refreshes on a timer would otherwise keep it alive for ever.
+
+**Connection keys** are 256 random bits, written `cqk_` and 43 characters, so that a secret scanner recognises
+a leaked one. A signed-in person creates one with `CreateKeyAsync` on your page, where it is shown once. The
+store keeps its SHA-256. A person holds at most `MaxKeysPerSubject` live keys (5), one per machine, and may
+revoke any with `RevokeKeyAsync`.
+
+**The stores are yours.** Keep keys in your database, as the sample's `SqliteConnectionKeyStore` does.
+`InMemoryConnectionKeyStore` and `InMemorySignInStore` lose everything when the process stops; register them by
+name, because nothing is chosen for you. With several instances, share both stores between them. A store that
+fails refuses the connection: it never lets one through.
+
+**Each request is checked again**: the key, the sign-in, and `ContextFor`. Signing out, revoking a key or
+changing a person's context takes effect on their next request. A result already streaming finishes.
+
+**Who may connect is a list of modules.** `Identify` says who a connection is: the first module that reads the
+credential decides, and its refusal is final. `Require` says what must then be so of that person: every one
+must be met. Write your own with `IIdentityModule` or `IConnectionRequirement`, one method each. An empty
+`Require` is refused at start unless `IdentityAlone` says that one factor is meant. An address that presents
+`MaxFailures` wrong credentials (10) within `FailureWindow` (15 minutes) is refused unread.
+
+**The address.** A connection must come from the address its owner signed in from, so a stolen key is of no use
+elsewhere. `IPv4PrefixLength` and `IPv6PrefixLength` widen that to a prefix: a network whose hosts use
+temporary IPv6 addresses wants 64. `CheckAddress = false` switches the check off. It does much less behind a
+shared NAT address, because everyone behind that address shares it.
+
+### Windows sign-in (experimental)
+
+`WindowsSignInModule` identifies a person by the account they are signed in to Windows with, by Kerberos, so
+they type nothing. List it beside, or in place of, the key module, and keep `LiveSignInRequirement`: a Windows
+sign-in is one factor.
+
+```csharp
+#pragma warning disable CHALK004 // experimental
+Identify = [new WindowsSignInModule { SubjectFor = account => directory.SubjectOf(account.Domain, account.User) }],
+#pragma warning restore CHALK004
+```
+
+> **Experimental.** It carries the diagnostic `CHALK004`, which a project acknowledges where it lists the
+> module. It has been tried against a test Kerberos realm, and not yet from a client on Windows or in a real
+> domain. Until it is declared stable, its behaviour and its API may change.
+
+- **On Windows**, run the service as an account the domain knows. **On Linux and macOS**, give it a keytab,
+  named by `KRB5_KTNAME` before the process starts, and the system's Kerberos library.
+- **Register its name in the domain**: `MSSQLSvc/host:port`.
+- **Check the account's domain in `SubjectFor`**. Windows names an account `CORP\alice`, and other platforms
+  `alice@CORP.EXAMPLE`.
+- **NTLM is refused**, since it can be relayed.
+- **Excel for Mac has no Windows sign-in.** Use a key there.
+
+### What a caller sees
+
+Under an access policy, `ContextFor` gives each caller the request context their statements run with. A caller
+it gives no context is refused at login. The Navigator then lists what the caller's statements could read:
+
+- **A table**, when a statement naming it can be prepared for the caller.
+- **A column**, when the caller may use it as a value or in an aggregate. One they may only aggregate says so
+  in its description: `Aggregates only: COUNT, SUM.` Opening its table is refused, naming the column, until it
+  is removed or grouped.
+- **No row counts**: a count would be of every caller's rows.
+
+**Every client is told the same**, however it asks: Excel's connector, SQL Server's catalog procedures
+(`sp_tables`, `sp_columns_100`, `sp_pkeys`, `sp_fkeys`, `sp_statistics` and the rest that Microsoft's drivers
+call), and `DatabaseMetaData` in Microsoft's JDBC driver. A key, an index or a relation is listed when the
+caller may use each of its columns as a value. A table that is not theirs is answered as one there is not.
+Excel alone is not told of relations: it would add a column of related rows to every table it opens.
+
+`ContextFor` is asked again before every request, so a change in what a caller may see takes effect at their next
+statement, on a connection already open and for a statement already prepared.
+
+**Each statement is planned for the caller's context as it is**, as over ADO.NET, so each caller is given all
+that the policy gives them. If your contexts also say who a caller is, two people with the same entitlements then have a plan
+each. Give the endpoint a `CanonicalContext` that leaves those names open, and they share one:
+
+```csharp
+new ChalkTdsOptions
+{
+    // …
+    ContextFor = (caller, ct) => directory.ContextOf(caller.Subject, ct),
+    DataSource = new ChalkDataSourceOptions
+    {
+        CanonicalContext = context => context.Shape(["user", "mask_key"]),
+        StatementCacheSize = 1024,
+    },
+}
+```
+
+What a caller is listed is shared in the same way. See [Who shares a plan](#who-shares-a-plan).
+
+ChalkQL's types arrive as SQL Server's nearest:
+
+| ChalkQL | SQL Server |
+|---|---|
+| `BOOLEAN` | `bit` |
+| `TINYINT`, `SMALLINT` | `smallint` |
+| `INTEGER`, `BIGINT` | `int`, `bigint` |
+| `REAL`, `DOUBLE` | `real`, `float` |
+| `DECIMAL(p, s)` | `decimal(p, s)` |
+| `VARCHAR`, `VARBINARY` | `nvarchar(max)`, `varbinary(max)` |
+| `DATE`, `TIME` | `date`, `time(7)` |
+| `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` | `datetime2(7)`, `datetimeoffset(7)` |
+| `UUID` | `uniqueidentifier` |
+| An interval, a list, a composite | `nvarchar(max)`: SQL's interval literal, or JSON |
+
+For what becomes of a decimal or a nanosecond, see [Numbers](numbers.md#excel-and-power-query).
+
+**Errors keep ChalkQL's message and code.** A message that could quote what a source said, or the SQL sent to
+it with a policy's values in it, is replaced by the code and a correlation id, and the detail is logged.
+
+**Statements are logged**, under `Chalk.Tds.Statements`, with the person, the time taken and the rows, and with
+their values replaced by pseudonyms (see [Logging a statement safely](#logging-a-statement-safely)). Set
+`IncludeRedactedSql = false` in the data source's prepare options to leave the text out.
+
+### Where answers follow SQL Server
+
+Clients of this endpoint write SQL Server's SQL. Where ChalkQL's own SQL would answer otherwise, they are given
+SQL Server's answer, in process and from every database:
+
+| SQL | What it means here |
+|---|---|
+| `LIKE '[JG]%'` | `[` begins a set of characters: `[JG]`, `[A-F]`, `[^A]` for any but `A`, and `[%]` for a percent sign |
+| `LIKE @p` | A value that holds a `[` is refused, escaped or not. Write a pattern with a set out in the statement |
+| `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
+| `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
+| `ORDER BY` | `NULL` comes first when ascending, and last when descending |
+| `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
+
+These forms of its own are read too:
+
+| SQL | What it means here |
+|---|---|
+| `TOP (10)`, `TOP (@n)` | The same as `TOP 10`. `PERCENT` and `WITH TIES` are refused |
+| `[chalk].[main].[trades]` | A name may begin with the database the connection named, and no other |
+| `WITH (NOLOCK)` | Accepted, and `READUNCOMMITTED` too: ChalkQL takes no locks. Any other hint is refused |
+| `SET NOCOUNT ON; SELECT …` | Settings may come before a statement. They last for the connection, or for the one call when the statement has parameters |
+| `GETDATE()`, `SYSDATETIME()` | The time now in UTC, as on a SQL Server set to UTC. `GETUTCDATE()` and `SYSUTCDATETIME()` give the same |
+| `DATEDIFF(day, a, b)` | How many midnights are between them. Also by year, quarter, month, hour, minute and second. `week` is refused |
+| `ISNULL(a, b)` | `b` where `a` is `NULL`, converted to the type of `a` |
+| `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | A row where `b` is `NULL` comes first when ascending, and last when descending |
+| `YEAR`, `MONTH`, `DAY`, `IIF`, `CHARINDEX`, `TRY_CONVERT`, `!=` | As in SQL Server |
+
+What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between
+two `%` signs, and a pattern taken from a column.
+
+**Two answers stay ChalkQL's:**
+
+- **Text is compared as it is written.** `'jpy' = 'JPY'` is false, and so is `'JPY ' = 'JPY'`, in a filter, a
+  `LIKE`, a join and a group. Most SQL Servers ignore case, and none counts spaces at the end in an `=`. To
+  ignore case, write `LOWER(Symbol) = 'jpy'`.
+- **An average keeps its fraction.** `AVG` of 1 and 2 is 1.5, where SQL Server gives 1 for whole numbers. For
+  its answer, write `CAST(AVG(Lots) AS int)`.
+
+This is for a client's statement alone. A policy's rules, the functions you register and SQL that reaches
+ChalkQL any other way mean what they do in the rest of this guide.
+
+### From Java
+
+Microsoft's JDBC driver connects as it does to SQL Server, with a connection key as the password:
+
+```java
+String url = "jdbc:sqlserver://chalk.example:1433;databaseName=chalk;encrypt=true";
+try (Connection connection = DriverManager.getConnection(url, "alice", key)) { … }
+```
+
+| A program calls | What it gets |
+|---|---|
+| `setAutoCommit(false)`, `commit`, `rollback` | Accepted. Nothing changes data, so there is nothing to commit or undo |
+| `setTransactionIsolation` | `READ_COMMITTED` and `READ_UNCOMMITTED` are accepted. The others are refused: two statements may see different rows |
+| `setSavepoint` | Refused |
+| `setMaxRows` | That many rows at most. The rest are not read |
+| `setMaxFieldSize` | Accepted and not applied: text and bytes are sent whole |
+| `getSchema`, `setCatalog` | The schema a bare table name belongs to; the database the connection named, and no other |
+| A scrollable or updatable result, `selectMethod=cursor` | Refused: there are no cursors |
+| `lockTimeout` in the URL | Accepted and not applied: ChalkQL takes no locks. A database under it waits as your own connection pool says. Use `queryTimeout` to limit the whole statement |
+| `setString` for a UUID | Accepted as 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12, with hyphens, in either case |
+
+**Quote a name** as `"name"` or `[name]`. A text holds one statement, with any settings before it, and may end in
+a semicolon.
+
+Any client may send the same settings as SQL, such as `SET ROWCOUNT 10`. Any other setting is refused by name. A
+pooled connection starts again without any.
+
+### From DBeaver
+
+DBeaver connects through Microsoft's JDBC driver, added to it as a driver of your own:
+
+1. In **Database → Driver Manager**, click **New**. Leave the driver type as *Generic*, and fill in:
+   - **Driver Name**: `ChalkQL`
+   - **Class Name**: `com.microsoft.sqlserver.jdbc.SQLServerDriver`
+   - **URL Template**: `jdbc:sqlserver://{host}[:{port}][;databaseName={database}]`
+2. On the **Libraries** tab, click **Add File** and choose the driver's jar.
+3. Make a connection with that driver, with your user name and a connection key as the password.
+4. Turn on **Read-only connection** in the toolbar. DBeaver then greys out its buttons that add and delete rows.
+
+**What works**: schemas, tables, columns with their types, keys, relations, indexes and the diagram; a table's data,
+with paging, row counts, filters and sorting; and queries in the SQL editor. **An edit is refused**, with or
+without step 4, and DBeaver shows why. The cell stays marked as unsaved until you cancel it.
+
+**What shows an error** is what ChalkQL has none of: the *Sequences*, *Synonyms* and *Table Triggers* folders, and
+a table's description when you open its properties. Close the box and carry on.
+
+**Use the driver above, and not DBeaver's own *SQL Server* connection.** That one reads SQL Server's `sys` tables as
+it connects. There are none here, so it stops.
+
+### Behind a load balancer
+
+The balancer must pass TCP through untouched, since TLS begins inside the protocol. It then opens a connection
+of its own, so the address the server sees is the balancer's, and no connection matches its owner's sign-in.
+Have the balancer send the client's address in a **PROXY protocol** header, and name the balancer:
+
+```csharp
+kestrel.ListenAnyIP(1433, listen =>
+{
+    listen.UseProxyProtocol(IPNetwork.Parse("10.0.0.5/32"));
+    listen.UseChalkTds();
+});
+```
+
+- **Turn the header on in the balancer**, in version 1 or 2: `send-proxy-v2` in HAProxy, `proxy_protocol on` in
+  nginx's stream module, *Proxy protocol v2* on an AWS Network Load Balancer's target group.
+- **Name the balancers and nothing else.** The header is believed from those addresses alone, and anyone at one
+  of them can claim any address.
+- **From a balancer it is required.** A connection without it is closed, and the log says so.
+- **From anyone else it claims nothing.** A direct connection is judged by its own address.
+- **The page must see the same address.** Behind the same kind of balancer, call `UseProxyProtocol` on its port
+  too, before `UseHttps`. Behind a proxy that speaks HTTP, use ASP.NET Core's forwarded-headers middleware with
+  your known proxies.
+
+### Deploying on Linux
+
+Run the host as a systemd service, with the planner beside it or on its own machine (see
+[Deploying the planner independently](#deploying-the-planner-independently)):
+
+```ini
+# /etc/systemd/system/chalkql.service
+[Unit]
+Description=ChalkQL for Excel
+After=network-online.target
+
+[Service]
+User=chalkql
+WorkingDirectory=/opt/chalkql
+ExecStart=/opt/chalkql/MyHost
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=Kestrel__Endpoints__Https__Url=https://0.0.0.0:443
+Environment=Kestrel__Endpoints__Https__Certificate__Path=/etc/chalkql/tls.crt
+Environment=Kestrel__Endpoints__Https__Certificate__KeyPath=/etc/chalkql/tls.key
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/chalkql
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Open 443 for the page and 1433 for the endpoint. Keep the Data Protection key ring, which seals the page's
+cookies, and the key store under `/var/lib/chalkql`, or somewhere else that survives a restart.
+
+### Setting Excel up
+
+1. Sign in at your sign-in page, create a connection key, and copy it.
+2. **On Windows:** *Data → Get Data → From Database → From SQL Server Database*. Type the host, or `host,port`
+   when the port is not 1433. **On a Mac**, whose Power Query does not list SQL Server: *Get Data → Blank Query*,
+   then `= Sql.Database("host,port", "chalk")`.
+3. Choose *Database* credentials (*Basic* on a Mac): your user name, and the key as the password. Leave the
+   connection encrypted.
+4. Pick a table in the Navigator, and shape it as usual.
+
+The desktop must trust the certificate, as it must a web page's. To stop using a machine, revoke its key.
+
+**What Power Query folds.** Filters, sorting, first rows, chosen columns, grouping, merges, appending, pivots,
+and the common text, number and date steps reach ChalkQL as SQL. *View Native Query* on a step shows it. A
+step Power Query cannot fold reads the rows it needs and works them out in Excel. A form nobody has recorded
+is refused, naming it.
 
 ## UTF-8 strings
 
@@ -3969,6 +4382,10 @@ await using var view = await engine.MaterializeAsync(feed.Query, new ViewOptions
   one, dispose of the view and make another. `view.ContextDigest` says which binding a view stands
   on, as `RequestContext.CanonicalHash` (no purpose or actor), so the views a changed grant touches
   are those whose digest is no longer `entitlements.Bind(principal).CanonicalHash`.
+- **A changed policy** is taken in at the view's next update, which prepares its statement again for the
+  same principal. Update your views right after such a change: their readers keep the rows they have until
+  then. A view whose principal does not bind a name the new policy reads is refused at that update and
+  serves nothing more, so dispose of it and make another.
 - **An index on the table keeps a view to its reader's share.** A path joins the table to the keys
   its grants name, and a maintained join holds both its sides, so without an index every view holds
   a copy of the table. Where an index of the table begins with the column the path joins on — for
@@ -5174,6 +5591,43 @@ is bound at execution, the engine answers each test from the list it holds. So a
 that declares nothing still prepares as a shape, however many tests it compiles. It is
 only slower to plan and to run than one that declares what it grants.
 
+### Changing the policy while the engine runs
+
+An engine takes a changed policy in a refresh, whatever kind of source the table is in. Nothing is
+restarted, and data sources and open connections go on as they are:
+
+```csharp
+// Layer A: a table, or several at once.
+await engine.RefreshAsync(refresh => refresh
+    .Entitle(orders, new TableEntitlementDescriptor { RowPredicate = "region_id IN (@ctx.regions)" })
+    .Entitle(RefreshTarget.Table("crm", "contacts"), contactsPolicy));
+
+// The tenancy package: a whole policy, compiled against the engine's catalog.
+var entitlements = policy.Compile(engine.Catalog);
+await engine.ChangePolicyAsync(entitlements);
+```
+
+- **It takes effect at once, for every table named together.** No statement planned before runs again. A
+  data source prepares its statements again by itself. A `PreparedQuery` you keep is refused with
+  `StalePlanException`: prepare it again. A result already being read is finished under the old policy.
+- **Give the whole policy of a table**, not what changed in it. An empty `TableEntitlementDescriptor` opens
+  the table to every caller. A table that another is seen through must keep a row predicate, which may be
+  `TRUE`.
+- **A policy that is refused changes nothing.** It is checked as when an engine is created, and all the tables
+  named keep the policy they had. For this to hold, such a refresh carries no rows and re-reads nothing; it may
+  be numbered with `Version`.
+- **It is this engine's, until you change it again.** A later refresh that reads the source again does not undo
+  it. Another engine over the same source has its own. An engine created anew starts from the policy its
+  sources are built with, so keep the current policy where the host builds them.
+- **Bind principals with the new policy from then on.** `ChangePolicyAsync` puts the engine under it; the host
+  still calls `Bind` on the `TenancyEntitlements` it holds. In between, the engine applies the new policy
+  to the values the old binding gives, and refuses a statement whose policy reads a name it does not give.
+- **A table the new tenancy policy forgets is not opened.** `ChangePolicyAsync` refuses the change and names
+  the table. Declare it `Unrestricted()` if that is what you mean.
+
+Grants are not part of the policy. They change with each caller's context, and need no refresh. A role,
+rule or column disclosure is part of it.
+
 ### Pushdown and locality
 
 The filter on the tenancy column has to reach the source, or a table of any size is
@@ -5538,4 +5992,5 @@ NULL. On every path:
 - `docs/tutorial.md` — the tutorial: eighteen chapters over one marketplace.
 - `docs/errors.md` — every error code, what it means and what to do.
 - `docs/numbers.md` — how a number is typed, rounded and cast, and what each database is sent.
+- `docs/excel-checklist.md` — what to try in Excel itself before a release.
 - `CONTRIBUTING.md` — how to build, test and record plans.

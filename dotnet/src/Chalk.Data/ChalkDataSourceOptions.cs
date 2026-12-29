@@ -6,7 +6,7 @@ namespace Chalk.Data;
 public sealed record ChalkDataSourceOptions
 {
     /// <summary>
-    /// How many prepared statements the data source keeps, the least recently used dropped first.
+    /// How many prepared statements the data source keeps, over every context they are prepared for.
     /// 0 keeps none, so every execution prepares. 256 by default.
     /// </summary>
     public int StatementCacheSize { get; init; } = 256;
@@ -17,4 +17,26 @@ public sealed record ChalkDataSourceOptions
     /// declares its own from its parameters.
     /// </summary>
     public PrepareOptions Prepare { get; init; } = new();
+
+    /// <summary>
+    /// The canonical form of a caller's context: what a statement is planned for, so that callers whose
+    /// canonical contexts are equal share its plan. A connection's
+    /// <see cref="ChalkConnection.PreparedFor"/>, when set, is used instead.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Null, the default, plans for the context as it is: callers share when all their values are the same, and
+    /// each is given all that an access policy gives them. A host whose contexts also say who a caller is, or
+    /// hold a value that changes from one request to the next, leaves that open,
+    /// <c>context =&gt; context.Shape(["user"])</c>, and there is one plan for each distinct set of entitlements.
+    /// <c>context =&gt; context.Shape()</c> leaves everything open: one plan for every caller, which refuses to
+    /// all of them a column that the policy lets any only aggregate.
+    /// </para>
+    /// <para>
+    /// It may leave names open, and put a list's rows in another order. It cannot change what a caller sees:
+    /// each run is given the caller's own values, and a form with any other, or with a name added or left out,
+    /// is refused before anything runs. It is asked at each run, so it should be quick.
+    /// </para>
+    /// </remarks>
+    public Func<RequestContext, RequestContext>? CanonicalContext { get; init; }
 }

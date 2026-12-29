@@ -23,10 +23,22 @@ internal sealed class LikeParameters
 {
     private readonly Entry[] _entries;
 
-    private LikeParameters(Entry[] entries) => _entries = entries;
+    /// <summary>
+    /// The parameters a statement in SQL Server's SQL makes its patterns of, whole or in part
+    /// (<c>Plan.set_pattern_parameters</c>). A <c>[</c> there begins a set of characters, which neither
+    /// this engine's <c>LIKE</c> nor a source's has, so a value that holds one is refused: read as the
+    /// character it is, it would find other rows than SQL Server does, or none.
+    /// </summary>
+    private readonly int[] _withSets;
+
+    private LikeParameters(Entry[] entries, int[] withSets)
+    {
+        _entries = entries;
+        _withSets = withSets;
+    }
 
     /// <summary>A plan that uses no parameter as a pattern.</summary>
-    public static LikeParameters None { get; } = new([]);
+    public static LikeParameters None { get; } = new([], []);
 
     /// <summary>Every parameter <paramref name="plan"/> uses as a pattern, pushed subtrees included.</summary>
     public static LikeParameters Of(Plan plan, BoundSlots boundSlots)
@@ -71,15 +83,29 @@ internal sealed class LikeParameters
             }
         }
 
-        return entries.Count == 0 ? None : new LikeParameters([.. entries]);
+        return entries.Count == 0 && plan.SetPatternParameters.Count == 0
+            ? None
+            : new LikeParameters([.. entries], [.. plan.SetPatternParameters.Select(index => (int)index)]);
     }
 
     /// <summary>
     /// Throws an <see cref="ArgumentException"/> naming the parameter when a value is malformed under
-    /// the escape its pattern is read with. A NULL value is not a pattern and not a defect.
+    /// the escape its pattern is read with, or holds a set of characters where one would be read. A NULL
+    /// value is not a pattern and not a defect.
     /// </summary>
     public void Validate(IReadOnlyList<object?> values)
     {
+        foreach (var slot in _withSets)
+        {
+            if (slot < values.Count && IndexPrefix.AsText(values[slot])?.Contains('[', StringComparison.Ordinal) == true)
+            {
+                throw new ParameterBindingException(
+                    $"parameter ?{slot}",
+                    $"The value bound to parameter ?{slot} is used in a LIKE pattern and holds a [, which begins a set "
+                    + "of characters in SQL Server's SQL. A set is read only in a pattern written out in the statement.");
+            }
+        }
+
         foreach (var entry in _entries)
         {
             if (entry.Slot >= values.Count || IndexPrefix.AsText(values[entry.Slot]) is not { } pattern)

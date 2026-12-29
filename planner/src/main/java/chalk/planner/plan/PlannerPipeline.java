@@ -109,6 +109,13 @@ public final class PlannerPipeline implements AutoCloseable {
   private final RegisteredCatalog catalog;
 
   private final SqlConformanceEnum conformance;
+
+  /** Whose SQL the statement is written in: how its text is read, and nothing else's. */
+  private final StatementDialect dialect;
+
+  /** The database a statement may write before a schema, or empty. */
+  private String statementDatabase = "";
+
   private final List<SqlLibrary> libraries;
   private final JoinPolicy joinPolicy;
 
@@ -152,6 +159,7 @@ public final class PlannerPipeline implements AutoCloseable {
       List<RelOptRule> volcanoRules,
       RegisteredCatalog catalog,
       SqlConformanceEnum conformance,
+      StatementDialect dialect,
       List<SqlLibrary> libraries,
       JoinPolicy joinPolicy,
       chalk.planner.entitlement.BoundContext context,
@@ -165,6 +173,7 @@ public final class PlannerPipeline implements AutoCloseable {
     this.volcanoRules = volcanoRules;
     this.catalog = catalog;
     this.conformance = conformance;
+    this.dialect = dialect;
     this.libraries = libraries;
     this.joinPolicy = joinPolicy;
     this.context = context;
@@ -338,9 +347,24 @@ public final class PlannerPipeline implements AutoCloseable {
       chalk.planner.entitlement.BoundContext context,
       chalk.planner.ext.PlanExtensionContext extensions) {
     return create(
+        catalog, policy, conformance, StatementDialect.CHALKQL, libraries, joinPolicy, context, extensions);
+  }
+
+  /** The same, for a statement written in {@code dialect}. */
+  public static PlannerPipeline create(
+      RegisteredCatalog catalog,
+      PushdownPolicy policy,
+      SqlConformanceEnum conformance,
+      StatementDialect dialect,
+      List<SqlLibrary> libraries,
+      JoinPolicy joinPolicy,
+      chalk.planner.entitlement.BoundContext context,
+      chalk.planner.ext.PlanExtensionContext extensions) {
+    return create(
         catalog,
         policy,
         conformance,
+        dialect,
         libraries,
         joinPolicy,
         context,
@@ -363,6 +387,20 @@ public final class PlannerPipeline implements AutoCloseable {
       JoinPolicy joinPolicy,
       chalk.planner.entitlement.BoundContext context,
       chalk.planner.entitlement.PolicyOptions policyOptions) {
+    return create(
+        catalog, policy, conformance, StatementDialect.CHALKQL, libraries, joinPolicy, context, policyOptions);
+  }
+
+  /** The same, for a statement written in {@code dialect}. */
+  public static PlannerPipeline create(
+      RegisteredCatalog catalog,
+      PushdownPolicy policy,
+      SqlConformanceEnum conformance,
+      StatementDialect dialect,
+      List<SqlLibrary> libraries,
+      JoinPolicy joinPolicy,
+      chalk.planner.entitlement.BoundContext context,
+      chalk.planner.entitlement.PolicyOptions policyOptions) {
     catalog.functions().checkAgainst(libraries);
     List<RelOptRule> rules = RuleSets.volcano(policy, catalog.sourceConventions(), joinPolicy);
     org.apache.calcite.schema.SchemaPlus defaultSchema =
@@ -381,16 +419,19 @@ public final class PlannerPipeline implements AutoCloseable {
                 catalog,
                 policy,
                 conformance,
+                dialect,
                 libraries,
                 true,
                 joinPolicy,
                 defaultSchema,
                 cancelFlag,
-                parameterHints)),
+                parameterHints),
+            SqlConfigs.parser(conformance)),
         policy,
         rules,
         catalog,
         conformance,
+        dialect,
         ImmutableList.copyOf(libraries),
         joinPolicy,
         context,
@@ -449,12 +490,14 @@ public final class PlannerPipeline implements AutoCloseable {
       RegisteredCatalog catalog,
       PushdownPolicy policy,
       SqlConformanceEnum conformance,
+      StatementDialect dialect,
       List<SqlLibrary> libraries,
       boolean decorrelate) {
     return config(
         catalog,
         policy,
         conformance,
+        dialect,
         libraries,
         decorrelate,
         JoinPolicy.DEFAULT,
@@ -467,6 +510,7 @@ public final class PlannerPipeline implements AutoCloseable {
       RegisteredCatalog catalog,
       PushdownPolicy policy,
       SqlConformanceEnum conformance,
+      StatementDialect dialect,
       List<SqlLibrary> libraries,
       boolean decorrelate,
       JoinPolicy joinPolicy,
@@ -480,7 +524,7 @@ public final class PlannerPipeline implements AutoCloseable {
         // reason: the context is the one thing every rel's cluster can reach, and putting the hints
         // anywhere a rule could see them would be the firewall undone (D284, ADR 0074).
         .context(Contexts.of(SqlConfigs.connectionConfig(), cancelFlag, parameterHints))
-        .parserConfig(SqlConfigs.parser(conformance))
+        .parserConfig(SqlConfigs.parser(conformance, dialect))
         .sqlValidatorConfig(SqlConfigs.validator(conformance))
         .sqlToRelConverterConfig(SqlConfigs.sqlToRel().withDecorrelationEnabled(decorrelate))
         // The standard convertlets, plus the one that turns an inlined strict body's guard into a
@@ -587,7 +631,7 @@ public final class PlannerPipeline implements AutoCloseable {
 
   /** The parser configuration this request plans under, which the context fold parses with. */
   public org.apache.calcite.sql.parser.SqlParser.Config parserConfig() {
-    return SqlConfigs.parser(conformance);
+    return SqlConfigs.parser(conformance, dialect);
   }
 
   public List<RelOptRule> volcanoRules() {
@@ -634,10 +678,16 @@ public final class PlannerPipeline implements AutoCloseable {
       RelRoot root,
       RelDataType parameterRowType,
       chalk.planner.entitlement.StarProvenance stars,
+      List<Integer> setPatternParameters,
       org.apache.calcite.rel.metadata.RelMetadataProvider metadataProvider,
       long parseMicros,
       long validateMicros,
       long convertMicros) {}
+
+  /** Says which database a statement in SQL Server's SQL may write before a schema; empty for none. */
+  public void statementDatabase(String name) {
+    statementDatabase = name;
+  }
 
   /** Runs the whole pipeline. */
   public Result plan(String sql, boolean includePlanText)
@@ -699,10 +749,17 @@ public final class PlannerPipeline implements AutoCloseable {
       throws SqlParseException, ValidationException, RelConversionException {
     long t0 = System.nanoTime();
     SqlNode parsed = planner.parse(sql);
+    if (dialect == StatementDialect.SQL_SERVER && !statementDatabase.isEmpty()) {
+      SqlServerNames.withoutDatabase(parsed, statementDatabase);
+    }
 
     // Everything below assumes a query, and both parsers read statements that are none: an INSERT, and
     // under BABEL a CREATE TABLE or a BEGIN. Refused here by name (D259, F407, ADR 0039 §2).
     QueriesOnly.check(parsed);
+
+    // Read before a function's body is put in its place: a body is ChalkQL's SQL, patterns and all.
+    List<Integer> setPatternParameters =
+        dialect == StatementDialect.SQL_SERVER ? SqlServerPatterns.parameters(parsed) : List.of();
 
     long t1 = System.nanoTime();
     // The star policy and the star provenance, on the parse tree and before validation (§3.11,
@@ -721,7 +778,9 @@ public final class PlannerPipeline implements AutoCloseable {
     planner.declareParameterTypes(
         DeclaredParameters.of(
             parsed,
-            declaredParameterTypes,
+            dialect == StatementDialect.SQL_SERVER
+                ? SqlServerConversions.declared(parsed, declaredParameterTypes)
+                : declaredParameterTypes,
             new chalk.planner.types.TypeMapper(planner.getTypeFactory())));
     planner.repeatParameters(parameterSameAs);
     // The statement's own words, for a refusal that names an expression (D296). Nothing is read
@@ -748,6 +807,9 @@ public final class PlannerPipeline implements AutoCloseable {
       throw e;
     }
     RelDataType parameterRowType = planner.getParameterRowType();
+    if (dialect == StatementDialect.SQL_SERVER) {
+      SqlServerConversions.checkSettled(validated);
+    }
 
     // The one LATERAL shape the general decorrelator gets wrong, refused here and not later: it is a
     // question about the statement's own text, and `Planner.rel` decorrelates unconditionally, so
@@ -773,6 +835,9 @@ public final class PlannerPipeline implements AutoCloseable {
 
     long t2 = System.nanoTime();
     RelRoot converted = convert(sql, validated);
+    if (dialect == StatementDialect.SQL_SERVER) {
+      converted = SqlServerOrders.asDeclared(converted);
+    }
     RelNode unified = SameParameters.unify(converted.rel, parameterRowType, parameterSameAs);
     if (catalog.functions().anyNativeQuery()) {
       // Before the policy step, which reads scans: a call left as one would keep its policy from it.
@@ -789,6 +854,7 @@ public final class PlannerPipeline implements AutoCloseable {
         root,
         parameterRowType,
         stars,
+        setPatternParameters,
         // What conversion left in force, so that a narrowing starts the pass from the same state a
         // fresh conversion would (D233). Calcite keeps the handler provider in a *thread* local that
         // conversion sets; a narrowing runs on whichever thread the call arrived on and would
@@ -1590,6 +1656,7 @@ public final class PlannerPipeline implements AutoCloseable {
         declaredSchema,
         ChalkOperatorTable.instance(libraries, catalog.functions()),
         SqlConfigs.validator(conformance),
+        // ChalkQL's own quoting, whatever the statement is written in: a policy is the host's text.
         SqlConfigs.parser(conformance),
         SqlConfigs.sqlToRel(),
         SqlConfigs.connectionConfig(),

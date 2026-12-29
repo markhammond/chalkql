@@ -92,6 +92,9 @@ public sealed class RedactSqlRequest
     /// </summary>
     public SqlConformance Conformance { get; init; } = SqlConformance.Default;
 
+    /// <summary>Whose SQL the text is written in, as a statement's prepare says it.</summary>
+    internal StatementDialect Dialect { get; init; }
+
     public required RedactionRequest Redaction { get; init; }
 
     /// <summary>

@@ -54,6 +54,23 @@ public sealed class PlanValidatorTests
         Assert.Contains("args[3]", unlike.Message);
     }
 
+    /// <summary>The parameters a plan says are patterns are its own, each once.</summary>
+    [Fact]
+    public void The_pattern_parameters_of_a_plan_are_parameters_of_it()
+    {
+        Plan With(params uint[] patterns)
+        {
+            var plan = IrBuilder.Plan(Project(BarsRead(), [("symbol", Ref(Bars, 0))]));
+            plan.ParameterTypes.AddRange([Str(), Str()]);
+            plan.SetPatternParameters.AddRange(patterns);
+            return Restamp(plan);
+        }
+
+        PlanValidator.Validate(With(0, 1));
+        Assert.Equal("I-IR-3", AssertInvalid(With(2)).Invariant);
+        Assert.Equal("I-IR-3", AssertInvalid(With(1, 1)).Invariant);
+    }
+
     [Fact]
     public void A_well_formed_plan_validates()
     {

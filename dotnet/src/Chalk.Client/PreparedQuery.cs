@@ -31,6 +31,10 @@ public sealed class PreparedQuery
     private readonly bool _plansOptionalValues;
 
     private readonly PrepareOptions _options;
+
+    /// <summary>The engine's rule for a bound value, as this statement's dialect has it.</summary>
+    private readonly ValueBinding _binding;
+
     private readonly RenderedStatement _prepared;
 
     /// <summary>
@@ -77,6 +81,7 @@ public sealed class PreparedQuery
         _rewriter = rewriter;
         _plansOptionalValues = options.PlanCacheSize > 0 && rewriter.Parameters.Any(p => p.OptionalValue);
         _options = options;
+        _binding = engine.Binding.For(options.Dialect);
         Sql = sql;
         LogicalDigest = result.LogicalDigest;
         // When the prepare asked for a redaction and the statement's parameters are named, the
@@ -1063,7 +1068,7 @@ public sealed class PreparedQuery
         }
 
         var flat = ParameterBinder.Flatten(
-            Parameters, values, plan.Rendered.Slots, plan.Compiled.ParameterTypes, _engine.Binding);
+            Parameters, values, plan.Rendered.Slots, plan.Compiled.ParameterTypes, _binding);
 
         var execution = new QueryExecution(
             plan.Compiled,
@@ -1407,7 +1412,7 @@ public sealed class PreparedQuery
     {
         var bindings = Bindings(context);
         _beforeRun?.Invoke(new StatementRun(bindings, planDigest, version));
-        var flat = ParameterBinder.Flatten(Parameters, values, slots, types, _engine.Binding);
+        var flat = ParameterBinder.Flatten(Parameters, values, slots, types, _binding);
         return (WithBoundScalars(flat, boundScalars, bindings), BoundRelations(bindings));
     }
 

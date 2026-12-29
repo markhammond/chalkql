@@ -107,9 +107,19 @@ public final class SqlRedactor {
    */
   public static Result redact(
       String sql, SqlConformanceEnum conformance, RedactionPolicy policy, Labels labels) {
+    return redact(sql, conformance, chalk.planner.plan.StatementDialect.CHALKQL, policy, labels);
+  }
+
+  /** The same, for text written in {@code dialect}. */
+  public static Result redact(
+      String sql,
+      SqlConformanceEnum conformance,
+      chalk.planner.plan.StatementDialect dialect,
+      RedactionPolicy policy,
+      Labels labels) {
     SqlNode parsed;
     try {
-      parsed = SqlParser.create(sql, SqlConfigs.parser(conformance)).parseStmt();
+      parsed = SqlParser.create(sql, SqlConfigs.parser(conformance, dialect)).parseStmt();
     } catch (Exception | StackOverflowError unparseable) {
       return TokenRedactor.redact(sql, conformance, policy);
     }

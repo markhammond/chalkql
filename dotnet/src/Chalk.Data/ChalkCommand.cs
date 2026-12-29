@@ -125,6 +125,15 @@ public sealed class ChalkCommand : DbCommand
     internal bool OwnsConnection { get; init; }
 
     /// <summary>
+    /// Whether the data source keeps the statement prepared for the next command with its text. Off for one
+    /// whose answer is kept instead, so that it takes no place a caller's own statement would have.
+    /// </summary>
+    internal bool KeepsStatement { get; init; } = true;
+
+    /// <summary>The database the statement may write before a schema, for an endpoint whose clients do; null for none.</summary>
+    internal string? Database { get; init; }
+
+    /// <summary>
     /// Whether the statement this command last prepared or ran is totally ordered, and what leaves its order
     /// open (design 86, D385), when the data source prepares with
     /// <see cref="PrepareOptions.TotalOrdering"/> at <see cref="TotalOrderingPolicy.Report"/> or
@@ -148,6 +157,25 @@ public sealed class ChalkCommand : DbCommand
         try
         {
             await StatementAsync(run).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (run.TimedOut)
+        {
+            throw run.Timeout(e);
+        }
+        catch (ChalkException e)
+        {
+            DataLog.Refused(run.Source.Log, e.Code, e.SqlState);
+            throw;
+        }
+    }
+
+    /// <summary>The statement's parameters, each as the statement uses it, without values for any.</summary>
+    internal async Task<IReadOnlyList<Client.ParameterDescriptor>> DescribeParametersAsync(CancellationToken cancellationToken)
+    {
+        using var run = Start(cancellationToken);
+        try
+        {
+            return (await StatementAsync(run).ConfigureAwait(false)).Statement.Parameters;
         }
         catch (OperationCanceledException e) when (run.TimedOut)
         {
@@ -217,23 +245,36 @@ public sealed class ChalkCommand : DbCommand
         var run = Start(ct);
         try
         {
-            var (statement, key, outcome) = await StatementAsync(run).ConfigureAwait(false);
-            if (behavior.HasFlag(CommandBehavior.SchemaOnly))
-            {
-                return ChalkDataReader.SchemaOnly(this, statement, behavior, run);
-            }
-
+            PreparedQuery statement;
+            StatementOutcome outcome;
             QueryExecution execution;
-            try
+            var again = false;
+            while (true)
             {
-                execution = await RunAsync(statement, run).ConfigureAwait(false);
-            }
-            catch (StalePlanException)
-            {
-                // A table the statement reads changed shape after the cache looked: prepare once more.
-                run.Source.Statements.Drop(key, statement);
-                (statement, key, outcome) = await StatementAsync(run, stale: true).ConfigureAwait(false);
-                execution = await RunAsync(statement, run).ConfigureAwait(false);
+                var epoch = run.Source.Host.Engine.Catalog.Epoch;
+                (statement, var key, outcome) = await StatementAsync(run, again).ConfigureAwait(false);
+                if (behavior.HasFlag(CommandBehavior.SchemaOnly))
+                {
+                    return ChalkDataReader.SchemaOnly(this, statement, behavior, run);
+                }
+
+                try
+                {
+                    execution = await RunAsync(statement, run).ConfigureAwait(false);
+                    break;
+                }
+                catch (StalePlanException)
+                {
+                    if (again && !await run.Source.Host.Engine.MovedPastAsync(epoch, ct).ConfigureAwait(false))
+                    {
+                        throw;
+                    }
+
+                    // A policy changed, or a table the statement reads changed shape, after it was found or
+                    // prepared: prepare it again, once for each such change.
+                    run.Source.Statements.Drop(key, statement);
+                    again = true;
+                }
             }
 
             execution.Activity?.SetTag("chalkql.statement_cache.hit", outcome == StatementOutcome.Held);
@@ -287,19 +328,26 @@ public sealed class ChalkCommand : DbCommand
     private async ValueTask<(PreparedQuery Statement, StatementKey Key, StatementOutcome Outcome)> StatementAsync(
         CommandRun run, bool stale = false)
     {
-        var declared = DeclaredTypes.For(_text, Parameters);
+        var declared = DeclaredTypes.For(_text, Parameters, run.Source.Options.Prepare.Dialect);
         var preparedFor = run.PreparedFor;
-        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.CanonicalHash ?? string.Empty);
+        var key = new StatementKey(_text, DeclaredTypes.Describe(declared), preparedFor?.PlanKey ?? string.Empty, Database);
         var options = run.Source.Options.Prepare;
+        if (Database is not null)
+        {
+            options = options with { Database = Database };
+        }
+
         if (declared is not null)
         {
             options = options with { ParameterTypes = declared };
         }
 
         var text = _text;
-        var (statement, outcome) = await run.Source.Statements
-            .GetAsync(key, token => run.Source.Host.PrepareAsync(text, preparedFor, options, token), run.Token)
-            .ConfigureAwait(false);
+        var (statement, outcome) = KeepsStatement
+            ? await run.Source.Statements
+                .GetAsync(key, token => run.Source.Host.PrepareAsync(text, preparedFor, options, token), run.Token)
+                .ConfigureAwait(false)
+            : (await run.Source.Host.PrepareAsync(text, preparedFor, options, run.Token).ConfigureAwait(false), StatementOutcome.Prepared);
         if (stale && outcome == StatementOutcome.Prepared)
         {
             outcome = StatementOutcome.PreparedAgain;
@@ -376,6 +424,9 @@ internal sealed class CommandRun : IDisposable
         _command = command;
         Connection = connection;
         Source = source;
+
+        // A plan prepared for the values carries them, and is run with no context but for whom it runs; one
+        // prepared for a shape, all of it or the names left open, is run with the values the connection holds.
         (PreparedFor, Context, Request) = connection.Contexts();
         _timeout = timeout;
         _cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -396,7 +447,7 @@ internal sealed class CommandRun : IDisposable
     /// <summary>The context the run binds, or null when the plan carries its values.</summary>
     public RequestContext? Context { get; }
 
-    /// <summary>Whose run it is, when the plan carries its values and may have been prepared for another request; null otherwise.</summary>
+    /// <summary>Whose run it is, when the plan carries its values and may have been made for another's request; null otherwise.</summary>
     public RequestContext? Request { get; }
 
     public CancellationToken Token => _cancel.Token;

@@ -8,6 +8,7 @@ import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.apache.calcite.avatica.util.Quoting;
 import org.apache.calcite.sql.SqlBasicCall;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlCharStringLiteral;
@@ -90,6 +91,10 @@ public final class ReservedWords {
   private static final Pattern NOT_CODE =
       Pattern.compile("'[^']*'|\"[^\"]*\"|--[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
 
+  /** The same where a name in quotes stands between brackets, as in SQL Server's SQL. */
+  private static final Pattern NOT_CODE_IN_BRACKETS =
+      Pattern.compile("\\[(?:[^\\]]|\\]\\])*\\]|" + NOT_CODE.pattern(), Pattern.DOTALL);
+
   private static final Pattern WORD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
   /** Text that ends in the word {@code AS}, but for spaces. */
@@ -144,9 +149,9 @@ public final class ReservedWords {
         if (reserved.isEmpty()) {
           reserved = afterUnit(current, e);
         }
-        String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels) : null;
+        String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels, config.quoting()) : null;
         if (next == null) {
-          throw explained(e, reserved.isEmpty() ? null : reserved.get(0).text());
+          throw explained(e, reserved.isEmpty() ? null : reserved.get(0).text(), config.quoting());
         }
         current = next;
       }
@@ -203,39 +208,41 @@ public final class ReservedWords {
       String text,
       List<Word> reserved,
       Function<String, @Nullable String> names,
-      Set<String> labels) {
+      Set<String> labels,
+      Quoting quoting) {
     for (Word word : reserved) {
       String spelling;
       if (AFTER_AS.matcher(text).region(0, word.start()).find()) {
-        spelling = given(text, word.text());
+        spelling = given(text, word.text(), quoting);
       } else {
         spelling = names.apply(word.text());
         if (spelling == null) {
-          spelling = given(text, word.text());
+          spelling = given(text, word.text(), quoting);
         }
       }
       if (word.text().equals(spelling)) {
         labels.add(spelling);
       }
       if (spelling != null) {
-        return text.substring(0, word.start()) + quote(spelling) + text.substring(word.end());
+        return text.substring(0, word.start()) + quote(spelling, quoting) + text.substring(word.end());
       }
     }
     return null;
   }
 
   /** The word itself where the text gives it as a name after an {@code AS}, or null. */
-  private static @Nullable String given(String text, String word) {
+  private static @Nullable String given(String text, String word, Quoting quoting) {
+    boolean brackets = quoting == Quoting.BRACKET;
     String code =
-        NOT_CODE
+        (brackets ? NOT_CODE_IN_BRACKETS : NOT_CODE)
             .matcher(text)
             .replaceAll(
                 skipped ->
-                    skipped.group().startsWith("\"")
+                    skipped.group().startsWith(brackets ? "[" : "\"")
                         ? Matcher.quoteReplacement(skipped.group())
                         : " ".repeat(skipped.group().length()));
     return !QUERY.contains(word.toUpperCase(Locale.ROOT))
-            && Pattern.compile("(?<![A-Za-z0-9_$])AS\\s+\"?" + word + "(?![A-Za-z0-9_$])", Pattern.CASE_INSENSITIVE)
+            && Pattern.compile("(?<![A-Za-z0-9_$])AS\\s+" + (brackets ? "\\[" : "\"") + "?" + word + "(?![A-Za-z0-9_$])", Pattern.CASE_INSENSITIVE)
                 .matcher(code)
                 .find()
         ? word
@@ -250,6 +257,12 @@ public final class ReservedWords {
    * @return the refusal, or null where there is none
    */
   public static @Nullable String ambiguity(SqlNode node, Function<String, @Nullable String> columns) {
+    return ambiguity(node, columns, Quoting.DOUBLE_QUOTE);
+  }
+
+  /** The same, for a text whose names are quoted as {@code quoting} has it, which the refusal says. */
+  public static @Nullable String ambiguity(
+      SqlNode node, Function<String, @Nullable String> columns, Quoting quoting) {
     String[] found = new String[1];
     node.accept(
         new SqlBasicVisitor<Void>() {
@@ -258,7 +271,7 @@ public final class ReservedWords {
             // Calcite reads an unquoted one-part name such as `user` as the function before it
             // tries the scope's columns, so the column of that name is never what it reads.
             if (found[0] == null && id.names.size() == 1 && !id.isComponentQuoted(0)) {
-              found[0] = refusal(id.names.get(0), id.getParserPosition(), columns);
+              found[0] = refusal(id.names.get(0), id.getParserPosition(), columns, quoting);
             }
             return null;
           }
@@ -272,7 +285,7 @@ public final class ReservedWords {
             if (found[0] == null
                 && call.getOperator().getSyntax() == SqlSyntax.FUNCTION_ID
                 && call.operandCount() == 0) {
-              found[0] = refusal(call.getOperator().getName(), call.getParserPosition(), columns);
+              found[0] = refusal(call.getOperator().getName(), call.getParserPosition(), columns, quoting);
             }
             return found[0] == null ? super.visit(call) : null;
           }
@@ -292,9 +305,15 @@ public final class ReservedWords {
    * @return the refusal, or null where there is none
    */
   public static @Nullable String ambiguousLabel(SqlNode node, Set<String> labels) {
+    return ambiguousLabel(node, labels, Quoting.DOUBLE_QUOTE);
+  }
+
+  /** The same, for a text whose names are quoted as {@code quoting} has it, which the refusal says. */
+  public static @Nullable String ambiguousLabel(
+      SqlNode node, Set<String> labels, Quoting quoting) {
     for (String label : labels) {
       if (NILADIC.contains(label.toUpperCase(Locale.ROOT))) {
-        LabelUses uses = new LabelUses(label);
+        LabelUses uses = new LabelUses(label, quoting);
         node.accept(uses);
         if (uses.refusal != null) {
           return uses.refusal;
@@ -307,17 +326,19 @@ public final class ReservedWords {
   /** Finds a word that SQL reads as a function where a name given after {@code AS} is in scope. */
   private static final class LabelUses extends SqlBasicVisitor<Void> {
     private final String label;
+    private final Quoting quoting;
     private boolean inScope;
     private @Nullable String refusal;
 
-    LabelUses(String label) {
+    LabelUses(String label, Quoting quoting) {
       this.label = label;
+      this.quoting = quoting;
     }
 
     @Override
     public Void visit(SqlIdentifier id) {
       if (inScope && refusal == null && isFunction(id)) {
-        refusal = refusal(label, id.getParserPosition(), "a name given after AS", "name");
+        refusal = refusal(label, id.getParserPosition(), "a name given after AS", "name", quoting);
       }
       return null;
     }
@@ -326,7 +347,7 @@ public final class ReservedWords {
     public Void visit(SqlCall call) {
       if (isFunction(call)) {
         if (inScope && refusal == null) {
-          refusal = refusal(label, call.getParserPosition(), "a name given after AS", "name");
+          refusal = refusal(label, call.getParserPosition(), "a name given after AS", "name", quoting);
         }
         return null;
       }
@@ -410,12 +431,13 @@ public final class ReservedWords {
   }
 
   private static @Nullable String refusal(
-      String word, SqlParserPos pos, Function<String, @Nullable String> columns) {
+      String word, SqlParserPos pos, Function<String, @Nullable String> columns, Quoting quoting) {
     String column = NILADIC.contains(word.toUpperCase(Locale.ROOT)) ? columns.apply(word) : null;
-    return column == null ? null : refusal(column, pos, "a column here", "column");
+    return column == null ? null : refusal(column, pos, "a column here", "column", quoting);
   }
 
-  private static String refusal(String column, SqlParserPos pos, String what, String read) {
+  private static String refusal(
+      String column, SqlParserPos pos, String what, String read, Quoting quoting) {
     String function = column.toUpperCase(Locale.ROOT);
     return "'"
         + column
@@ -427,19 +449,24 @@ public final class ReservedWords {
         + what
         + " and also SQL's "
         + function
-        + ", which is read as the function wherever it is written unquoted: quote it as \""
-        + column
-        + "\" to read the "
+        + ", which is read as the function wherever it is written unquoted: quote it as "
+        + quote(column, quoting)
+        + " to read the "
         + read;
   }
 
   /** The parser's message for {@code e}, naming the reserved word it stopped at, expected tokens cut short. */
   public static SqlParseException explained(SqlParseException e, @Nullable String reserved) {
+    return explained(e, reserved, Quoting.DOUBLE_QUOTE);
+  }
+
+  private static SqlParseException explained(
+      SqlParseException e, @Nullable String reserved, Quoting quoting) {
     String message = shortened(e.getMessage() == null ? "" : e.getMessage());
     if (reserved != null) {
       message =
-          "'" + reserved + "' is a reserved word: to use it as a name, quote it as \"" + reserved
-              + "\". " + message;
+          "'" + reserved + "' is a reserved word: to use it as a name, quote it as "
+              + quote(reserved, quoting) + ". " + message;
     }
     return new SqlParseException(
         message, e.getPos(), e.getExpectedTokenSequences(), e.getTokenImages(), e.getCause());
@@ -447,7 +474,14 @@ public final class ReservedWords {
 
   /** {@code name} as a quoted identifier. */
   public static String quote(String name) {
-    return "\"" + name.replace("\"", "\"\"") + "\"";
+    return quote(name, Quoting.DOUBLE_QUOTE);
+  }
+
+  /** The same, between the quotes a text's own dialect reads: brackets, in SQL Server's. */
+  private static String quote(String name, Quoting quoting) {
+    return quoting == Quoting.BRACKET
+        ? "[" + name.replace("]", "]]") + "]"
+        : "\"" + name.replace("\"", "\"\"") + "\"";
   }
 
   /**

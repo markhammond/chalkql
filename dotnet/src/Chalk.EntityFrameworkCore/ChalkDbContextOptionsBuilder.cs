@@ -15,7 +15,10 @@ public class ChalkDbContextOptionsBuilder(DbContextOptionsBuilder optionsBuilder
     /// </summary>
     public virtual ChalkDbContextOptionsBuilder Context(RequestContext? context) => WithOption(e => e.WithContext(context));
 
-    /// <summary>What each statement is prepared for: by default the context's shape, so principals share a plan.</summary>
+    /// <summary>
+    /// What each statement is prepared for: by default what the data source's
+    /// <see cref="ChalkDataSourceOptions.CanonicalContext"/> says, which is the principal's context itself.
+    /// </summary>
     public virtual ChalkDbContextOptionsBuilder PreparedFor(RequestContext? preparedFor) =>
         WithOption(e => e.WithPreparedFor(preparedFor));
 

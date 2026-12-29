@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Chalk.Catalog;
 using Chalk.Client.Rpc;
+using Google.Protobuf;
 
 namespace Chalk.Client;
 
@@ -352,68 +353,111 @@ public sealed class RequestContext
     };
 
     /// <summary>
-    /// Refuses a plan that carries <paramref name="prepared"/>'s values for a run that is this context's, unless
-    /// they are the same values: the plan gives the rows of whoever it was prepared for. The order of rows is no
-    /// part of a list's or a relation's value, nor is how often a list has one.
+    /// What a statement prepared for <paramref name="canonical"/> is run with for this context: this one's
+    /// values where <paramref name="canonical"/> leaves a name open, and otherwise the ones it was prepared
+    /// with, which are the same values, perhaps in another order.
     /// </summary>
-    /// <param name="prepared">What the plan is prepared for.</param>
-    /// <param name="what">Where the host set it, for the refusal, which names the entry and never its value.</param>
-    internal void EnsureSameValuesAs(RequestContext prepared, string what)
+    /// <param name="canonical">What the plan is prepared for.</param>
+    /// <param name="what">Where the host gave it, for the refusal.</param>
+    /// <param name="advice">What the host can do about one that is refused.</param>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="canonical"/> is not this context in another form: it holds another value, or binds a
+    /// name this one does not, or lacks one. Naming the name and never a value.
+    /// </exception>
+    internal RequestContext BoundFor(RequestContext canonical, string what, string advice)
     {
-        if (ReferenceEquals(this, prepared)
-            || string.Equals(CanonicalHash, prepared.CanonicalHash, StringComparison.Ordinal))
+        if (ReferenceEquals(this, canonical))
         {
-            return;
+            return this;
         }
 
-        var own = ComparableValues();
-        var carried = prepared.ComparableValues();
-        foreach (var entry in own.Keys.Union(carried.Keys).OrderBy(e => e.Name, StringComparer.Ordinal))
+        foreach (var name in Names().Union(canonical.Names(), StringComparer.Ordinal))
         {
-            if (!own.TryGetValue(entry, out var value))
+            if (KindOf(name) is not { } kind)
             {
-                throw Refused($"gives '{entry.Name}', which Context does not bind");
+                throw Changed($"gives '{name}', which the caller's context does not bind");
             }
 
-            if (!carried.TryGetValue(entry, out var other))
+            if (canonical.KindOf(name) is not { } given)
             {
-                throw Refused($"leaves out '{entry.Name}', which Context binds");
+                throw Changed($"leaves out '{name}'");
             }
 
-            if (!string.Equals(value, other, StringComparison.Ordinal))
+            if (kind != given)
             {
-                throw Refused($"gives '{entry.Name}' a value that is not the one in Context");
+                throw Changed($"gives '{name}' as a {given}, and the caller's context has it as a {kind}");
+            }
+
+            if (canonical.IsShape(name))
+            {
+                continue;
+            }
+
+            if (IsShape(name) || !SameValues(name, kind, canonical))
+            {
+                throw Changed($"gives '{name}' values that are not the caller's");
             }
         }
 
-        InvalidOperationException Refused(string how) => new(
-            $"{what} {how}. A plan that carries values gives the rows of the caller it was prepared for, so "
-            + "nothing was run. Set it again whenever Context changes, or set it to null.");
+        // The names left open are all this context's to fill, and the rest is what the plan was made with.
+        return new RequestContext
+        {
+            Scalars = Scalars,
+            ScalarTypes = ScalarTypes,
+            Lists = Filled(Lists, canonical.Lists),
+            Relations = Filled(Relations, canonical.Relations),
+            FoldMaxRows = FoldMaxRows,
+            Purpose = Purpose,
+            Actor = Actor,
+        };
+
+        InvalidOperationException Changed(string how) => new(
+            $"{what} {how}. {advice} Nothing was run.");
+
+        static IReadOnlyDictionary<string, ContextRelation> Filled(
+            IReadOnlyDictionary<string, ContextRelation> own, IReadOnlyDictionary<string, ContextRelation> prepared) =>
+            own.All(o => prepared[o.Key].IsShape || ReferenceEquals(prepared[o.Key], o.Value))
+                ? own
+                : own.ToDictionary(o => o.Key, o => prepared[o.Key].IsShape ? o.Value : prepared[o.Key], StringComparer.Ordinal);
     }
 
-    /// <summary>Each entry's type and value as text: rows in one order, and a list's each once.</summary>
-    private Dictionary<(string Name, ContextRelationKind? Kind), string> ComparableValues()
+    private string? KindOf(string name) =>
+        Scalars.ContainsKey(name) || ScalarTypes.ContainsKey(name) ? "scalar"
+        : Lists.ContainsKey(name) ? "list"
+        : Relations.ContainsKey(name) ? "relation"
+        : null;
+
+    /// <summary>
+    /// Whether <paramref name="other"/> binds <paramref name="name"/> to the same: one value of one type, a list
+    /// of the same members, or a relation of the same rows, each as often, in any order.
+    /// </summary>
+    private bool SameValues(string name, string kind, RequestContext other)
     {
-        var values = new Dictionary<(string Name, ContextRelationKind? Kind), string>();
-        if (ToProto() is not { } bound)
+        switch (kind)
         {
-            return values;
+            case "scalar":
+                return ScalarProto(name).Equals(other.ScalarProto(name));
+            case "list":
+                return ReferenceEquals(Lists[name], other.Lists[name])
+                    || Same(Lists[name], other.Lists[name], ContextRelationKind.List, rows => rows.Distinct(StringComparer.Ordinal));
+            default:
+                return ReferenceEquals(Relations[name], other.Relations[name])
+                    || Same(Relations[name], other.Relations[name], ContextRelationKind.Relation, rows => rows);
         }
 
-        foreach (var scalar in bound.Scalars)
+        bool Same(ContextRelation one, ContextRelation two, ContextRelationKind kindOf, Func<IEnumerable<string>, IEnumerable<string>> counted)
         {
-            values[(scalar.Name, null)] = scalar.ToString();
+            var (first, second) = (one.ToProto(name, kindOf), two.ToProto(name, kindOf));
+            return first.RowType.Equals(second.RowType)
+                && counted(first.Rows.Select(r => r.ToString())).Order(StringComparer.Ordinal)
+                    .SequenceEqual(counted(second.Rows.Select(r => r.ToString())).Order(StringComparer.Ordinal), StringComparer.Ordinal);
         }
-
-        foreach (var relation in bound.Relations)
-        {
-            var rows = relation.Rows.Select(r => r.ToString());
-            rows = relation.Kind == ContextRelationKind.List ? rows.Distinct(StringComparer.Ordinal) : rows;
-            values[(relation.Name, relation.Kind)] = string.Join('\n', rows.Order(StringComparer.Ordinal).Prepend(relation.RowType.ToString()));
-        }
-
-        return values;
     }
+
+    private Chalk.Ir.Expr ScalarProto(string name) =>
+        ScalarTypes.TryGetValue(name, out var declared)
+            ? Literal(Scalars[name], declared, $"Context scalar '{name}'")
+            : ContextValues.ToLiteral(Scalars[name], $"context scalar '{name}'");
 
     private void RefuseShapeOnly(string name)
     {
@@ -634,6 +678,17 @@ public sealed class RequestContext
     public string CanonicalHash => _hash ??= ComputeHash();
 
     private string? _hash;
+
+    /// <summary>
+    /// What tells one plan's context from another's in a cache asked at every run: equal where
+    /// <see cref="CanonicalHash"/> is, and made from the wire form's bytes rather than its text, which takes a
+    /// quarter of the time for a long list. A context made anew for each request pays for it each time.
+    /// </summary>
+    internal string PlanKey => _planKey ??= ToProto() is { } message
+        ? Convert.ToHexStringLower(SHA256.HashData(message.ToByteArray()).AsSpan(0, 16))
+        : "empty";
+
+    private string? _planKey;
 
     /// <summary>
     /// A content hash of the values this context binds for <paramref name="names"/> alone, as 32

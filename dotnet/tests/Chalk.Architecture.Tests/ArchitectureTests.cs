@@ -6,6 +6,8 @@ using CatalogContext = Chalk.Catalog.CatalogContext;
 using Chalk.Client;
 using Chalk.Data;
 using Chalk.EntityFrameworkCore;
+using Chalk.Sessions;
+using Chalk.Tds;
 using Chalk.Entitlements;
 using Chalk.Entitlements.Tenancy;
 using Chalk.Incremental;
@@ -36,6 +38,15 @@ public sealed class ArchitectureTests
         typeof(ViewCursor).Assembly,           // Chalk.Incremental
         typeof(ChalkDataSource).Assembly,      // Chalk.Data
         typeof(ChalkOptionsExtension).Assembly, // Chalk.EntityFrameworkCore
+        typeof(ChalkSessions).Assembly,        // Chalk.Sessions
+        typeof(ChalkTdsOptions).Assembly,      // Chalk.Tds
+    ];
+
+    /// <summary>The assemblies the <c>ChalkQL</c> package carries.</summary>
+    private static readonly string[] ChalkQLPackage =
+    [
+        "Chalk.Ir", "Chalk.Catalog", "Chalk.Sources.Abstractions", "Chalk.Execution", "Chalk.Client",
+        "Chalk.Entitlements", "Chalk.Entitlements.Tenancy", "Chalk.Incremental", "Chalk.Data",
     ];
 
     private static Assembly ExecutionAssembly =>
@@ -190,6 +201,57 @@ public sealed class ArchitectureTests
             .ToArray();
 
         Assert.True(offenders.Length == 0, "EF Core is referenced by " + string.Join(", ", offenders));
+    }
+
+    /// <summary>
+    /// ASP.NET Core is a dependency of <c>ChalkQL.Tds</c> alone. No assembly in the <c>ChalkQL</c> package
+    /// references it, so a host that serves no endpoint does not load it.
+    /// </summary>
+    [Fact]
+    public void The_ChalkQL_package_takes_no_ASP_NET_Core_dependency()
+    {
+        var offenders = ClientAssemblies
+            .Where(a => ChalkQLPackage.Contains(a.GetName().Name))
+            .SelectMany(a => a.GetReferencedAssemblies()
+                .Where(r => r.Name!.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal))
+                .Select(r => $"{a.GetName().Name} references {r.Name}"))
+            .ToArray();
+
+        Assert.True(ChalkQLPackage.All(name => ClientAssemblies.Any(a => a.GetName().Name == name)), "an assembly of the ChalkQL package is not loaded here");
+        Assert.True(offenders.Length == 0, string.Join("; ", offenders));
+    }
+
+    /// <summary>
+    /// Sessions know nothing of any protocol, nor of the engine: connection keys and sign-ins are the same
+    /// whichever endpoint asks. They reference no other assembly of ours.
+    /// </summary>
+    [Fact]
+    public void Sessions_reference_no_other_assembly_of_ours() =>
+        Assert.Empty(Ours(typeof(ChalkSessions).Assembly));
+
+    /// <summary>
+    /// The SQL Server protocol endpoint is built on the ADO.NET provider and what is below it: the client, the
+    /// entitlement wrapper, the catalog, the IR and the sources' contract. Not the executor, not the
+    /// incremental views, not a source.
+    /// </summary>
+    [Fact]
+    public void The_sql_server_protocol_endpoint_references_only_the_ado_net_provider_and_what_is_below_it()
+    {
+        var assembly = typeof(ChalkTdsOptions).Assembly;
+
+        Assert.Empty(
+            Ours(assembly)
+                .Except(
+                    [
+                        "Chalk.Catalog",
+                        "Chalk.Client",
+                        "Chalk.Data",
+                        "Chalk.Entitlements",
+                        "Chalk.Ir",
+                        "Chalk.Sessions",
+                        "Chalk.Sources.Abstractions",
+                    ],
+                    StringComparer.Ordinal));
     }
 
     /// <summary><c>Chalk.Ir</c> depends on the protobuf runtime and nothing else of ours.</summary>
@@ -424,6 +486,8 @@ public sealed class ArchitectureTests
     [InlineData("Chalk.Entitlements")]
     [InlineData("Chalk.Incremental")]
     [InlineData("Chalk.Data")]
+    [InlineData("Chalk.Sessions")]
+    [InlineData("Chalk.Tds")]
     public void Public_types_are_sealed_or_abstract(string assemblyName)
     {
         var assembly = ClientAssemblies.Single(a => a.GetName().Name == assemblyName);

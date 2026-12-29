@@ -1,0 +1,258 @@
+#nullable enable
+Chalk.Sessions.ChalkSessionExtensions
+Chalk.Sessions.ChalkSessionOptions
+Chalk.Sessions.ChalkSessionOptions.ChalkSessionOptions() -> void
+Chalk.Sessions.ChalkSessionOptions.CheckAddress.get -> bool
+Chalk.Sessions.ChalkSessionOptions.CheckAddress.init -> void
+Chalk.Sessions.ChalkSessionOptions.Environment.get -> string!
+Chalk.Sessions.ChalkSessionOptions.Environment.init -> void
+Chalk.Sessions.ChalkSessionOptions.IPv4PrefixLength.get -> int
+Chalk.Sessions.ChalkSessionOptions.IPv4PrefixLength.init -> void
+Chalk.Sessions.ChalkSessionOptions.IPv6PrefixLength.get -> int
+Chalk.Sessions.ChalkSessionOptions.IPv6PrefixLength.init -> void
+Chalk.Sessions.ChalkSessionOptions.KeyLifetime.get -> System.TimeSpan
+Chalk.Sessions.ChalkSessionOptions.KeyLifetime.init -> void
+Chalk.Sessions.ChalkSessionOptions.KeyStore.get -> Chalk.Sessions.IConnectionKeyStore?
+Chalk.Sessions.ChalkSessionOptions.KeyStore.init -> void
+Chalk.Sessions.ChalkSessionOptions.MaxKeysPerSubject.get -> int
+Chalk.Sessions.ChalkSessionOptions.MaxKeysPerSubject.init -> void
+Chalk.Sessions.ChalkSessionOptions.MaxSignInAge.get -> System.TimeSpan?
+Chalk.Sessions.ChalkSessionOptions.MaxSignInAge.init -> void
+Chalk.Sessions.ChalkSessionOptions.RequiredAcr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Sessions.ChalkSessionOptions.RequiredAcr.init -> void
+Chalk.Sessions.ChalkSessionOptions.RequiredAmr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Sessions.ChalkSessionOptions.RequiredAmr.init -> void
+Chalk.Sessions.ChalkSessionOptions.SessionLifetime.get -> System.TimeSpan
+Chalk.Sessions.ChalkSessionOptions.SessionLifetime.init -> void
+Chalk.Sessions.ChalkSessionOptions.SignInStore.get -> Chalk.Sessions.ISignInStore?
+Chalk.Sessions.ChalkSessionOptions.SignInStore.init -> void
+Chalk.Sessions.ChalkSessionOptions.SignInUrl.get -> System.Uri!
+Chalk.Sessions.ChalkSessionOptions.SignInUrl.init -> void
+Chalk.Sessions.ChalkSessions
+Chalk.Sessions.ChalkSessions.CreateKeyAsync(string! subject, string! userName, string! label, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.Sessions.CreatedConnectionKey!>!
+Chalk.Sessions.ChalkSessions.EndSignInAsync(string! subject, string! signInId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Chalk.Sessions.ChalkSessions.ListKeysAsync(string! subject, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.ConnectionKeyRecord!>!>!
+Chalk.Sessions.ChalkSessions.ListSignInsAsync(string! subject, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.SignInRecord!>!>!
+Chalk.Sessions.ChalkSessions.Options.get -> Chalk.Sessions.ChalkSessionOptions!
+Chalk.Sessions.ChalkSessions.RevokeKeyAsync(string! subject, string! keyId, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
+Chalk.Sessions.ChalkSessions.SignInAsync(Chalk.Sessions.SignInGrant! grant, System.Net.IPAddress? address, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Chalk.Sessions.ChalkSignIn!>!
+Chalk.Sessions.ChalkSessions.SignOutAsync(string! subject, System.Net.IPAddress! address, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int>!
+Chalk.Sessions.ChalkSignIn
+Chalk.Sessions.ChalkSignIn.Accepted.get -> bool
+Chalk.Sessions.ChalkSignIn.Accepted.init -> void
+Chalk.Sessions.ChalkSignIn.ChalkSignIn() -> void
+Chalk.Sessions.ChalkSignIn.Refusal.get -> string?
+Chalk.Sessions.ChalkSignIn.Refusal.init -> void
+Chalk.Sessions.ChalkSignIn.Session.get -> Chalk.Sessions.SignInRecord?
+Chalk.Sessions.ChalkSignIn.Session.init -> void
+Chalk.Sessions.ConnectionAttempt
+Chalk.Sessions.ConnectionAttempt.Address.get -> System.Net.IPAddress?
+Chalk.Sessions.ConnectionAttempt.Address.init -> void
+Chalk.Sessions.ConnectionAttempt.Application.get -> string?
+Chalk.Sessions.ConnectionAttempt.Application.init -> void
+Chalk.Sessions.ConnectionAttempt.ConnectionAttempt() -> void
+Chalk.Sessions.ConnectionAttempt.Credential.get -> Chalk.Sessions.ConnectionCredential!
+Chalk.Sessions.ConnectionAttempt.Credential.init -> void
+Chalk.Sessions.ConnectionAttempt.Database.get -> string!
+Chalk.Sessions.ConnectionAttempt.Database.init -> void
+Chalk.Sessions.ConnectionAttempt.Environment.get -> string!
+Chalk.Sessions.ConnectionAttempt.Environment.init -> void
+Chalk.Sessions.ConnectionAttempt.ServerName.get -> string?
+Chalk.Sessions.ConnectionAttempt.ServerName.init -> void
+Chalk.Sessions.ConnectionAttempt.Services.get -> System.IServiceProvider!
+Chalk.Sessions.ConnectionAttempt.Services.init -> void
+Chalk.Sessions.ConnectionAttempt.TlsServerName.get -> string?
+Chalk.Sessions.ConnectionAttempt.TlsServerName.init -> void
+Chalk.Sessions.ConnectionAuthentication
+Chalk.Sessions.ConnectionAuthentication.ConnectionAuthentication() -> void
+Chalk.Sessions.ConnectionAuthentication.FailureWindow.get -> System.TimeSpan
+Chalk.Sessions.ConnectionAuthentication.FailureWindow.init -> void
+Chalk.Sessions.ConnectionAuthentication.Identify.get -> System.Collections.Generic.IReadOnlyList<Chalk.Sessions.IIdentityModule!>!
+Chalk.Sessions.ConnectionAuthentication.Identify.init -> void
+Chalk.Sessions.ConnectionAuthentication.IdentityAlone.get -> bool
+Chalk.Sessions.ConnectionAuthentication.IdentityAlone.init -> void
+Chalk.Sessions.ConnectionAuthentication.MaxFailures.get -> int
+Chalk.Sessions.ConnectionAuthentication.MaxFailures.init -> void
+Chalk.Sessions.ConnectionAuthentication.Require.get -> System.Collections.Generic.IReadOnlyList<Chalk.Sessions.IConnectionRequirement!>!
+Chalk.Sessions.ConnectionAuthentication.Require.init -> void
+Chalk.Sessions.ConnectionCredential
+Chalk.Sessions.ConnectionIdentity
+Chalk.Sessions.ConnectionIdentity.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Chalk.Sessions.ConnectionIdentity.Attributes.init -> void
+Chalk.Sessions.ConnectionIdentity.By.get -> string?
+Chalk.Sessions.ConnectionIdentity.By.init -> void
+Chalk.Sessions.ConnectionIdentity.ConnectionIdentity() -> void
+Chalk.Sessions.ConnectionIdentity.LetIn.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>?
+Chalk.Sessions.ConnectionIdentity.LetIn.init -> void
+Chalk.Sessions.ConnectionIdentity.StillGood.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<string?>>?
+Chalk.Sessions.ConnectionIdentity.StillGood.init -> void
+Chalk.Sessions.ConnectionIdentity.Subject.get -> string!
+Chalk.Sessions.ConnectionIdentity.Subject.init -> void
+Chalk.Sessions.ConnectionIdentity.UserName.get -> string!
+Chalk.Sessions.ConnectionIdentity.UserName.init -> void
+Chalk.Sessions.ConnectionKeyModule
+Chalk.Sessions.ConnectionKeyModule.ConnectionKeyModule() -> void
+Chalk.Sessions.ConnectionKeyModule.IdentifyAsync(Chalk.Sessions.ConnectionAttempt! attempt, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.IdentityDecision!>
+Chalk.Sessions.ConnectionKeyModule.Name.get -> string!
+Chalk.Sessions.ConnectionKeyRecord
+Chalk.Sessions.ConnectionKeyRecord.<Clone>$() -> Chalk.Sessions.ConnectionKeyRecord!
+Chalk.Sessions.ConnectionKeyRecord.ConnectionKeyRecord() -> void
+Chalk.Sessions.ConnectionKeyRecord.Created.get -> System.DateTimeOffset
+Chalk.Sessions.ConnectionKeyRecord.Created.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Environment.get -> string!
+Chalk.Sessions.ConnectionKeyRecord.Environment.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Equals(Chalk.Sessions.ConnectionKeyRecord? other) -> bool
+Chalk.Sessions.ConnectionKeyRecord.Expires.get -> System.DateTimeOffset
+Chalk.Sessions.ConnectionKeyRecord.Expires.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Hash.get -> System.ReadOnlyMemory<byte>
+Chalk.Sessions.ConnectionKeyRecord.Hash.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Id.get -> string!
+Chalk.Sessions.ConnectionKeyRecord.Id.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Label.get -> string!
+Chalk.Sessions.ConnectionKeyRecord.Label.init -> void
+Chalk.Sessions.ConnectionKeyRecord.LastUsed.get -> System.DateTimeOffset?
+Chalk.Sessions.ConnectionKeyRecord.LastUsed.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Revoked.get -> System.DateTimeOffset?
+Chalk.Sessions.ConnectionKeyRecord.Revoked.init -> void
+Chalk.Sessions.ConnectionKeyRecord.Subject.get -> string!
+Chalk.Sessions.ConnectionKeyRecord.Subject.init -> void
+Chalk.Sessions.ConnectionKeyRecord.UserName.get -> string!
+Chalk.Sessions.ConnectionKeyRecord.UserName.init -> void
+Chalk.Sessions.CreatedConnectionKey
+Chalk.Sessions.CreatedConnectionKey.CreatedConnectionKey() -> void
+Chalk.Sessions.CreatedConnectionKey.Key.get -> string!
+Chalk.Sessions.CreatedConnectionKey.Key.init -> void
+Chalk.Sessions.CreatedConnectionKey.Record.get -> Chalk.Sessions.ConnectionKeyRecord!
+Chalk.Sessions.CreatedConnectionKey.Record.init -> void
+Chalk.Sessions.IConnectionKeyStore
+Chalk.Sessions.IConnectionKeyStore.AddAsync(Chalk.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.IConnectionKeyStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.ConnectionKeyRecord?>
+Chalk.Sessions.IConnectionKeyStore.FindByHashAsync(System.ReadOnlyMemory<byte> hash, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.ConnectionKeyRecord?>
+Chalk.Sessions.IConnectionKeyStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.ConnectionKeyRecord!>!>
+Chalk.Sessions.IConnectionKeyStore.UpdateAsync(Chalk.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.IConnectionRequirement
+Chalk.Sessions.IConnectionRequirement.CheckAsync(Chalk.Sessions.RequirementRequest! request, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.RequirementDecision!>
+Chalk.Sessions.IConnectionRequirement.Name.get -> string!
+Chalk.Sessions.IIdentityModule
+Chalk.Sessions.IIdentityModule.IdentifyAsync(Chalk.Sessions.ConnectionAttempt! attempt, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.IdentityDecision!>
+Chalk.Sessions.IIdentityModule.Name.get -> string!
+Chalk.Sessions.ISignInStore
+Chalk.Sessions.ISignInStore.AddAsync(Chalk.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.ISignInStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.SignInRecord?>
+Chalk.Sessions.ISignInStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.SignInRecord!>!>
+Chalk.Sessions.ISignInStore.UpdateAsync(Chalk.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.IdentityDecision
+Chalk.Sessions.IdentityDecision.Identity.get -> Chalk.Sessions.ConnectionIdentity?
+Chalk.Sessions.IdentityDecision.Message.get -> string?
+Chalk.Sessions.IdentityDecision.Reason.get -> string?
+Chalk.Sessions.InMemoryConnectionKeyStore
+Chalk.Sessions.InMemoryConnectionKeyStore.AddAsync(Chalk.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.InMemoryConnectionKeyStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.ConnectionKeyRecord?>
+Chalk.Sessions.InMemoryConnectionKeyStore.FindByHashAsync(System.ReadOnlyMemory<byte> hash, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.ConnectionKeyRecord?>
+Chalk.Sessions.InMemoryConnectionKeyStore.InMemoryConnectionKeyStore() -> void
+Chalk.Sessions.InMemoryConnectionKeyStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.ConnectionKeyRecord!>!>
+Chalk.Sessions.InMemoryConnectionKeyStore.UpdateAsync(Chalk.Sessions.ConnectionKeyRecord! key, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.InMemorySignInStore
+Chalk.Sessions.InMemorySignInStore.AddAsync(Chalk.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.InMemorySignInStore.FindAsync(string! id, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.SignInRecord?>
+Chalk.Sessions.InMemorySignInStore.InMemorySignInStore() -> void
+Chalk.Sessions.InMemorySignInStore.ListAsync(string! subject, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<Chalk.Sessions.SignInRecord!>!>
+Chalk.Sessions.InMemorySignInStore.UpdateAsync(Chalk.Sessions.SignInRecord! signIn, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask
+Chalk.Sessions.LiveSignInRequirement
+Chalk.Sessions.LiveSignInRequirement.CheckAsync(Chalk.Sessions.RequirementRequest! request, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.RequirementDecision!>
+Chalk.Sessions.LiveSignInRequirement.LiveSignInRequirement() -> void
+Chalk.Sessions.LiveSignInRequirement.Name.get -> string!
+Chalk.Sessions.NegotiateCredential
+Chalk.Sessions.NegotiateCredential.Finish(System.ReadOnlyMemory<byte> last) -> void
+Chalk.Sessions.NegotiateCredential.Token.get -> System.ReadOnlyMemory<byte>
+Chalk.Sessions.PasswordCredential
+Chalk.Sessions.PasswordCredential.PasswordCredential(string! userName, string! secret) -> void
+Chalk.Sessions.PasswordCredential.Secret.get -> string!
+Chalk.Sessions.PasswordCredential.UserName.get -> string!
+Chalk.Sessions.ProxyProtocolExtensions
+Chalk.Sessions.RequirementDecision
+Chalk.Sessions.RequirementDecision.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>?
+Chalk.Sessions.RequirementDecision.Reason.get -> string?
+Chalk.Sessions.RequirementDecision.Refusal.get -> string?
+Chalk.Sessions.RequirementRequest
+Chalk.Sessions.RequirementRequest.Address.get -> System.Net.IPAddress?
+Chalk.Sessions.RequirementRequest.Address.init -> void
+Chalk.Sessions.RequirementRequest.Again.get -> bool
+Chalk.Sessions.RequirementRequest.Again.init -> void
+Chalk.Sessions.RequirementRequest.Environment.get -> string!
+Chalk.Sessions.RequirementRequest.Environment.init -> void
+Chalk.Sessions.RequirementRequest.Identity.get -> Chalk.Sessions.ConnectionIdentity!
+Chalk.Sessions.RequirementRequest.Identity.init -> void
+Chalk.Sessions.RequirementRequest.RequirementRequest() -> void
+Chalk.Sessions.RequirementRequest.Services.get -> System.IServiceProvider!
+Chalk.Sessions.RequirementRequest.Services.init -> void
+Chalk.Sessions.SignInGrant
+Chalk.Sessions.SignInGrant.Acr.get -> string?
+Chalk.Sessions.SignInGrant.Acr.init -> void
+Chalk.Sessions.SignInGrant.Amr.get -> System.Collections.Generic.IReadOnlyList<string!>!
+Chalk.Sessions.SignInGrant.Amr.init -> void
+Chalk.Sessions.SignInGrant.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Chalk.Sessions.SignInGrant.Attributes.init -> void
+Chalk.Sessions.SignInGrant.AuthTime.get -> System.DateTimeOffset?
+Chalk.Sessions.SignInGrant.AuthTime.init -> void
+Chalk.Sessions.SignInGrant.SignInGrant() -> void
+Chalk.Sessions.SignInGrant.Subject.get -> string!
+Chalk.Sessions.SignInGrant.Subject.init -> void
+Chalk.Sessions.SignInGrant.UserName.get -> string!
+Chalk.Sessions.SignInGrant.UserName.init -> void
+Chalk.Sessions.SignInRecord
+Chalk.Sessions.SignInRecord.<Clone>$() -> Chalk.Sessions.SignInRecord!
+Chalk.Sessions.SignInRecord.Address.get -> string!
+Chalk.Sessions.SignInRecord.Address.init -> void
+Chalk.Sessions.SignInRecord.Attributes.get -> System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>!
+Chalk.Sessions.SignInRecord.Attributes.init -> void
+Chalk.Sessions.SignInRecord.Ended.get -> System.DateTimeOffset?
+Chalk.Sessions.SignInRecord.Ended.init -> void
+Chalk.Sessions.SignInRecord.Environment.get -> string!
+Chalk.Sessions.SignInRecord.Environment.init -> void
+Chalk.Sessions.SignInRecord.Equals(Chalk.Sessions.SignInRecord? other) -> bool
+Chalk.Sessions.SignInRecord.Expires.get -> System.DateTimeOffset
+Chalk.Sessions.SignInRecord.Expires.init -> void
+Chalk.Sessions.SignInRecord.Id.get -> string!
+Chalk.Sessions.SignInRecord.Id.init -> void
+Chalk.Sessions.SignInRecord.SignInRecord() -> void
+Chalk.Sessions.SignInRecord.SignedIn.get -> System.DateTimeOffset
+Chalk.Sessions.SignInRecord.SignedIn.init -> void
+Chalk.Sessions.SignInRecord.Subject.get -> string!
+Chalk.Sessions.SignInRecord.Subject.init -> void
+Chalk.Sessions.SignInRecord.UserName.get -> string!
+Chalk.Sessions.SignInRecord.UserName.init -> void
+Chalk.Sessions.WindowsAccount
+Chalk.Sessions.WindowsAccount.Domain.get -> string!
+Chalk.Sessions.WindowsAccount.Domain.init -> void
+Chalk.Sessions.WindowsAccount.Name.get -> string!
+Chalk.Sessions.WindowsAccount.Name.init -> void
+Chalk.Sessions.WindowsAccount.User.get -> string!
+Chalk.Sessions.WindowsAccount.User.init -> void
+Chalk.Sessions.WindowsAccount.WindowsAccount() -> void
+[CHALK004]Chalk.Sessions.WindowsSignInModule
+[CHALK004]Chalk.Sessions.WindowsSignInModule.IdentifyAsync(Chalk.Sessions.ConnectionAttempt! attempt, System.Threading.CancellationToken ct) -> System.Threading.Tasks.ValueTask<Chalk.Sessions.IdentityDecision!>
+[CHALK004]Chalk.Sessions.WindowsSignInModule.Name.get -> string!
+[CHALK004]Chalk.Sessions.WindowsSignInModule.SubjectFor.get -> System.Func<Chalk.Sessions.WindowsAccount!, string?>!
+[CHALK004]Chalk.Sessions.WindowsSignInModule.SubjectFor.init -> void
+[CHALK004]Chalk.Sessions.WindowsSignInModule.WindowsSignInModule() -> void
+override Chalk.Sessions.ConnectionKeyRecord.Equals(object? obj) -> bool
+override Chalk.Sessions.ConnectionKeyRecord.GetHashCode() -> int
+override Chalk.Sessions.ConnectionKeyRecord.ToString() -> string!
+override Chalk.Sessions.CreatedConnectionKey.ToString() -> string!
+override Chalk.Sessions.NegotiateCredential.ToString() -> string!
+override Chalk.Sessions.PasswordCredential.ToString() -> string!
+override Chalk.Sessions.SignInRecord.Equals(object? obj) -> bool
+override Chalk.Sessions.SignInRecord.GetHashCode() -> int
+override Chalk.Sessions.SignInRecord.ToString() -> string!
+static Chalk.Sessions.ChalkSessionExtensions.AddChalkSessions(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Chalk.Sessions.ChalkSessionOptions! options) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Chalk.Sessions.ConnectionKeyRecord.operator !=(Chalk.Sessions.ConnectionKeyRecord? left, Chalk.Sessions.ConnectionKeyRecord? right) -> bool
+static Chalk.Sessions.ConnectionKeyRecord.operator ==(Chalk.Sessions.ConnectionKeyRecord? left, Chalk.Sessions.ConnectionKeyRecord? right) -> bool
+static Chalk.Sessions.IdentityDecision.Is(Chalk.Sessions.ConnectionIdentity! identity) -> Chalk.Sessions.IdentityDecision!
+static Chalk.Sessions.IdentityDecision.NotMine.get -> Chalk.Sessions.IdentityDecision!
+static Chalk.Sessions.IdentityDecision.Refuse(string! message, string! reason) -> Chalk.Sessions.IdentityDecision!
+static Chalk.Sessions.ProxyProtocolExtensions.UseProxyProtocol(this Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions! listen, params System.Collections.Generic.IReadOnlyList<System.Net.IPNetwork>! balancers) -> Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions!
+static Chalk.Sessions.RequirementDecision.Met(System.Collections.Generic.IReadOnlyDictionary<string!, System.Collections.Generic.IReadOnlyList<string!>!>? attributes = null) -> Chalk.Sessions.RequirementDecision!
+static Chalk.Sessions.RequirementDecision.NotMet(string! refusal, string! reason) -> Chalk.Sessions.RequirementDecision!
+static Chalk.Sessions.SignInRecord.operator !=(Chalk.Sessions.SignInRecord? left, Chalk.Sessions.SignInRecord? right) -> bool
+static Chalk.Sessions.SignInRecord.operator ==(Chalk.Sessions.SignInRecord? left, Chalk.Sessions.SignInRecord? right) -> bool

@@ -82,6 +82,18 @@ public static class PlanValidator
                 RefuseComposite(type, $"plan.parameter_types[{i}]", "a parameter's type");
             }
 
+            for (var i = 0; i < plan.SetPatternParameters.Count; i++)
+            {
+                var index = plan.SetPatternParameters[i];
+                if (index >= plan.ParameterTypes.Count || (i > 0 && index <= plan.SetPatternParameters[i - 1]))
+                {
+                    throw Invalid(
+                        "I-IR-3",
+                        $"plan.set_pattern_parameters[{i}]",
+                        $"{index} is not a parameter of the plan's {plan.ParameterTypes.Count}, or not after the one before it");
+                }
+            }
+
             // The subtrees the plan shares, each once and before the root, so that a use is checked
             // against what it names; a shared plan names only the ones listed before it (D338).
             for (var i = 0; i < plan.Shared.Count; i++)

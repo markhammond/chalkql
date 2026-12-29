@@ -30,6 +30,11 @@ message Plan {
   // SharedRef that names it (design 63 §2). A shared plan may name only shared plans listed before
   // it. Empty in a plan that repeats nothing, which is byte-identical to one from before the field.
   repeated SharedPlan shared = 8;
+  // The parameters, by DynamicParam.index and ascending, that a statement in SQL Server's SQL makes its
+  // LIKE patterns of. There [ begins a set of characters, which this plan's LIKE does not have, so an
+  // executor refuses a value of one that holds [ when it is bound. Empty for a statement in ChalkQL's own
+  // SQL, where [ is a character like any other.
+  repeated uint32 set_pattern_parameters = 9;
 }
 
 // One subtree the plan uses more than once.

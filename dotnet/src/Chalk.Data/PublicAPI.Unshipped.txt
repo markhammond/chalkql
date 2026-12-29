@@ -49,6 +49,8 @@ Chalk.Data.ChalkDataSource.OpenConnectionAsync(System.Threading.CancellationToke
 Chalk.Data.ChalkDataSourceExtensions
 Chalk.Data.ChalkDataSourceOptions
 Chalk.Data.ChalkDataSourceOptions.<Clone>$() -> Chalk.Data.ChalkDataSourceOptions!
+Chalk.Data.ChalkDataSourceOptions.CanonicalContext.get -> System.Func<Chalk.Client.RequestContext!, Chalk.Client.RequestContext!>?
+Chalk.Data.ChalkDataSourceOptions.CanonicalContext.init -> void
 Chalk.Data.ChalkDataSourceOptions.ChalkDataSourceOptions() -> void
 Chalk.Data.ChalkDataSourceOptions.Equals(Chalk.Data.ChalkDataSourceOptions? other) -> bool
 Chalk.Data.ChalkDataSourceOptions.Prepare.get -> Chalk.Client.PrepareOptions!

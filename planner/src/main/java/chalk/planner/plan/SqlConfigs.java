@@ -133,6 +133,24 @@ public final class SqlConfigs {
   }
 
   /**
+   * The parser for a statement, in the dialect its request says it is written in. For {@link
+   * StatementDialect#SQL_SERVER} that is {@link Lex#SQL_SERVER}, where square brackets quote and names
+   * keep their case and match in any, with {@link SqlServerParser} for {@code TOP}: the one exception
+   * to D15's pinned quoting, and only the statement's. Whatever else is parsed for a request is
+   * parsed by {@link #parser(SqlConformanceEnum)}.
+   */
+  public static SqlParser.Config parser(SqlConformanceEnum conformance, StatementDialect dialect) {
+    return switch (dialect) {
+      case CHALKQL -> parser(conformance);
+      case SQL_SERVER ->
+          SqlParser.config()
+              .withLex(Lex.SQL_SERVER)
+              .withConformance(conformance)
+              .withParserFactory(SqlServerParser.FACTORY);
+    };
+  }
+
+  /**
    * {@link NullCollation#HIGH} means ASC sorts NULLs last and DESC sorts them first, which is what
    * the catalog's declared collations say, so a plain {@code ORDER BY ts} can be satisfied by the
    * declared order rather than needing a sort.

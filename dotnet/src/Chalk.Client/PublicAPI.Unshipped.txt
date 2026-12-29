@@ -1,4 +1,5 @@
 #nullable enable
+Chalk.Client.RefreshBuilder.Entitle(Chalk.Sources.IRefreshTarget! table, Chalk.Entitlements.TableEntitlementDescriptor! policy) -> Chalk.Client.RefreshBuilder!
 abstract Chalk.Client.BindingConverter.ValueType.get -> System.Type!
 abstract Chalk.Client.BindingConverter<T>.TryConvert(T value, Chalk.Catalog.ChalkType target, out object? converted) -> bool
 const Chalk.Client.PlanErrorKinds.EpochMismatch = "EpochMismatch" -> string!
@@ -1857,3 +1858,12 @@ const Chalk.Client.Rpc.ParameterHint.TypeFieldNumber = 4 -> int
 ~Chalk.Client.Rpc.ParameterHint.Type.set -> void
 Chalk.Client.PrepareOptions.PlanCacheSize.get -> int
 Chalk.Client.PrepareOptions.PlanCacheSize.init -> void
+const Chalk.Client.Rpc.PlannerOptions.StatementDatabaseFieldNumber = 15 -> int
+const Chalk.Client.Rpc.PlannerOptions.StatementDialectFieldNumber = 14 -> int
+~Chalk.Client.Rpc.PlannerOptions.StatementDatabase.get -> string
+~Chalk.Client.Rpc.PlannerOptions.StatementDatabase.set -> void
+~Chalk.Client.Rpc.PlannerOptions.StatementDialect.get -> string
+~Chalk.Client.Rpc.PlannerOptions.StatementDialect.set -> void
+const Chalk.Client.Rpc.RedactSqlRequest.StatementDialectFieldNumber = 6 -> int
+~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.get -> string
+~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.set -> void

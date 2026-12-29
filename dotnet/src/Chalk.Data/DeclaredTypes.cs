@@ -16,7 +16,7 @@ namespace Chalk.Data;
 internal static class DeclaredTypes
 {
     /// <summary>The declaration for <paramref name="sql"/> with these parameters, or null for none.</summary>
-    public static IReadOnlyList<ChalkType>? For(string sql, ChalkParameterCollection parameters)
+    public static IReadOnlyList<ChalkType>? For(string sql, ChalkParameterCollection parameters, StatementDialect dialect)
     {
         if (parameters.Count == 0)
         {
@@ -34,7 +34,7 @@ internal static class DeclaredTypes
             return null;
         }
 
-        var rewriter = ParameterRewriter.Parse(sql);
+        var rewriter = ParameterRewriter.Parse(sql, dialect);
         if (rewriter.Style == ParameterStyle.None)
         {
             return null;

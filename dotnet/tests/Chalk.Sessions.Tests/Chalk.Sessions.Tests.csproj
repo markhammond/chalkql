@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Chalk.Sessions.Tests</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The Windows sign-in module is experimental, and these are its tests. -->
+    <NoWarn>$(NoWarn);CHALK004</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    Sessions on their own: connection keys, sign-ins, and a connection's login as any endpoint asks for
+    it, with stores in memory and a clock the tests move. No engine, no planner, no protocol and no port.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Chalk.Sessions/Chalk.Sessions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/Kerberos*.cs" Link="Shared/%(Filename).cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+</Project>

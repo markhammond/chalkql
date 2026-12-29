@@ -10,6 +10,7 @@ import chalk.planner.ir.RelToIr;
 import chalk.planner.plan.JoinPolicy;
 import chalk.planner.plan.PlannerPipeline;
 import chalk.planner.plan.PushdownPolicy;
+import chalk.planner.plan.StatementDialect;
 import chalk.planner.types.TypeMapper;
 import java.util.List;
 import org.apache.calcite.rel.metadata.RelMetadataQuery;
@@ -28,6 +29,7 @@ class ExecutablePlanTest {
             CORPUS.catalog(),
             PushdownPolicy.full(),
             level,
+            StatementDialect.CHALKQL,
             List.of(),
             JoinPolicy.DEFAULT,
             BoundContext.EMPTY,

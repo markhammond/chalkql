@@ -326,6 +326,12 @@ public sealed class PlannerOptions
     /// </summary>
     public SqlConformance Conformance { get; init; } = SqlConformance.Default;
 
+    /// <summary>Whose SQL the statement's text is written in. Part of the plan-cache key, like the conformance level.</summary>
+    internal StatementDialect Dialect { get; init; }
+
+    /// <summary>The database the statement may write before a schema, or null. Part of the plan-cache key, like the dialect.</summary>
+    internal string? Database { get; init; }
+
     /// <summary>
     /// Which of Calcite's dialect function libraries this statement may call (D60). Empty — the
     /// default — is the standard operators alone. Part of the plan-cache key, like the conformance

@@ -71,7 +71,7 @@ phase() {
 # Every unit suite: the test projects that do not need a sidecar.
 unit_projects=()
 for p in "$root"/dotnet/tests/Chalk.*.Tests; do
-  case "$p" in *Integration*|*Akade*) continue ;; esac
+  case "$p" in *Integration*|*Akade*|*Tds*|*Sample.Excel*) continue ;; esac
   unit_projects+=("$p")
 done
 
@@ -115,11 +115,12 @@ release() {
   local j
   j="$(jar)"
   if [[ -z "$j" ]]; then
-    echo "no planner jar under planner/build/libs; the integration and Akade suites cannot run" >&2
+    echo "no planner jar under planner/build/libs; the integration, Akade and SQL Server endpoint suites cannot run" >&2
     return 1
   fi
   export CHALK_PLANNER_JAR="$j"
-  suites Release "$root/dotnet/tests/Chalk.Integration.Tests" "$root/dotnet/tests/Chalk.Sources.Akade.Tests" || failed=1
+  suites Release "$root/dotnet/tests/Chalk.Integration.Tests" "$root/dotnet/tests/Chalk.Sources.Akade.Tests" \
+    "$root/dotnet/tests/Chalk.Tds.Tests" "$root/dotnet/tests/Chalk.Sample.Excel.Tests" || failed=1
   return $failed
 }
 

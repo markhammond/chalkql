@@ -355,6 +355,8 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
                 VerbosePlanText = request.Options.VerbosePlanText,
                 DisableIndexLookup = request.Options.DisableIndexLookup,
                 Conformance = request.Options.Conformance.Name,
+                StatementDialect = request.Options.Dialect == StatementDialect.SqlServer ? "SQL_SERVER" : string.Empty,
+                StatementDatabase = request.Options.Database ?? string.Empty,
                 TotalOrdering = (Rpc.TotalOrderingPolicy)request.Options.TotalOrdering,
             },
         };
@@ -523,6 +525,7 @@ public sealed class GrpcQueryPlanner : IQueryPlanner
         {
             Sql = request.Sql,
             Conformance = request.Conformance.Name,
+            StatementDialect = request.Dialect == StatementDialect.SqlServer ? "SQL_SERVER" : string.Empty,
             Redaction = ToProto(request.Redaction),
         };
         if (request.Context?.ToProto() is { } context)
