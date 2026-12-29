@@ -68,6 +68,9 @@ public final class OperandCoercion {
    * the call's type says what the answer is rounded to, so a shared type would add nothing, and could
    * take digits away: no type of 38 digits holds both a {@code DECIMAL(28, 18)} and a
    * {@code DECIMAL(28, 2)}. {@code POWER} is computed over doubles, so each operand is cast to one.
+   *
+   * <p>A comparison of two such DECIMALs takes them as they are too, and compares them exactly (F511).
+   * Any other comparison shares a type, which the executors compare digit for digit.
    */
   public static List<Expr> harmonise(FunctionId function, List<Expr> args) {
     if (!HOMOGENEOUS.contains(function) || args.size() < 2) {
@@ -85,12 +88,26 @@ public final class OperandCoercion {
     if (function == FunctionId.FUNCTION_ID_POWER) {
       return harmoniseTo(DOUBLE, args);
     }
-    return ARITHMETIC.contains(function) && target.getKind() == TypeKind.TYPE_KIND_DECIMAL
+    return target.getKind() == TypeKind.TYPE_KIND_DECIMAL
+            && (ARITHMETIC.contains(function)
+                || function != FunctionId.FUNCTION_ID_COALESCE && apart(args))
         ? eachAsDecimal(args)
         : harmoniseTo(target, args);
   }
 
   private static final Type DOUBLE = Type.newBuilder().setKind(TypeKind.TYPE_KIND_FP64).build();
+
+  /** Whether no DECIMAL of 38 digits holds every value of these types: see {@code DecimalsApart}. */
+  private static boolean apart(List<Expr> args) {
+    int whole = 0;
+    int places = 0;
+    for (Expr arg : args) {
+      Type type = asDecimal(arg.getType());
+      whole = Math.max(whole, type.getPrecision() - type.getScale());
+      places = Math.max(places, type.getScale());
+    }
+    return whole + places > ChalkTypeSystem.MAX_DECIMAL_PRECISION;
+  }
 
   private static List<Expr> eachAsDecimal(List<Expr> args) {
     List<Expr> result = new ArrayList<>(args.size());

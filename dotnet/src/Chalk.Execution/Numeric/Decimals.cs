@@ -361,9 +361,21 @@ internal static class Decimals
         return result;
     }
 
-    /// <summary>Compares two lanes of the same scale, which I-IR-2 guarantees for every comparison.</summary>
+    /// <summary>Compares two lanes of the same scale.</summary>
     public static int Compare(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
         ReadUnscaled(left).CompareTo(ReadUnscaled(right));
+
+    /// <summary>
+    /// Compares two lanes of different scales exactly (F511), where <paramref name="unit"/> is ten to
+    /// <c>leftScale - rightScale</c>, more than one: the left's whole part in the right's units decides,
+    /// then what is left of it. Nothing is multiplied, so nothing overflows.
+    /// </summary>
+    public static int CompareFiner(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, Int128 unit)
+    {
+        var (whole, rest) = Int128.DivRem(ReadUnscaled(left), unit);
+        var order = whole.CompareTo(ReadUnscaled(right));
+        return order != 0 ? order : Int128.Sign(rest);
+    }
 
     /// <summary>A stable hash of a lane, for grouping and IN lists.</summary>
     public static ulong Hash(ReadOnlySpan<byte> lane)

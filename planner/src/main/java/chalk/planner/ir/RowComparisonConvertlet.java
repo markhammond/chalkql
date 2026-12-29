@@ -84,7 +84,7 @@ public final class RowComparisonConvertlet implements SqlRexConvertlet {
     for (int i = 0; i < left.size(); i++) {
       RexNode l = left.get(i);
       RexNode r = right.get(i);
-      RelDataType both = rex.getTypeFactory().leastRestrictive(List.of(l.getType(), r.getType()));
+      RelDataType both = RowComparisons.sharedType(rex, l, r);
       if (both != null) {
         l = rex.ensureType(both, l, true);
         r = rex.ensureType(both, r, true);

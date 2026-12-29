@@ -449,6 +449,54 @@ class GeneratedSqlTest {
   }
 
   /**
+   * DuckDB gives a choice of two sums the type with their whole digits, and rounds the places. The type
+   * it has here is written out, so that each database gives the digits the executors do.
+   */
+  @Test
+  void a_database_is_told_the_places_a_choice_keeps() {
+    for (chalk.ir.v1.DialectProfile profile :
+        List.of(TestCatalogs.duckDbProfile(), TestCatalogs.postgresProfile())) {
+      assertThat(
+              remoteQuery(
+                      TestCatalogs.fullSqlCapabilities().build(),
+                      profile,
+                      "SELECT CASE WHEN o_custkey = 1 THEN SUM(o_totalprice) ELSE SUM(CAST(o_totalprice AS DECIMAL(15, 4))) END AS v FROM db.orders GROUP BY o_custkey")
+                  .getQueryText())
+          .contains("THEN CAST(SUM(\"o_totalprice\") AS DECIMAL(38, 4)) ELSE SUM(");
+    }
+  }
+
+  /**
+   * SQLite's driver sends a DECIMAL parameter as text, which SQLite reads as a number beside a column and
+   * nowhere else, so each is written in the type it stands for. PostgreSQL's driver sends a number.
+   */
+  @Test
+  void sqlite_is_told_that_a_decimal_parameter_is_a_number() {
+    SourceCapabilities capabilities =
+        TestCatalogs.fullSqlCapabilities()
+            .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_MULTIPLY)
+            .addPushableFunctions(chalk.ir.v1.FunctionId.FUNCTION_ID_ABS)
+            .build();
+    for (List<String> each :
+        List.of(
+            List.of("o_totalprice > ?", "\"o_totalprice\" > CAST(? AS DECIMAL(15, 2))"),
+            List.of("ABS(o_totalprice) > ?", "ABS(\"o_totalprice\") > CAST(? AS DECIMAL(15, 2))"),
+            List.of("o_totalprice IN (?, ?)", "\"o_totalprice\" IN (CAST(? AS DECIMAL(15, 2)), CAST(? AS DECIMAL(15, 2)))"),
+            List.of("ABS(o_totalprice) > CAST(? AS DECIMAL(9, 1))", "ABS(\"o_totalprice\") > CAST(? AS DECIMAL(15, 2))"),
+            List.of("o_orderkey > ?", "\"o_orderkey\" > ?"))) {
+      String sql = "SELECT o_custkey FROM db.orders WHERE " + each.get(0);
+      assertThat(remoteQuery(capabilities, TestCatalogs.sqliteProfile(), sql).getQueryText())
+          .as(each.get(0))
+          .contains(each.get(1));
+      if (!each.get(0).contains("CAST")) {
+        assertThat(remoteQuery(capabilities, TestCatalogs.postgresProfile(), sql).getQueryText())
+            .as(each.get(0))
+            .doesNotContain("CAST");
+      }
+    }
+  }
+
+  /**
    * Design 93: Oracle stores {@code ''} as NULL, so a comparison with an empty literal is written as
    * the comparison of the column with itself that answers as Chalk does — {@code x = x} is unknown
    * where {@code x} is NULL and true elsewhere — and an IN list holding one is written out first.

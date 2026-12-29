@@ -42,6 +42,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * operand's type, and written back as comparisons, or as a {@code SEARCH} where it is several
  * ranges. A NULL operand answers as it did: the ranges carry the condition's {@code nullAs}.
  *
+ * <p>A constant with more places than its operand is fitted to the operand's type with no cast to take
+ * off, which is so where the two share no type (F511): {@code SUM(price) > 100.005} over a {@code DECIMAL(38, 2)} is
+ * {@code SUM(price) >= 100.01}.
+ *
  * <p>Left as written: a cast that may lose something (a BIGINT or a fraction to a double, a wider
  * type to a narrower), a comparison with a parameter, whose value is not known while planning, and
  * {@code FLOOR(x) <> k} over a double, true for a NaN, which no range of {@code x} holds.
@@ -53,6 +57,16 @@ public final class ColumnTypeComparisons {
   /** The condition with each such comparison written over its operand, or itself if none was. */
   public static RexNode rewrite(RexBuilder rex, RexNode condition) {
     return condition.accept(new Shuttle(rex));
+  }
+
+  /**
+   * A {@code SEARCH} with any constant that has more places than its operand fitted to the operand's
+   * type, or itself where none has: what a filter's has had already, for one in a {@code SELECT} list.
+   */
+  public static RexNode fitted(RexBuilder rex, RexCall search) {
+    Condition condition = condition(search);
+    Condition fitted = condition == null ? null : fitted(condition);
+    return fitted == null ? search : write(rex, fitted);
   }
 
   private static final class Shuttle extends RexShuttle {
@@ -75,10 +89,15 @@ public final class ColumnTypeComparisons {
 
   /**
    * A condition on one expression: the ranges of its values the condition holds for, what a NULL
-   * gives, and whether it came from {@code <>}, whose ranges leave out a double's NaN.
+   * gives, whether it came from {@code <>}, whose ranges leave out a double's NaN, and whether one of
+   * its constants has more places than the operand's type, which holds no such number.
    */
   private record Condition(
-      RexNode operand, RangeSet<BigDecimal> ranges, RexUnknownAs nullAs, boolean notEquals) {}
+      RexNode operand,
+      RangeSet<BigDecimal> ranges,
+      RexUnknownAs nullAs,
+      boolean notEquals,
+      boolean finer) {}
 
   private static @Nullable RexNode reduce(RexBuilder rex, RexCall call) {
     Condition condition = condition(call);
@@ -90,8 +109,22 @@ public final class ColumnTypeComparisons {
       peeled = next;
     }
     if (peeled == condition) {
-      return null;
+      peeled = fitted(condition);
     }
+    return peeled == null ? null : write(rex, peeled);
+  }
+
+  /** The condition with its constants fitted to its operand's type, or null where they are already. */
+  private static @Nullable Condition fitted(Condition condition) {
+    RangeSet<BigDecimal> fitted =
+        condition.finer() ? fit(condition.ranges(), condition.operand().getType()) : null;
+    return fitted == null
+        ? null
+        : new Condition(
+            condition.operand(), fitted, condition.nullAs(), condition.notEquals(), false);
+  }
+
+  private static RexNode write(RexBuilder rex, Condition peeled) {
     RelDataType type =
         rex.getTypeFactory().createTypeWithNullability(peeled.operand().getType(), false);
     return RexUtil.sargRef(
@@ -151,7 +184,12 @@ public final class ColumnTypeComparisons {
         return null;
       }
     }
-    return new Condition(operand, ranges, RexUnknownAs.UNKNOWN, kind == SqlKind.NOT_EQUALS);
+    return new Condition(
+        operand,
+        ranges,
+        RexUnknownAs.UNKNOWN,
+        kind == SqlKind.NOT_EQUALS,
+        finer(ranges, operand.getType()) || finer(literal.getType(), operand.getType()));
   }
 
   private static @Nullable Condition search(RexCall call) {
@@ -191,7 +229,36 @@ public final class ColumnTypeComparisons {
         ranges.add(exact);
       }
     }
-    return new Condition(operand, ranges, sarg.nullAs, false);
+    return new Condition(
+        operand,
+        ranges,
+        sarg.nullAs,
+        false,
+        finer(ranges, operand.getType()));
+  }
+
+  /**
+   * Whether a bound has more places than an exact type. The values are read and not the constant's
+   * type, since Calcite writes a list of constants in the operand's type and leaves each its places.
+   */
+  private static boolean finer(RangeSet<BigDecimal> ranges, RelDataType type) {
+    if (!SqlTypeUtil.isExactNumeric(type)) {
+      return false;
+    }
+    int places = scale(type);
+    for (Range<BigDecimal> range : ranges.asRanges()) {
+      if ((range.hasLowerBound() && scale(range.lowerEndpoint()) > places)
+          || (range.hasUpperBound() && scale(range.upperEndpoint()) > places)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean finer(RelDataType constant, RelDataType type) {
+    return SqlTypeUtil.isExactNumeric(type)
+        && SqlTypeUtil.isExactNumeric(constant)
+        && scale(constant) > scale(type);
   }
 
   /**
@@ -254,7 +321,7 @@ public final class ColumnTypeComparisons {
     RangeSet<BigDecimal> fitted = fit(moved, inner.getType());
     return fitted == null
         ? null
-        : new Condition(inner, fitted, condition.nullAs(), condition.notEquals());
+        : new Condition(inner, fitted, condition.nullAs(), condition.notEquals(), false);
   }
 
   /**

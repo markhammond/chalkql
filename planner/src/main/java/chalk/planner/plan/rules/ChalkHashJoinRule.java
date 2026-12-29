@@ -43,7 +43,7 @@ public final class ChalkHashJoinRule extends ConverterRule {
 
     // V50: a null-safe equality reads back as a plain key, so hashing on it would drop the NULL
     // matches. ChalkNestedLoopJoinRule carries the condition whole instead.
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       return null;
     }
 

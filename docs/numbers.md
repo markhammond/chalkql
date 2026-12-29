@@ -142,6 +142,29 @@ zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB an
 the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
 drops it. An average of a double or a float is a double.
 
+### Comparing decimals, and choosing between them
+
+Two DECIMALs are compared exactly, whatever their precisions and scales. 0.6 in a
+`DECIMAL(38, 18)` is less than 1 in a `DECIMAL(38, 0)`, in a `WHERE`, a join, an `IN` or a row
+comparison. So is a constant with more places than the values it is compared with:
+`SUM(price) > 100.005` over a `DECIMAL(10, 2)` keeps a sum of 100.01 and not one of 100.00. Two
+exceptions are errors, and never a wrong row. An as-of join's `MATCH_CONDITION` is refused where
+no DECIMAL of 38 digits holds every value of both sides. And DuckDB, where it does the comparing,
+needs both values to fit one DECIMAL: beside 18 places, a whole number of more than 20 digits
+does not.
+
+`COALESCE`, `CASE`, `GREATEST`, `LEAST`, `UNION`, `INTERSECT` and `EXCEPT` give one type to
+values of several. It has the most whole digits and the most places among them, where 38 digits
+are enough for both. Where they aren't, **the places are kept**, and no value is rounded. A sum
+is a DECIMAL of 38 digits, so this is common: `COALESCE(SUM(rate), SUM(price))` over a
+`DECIMAL(10, 4)` and a `DECIMAL(10, 2)` is a `DECIMAL(38, 4)`, and a rate of 0.1234 stays 0.1234.
+
+A value with more whole digits than are left beside the places is an error when the statement
+runs. The one above has room for 34. To make more, cast the value that has the places to fewer:
+`COALESCE(CAST(SUM(rate) AS DECIMAL(38, 2)), SUM(price))` has room for 36. ChalkQL's own sums are
+.NET `decimal`s, which hold 28 digits. Beside 18 places, a value past about 79 billion is an
+error in one, and a total past it loses its last places.
+
 ### Precision, and .NET's `decimal`
 
 A type's precision bounds every value its operands allow; the values themselves are usually

@@ -124,7 +124,7 @@ public final class CrossSourceJoinRule
     }
 
     // V50: a null-safe equality reads back as a plain key, and a lookup call binds plain values.
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       return;
     }
 

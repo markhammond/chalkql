@@ -161,6 +161,8 @@ public final class RuleSets {
         //    fifth of them and is not in this collection: see {@link #transitivePredicates} (F66).
         CoreRules.FILTER_INTO_JOIN,
         CoreRules.JOIN_CONDITION_PUSH,
+        // F511: an equality of two DECIMALs that share no type, over keys that do.
+        chalk.planner.plan.rules.DecimalJoinKeysRule.INSTANCE,
         CoreRules.JOIN_PUSH_EXPRESSIONS,
         // An ASOF join's match condition the same way: each side of it a column of its own input
         // (D337, design 63 §3).
@@ -293,6 +295,8 @@ public final class RuleSets {
         OneRowJoinRules.RIGHT_PROJECT,
         CoreRules.FILTER_INTO_JOIN,
         CoreRules.JOIN_CONDITION_PUSH,
+        // F511 again, for the semi and anti joins above and what decorrelation compared.
+        chalk.planner.plan.rules.DecimalJoinKeysRule.INSTANCE,
         CoreRules.FILTER_MERGE,
         CoreRules.FILTER_PROJECT_TRANSPOSE,
         CoreRules.PROJECT_MERGE,

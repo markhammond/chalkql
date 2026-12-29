@@ -1,11 +1,12 @@
 package chalk.planner.plan;
 
+import chalk.planner.types.ChalkTypeFactory;
 import chalk.planner.types.ChalkTypeSystem;
+import chalk.planner.types.DecimalsApart;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
 import org.apache.calcite.plan.RelOptPredicateList;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.rel.type.RelDataType;
@@ -41,7 +42,7 @@ public final class RowComparisons {
 
   /** Builds the comparisons a gate is asked about; their types are their operands' own. */
   private static final RexBuilder CHECKS =
-      new RexBuilder(new JavaTypeFactoryImpl(ChalkTypeSystem.INSTANCE));
+      new RexBuilder(new ChalkTypeFactory(ChalkTypeSystem.INSTANCE));
 
   private RowComparisons() {}
 
@@ -78,6 +79,13 @@ public final class RowComparisons {
     return ((RexCall) call.getOperands().get(1)).getOperands();
   }
 
+  /** The type a pair is compared in, or null to compare the two as they are (F511). */
+  public static @Nullable RelDataType sharedType(RexBuilder rex, RexNode a, RexNode b) {
+    return DecimalsApart.apart(a.getType(), b.getType())
+        ? null
+        : rex.getTypeFactory().leastRestrictive(List.of(a.getType(), b.getType()));
+  }
+
   /**
    * The rows {@code left} and {@code right} compared by {@code kind}, each pair in a type both fit.
    * A row of one value is that value's comparison.
@@ -88,7 +96,7 @@ public final class RowComparisons {
     for (int i = 0; i < left.size(); i++) {
       RexNode a = left.get(i);
       RexNode b = right.get(i);
-      RelDataType both = rex.getTypeFactory().leastRestrictive(List.of(a.getType(), b.getType()));
+      RelDataType both = sharedType(rex, a, b);
       if (both != null) {
         a = rex.ensureType(both, a, true);
         b = rex.ensureType(both, b, true);
@@ -214,6 +222,7 @@ public final class RowComparisons {
 
   private static SqlOperator operator(SqlKind kind) {
     return switch (kind) {
+      case EQUALS -> SqlStdOperatorTable.EQUALS;
       case LESS_THAN -> SqlStdOperatorTable.LESS_THAN;
       case LESS_THAN_OR_EQUAL -> SqlStdOperatorTable.LESS_THAN_OR_EQUAL;
       case GREATER_THAN -> SqlStdOperatorTable.GREATER_THAN;

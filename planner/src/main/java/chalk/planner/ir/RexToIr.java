@@ -166,8 +166,12 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       }
       case SEARCH -> {
         // Never emit SEARCH: expand the Sarg into comparisons the way RexUtil does, then let the
-        // OR-folding below turn a set of points back into a single InList.
-        return convert(RexUtil.expandSearch(rexBuilder, null, call));
+        // OR-folding below turn a set of points back into a single InList. A constant is written in the
+        // operand's type, so one with more places is fitted to it first (F511).
+        RexNode fitted = chalk.planner.plan.ColumnTypeComparisons.fitted(rexBuilder, call);
+        return fitted == call
+            ? convert(RexUtil.expandSearch(rexBuilder, null, call))
+            : convert(fitted);
       }
       case IN -> {
         return inList(call, type);
@@ -536,6 +540,11 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
       if (shared == null) {
         shared = left;
       } else if (!shared.equals(left)) {
+        return null;
+      }
+      if (chalk.planner.types.DecimalsApart.apart(left.getType(), right.getType())
+          && !chalk.planner.types.DecimalsApart.holds(left.getType(), right.getType())) {
+        // F511: a list is compared in its value's type, which would round this one.
         return null;
       }
       options.add(convert(right));

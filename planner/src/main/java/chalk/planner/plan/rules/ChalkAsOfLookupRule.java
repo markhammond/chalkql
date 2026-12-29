@@ -110,7 +110,7 @@ public final class ChalkAsOfLookupRule extends RelRule<ChalkRuleConfig> {
       return null;
     }
 
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       return null;
     }
     JoinInfo info = join.analyzeCondition();

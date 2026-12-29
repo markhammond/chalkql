@@ -119,7 +119,7 @@ public final class ContextKeySetRule extends org.apache.calcite.plan.RelRule<Cha
     }
     // V50's reason, unchanged: a null-safe equality reads back as a plain key and a lookup call
     // binds plain values.
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       return;
     }
 

@@ -1,6 +1,7 @@
 package chalk.planner.plan;
 
 import chalk.planner.entitlement.ContextTable;
+import chalk.planner.types.DecimalsApart;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.rel.RelNode;
@@ -143,6 +144,10 @@ public final class ChalkContextMembership {
       RelDataTypeFactory types, RelDataType key, RelDataType column) {
     if (SqlTypeUtil.equalSansNullability(types, key, column)) {
       return types.createTypeWithNullability(column, false);
+    }
+    if (DecimalsApart.apart(key, column)) {
+      // No type holds both (F511), and the set compares one type: the join compares the two exactly.
+      return null;
     }
     RelDataType wider = types.leastRestrictive(List.of(key, column));
     return wider == null ? null : types.createTypeWithNullability(wider, false);
