@@ -36,7 +36,8 @@ public sealed record Page(long Start, IRow[] Rows, long Total, ScopeState State)
 ///     <para>
 ///         A window is never older than the tail lets a row stay after the database was seen to hold it, less
 ///         a margin: so no window is merged with a tail that has already let go of a version the window does
-///         not hold.
+///         not hold. A version the database held before the host read it from the stream goes into the tail for
+///         as long, so a window read before the database had it is covered too.
 ///     </para>
 /// </remarks>
 public sealed class Pages(SourceQueries queries, TimeProvider time)
@@ -67,6 +68,7 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
     // What is known of how many rows of the database pass each filter.
     private readonly ConcurrentDictionary<(string Tab, string Filter), Known> _known = new();
     private readonly ConcurrentDictionary<(string Tab, string Filter, string Order), Shelf> _windows = new();
+    private int _generation;
     private long _keptRows;
     private long _lookups;
     private long _readAheads;
@@ -105,6 +107,16 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
         Interlocked.Read(ref _keptRows) * Order.Bytes
         + _known.Count * 64L +
         _fills.Values.Sum(f => f.Fills.IsCompletedSuccessfully ? f.Fills.Result.Length * (long)Fill.Bytes : 0);
+
+    /// <summary>
+    ///     Uses no row read from the database before now, nor one being read now: for going live again, when
+    ///     the tail no longer covers what the database has written since they were read.
+    /// </summary>
+    public void ReadAfresh()
+    {
+        Interlocked.Increment(ref _generation);
+        _fills.Clear();
+    }
 
     /// <summary>A reader's place in the tab: the pages it reads, by position.</summary>
     public PageView View(SortSpec order) => new PageView(this, order);
@@ -334,10 +346,10 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
         Shelf shelf, FilterSpec filter, SortSpec order, IRow? key, bool inclusive, int limit, CancellationToken ct)
     {
         var size = SourceQueries.Rounded(shelf.Slow ? Math.Max(limit, LargeWindow) : 2 * limit);
-        var readAt = time.GetTimestamp();
+        var (readAt, generation) = (time.GetTimestamp(), Volatile.Read(ref _generation));
         var rows = await queries.ReadAsync(filter, order, key, inclusive, size, ct).ConfigureAwait(false);
         shelf.Slow = time.GetElapsedTime(readAt) > SlowRead;
-        var window = new Window(key, inclusive, rows, rows.Length == size, readAt);
+        var window = new Window(key, inclusive, rows, rows.Length == size, readAt, generation);
         Keep(shelf, order, window);
         return window;
     }
@@ -376,7 +388,7 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
                     shelf.Windows.RemoveAt(before);
                     window = new Window(
                         joined.From, joined.Inclusive, [.. joined.Rows, .. window.Rows], window.Full,
-                        Math.Min(joined.ReadAt, window.ReadAt));
+                        Math.Min(joined.ReadAt, window.ReadAt), Math.Min(joined.Generation, window.Generation));
                 }
             }
 
@@ -426,7 +438,8 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
         return true;
     }
 
-    private bool Expired(Window window) => time.GetElapsedTime(window.ReadAt) > WindowFor;
+    private bool Expired(Window window) => window.Generation != Volatile.Read(ref _generation)
+               || time.GetElapsedTime(window.ReadAt) > WindowFor;
 
     /// <summary>
     ///     The first <paramref name="limit" /> rows of <paramref name="window" /> from <paramref name="key" /> on,
@@ -546,8 +559,9 @@ public sealed class Pages(SourceQueries queries, TimeProvider time)
     /// <summary>
     ///     The database's rows in one order from one key (<see cref="From" />, or the first row when null),
     ///     as they were when read; <see cref="Full" /> when the read stopped at its limit rather than at the end.
+    ///     Those of an earlier <see cref="Generation" /> are used no more (<see cref="ReadAfresh" />).
     /// </summary>
-    private sealed record Window(IRow? From, bool Inclusive, IRow[] Rows, bool Full, long ReadAt);
+    private sealed record Window(IRow? From, bool Inclusive, IRow[] Rows, bool Full, long ReadAt, int Generation);
 
     /// <summary>The windows kept for one tab, filter and sort, and what reading it has shown.</summary>
     private sealed class Shelf

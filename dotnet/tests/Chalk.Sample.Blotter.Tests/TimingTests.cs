@@ -461,6 +461,155 @@ public sealed class TimingTests
             (await host.Pages.FromAsync(state, order, null, true, 8192, CancellationToken.None)).Count(r => order.Compare(r, top) < 0);
     }
 
+    // ---- 15. A version the database held first ----
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_page_shows_what_the_database_had_before_the_host_read_it_from_rows_it_kept(bool placed)
+    {
+        await using var house = await SteppedAsync(sync: CurrentSync.Trigger, written: 0.2, newShare: 0.5);
+        await house.GoLiveAsync();
+        var scope = await house.AcquireAsync(Tabs.Orders, FilterSpec.None);
+
+        // One order placed, or one the page has already and the market works; the tail empty of it before.
+        while (true)
+        {
+            for (var turns = 0; turns < 16; turns++)
+            {
+                await house.AtAsync(house.Now + TimeSpan.FromMilliseconds(500));
+            }
+
+            var before = await PageAsync();
+            var read = house.Now;
+            var sent = house.Send(1);
+            if (sent is not [var only] || placed != (only.Version == 1))
+            {
+                await house.TurnAsync();
+                continue;
+            }
+
+            Assert.Equal(only.Version - 1, Shown(before));
+
+            // The host is late: the database writes it first, and then the host reads it.
+            house.Wait(TimeSpan.FromMilliseconds(300));
+            house.Host.Exchange.Turn();
+            await house.Host.TurnAsync();
+            var hits = house.Host.Pages.WindowHits;
+            Assert.Equal(only.Version, Shown(await PageAsync()));
+            Assert.Equal(hits + 1, house.Host.Pages.WindowHits);
+
+            // On to where the rows are read again, 4 s from when they were, and past where the tail lets go.
+            await house.AtAsync(read + TimeSpan.FromSeconds(4));
+            Assert.Equal(only.Version, Shown(await PageAsync()));
+            Assert.Equal(hits + 2, house.Host.Pages.WindowHits);
+            await house.AtAsync(read + TimeSpan.FromSeconds(4) + Micro);
+            Assert.Equal(only.Version, Shown(await PageAsync()));
+            Assert.Equal(hits + 2, house.Host.Pages.WindowHits);
+            await house.AtAsync(read + TimeSpan.FromSeconds(6));
+            Assert.False(house.Host.Reconciling.ContainsKey(only.OrderId), "the tail never let it go");
+            Assert.Equal(only.Version, Shown(await PageAsync()));
+            break;
+
+            int Shown(IEnumerable<IRow> page) => page.FirstOrDefault(r => r.Id == only.OrderId)?.Version ?? 0;
+        }
+
+        Task<IRow[]> PageAsync() =>
+            house.Host.Pages.FromAsync(scope.State, Tabs.Orders.DefaultSort, null, true, 8192, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Serving_again_reads_afresh_what_pages_kept_from_before_the_refusal()
+    {
+        await using var house = await SteppedAsync(sync: CurrentSync.Trigger, written: 0.2, newShare: 1);
+        var host = house.Host;
+        await house.GoLiveAsync();
+        var scope = await house.AcquireAsync(Tabs.Orders, FilterSpec.None);
+        for (var turns = 0; turns < 16; turns++)
+        {
+            await house.AtAsync(house.Now + TimeSpan.FromMilliseconds(500));
+        }
+
+        // The page keeps rows; then the host refuses, the tail holding more than the smallest budget.
+        await PageAsync(scope);
+        house.Send(1_500);
+        await host.TurnAsync();
+        await house.OnLoopAsync(BudgetAsync(1 << 20));
+        Assert.Equal(BlotterState.Refusing, host.State);
+        await house.OnLoopAsync(BudgetAsync(64L << 20));
+
+        // An order placed and written meanwhile; and serving again before the rows kept would go.
+        var placed = house.Send(1)[0];
+        house.Wait(TimeSpan.FromSeconds(1.5));
+        await house.TurnAsync();
+        Assert.Equal(BlotterState.Live, host.State);
+        scope = await house.AcquireAsync(Tabs.Orders, FilterSpec.None);
+        Assert.Contains(await PageAsync(scope), r => r.Id == placed.OrderId);
+
+        Task<IRow[]> PageAsync(LiveScope of) =>
+            host.Pages.FromAsync(of.State, Tabs.Orders.DefaultSort, null, true, 100, CancellationToken.None);
+
+        async Task<bool> BudgetAsync(long bytes)
+        {
+            await host.SetBudgetAsync(bytes);
+            return true;
+        }
+    }
+
+    // ---- 16. What arrived is told once the views have it ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_view_held_as_a_batch_is_told_counts_what_arrives_above_it_once(bool published)
+    {
+        await using var house = await SteppedAsync(sync: CurrentSync.Trigger, written: 5, newShare: 0.5);
+        var host = house.Host;
+        await house.GoLiveAsync();
+        var scope = await house.AcquireAsync(Tabs.Orders, FilterSpec.None);
+        var order = Tabs.Orders.DefaultSort;
+        var top = (await host.Pages.FromAsync(scope.State, order, null, true, 500, CancellationToken.None))[^1];
+
+        // Held by a page's thread at a moment within the host's turn.
+        ScopeState? held = null;
+        ArrivalsAbove? arrivals = null;
+        if (published) host.Published += OnPublished;
+        else host.Arrived += OnArrived;
+        house.Send(20);
+        await house.TurnAsync();
+        Assert.NotNull(held);
+        using var counting = arrivals!;
+        var was = await AboveAsync(held);
+        var counted = await counting.TakeAsync(top, CancellationToken.None);
+        for (var turns = 0; turns < 5; turns++)
+        {
+            house.Send(20);
+            await house.TurnAsync();
+            counted += await counting.TakeAsync(top, CancellationToken.None);
+        }
+
+        var now = await AboveAsync(scope.State);
+        Assert.True(now > was, "nothing arrived above the row held");
+        Assert.Equal(now - was, counted);
+
+        void OnArrived(IReadOnlyList<Order> versions, IReadOnlyList<Fill> fills)
+        {
+            host.Arrived -= OnArrived;
+            Hold();
+        }
+
+        void OnPublished(long version)
+        {
+            host.Published -= OnPublished;
+            Hold();
+        }
+
+        void Hold() => arrivals = new ArrivalsAbove(host, order, () => held = scope.State);
+
+        async Task<long> AboveAsync(ScopeState state) =>
+            (await host.Pages.FromAsync(state, order, null, true, 8192, CancellationToken.None)).Count(r => order.Compare(r, top) < 0);
+    }
+
     // ---- The harness ----
 
     private static DateTimeOffset WholeSecond() => DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
