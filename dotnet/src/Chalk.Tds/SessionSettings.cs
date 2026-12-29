@@ -90,7 +90,7 @@ internal sealed partial record SessionSettings
 
     /// <summary>A text's comments, spaces, quoted names, texts, words and marks.</summary>
     [GeneratedRegex("""--[^\r\n]*|/\*.*?\*/|\s+|\[(?:[^\]]|\]\])*\]|"(?:[^"]|"")*"|'(?:[^']|'')*'|[@#\w$]+|.""", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
-    private static partial Regex Parts();
+    internal static partial Regex Parts();
 
     /// <summary>What a statement leaves the connection with: its settings, and what was done, as the log has it.</summary>
     public readonly record struct Change(SessionSettings Settings, string Name);

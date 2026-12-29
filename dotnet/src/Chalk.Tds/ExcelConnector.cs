@@ -69,12 +69,11 @@ internal sealed class ExcelConnector : ICatalogAdapter
     /// </summary>
     private static CatalogAnswer Identity(CatalogSession session)
     {
-        var version = session.Options.ReportedVersion;
         return CatalogAnswer.Of(
             "excel/server-identity",
             [("_VERSION", TypeKind.String), ("_EDITION", TypeKind.String), ("_IS_SAAS", TypeKind.I32), ("_UTF8_COLLATION", TypeKind.I32)],
             [
-                $"Microsoft SQL Server {Year(version)} - {version.Major}.{version.Minor}.{Math.Max(0, version.Build)}.0 ({session.Options.ServerName})",
+                VersionText(session.Options),
                 "3",
                 0,
                 0,
@@ -169,6 +168,13 @@ internal sealed class ExcelConnector : ICatalogAdapter
 
     /// <summary>ChalkQL has no description of a database: no rows.</summary>
     private static CatalogAnswer NoDescription => CatalogAnswer.Of("excel/database-description", [("DESCRIPTION", TypeKind.String)]);
+
+    /// <summary>The version as SQL Server writes it, with the server's own name in it.</summary>
+    public static string VersionText(ChalkTdsOptions options)
+    {
+        var version = options.ReportedVersion;
+        return $"Microsoft SQL Server {Year(version)} - {version.Major}.{version.Minor}.{Math.Max(0, version.Build)}.0 ({options.ServerName})";
+    }
 
     private static string Year(Version version) => version.Major switch
     {

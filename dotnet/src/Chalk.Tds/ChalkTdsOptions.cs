@@ -62,6 +62,25 @@ public sealed class ChalkTdsOptions
     /// Server 2022's, by default.
     /// </summary>
     public Version ReportedVersion { get; init; } = new(16, 0, 1000);
+
+    /// <summary>
+    /// Whether a statement may read SQL Server's <c>sys</c> tables, such as <c>sys.tables</c> and <c>sys.columns</c>, and
+    /// call the functions that go with them, such as <c>OBJECT_ID</c>. Off by default, and such a statement is then
+    /// refused, but for those the endpoint knows Excel and Microsoft's JDBC driver to send.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The tables say what the endpoint's other listings say: what the catalog holds, without a table or a column the
+    /// access policy keeps from the caller, and without a word of the policy. A statement reads them alone, and not
+    /// together with the host's own tables. A host with a schema of its own named <c>sys</c> keeps that one, and gets
+    /// none of these.
+    /// </para>
+    /// <para>
+    /// For each set of rights among the callers who read them, the endpoint keeps a small engine of its own on the host's
+    /// planner, from the first such statement until the last connection that used it closes.
+    /// </para>
+    /// </remarks>
+    public bool SystemTables { get; init; }
 }
 
 /// <summary>Who is logged in, as the host is handed it to say which request context their statements run with.</summary>

@@ -20,6 +20,8 @@ Chalk.Tds.ChalkTdsOptions.ServerName.get -> string!
 Chalk.Tds.ChalkTdsOptions.ServerName.init -> void
 Chalk.Tds.ChalkTdsOptions.StatementTimeout.get -> System.TimeSpan?
 Chalk.Tds.ChalkTdsOptions.StatementTimeout.init -> void
+Chalk.Tds.ChalkTdsOptions.SystemTables.get -> bool
+Chalk.Tds.ChalkTdsOptions.SystemTables.init -> void
 Chalk.Tds.TdsCaller
 Chalk.Tds.TdsCaller.Address.get -> System.Net.IPAddress?
 Chalk.Tds.TdsCaller.Address.init -> void

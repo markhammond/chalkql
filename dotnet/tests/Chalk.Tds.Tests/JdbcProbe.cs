@@ -16,7 +16,8 @@ namespace Chalk.Tds.Tests;
 /// Runs only when <c>CHALK_JDBC_JAR</c> names the driver's jar, which is not in the repository (Maven Central's
 /// <c>com.microsoft.sqlserver:mssql-jdbc:13.6.3.jre11</c> is the one it was written with), and needs a JDK of 21
 /// or later in <c>JAVA_HOME</c>. <c>CHALK_JDBC_REPORT</c> names the folder the report goes to, and
-/// <c>CHALK_JDBC_CASES</c>, if set, the start of the names of the cases to run.
+/// <c>CHALK_JDBC_CASES</c>, if set, the start of the names of the cases to run. The cases about SQL Server's own tables
+/// need <c>CHALK_TDS_SYSTEM_TABLES=1</c>.
 /// </remarks>
 [Collection(SidecarCollection.Name)]
 public sealed partial class JdbcProbe(SharedSidecar sidecar)
@@ -36,7 +37,7 @@ public sealed partial class JdbcProbe(SharedSidecar sidecar)
         try
         {
             var classes = await CompileAsync(jar!, Path.Combine(made, "classes"));
-            var names = await CasesAsync(classes);
+            var names = (await CasesAsync(classes)).Where(n => TdsHost.SystemTablesEverywhere || !n.StartsWith("system.", StringComparison.Ordinal)).ToList();
             Assert.NotEmpty(names);
             var source = new PocoSourceBuilder("desk")
                 .AddTable("trades", Trades(200), t => t.UniqueKey(x => x.Id).ForeignKey(x => x.Symbol, to: "currencies", "Code", verify: true).Index(x => x.Day))
