@@ -52,6 +52,7 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
   private final long rowGoal;
   private final boolean reverse;
   private final @Nullable RexNode residual;
+  private final @Nullable RexNode condition;
 
   private ChalkIndexLookup(
       RelOptCluster cluster,
@@ -65,7 +66,8 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
       ChalkSelectivity.Estimate selectivity,
       long rowGoal,
       boolean reverse,
-      @Nullable RexNode residual) {
+      @Nullable RexNode residual,
+      @Nullable RexNode condition) {
     super(cluster, traits);
     this.table = table;
     this.chalkTable = chalkTable;
@@ -77,6 +79,7 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
     this.rowGoal = rowGoal;
     this.reverse = reverse;
     this.residual = residual;
+    this.condition = condition;
   }
 
   /**
@@ -102,12 +105,16 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
       ImmutableList<IndexMatcher.Range> ranges,
       ChalkSelectivity.Estimate selectivity,
       boolean reverse) {
-    return create(scan, index, ranges, selectivity, reverse, null);
+    return create(scan, index, ranges, selectivity, reverse, null, null);
   }
 
   /**
    * The same lookup, re-checking {@code residual} — a predicate over this node's own row — on every
    * row it reads (D314).
+   *
+   * @param condition what the ranges and {@code residual} were made from, and so what every row this
+   *     delivers satisfies, over this node's own row; null where they were made from no condition, or
+   *     hold rows that don't satisfy it
    */
   public static ChalkIndexLookup create(
       ChalkTableScan scan,
@@ -115,7 +122,8 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
       ImmutableList<IndexMatcher.Range> ranges,
       ChalkSelectivity.Estimate selectivity,
       boolean reverse,
-      @Nullable RexNode residual) {
+      @Nullable RexNode residual,
+      @Nullable RexNode condition) {
     RelOptCluster cluster = scan.getCluster();
     ChalkTable chalkTable = scan.chalkTable();
     ImmutableIntList projection = ImmutableIntList.copyOf(scan.projection());
@@ -136,7 +144,8 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
         selectivity,
         0L,
         reverse,
-        residual);
+        residual,
+        condition);
   }
 
   /**
@@ -160,6 +169,15 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
    */
   public @Nullable RexNode residual() {
     return residual;
+  }
+
+  /**
+   * What every row this lookup delivers satisfies, over its own row, as the filter it was made from
+   * had it; null when that is nothing it can say. It isn't in the digest: which rows there are is
+   * settled by the ranges and the residual, and this only states something of them.
+   */
+  public @Nullable RexNode condition() {
+    return condition;
   }
 
   /**
@@ -244,7 +262,8 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
         selectivity,
         wanted,
         reverse,
-        residual);
+        residual,
+        condition);
   }
 
   /**
@@ -422,7 +441,8 @@ public final class ChalkIndexLookup extends AbstractRelNode implements ChalkRel 
         selectivity,
         rowGoal,
         reverse,
-        residual);
+        residual,
+        condition);
   }
 
   /** A leaf: it delivers the index's key order and there is nothing below to derive from. */
