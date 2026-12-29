@@ -87,10 +87,9 @@ public final class ContextLiterals {
   }
 
   private static SqlNode time(long micros, Type type, SqlParserPos pos) {
-    long millis = TimeUnit.MICROSECONDS.toMillis(micros);
     TimeString text =
-        new TimeString(DateTimeUtils.unixTimeToString((int) millis))
-            .withMillis((int) (millis % DateTimeUtils.MILLIS_PER_SECOND));
+        new TimeString(DateTimeUtils.unixTimeToString((int) TimeUnit.MICROSECONDS.toMillis(micros)))
+            .withNanos((int) (micros % 1_000_000L) * 1_000);
     return SqlLiteral.createTime(text, precision(type, 6), pos);
   }
 

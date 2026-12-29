@@ -723,10 +723,12 @@ public final class PushdownGate {
   /**
    * Whether every projected expression may be evaluated by the source: each pushable, and none a
    * condition where the source's SQL has no boolean value to hold it in (Oracle before 23, design
-   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one.
+   * 93). A boolean column is a value there, a {@code NUMBER(1)}, and is projected as one. An interval is
+   * worked out here, since no provider's is read back as one.
    */
   public boolean canPushProjection(List<RexNode> projects) {
-    if (!allPushable(projects)) {
+    if (!allPushable(projects)
+        || projects.stream().anyMatch(p -> org.apache.calcite.sql.type.SqlTypeUtil.isInterval(p.getType()))) {
       return false;
     }
     return capabilities.getQueryLanguage() != QueryLanguage.QUERY_LANGUAGE_SQL

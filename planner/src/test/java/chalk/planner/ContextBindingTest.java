@@ -263,6 +263,23 @@ class ContextBindingTest {
   }
 
   @Test
+  public void a_time_folds_with_every_digit_of_its_second() {
+    Type time = Type.newBuilder().setKind(TypeKind.TYPE_KIND_TIME).setPrecision(6).build();
+    BoundContext context =
+        bind(
+            RequestContext.newBuilder()
+                .addScalars(
+                    scalar(
+                        "until",
+                        Expr.newBuilder()
+                            .setType(time)
+                            .setLiteral(Literal.newBuilder().setTimeValue(32_647_123_456L))
+                            .build())));
+
+    assertThat(fold("SELECT * FROM t WHERE rung < @ctx.until", context)).contains("TIME '09:04:07.123456'");
+  }
+
+  @Test
   public void a_single_column_list_folds_to_a_literal_in_list() {
     BoundContext context = bind(RequestContext.newBuilder().addRelations(list("orgs", 1, 2, 5)));
 
