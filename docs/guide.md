@@ -1384,9 +1384,35 @@ passes it the catalog it is about to describe. One statement can override it wit
 `PrepareOptions.JoinPolicy`, which is merged over the catalog's policy field by field.
 That is how you forbid a strategy for one report without changing anything else.
 
-`LocalJoinMaxRows` is a guardrail, checked at planning. If a plan would pull more rows
-than this across a source boundary into a local join, it fails **at planning**, naming
-the join and the estimate. That is better than running for a minute and then answering.
+`LocalJoinMaxRows` is a guardrail, checked at planning. It is the most rows one join made in
+ChalkQL may fetch from any one database. A plan that would fetch more fails **at planning**,
+naming the join, the database and the estimate. That is better than running for a minute and
+then answering.
+
+- **Each database is counted by itself.** Under a limit of a million, a join of two databases
+  may fetch a million rows from each. A database the join reads twice is counted for both reads.
+- **What counts is the rows fetched**, before ChalkQL filters, groups or unites them.
+- **A source in memory is never counted**, since nothing is fetched from it.
+
+A statement can be allowed more, or less, than the engine. So one engine serves people who
+wait and reports that run at night:
+
+```csharp
+var report = await engine.PrepareAsync(sql, new PrepareOptions
+{
+    JoinPolicy = new CrossSourceJoinPolicy { LocalJoinMaxRows = 50_000_000 },
+});
+```
+
+The limit is compared with an **estimate**. A database source that isn't told to count its
+tables doesn't know their sizes, and each is then taken to have `UnknownRowCountAssumption`
+rows, a million unless you say. Have it count them (`.RowCounts(RowCountMode.Exact)`) to let
+small ones through and hold large ones back. A lookup join isn't limited: it asks for the rows
+its keys match, however many they turn out to be.
+
+An adaptive join can turn to fetching the other table whole while it runs. Where that would
+be more than the limit allows, it isn't used, and a lookup join takes its place. If the keys
+turn out to be many, that is many calls to the database, never the whole table in one.
 
 ### Zones: one catalog is one zone
 
@@ -3846,10 +3872,10 @@ var outcome = view.Drain(ref cursor, sink, 4096); // copies what changed since t
   cannot plan again, one an extension decorated without a check on later plans, is prepared anew for
   a drift.
 - **The local-join cap** is required of every view: `LocalJoinMaxRows`, the most rows a
-  cross-source join may fetch to join locally, by the planner's estimate. A statement whose plan
-  would fetch more is refused when the view is made, and zero or less is refused outright.
-  `StandingViews.DefaultLocalJoinMaxRows`, a million rows, is the planner's assumption for a table
-  of unknown size.
+  cross-source join may fetch from any one database to join locally, by the planner's estimate. A
+  statement whose plan would fetch more is refused when the view is made, and zero or less is
+  refused outright. `StandingViews.DefaultLocalJoinMaxRows`, a million rows, is the planner's
+  assumption for a table of unknown size, so it admits one such table of each database to a join.
 
 ### Views and refreshes
 

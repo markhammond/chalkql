@@ -481,10 +481,12 @@ fraction, a LISTAGG separator, a window's size or slide. Or a LIKE pattern reads
 
 SQLSTATE `54000` (program limit exceeded).
 
-A join across two sources, or one kept in the engine, would fetch more rows into the engine than
-the join policy's `local_join_max_rows` allows.
+A join made in the engine would fetch more rows from one database than the join policy's
+`local_join_max_rows` allows. The message names the database, the estimate, and any table whose
+size nobody has counted.
 
-**What to do:** Narrow the join, or raise the join policy's limit.
+**What to do:** Narrow the join, or raise the join policy's limit. Where the message says a table
+hasn't been counted, give it a row count: it is taken to be large until then.
 
 ### NotTotallyOrdered
 

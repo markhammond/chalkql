@@ -215,8 +215,8 @@ class CrossSourceJoinRuleTest {
   }
 
   /**
-   * The guardrail (D104): a policy that caps what a local join may fetch refuses the plan naming
-   * the join and the estimate, rather than running it.
+   * The guardrail (D104): a policy that caps what a local join may fetch from one source refuses the
+   * plan naming the join, the source and the estimate, rather than running it.
    */
   @Test
   public void the_local_join_guardrail_refuses_a_plan_that_would_fetch_too_much() {
@@ -238,6 +238,26 @@ class CrossSourceJoinRuleTest {
     assertThat(failure).hasRootCauseInstanceOf(UnsupportedFeatureException.class);
     assertThat(failure.getCause()).hasMessageContaining("local_join_max_rows");
     assertThat(failure.getCause()).hasMessageContaining("fetched rows");
+    assertThat(failure.getCause()).hasMessageContaining("rows from 'db'");
+  }
+
+  /**
+   * On a guess of the driving side's size the join is adaptive, and may turn to fetching the other side
+   * whole. Under a limit that forbids that, what is left of it is the lookup.
+   */
+  @Test
+  public void an_adaptive_join_keeps_only_its_lookup_under_a_limit() {
+    String sql =
+        "SELECT c.c_name, o.o_orderkey FROM main.customer c JOIN db.orders o ON o.o_custkey = c.c_custkey"
+            + " WHERE c.c_mktsegment = 'BUILDING'";
+    CrossSourceJoinPolicy none = CrossSourceJoinPolicy.getDefaultInstance();
+
+    assertThat(plan(sql, none)).contains("ChalkAdaptiveJoin");
+    assertThat(plan(sql, none.toBuilder().setLocalJoinMaxRows(100_000_000).build()))
+        .contains("ChalkAdaptiveJoin");
+    assertThat(plan(sql, none.toBuilder().setLocalJoinMaxRows(100).build()))
+        .contains("strategy=[JOIN_STRATEGY_LOOKUP]")
+        .doesNotContain("ChalkAdaptiveJoin");
   }
 
   /**

@@ -2478,7 +2478,7 @@ public static class StandingViews
     /// <summary>
     /// The value to pass as <see cref="ViewOptions{TKey, TRow}.LocalJoinMaxRows"/> without a better
     /// one (D340): a million rows, the planner's assumption for a table of unknown size, so one such
-    /// table a join is admitted.
+    /// table of each database is admitted to a join.
     /// </summary>
     public const long DefaultLocalJoinMaxRows = 1_000_000;
 

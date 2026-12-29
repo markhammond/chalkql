@@ -200,11 +200,19 @@ public final class CrossSourceJoinRule
       return; // nothing the source can be asked for by key
     }
 
-    boolean adaptive =
+    boolean guessed =
         allowed.contains(JoinStrategy.JOIN_STRATEGY_ADAPTIVE)
             && !RowCountProvenance.isMeasured(oriented.drivingInput());
 
-    if (allowed.contains(JoinStrategy.JOIN_STRATEGY_LOOKUP) && !adaptive) {
+    // An adaptive join may turn to fetching the other side whole, which is a local join. Where a local
+    // join would fetch more than the policy lets one from either source, only the lookup is left, so
+    // the statement still runs and never fetches the other side.
+    boolean adaptive =
+        guessed
+            && policy.mayFetch(oriented.lookupInput())
+            && (conventionOf(drivingSource) == null || policy.mayFetch(oriented.drivingInput()));
+
+    if (guessed ? !adaptive : allowed.contains(JoinStrategy.JOIN_STRATEGY_LOOKUP)) {
       RelNode lookup =
           side.build(
               oriented.lookupKey(), ChalkKeySet.KEY_SET_IN, maxInList, join.getCluster().getRexBuilder());
@@ -228,7 +236,7 @@ public final class CrossSourceJoinRule
     // side in one call is a bet on how small it is, and a bet taken on a guessed estimate is exactly
     // what adaptive execution exists to avoid. On a guess the adaptive join is offered instead, and
     // it decides from a count of the rows in hand.
-    if (allowed.contains(JoinStrategy.JOIN_STRATEGY_BROADCAST) && !adaptive && gate.supportsValuesJoin()) {
+    if (allowed.contains(JoinStrategy.JOIN_STRATEGY_BROADCAST) && !guessed && gate.supportsValuesJoin()) {
       long ceiling = policy.broadcastMaxRows(drivingSource, lookupSource);
       double small = rowsOf(mq, oriented.drivingInput());
       if (small <= ceiling) {
