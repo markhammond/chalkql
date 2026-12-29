@@ -823,6 +823,23 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
         writer.Done(TdsWriter.DoneFinal);
     }
 
+    /// <summary>
+    /// Starts a statement. What is wrong with the statement is said first, and then which of its parameters was
+    /// sent no value: the engine's own words for that are for a .NET host, and a client would not be given them.
+    /// </summary>
+    private static async Task<ChalkDataReader> ReadAsync(
+        ChalkCommand command, StatementParameters uses, IReadOnlyList<TdsParameter> values, CommandBehavior behavior, CancellationToken ct)
+    {
+        try
+        {
+            return await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);
+        }
+        catch (ArgumentException) when (uses.Lacks(values) is { } lacks)
+        {
+            throw new TdsRefusal(lacks);
+        }
+    }
+
     private async Task RunAsync(
         string sql, IReadOnlyList<TdsParameter> values, CommandBehavior behavior, TdsWriter writer, bool inProcedure, CancellationToken ct)
     {
@@ -837,12 +854,13 @@ internal sealed class TdsSession(TdsServer server, Stream socket, IPAddress? add
             // SQL Server converts a parameter from the type it was sent as, and only a conversion needs to know it: a
             // statement with none is planned once, however its numbers are sent.
             var converts = sql.Contains("CAST", StringComparison.OrdinalIgnoreCase) || sql.Contains("CONVERT", StringComparison.OrdinalIgnoreCase);
-            foreach (var value in values)
+            var uses = StatementParameters.Of(sql);
+            foreach (var value in values.Where(uses.Takes))
             {
                 command.Parameters.Add(new ChalkParameter(value.Name, value.Value) { ChalkType = converts ? value.Sent : null });
             }
 
-            await using var reader = await command.ExecuteReaderAsync(behavior, ct).ConfigureAwait(false);
+            await using var reader = await ReadAsync(command, uses, values, behavior, ct).ConfigureAwait(false);
             redacted = reader.RedactedSql;
             var columns = reader.GetColumnSchema().Cast<ChalkDbColumn>().Select(c => TdsTypes.Column(c.ColumnName, c.ChalkType)).ToList();
             TdsTypes.WriteColumns(writer, columns);

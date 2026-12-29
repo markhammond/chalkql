@@ -282,6 +282,46 @@ public sealed class StatementTests(SharedSidecar sidecar)
         Assert.Equal("was null", row[1]);
     }
 
+    /// <summary>
+    /// A parameter the client sent no value for is named, and the connection goes on. What is wrong with the
+    /// statement itself is said first.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades WHERE Id = @id", "The statement uses the parameter @id and is given no value for it.")]
+    [InlineData("SELECT Id FROM trades WHERE Id IN (@sent, @Other)", "The statement uses the parameter @Other and is given no value for it.")]
+    [InlineData("SELECT TOP (@most) Id FROM trades ORDER BY Id", "The statement uses the parameter @most and is given no value for it.")]
+    [InlineData("SELECT Id FROM trades WHERE Id = ? OR Id = ?", "this statement has 2, and the call gives ")]
+    [InlineData("UPDATE trades SET Qty = @qty", "The UPDATE statement is not supported")]
+    [InlineData("SELECT Id FRM trades WHERE Id = @id", "SQL parse error")]
+    [InlineData("SELECT Nothing FROM trades WHERE Id = @id", "Column 'Nothing' not found")]
+    public async Task A_parameter_that_was_sent_no_value_is_named(string sql, string message)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+
+        var alone = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, sql));
+        var beside = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, sql, ("@sent", 3)));
+
+        Assert.Contains(sql.Contains("@sent", StringComparison.Ordinal) ? "@sent" : message, alone.Message, StringComparison.Ordinal);
+        Assert.Contains(message, beside.Message, StringComparison.Ordinal);
+        Assert.Equal([3], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT Id FROM trades WHERE Id = @id", ("@ID", 3))));
+    }
+
+    /// <summary>SQL Server takes a value for a parameter the statement does not use, and so does the endpoint.</summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades WHERE Id = @id")]
+    [InlineData("SELECT Id FROM trades WHERE Id = 3")]
+    [InlineData("SELECT Id FROM trades WHERE Id = 3 AND '@spare' <> Symbol")]
+    [InlineData("SELECT CAST(Id AS int) FROM trades WHERE Id = CAST(@id AS int)")]
+    public async Task A_value_the_statement_does_not_use_is_left_out(string sql)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        Assert.Equal([3], Assert.Single(await host.QueryAsync(sql, ("@spare", "x"), ("@id", 3), ("@other", null))));
+    }
+
     /// <summary>A prepared statement is kept by the connection and run again by its handle.</summary>
     [Fact]
     public async Task A_prepared_statement_runs_again_by_its_handle()
