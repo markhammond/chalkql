@@ -80,6 +80,9 @@ public final class ChalkProjectScanRule extends RelRule<ChalkRuleConfig> {
     if (scan.getTable().unwrap(ProjectedRelOptTable.class) != null) {
       return; // already pruned; the projection's refs index its row, not the table's
     }
+    if (scan instanceof chalk.planner.plan.rel.CatalogPartScan) {
+      return; // not a table's rows: what its catalog is asked for is settled
+    }
 
     // A context relation is not a catalog table — it has no source and no cost profile — so a
     // ChalkTableScan of one is a node that cannot be costed. ChalkContextScanRule owns it, exactly

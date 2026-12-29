@@ -383,6 +383,10 @@ final class StatisticalScope {
       return keysOf(filter.getInput(), folds);
     }
 
+    if (rel instanceof chalk.planner.plan.rel.CatalogPart part) {
+      return keysOf(part.getInput(), folds);
+    }
+
     if (rel instanceof Project project) {
       Map<Integer, Key> in = keysOf(project.getInput(), folds);
       Map<Integer, Key> out = new LinkedHashMap<>();

@@ -129,6 +129,10 @@ message Schema {
   // one and others none, is refused when the engine is created. A host serving several zones runs
   // one engine per zone. Empty adds no bytes.
   string zone = 11;
+  // The catalog this schema belongs to, for an engine made with a list of catalogs. What a catalog's
+  // sources are asked depends on the statement and on that catalog alone, so a statement over two is
+  // planned a catalog at a time. Empty for an engine made with sources alone: one catalog, unnamed.
+  string catalog = 12;
 }
 
 // One user-defined function, with the PostgreSQL `CREATE FUNCTION` properties that have a counterpart

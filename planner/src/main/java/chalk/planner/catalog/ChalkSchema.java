@@ -53,4 +53,18 @@ public final class ChalkSchema extends AbstractSchema {
   protected Map<String, org.apache.calcite.schema.Table> getTableMap() {
     return tables;
   }
+
+  /** One catalog of several, by whose name a statement may qualify its schemas'. */
+  static final class Catalog extends AbstractSchema {
+    private final ImmutableMap<String, org.apache.calcite.schema.Schema> schemas;
+
+    Catalog(Map<String, org.apache.calcite.schema.Schema> schemas) {
+      this.schemas = ImmutableMap.copyOf(schemas);
+    }
+
+    @Override
+    protected Map<String, org.apache.calcite.schema.Schema> getSubSchemaMap() {
+      return schemas;
+    }
+  }
 }
