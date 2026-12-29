@@ -1383,6 +1383,8 @@ Chalk calls it when the engine is created, and again on every catalog refresh, a
 passes it the catalog it is about to describe. One statement can override it with
 `PrepareOptions.JoinPolicy`, which is merged over the catalog's policy field by field.
 That is how you forbid a strategy for one report without changing anything else.
+A rule that names a source the engine doesn't have is refused, in either place: it would
+do nothing, and the keys it was meant to hold back would be sent.
 
 `LocalJoinMaxRows` is a guardrail, checked at planning. If a plan would pull more rows
 than this across a source boundary into a local join, it fails **at planning**, naming

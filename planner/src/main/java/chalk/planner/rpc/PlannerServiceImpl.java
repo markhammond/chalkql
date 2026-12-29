@@ -313,6 +313,13 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
     java.util.List<org.apache.calcite.sql.fun.SqlLibrary> libraries =
         SqlConfigs.libraries(options.getLibrariesList());
     // The cross-source join policy the catalog carries, with this request's merged over it (D104).
+    String wrong =
+        chalk.planner.catalog.CatalogValidator.whatIsWrongWith(
+            options.getJoinPolicy(), catalog.descriptor());
+    if (wrong != null) {
+      throw new chalk.planner.InvalidArgumentException(
+          chalk.planner.ErrorCode.INVALID_JOIN_POLICY, "the statement's join policy: " + wrong + ".");
+    }
     chalk.planner.plan.JoinPolicy joinPolicy =
         chalk.planner.plan.JoinPolicy.of(catalog.joinPolicy(), options.getJoinPolicy());
     // What this request asked to have redacted, or null for every request that asked for nothing

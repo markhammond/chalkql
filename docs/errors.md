@@ -203,9 +203,11 @@ planner does not know.
 SQLSTATE `42P17` (invalid object definition).
 
 A join policy whose limits are negative, or a pair rule that prefers a strategy it does not
-allow.
+allow, or that names a source the engine does not have. The engine's own policy is checked when
+the engine is created and at every refresh, and a statement's when it is prepared.
 
-**What to do:** Correct the join policy.
+**What to do:** Correct the join policy. A source's id is the one it was built with, in the same
+case, and an empty id stands for any source.
 
 ### InvalidZone
 
