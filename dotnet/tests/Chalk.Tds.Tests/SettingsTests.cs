@@ -43,7 +43,7 @@ public sealed class SettingsTests(SharedSidecar sidecar)
         Assert.Equal([5, 6, 7], (await TdsHost.QueryAsync(connection, prepared)).Select(r => (int)r[0]!));
         Assert.Equal([1, 2], await IdsAsync(connection, "SELECT TOP 2 Id FROM trades ORDER BY Id"));
         Assert.Equal([9], await IdsAsync(connection, "SELECT Id FROM trades WHERE Id = 9"));
-        Assert.Equal([12L], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT COUNT(*) FROM trades")));
+        Assert.Equal([12], Assert.Single(await TdsHost.QueryAsync(connection, "SELECT COUNT(*) FROM trades")));
         Assert.Equal(3, (await TdsHost.QueryAsync(connection, "EXEC sp_columns_100 'trades'")).Count);
         Assert.Equal(12, (await IdsAsync(other, "SELECT Id FROM trades")).Count);
 

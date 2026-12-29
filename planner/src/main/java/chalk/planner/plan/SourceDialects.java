@@ -357,6 +357,11 @@ public final class SourceDialects {
     return measuredOverBytes(dialect) && !(dialect instanceof ChalkSqlDialects.Postgres);
   }
 
+  /** Whether the dialect writes a UUID as text as Chalk does: 36 characters, in lower case. */
+  public static boolean writesUuidAsChalkDoes(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Postgres || dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
   /**
    * Whether this dialect's {@code MIN} and {@code MAX} of a {@code UUID} were measured to be ChalkQL's,
    * which orders them by their bytes. PostgreSQL 16 has neither, and SQL Server has both, but orders a

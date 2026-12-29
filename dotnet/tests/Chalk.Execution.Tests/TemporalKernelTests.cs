@@ -38,6 +38,29 @@ public sealed class TemporalKernelTests
             (await Runner.ProjectAsync(Extract(unit, row, 1), Source, Table, size))[0];
     }
 
+    /// <summary>A time of day has an hour, a minute and a second, and none of a date's parts.</summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task Extract_reads_the_parts_of_a_time(int batchSize)
+    {
+        var table = TestData.Assorted;
+        var row = table.RowType();
+        var source = TestData.Source(table);
+
+        foreach (var reference in new[] { false, true })
+        {
+            // Row 0 is 04:05:06, row 1 midnight, and row 2 NULL.
+            Assert.Equal([4L, 0L, null], await Runner.ProjectAsync(Extract("HOUR", row, 3), source, table, batchSize, reference));
+            Assert.Equal([5L, 0L, null], await Runner.ProjectAsync(Extract("MINUTE", row, 3), source, table, batchSize, reference));
+            Assert.Equal([6L, 0L, null], await Runner.ProjectAsync(Extract("SECOND", row, 3), source, table, batchSize, reference));
+        }
+
+        foreach (var unit in new[] { "YEAR", "DAY", "DOW", "EPOCH" })
+        {
+            Assert.Throws<UnsupportedFeatureException>(() => Runner.Compile(Runner.ProjectionPlan(Extract(unit, row, 3), table), source));
+        }
+    }
+
     [Theory]
     [MemberData(nameof(BatchSizes))]
     public async Task Extract_handles_pre_epoch_instants_and_nulls(int batchSize)

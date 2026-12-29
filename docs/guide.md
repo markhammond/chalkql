@@ -2456,6 +2456,9 @@ SQL Server's answer, in process and from every database:
 | `LIKE @p` | A value that holds a `[` is refused, escaped or not. Write a pattern with a set out in the statement |
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
 | `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
+| `COUNT(*)`, `YEAR(Day)`, `DATEPART(hour, At)` | An `int`. A count past 2,147,483,647 is an error, so write `COUNT_BIG` for one. In a `PIVOT`, `COUNT` is a `bigint` |
+| `CAST(Live AS nvarchar(5))`, `CONCAT(Live, '')` | A `bit` as text or as a number is 1 or 0, not `true` or `false` |
+| `CAST(Ref AS varchar(36))` | A `uniqueidentifier` as text is in upper case. Fewer than 36 characters is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
 | `CONVERT(varchar(10), Day, 101)` | The style says how a date is written: 23, 101 to 105 and 110 to 112 for a date, 20, 21, 25, 120, 121 and 126 for a date and a time, 8, 24 and 108 for a time. The styles for a date also read one from text |
 
@@ -2471,6 +2474,11 @@ These forms of its own are read too:
 | `DATEDIFF(day, a, b)` | How many midnights are between them. Also by year, quarter, month, hour, minute and second. `week` is refused |
 | `ISNULL(a, b)` | `b` where `a` is `NULL`, converted to the type of `a` |
 | `STRING_AGG(a, ',') WITHIN GROUP (ORDER BY b)` | A row where `b` is `NULL` comes first when ascending, and last when descending |
+| `CAST(1 AS bit)` | True, as any number but 0 is. Text may be `'1'`, `'0'`, `'true'` or `'false'` |
+| `CAST(a AS nvarchar(max))`, `CONVERT(datetime2(3), a)` | The types `bit`, `uniqueidentifier`, `nchar`, `nvarchar`, `varchar(max)`, `varbinary(max)`, `time`, `datetime2` and `datetimeoffset` are read. `money`, `datetime`, `smalldatetime` and `float(24)` are not |
+| `a & b`, <code>a &#124; b</code>, `a ^ b`, `~a` | The [bits of whole numbers](#bits-of-a-whole-number), or of two `bit`s, with SQL Server's precedence: `&`, <code>&#124;</code> and `^` go with `+` and `-`, from left to right |
+| `ROUND(a, 2, 1)` | Cut to two places, not rounded. The third argument must be written as a number |
+| `DATEPART(millisecond, At)`, `DATEPART(microsecond, At)` | The fraction of a second, for a date and a time. For a `time` alone it is refused |
 | `YEAR`, `MONTH`, `DAY`, `IIF`, `CHARINDEX`, `TRY_CONVERT`, `!=` | As in SQL Server |
 
 What is not read is refused, by name: any other style, a set that stands for more than 64 patterns, `[^` between
@@ -2611,13 +2619,14 @@ you may see, with their types, keys, relations and indexes. `--table` and `--sch
 `VIEW DEFINITION` rights, which is so: it cannot tell what else there is.
 
 **To query from a program, prefer ChalkQL's own provider** (see [EF Core: LINQ over ChalkQL](#ef-core-linq-over-chalkql)).
-The written classes compile, and most queries answer through Microsoft's provider, but these fail with an error:
+The written classes compile, and ordinary queries answer through Microsoft's provider: filters, joins, `Include`,
+groups, counts, pages, dates, flags and text. These fail with an error:
 
 | LINQ | Why |
 |---|---|
-| `Count()` as a result, and `date.Month` or any other part of a date | Each is a `bigint` here, and Microsoft's provider reads an `int`. `LongCount()` works, and so does `Count()` in a condition |
-| `Where(t => t.Live)`, and `Any(…)` and `All(…)` as a result | It writes `CAST(1 AS bit)`, which is not read |
-| A number joined to text | It writes `CAST(n AS nvarchar(max))`, which is not read |
+| `Math.Sign(t.Qty)` of a `long` | `SIGN` of a `bigint` is a `bigint`, as in SQL Server, and the provider reads an `int` |
+| `EF.Functions.Collate(…)` | ChalkQL compares text as it is written. Write `t.Symbol.ToLower() == "jpy"` |
+| `t.Clock.Millisecond` of a `TimeOnly` | Not read. A `DateTime`'s is |
 | `SaveChanges` and `BeginTransaction` | ChalkQL only reads |
 
 ### Behind a load balancer
@@ -3098,7 +3107,8 @@ bitwise filter reaches the database beside the policy's.
 
 The operators `&`, `|` and `^` are refused, naming these functions. Databases read them
 differently: `1 | 3 & 4` is 1 in MySQL and 0 in PostgreSQL, and `^` is a power in PostgreSQL
-and DuckDB.
+and DuckDB. Only a client of the [SQL Server endpoint](#where-answers-follow-sql-server) may
+write them, and they mean what they do there.
 
 SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
 ([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
@@ -3126,6 +3136,9 @@ library, and `n` may be a number, a parameter or a column. A shorter text comes 
 negative `n` is refused, because databases disagree on what it means. With `n` written as a
 number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
 Oracle too.
+
+A `UUID` cast to `VARCHAR` is its 36 characters in lower case, whichever source holds it. A filter
+on that text is sent to DuckDB and PostgreSQL, which write it the same way, and to no other source.
 
 ### Bytes
 
@@ -3199,6 +3212,9 @@ to a source, which would write its own: SQLite gives back the text it stored. A 
 outside 1 to 9999 has no such text, and fails the cast. A `TIMESTAMP WITH LOCAL TIME ZONE` is
 written as its wall clock in UTC and the zone, `2026-01-08 10:00:00+00`, as PostgreSQL and
 DuckDB write one in a session at UTC, and reads back as the same instant.
+
+`EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
+part of one is refused.
 
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and

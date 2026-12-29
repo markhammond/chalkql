@@ -401,7 +401,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT Id FROM trades WITH (NOLOCK) WHERE Id = 5", 5)]
     [InlineData("SELECT t.Id FROM trades t WITH(NOLOCK) JOIN trades AS u WITH (READUNCOMMITTED) ON t.Id = u.Id WHERE t.Id = 5", 5)]
     [InlineData("SELECT a.Id FROM {oj trades a LEFT OUTER JOIN trades b ON a.Id = b.Id AND b.Day > {d '2026-01-01'}} WHERE a.Id = 5", 5)]
-    [InlineData("SELECT COUNT(*) FROM trades WHERE Id != 5", 11L)]
+    [InlineData("SELECT COUNT(*) FROM trades WHERE Id != 5", 11)]
     [InlineData("SELECT ISNULL(CAST(NULL AS int), 2.7)", 2)]
     [InlineData("SELECT ISNULL(SUM(Qty), 0) FROM trades WHERE Id > 100", 0L)]
     [InlineData("SELECT ISNULL(Note, 'none') FROM trades WHERE Id = @null", "none")]
@@ -412,7 +412,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT DATEDIFF(day, '2026-12-31 23:59:59', '2027-01-01')", 1)]
     [InlineData("SELECT DATEDIFF(year, '2027-01-01', '2026-12-31')", -1)]
     [InlineData("SELECT DATEDIFF(hour, '2026-12-31 10:59:59', '2026-12-31 11:00:00')", 1)]
-    [InlineData("SELECT DAY(CONVERT(date, '2026-12-31'))", 31L)]
+    [InlineData("SELECT DAY(CONVERT(date, '2026-12-31'))", 31)]
     [InlineData("SELECT TRY_CONVERT(int, 'x')", null)]
     [InlineData("SELECT TRY_CONVERT(int, '27')", 27)]
     [InlineData("SELECT STRING_AGG(Symbol, '-') WITHIN GROUP (ORDER BY Id DESC) FROM trades WHERE Id < 3", "GBP-JPY")]
@@ -425,6 +425,74 @@ public sealed class DialectTests(SharedSidecar sidecar)
         var without = Trades(12).First(t => t.Note is null).Id;
 
         Assert.Equal(expected, Assert.Single(await host.QueryAsync(sql, ("@null", without)))[0]);
+    }
+
+    /// <summary>Each answer with the type SQL Server gives it, which a program reads it by.</summary>
+    [Theory]
+    // A flag, which is a number too.
+    [InlineData("CAST(1 AS bit), CAST(0 AS bit), CAST(-2 AS bit), CAST(0.4 AS bit), CAST(NULL AS bit)", "bit True, bit False, bit True, bit True, bit NULL")]
+    [InlineData("CAST(Id AS bit), CONVERT(bit, Id - 4), TRY_CAST(Price AS bit), TRY_CONVERT(bit, Score * 0)", "bit True, bit False, bit True, bit False")]
+    [InlineData("CAST('1' AS bit), CAST(' 0 ' AS bit), CAST('True' AS bit), TRY_CAST(Symbol AS bit)", "bit True, bit False, bit True, bit NULL")]
+    [InlineData("CAST(Live AS int), CAST(Live AS decimal(3, 1)), CAST(Live AS float), CAST(Live AS nvarchar(max)), CONCAT(Live, '!')", "int 1, decimal 1.0, float 1, nvarchar 1, nvarchar 1!")]
+    [InlineData("CASE WHEN Id = 4 THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END, CASE Live WHEN CAST(1 AS bit) THEN 'y' ELSE 'n' END", "bit True, nvarchar y")]
+    [InlineData("~Live, ~CAST(Id - 4 AS bit), Live ^ CAST(1 AS bit), Live & CAST(0 AS bit), Live | CAST(0 AS bit), Live & 3", "bit False, bit True, bit False, bit False, bit True, int 1")]
+    [InlineData("Live & CAST(NULL AS bit), Live | CAST(NULL AS bit), ~CAST(NULL AS bit)", "bit NULL, bit NULL, bit NULL")]
+    // Bits of a whole number.
+    [InlineData("Id & 6, Id | 3, Id ^ 6, ~Id, Qty & 7, 1 | 3 & 4, Id + 1 & 3, Id & ~4", "int 4, int 7, int 2, int -5, bigint 0, int 0, int 1, int 0")]
+    // Counts and the parts of a date.
+    [InlineData("(SELECT COUNT(*) FROM trades), (SELECT COUNT(DISTINCT Symbol) FROM trades), (SELECT COUNT_BIG(*) FROM trades), (SELECT 100 / COUNT(*) FROM trades)", "int 12, int 3, bigint 12, int 8")]
+    [InlineData("YEAR(Day), MONTH(At), DATEPART(day, Stamped), DATEPART(dayofyear, Day), YEAR(Day) / 100", "int 2026, int 12, int 8, int 339, int 20")]
+    [InlineData("DATEPART(ms, CAST('2026-12-08 09:04:07.987654' AS datetime2)), DATEPART(microsecond, CAST('1901-12-08 09:04:07.987654' AS datetime2)), DATEPART(ms, Day)", "int 987, int 987654, int 0")]
+    [InlineData("DATEPART(hour, Clock), DATEPART(minute, Clock), DATEPART(second, Clock)", "int 9, int 30, int 4")]
+    // The other types, with the digits each keeps.
+    [InlineData("CAST(Id AS nvarchar(max)), CAST(Symbol AS nvarchar(2)), CONVERT(varchar(max), Id), CAST(Id AS nchar(3))", "nvarchar 4, nvarchar JP, nvarchar 4, nvarchar 4  ")]
+    [InlineData("CAST(At AS datetime2), CAST(At AS datetime2(3)), CONVERT(datetime2(0), At)", "datetime2 2026-12-08T09:04:00.0004920, datetime2 2026-12-08T09:04:00.0000000, datetime2 2026-12-08T09:04:00.0000000")]
+    [InlineData("CAST(At AS time), CAST(At AS time(3)), CONVERT(time, At), CAST(Clock AS time)", "time 09:04:00.0004920, time 09:04:00, time 09:04:00.0004920, time 09:30:04.2500000")]
+    [InlineData("CAST(At AS datetimeoffset), CAST(Stamped AS datetimeoffset(0))", "datetimeoffset 2026-12-08T09:04:00.0004920+00:00, datetimeoffset 2026-12-08T09:04:00.0000000+00:00")]
+    [InlineData("CONVERT(varchar(36), Ref), CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS uniqueidentifier), CONCAT(Ref, '')", "nvarchar 00000004-0002-0003-0405-060708090A04, uniqueidentifier 6f9619ff-8b86-d011-b42d-00c04fc964ff, nvarchar 00000004-0002-0003-0405-060708090A04")]
+    [InlineData("CAST(Blob AS varbinary(max)), ROUND(2.567, 1, 1), ROUND(-2.567, 1, 1), ROUND(2.567, 1, 0)", "varbinary 0400FF, decimal 2.500, decimal -2.500, decimal 2.600")]
+    public async Task An_answer_has_sql_servers_type(string expressions, string expected)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync();
+        await using var command = new SqlCommand($"SELECT {expressions} FROM trades WHERE Id = 4", connection);
+        await using var reader = await command.ExecuteReaderAsync(Ct);
+
+        Assert.True(await reader.ReadAsync(Ct));
+        Assert.Equal(expected, string.Join(", ", Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetDataTypeName(i) + " " + Written(reader.GetValue(i)))));
+
+        static string Written(object value) => value switch
+        {
+            DBNull => "NULL",
+            DateTime or DateTimeOffset => ((IFormattable)value).ToString("O", CultureInfo.InvariantCulture),
+            byte[] bytes => Convert.ToHexString(bytes),
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture)!,
+        };
+    }
+
+    /// <summary>A flag, a count, bits and a date's parts in the clauses a program puts them in: each statement with its rows.</summary>
+    [Theory]
+    [InlineData("SELECT Id FROM trades WHERE Live = CAST(1 AS bit) AND Live <> CAST(0 AS bit) AND Id < 5 ORDER BY Id", "2; 4")]
+    [InlineData("SELECT Id FROM trades WHERE ~Live = CAST(1 AS bit) AND Id < 5 ORDER BY Id", "1; 3")]
+    [InlineData("SELECT Id FROM trades WHERE Id & 2 = 2 ORDER BY Id & 1, Id", "2; 6; 10; 3; 7; 11")]
+    [InlineData("SELECT ~Live, COUNT(*) FROM trades GROUP BY ~Live ORDER BY ~Live", "False 6; True 6")]
+    [InlineData("SELECT CAST(Id % 2 AS bit), COUNT(*) FROM trades GROUP BY CAST(Id % 2 AS bit) HAVING CAST(Id % 2 AS bit) = 1", "True 6")]
+    [InlineData("SELECT CAST(Live AS varchar(5)), COUNT(*) FROM trades GROUP BY CAST(Live AS varchar(5)) ORDER BY CAST(Live AS varchar(5))", "0 6; 1 6")]
+    [InlineData("SELECT DISTINCT Live & CAST(1 AS bit) FROM trades ORDER BY Live & CAST(1 AS bit)", "False; True")]
+    [InlineData("SELECT Symbol, COUNT(*) FROM trades GROUP BY Symbol HAVING COUNT(*) BETWEEN 1 AND 100 ORDER BY COUNT(*) DESC, Symbol", "EUR 4; GBP 4; JPY 4")]
+    [InlineData("SELECT DISTINCT COUNT(*) FROM trades GROUP BY Symbol ORDER BY COUNT(*)", "4")]
+    [InlineData("SELECT Id, COUNT(*) OVER (PARTITION BY Live), COUNT(*) OVER (ORDER BY Id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM trades WHERE Id < 4 ORDER BY Id", "1 2 1; 2 1 2; 3 2 2")]
+    [InlineData("SELECT Id FROM trades WHERE Id IN (SELECT COUNT(*) FROM trades GROUP BY Symbol)", "4")]
+    [InlineData("SELECT YEAR(Day), COUNT(*) FROM trades GROUP BY YEAR(Day) HAVING YEAR(Day) > 2000 ORDER BY YEAR(Day)", "2026 12")]
+    [InlineData("SELECT * FROM (SELECT Symbol, Id FROM trades) s PIVOT (COUNT(Id) FOR Symbol IN ([EUR], [GBP])) AS p", "4 4")]
+    [InlineData("SELECT (SELECT Id AS bit FROM trades WHERE Id = 4) AS [time]", "4")]
+    public async Task What_is_an_int_or_a_bit_is_one_in_every_clause(string sql, string expected)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        Assert.Equal(expected, string.Join("; ", (await host.QueryAsync(sql)).Select(r => string.Join(' ', r.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture))))));
     }
 
     /// <summary>
@@ -454,6 +522,12 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT DATEDIFF(week, Day, Day) FROM trades", "DATEDIFF is read with one of the parts")]
     [InlineData("SELECT STRING_AGG(DISTINCT Symbol, ',') WITHIN GROUP (ORDER BY Id) FROM trades", "DISTINCT values in the order of another column")]
     [InlineData("SELECT DATEDIFF(second, '1900-01-01', '2026-12-02')", "The statement failed")] // past an int
+    [InlineData("SELECT CAST('5' AS bit)", "The statement failed")]
+    [InlineData("SELECT CONVERT(varchar(10), Ref) FROM trades", "A uniqueidentifier as text takes 36 characters")]
+    [InlineData("SELECT CAST(At AS time(8)) FROM trades", "time has at most 7 digits of a second")]
+    [InlineData("SELECT DATEPART(ms, Clock) FROM trades", "FLOOR over TIME")]
+    [InlineData("SELECT Id ~ 3 FROM trades", "~ is not read where this statement has it")]
+    [InlineData("SELECT ROUND(Price, 1, Id) FROM trades", "third argument of ROUND is read only as a whole number")]
     public async Task What_would_be_answered_otherwise_is_refused(string sql, string says)
     {
         await using var engine = await EngineAsync(sidecar);

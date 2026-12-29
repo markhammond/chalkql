@@ -86,19 +86,57 @@ final class SqlServerConversions {
 
     int style = convert && call.operandCount() > 2 ? style(call.operand(2)) : 0;
     SqlOperator cast = tries ? SqlLibraryOperators.TRY_CAST : convert ? SqlStdOperatorTable.CAST : call.getOperator();
-    if (style == 0 && !isWhole(type)) {
+    Made made = Made.of(type);
+    if (style == 0 && made == Made.OTHER) {
       return convert ? cast.createCall(call.getParserPosition(), value, type) : call;
     }
-    return new Unsettled(cast, style, isWhole(type)).createCall(call.getParserPosition(), value, type);
+    return new Unsettled(cast, style, made).createCall(call.getParserPosition(), value, type);
   }
 
-  private static boolean isWhole(SqlDataTypeSpec type) {
-    return type.getTypeNameSpec() instanceof SqlBasicTypeNameSpec
-        && type.getCollectionsTypeName() == null
-        && switch (type.getTypeName().getSimple()) {
-          case "TINYINT", "SMALLINT", "INTEGER", "BIGINT" -> true;
-          default -> false;
-        };
+  /** {@code number} as the int SQL Server gives, for a function that ChalkQL answers in BIGINT. */
+  static SqlNode asInt(SqlNode number) {
+    SqlParserPos at = number.getParserPosition();
+    return SqlStdOperatorTable.CAST.createCall(
+        at, number, new SqlDataTypeSpec(new SqlBasicTypeNameSpec(SqlTypeName.INTEGER, at), at));
+  }
+
+  /** A {@code uniqueidentifier} as text, which SQL Server writes in upper case and does not cut. */
+  private static SqlNode uuid(SqlNode value, SqlDataTypeSpec to, SqlParserPos at) {
+    int length = ((SqlBasicTypeNameSpec) to.getTypeNameSpec()).getPrecision();
+    if (length >= 0 && length < 36) {
+      throw SqlServerParser.refused(at, "A uniqueidentifier as text takes 36 characters");
+    }
+    SqlDataTypeSpec text = new SqlDataTypeSpec(new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, at), at);
+    return SqlStdOperatorTable.UPPER.createCall(at, SqlStdOperatorTable.CAST.createCall(at, value, text));
+  }
+
+  /** {@code value} as text, as SQL Server's {@code CAST(value AS varchar)} writes it. */
+  static SqlNode asText(SqlNode value) {
+    SqlParserPos at = value.getParserPosition();
+    return new Unsettled(SqlStdOperatorTable.CAST, 0, Made.TEXT)
+        .createCall(at, value, new SqlDataTypeSpec(new SqlBasicTypeNameSpec(SqlTypeName.VARCHAR, at), at));
+  }
+
+  /** What a conversion makes, so far as SQL Server's differs from ChalkQL's by it. */
+  private enum Made {
+    WHOLE,
+    NUMBER,
+    BIT,
+    TEXT,
+    OTHER;
+
+    static Made of(SqlDataTypeSpec type) {
+      if (!(type.getTypeNameSpec() instanceof SqlBasicTypeNameSpec) || type.getCollectionsTypeName() != null) {
+        return OTHER;
+      }
+      return switch (type.getTypeName().getSimple()) {
+        case "TINYINT", "SMALLINT", "INTEGER", "BIGINT" -> WHOLE;
+        case "DECIMAL", "REAL", "FLOAT", "DOUBLE" -> NUMBER;
+        case "BOOLEAN" -> BIT;
+        case "VARCHAR", "CHAR" -> TEXT;
+        default -> OTHER;
+      };
+    }
   }
 
   private static int style(SqlNode style) {
@@ -133,7 +171,7 @@ final class SqlServerConversions {
           @Override
           public @Nullable Void visit(SqlCall call) {
             if (call.getOperator() instanceof Unsettled conversion
-                && conversion.whole
+                && (conversion.made == Made.WHOLE || conversion.made == Made.BIT)
                 && call.operand(0) instanceof SqlDynamicParam parameter
                 && parameter.getIndex() < sent.size()) {
               declared.set(parameter.getIndex(), sent.get(parameter.getIndex()));
@@ -144,15 +182,20 @@ final class SqlServerConversions {
     return declared;
   }
 
-  /** Fails where the validator left a conversion unsettled, which would be read as a plain {@code CAST}. */
+  /** Fails where the validator left a conversion or an operator on bits unsettled, which would be read as another. */
   static void checkSettled(SqlNode validated) {
     validated.accept(
         new SqlBasicVisitor<Void>() {
           @Override
           public @Nullable Void visit(SqlCall call) {
-            if (call.getOperator() instanceof Unsettled || call.getOperator() == LIKEWISE) {
+            if (call.getOperator() instanceof Unsettled
+                || call.getOperator() == LIKEWISE
+                || SqlServerBits.isUnsettled(call.getOperator())) {
               throw new IllegalStateException(
-                  "the validator did not ask for the type of the conversion at " + call.getParserPosition());
+                  "the validator did not ask for the type of the "
+                      + call.getOperator().getName()
+                      + " at "
+                      + call.getParserPosition());
             }
             return super.visit(call);
           }
@@ -188,26 +231,38 @@ final class SqlServerConversions {
   private static final class Unsettled extends SqlCastFunction {
     private final SqlOperator cast;
     private final int style;
-    private final boolean whole;
+    private final Made made;
 
-    Unsettled(SqlOperator cast, int style, boolean whole) {
+    Unsettled(SqlOperator cast, int style, Made made) {
       // Two calls are the same expression where their operators have one name, so the style is in it.
       super(style == 0 ? cast.getName() : cast.getName() + " STYLE " + style, cast.getKind());
       this.cast = cast;
       this.style = style;
-      this.whole = whole;
+      this.made = made;
     }
 
     @Override
     public RelDataType deriveType(SqlValidator validator, SqlValidatorScope scope, SqlCall call) {
+      SqlParserPos at = call.getParserPosition();
       SqlNode value = call.operand(0);
       RelDataType from = validator.deriveType(scope, value);
-      SqlNode read = value;
-      if (whole && (SqlTypeUtil.isDecimal(from) || SqlTypeUtil.isApproximateNumeric(from))) {
-        read = SqlStdOperatorTable.TRUNCATE.createCall(call.getParserPosition(), value);
-      }
+      SqlNode read =
+          switch (made) {
+            case WHOLE, NUMBER -> SqlTypeUtil.isBoolean(from)
+                ? SqlServerBits.number(value, at)
+                : made == Made.WHOLE && (SqlTypeUtil.isDecimal(from) || SqlTypeUtil.isApproximateNumeric(from))
+                    ? SqlStdOperatorTable.TRUNCATE.createCall(at, value)
+                    : value;
+            case BIT -> SqlTypeUtil.isNumeric(from)
+                ? SqlServerBits.set(value, at)
+                : SqlTypeUtil.inCharFamily(from) ? SqlServerBits.read(value, cast, call.operand(1), at) : value;
+            case TEXT -> SqlTypeUtil.isBoolean(from)
+                ? SqlServerBits.text(value, at)
+                : from.getSqlTypeName() == SqlTypeName.UUID ? uuid(value, call.operand(1), at) : value;
+            case OTHER -> value;
+          };
       if (style != 0) {
-        read = styled(read, from, ((SqlDataTypeSpec) call.operand(1)).deriveType(validator), call.getParserPosition());
+        read = styled(read, from, ((SqlDataTypeSpec) call.operand(1)).deriveType(validator), at);
       }
       if (read != value) {
         call.setOperand(0, read);
