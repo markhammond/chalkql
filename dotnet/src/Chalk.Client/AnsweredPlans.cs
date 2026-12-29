@@ -65,6 +65,9 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
     /// <summary>How many places are taken.</summary>
     internal int Count => _byKey.Count;
 
+    /// <summary>The places taken, in no order.</summary>
+    internal IEnumerable<Place> Places => _byKey.Values;
+
     /// <summary>The plan kept for <paramref name="key"/>, marked used, or null.</summary>
     public PreparedQuery.ShapePlan? Find(string key)
     {
@@ -164,49 +167,66 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
         return making;
     }
 
+    /// <summary>
+    /// Makes the plan and keeps it, once for all the runs that wait for it. Null while the planner is left
+    /// alone.
+    /// </summary>
+    /// <remarks>
+    /// Each way out ends the shared planning under <see cref="_gate"/>, with what becomes of the place. So a
+    /// run that has its place before then has this plan in it, and one that has it after plans anew (F552).
+    /// </remarks>
     private async Task<PreparedQuery.ShapePlan?> MakeAndKeepAsync(
         string key, Place place, Func<Task<(PreparedQuery.ShapePlan Plan, bool Written)>> make)
     {
-        try
+        lock (_gate)
         {
             // A run that looked just before this plan was kept, and came here just after it was made.
             if (Find(key) is { } kept)
             {
+                _planning.TryRemove(key, out _);
                 return kept;
             }
+        }
 
-            // Or had its place just before the planner went away, and came here just after (F523).
-            if (IsBefore(ref _askFrom))
-            {
-                GiveUp(place);
-                return null;
-            }
+        // Or had its place just before the planner went away, and came here just after (F523).
+        if (IsBefore(ref _askFrom))
+        {
+            GiveUp(key, place);
+            return null;
+        }
 
-            var (plan, written) = await make().ConfigureAwait(false);
-            Keep(key, place, plan, written);
-            return plan;
+        PreparedQuery.ShapePlan plan;
+        bool written;
+        try
+        {
+            (plan, written) = await make().ConfigureAwait(false);
         }
         catch
         {
-            GiveUp(place);
+            GiveUp(key, place);
             throw;
         }
-        finally
-        {
-            _planning.TryRemove(key, out _);
-        }
+
+        Keep(key, place, plan, written);
+        return plan;
     }
 
-    /// <summary>Keeps <paramref name="plan"/>, unless its place was given up while it was made.</summary>
-    private void Keep(string key, Place place, PreparedQuery.ShapePlan plan, bool written)
+    /// <summary>
+    /// Keeps <paramref name="plan"/> in the place its shape has now, unless it has none. That may not be
+    /// <paramref name="asked"/>, the place it was made for: a shape can lose its place while its plan is
+    /// made, and have a new one from a later run, which waits for this plan.
+    /// </summary>
+    private void Keep(string key, Place asked, PreparedQuery.ShapePlan plan, bool written)
     {
         lock (_gate)
         {
-            if (!_byKey.TryGetValue(place.Key, out var holder) || holder != place)
+            _planning.TryRemove(key, out _);
+            if (!_byKey.TryGetValue(asked.Key, out var place))
             {
                 return;
             }
 
+            place.Lengths ??= asked.Lengths;
             if (written && _written.Count >= _mostWritten)
             {
                 _written.Clear();
@@ -246,14 +266,18 @@ internal sealed class AnsweredPlans(TimeProvider clock, int capacity)
         GiveUpAt(_hand < _places.Count ? _hand : 0);
     }
 
-    /// <summary>Gives up a place that has no plan to keep, so that another shape may have it.</summary>
-    private void GiveUp(Place place)
+    /// <summary>
+    /// Gives up the place that the shape of <paramref name="asked"/> has now, if it has no plan to keep, so
+    /// that another shape may have it.
+    /// </summary>
+    private void GiveUp(string key, Place asked)
     {
         lock (_gate)
         {
-            if (_planned.Values.All(kept => kept.Place != place) && _places.IndexOf(place) is >= 0 and var at)
+            _planning.TryRemove(key, out _);
+            if (_byKey.TryGetValue(asked.Key, out var place) && _planned.Values.All(kept => kept.Place != place))
             {
-                GiveUpAt(at);
+                GiveUpAt(_places.IndexOf(place));
             }
         }
     }
