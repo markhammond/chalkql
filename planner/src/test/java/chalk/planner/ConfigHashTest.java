@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
  *
  * <p>{@code GetInfoResponse.planner_config_hash} exists so a host can tell that two sidecars plan
  * alike. It covered the Hep pre-pass and Volcano's pinned list and nothing between them, so a rule
- * added to {@code transitivePredicates}, to {@code afterDecorrelation} or to the heuristic join
+ * added to {@code afterDecorrelation} or to the heuristic join
  * order moved plans without moving the number — and so did a rewrite written as ordinary code,
  * which has no rule to name itself with.
  *
@@ -24,12 +24,12 @@ import org.junit.jupiter.api.Test;
  */
 class ConfigHashTest {
 
-  /** The five phases the pipeline runs, by the name it calls each one. */
+  /** The four phases the pipeline runs, by the name it calls each one. */
   @Test
   void the_fingerprint_names_every_phase_of_the_pipeline() {
     assertThat(PlannerConfig.phases().keySet())
         .containsExactly(
-            "hep", "transitivePredicates", "afterDecorrelation", "orderJoins", "volcano");
+            "hep", "afterDecorrelation", "orderJoins", "volcano");
   }
 
   /** And every rule of every one of them is in what the hash reads. */
@@ -63,7 +63,7 @@ class ConfigHashTest {
   }
 
   /**
-   * A rule the three middle phases hold is really in there, named rather than inferred: before the
+   * A rule the two middle phases hold is really in there, named rather than inferred: before the
    * fix these were the rules a host could not tell two sidecars apart by.
    */
   @Test
@@ -71,7 +71,6 @@ class ConfigHashTest {
     List<String> parts = PlannerConfig.configParts();
     for (List<RelOptRule> rules :
         List.of(
-            RuleSets.transitivePredicates(),
             RuleSets.afterDecorrelation(),
             RuleSets.joinOrdering())) {
       assertThat(rules).isNotEmpty();
@@ -85,7 +84,9 @@ class ConfigHashTest {
     List<String> parts = PlannerConfig.configParts();
 
     assertThat(parts).contains("rewrites=" + chalk.planner.plan.Rewrites.summary());
-    assertThat(chalk.planner.plan.Rewrites.summary()).contains("literal-aggregates:");
+    assertThat(chalk.planner.plan.Rewrites.summary())
+        .contains("inferred-predicates:")
+        .contains("literal-aggregates:");
     assertThat(parts).contains("calcite=" + PlannerConfig.calciteVersion());
   }
 

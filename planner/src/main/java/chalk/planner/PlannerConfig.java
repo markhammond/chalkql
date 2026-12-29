@@ -410,8 +410,8 @@ public final class PlannerConfig {
 
   /**
    * The rule lists of the pipeline's phases, by the name {@code PlannerPipeline} calls each one —
-   * the Hep pre-pass, the transitive-predicate pass, what follows decorrelation, the heuristic join
-   * order, and Volcano's own pinned list (docs/design/03-planner.md §4).
+   * the Hep pre-pass, what follows decorrelation, the heuristic join order, and Volcano's own pinned
+   * list (docs/design/03-planner.md §4).
    *
    * <p>Volcano's list is taken at full pushdown, which is the configuration rather than the request:
    * {@code PlanRequest.pushdown} is a request option and is deliberately not in this hash.
@@ -420,7 +420,6 @@ public final class PlannerConfig {
     java.util.LinkedHashMap<String, List<org.apache.calcite.plan.RelOptRule>> phases =
         new java.util.LinkedHashMap<>();
     phases.put("hep", RuleSets.hep());
-    phases.put("transitivePredicates", RuleSets.transitivePredicates());
     phases.put("afterDecorrelation", RuleSets.afterDecorrelation());
     phases.put("orderJoins", RuleSets.joinOrdering());
     phases.put("volcano", RuleSets.volcano(PushdownPolicy.full()));
