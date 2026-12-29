@@ -211,17 +211,13 @@ public final class SourceDialects {
   }
 
   /**
-   * Whether a {@code FULL JOIN} may be sent to this dialect (F339). For a dialect that says it has
-   * none, Calcite writes one as a {@code LEFT JOIN} {@code UNION ALL}'d with a {@code RIGHT JOIN},
-   * and that derived table repeats the join's column names. MySQL, whose dialect says so, refuses
-   * the repeated names ({@code ERROR 1060}), so the statement failed rather than joining in Chalk;
-   * a stock dialect that has no {@code FULL JOIN} now keeps the join in Chalk. SQLite's dialect
-   * says the same, given no version, and SQLite takes the repeated names, so it is sent what it was
-   * before.
+   * Whether a {@code FULL JOIN} may be sent to this dialect (F339): only as written. For a dialect
+   * that says it has none, Calcite writes one as two left joins, and that is another join. Where the
+   * keys can't be NULL it loses every row found only on the right, and MySQL refuses it for the
+   * column names it repeats ({@code ERROR 1060}). Such a dialect's join stays in Chalk.
    */
   public static boolean writesFullJoin(SqlDialect dialect) {
-    return dialect instanceof ChalkSqlDialects.Sqlite
-        || dialect.supportsJoinType(org.apache.calcite.rel.core.JoinRelType.FULL);
+    return dialect.supportsJoinType(org.apache.calcite.rel.core.JoinRelType.FULL);
   }
 
   /**

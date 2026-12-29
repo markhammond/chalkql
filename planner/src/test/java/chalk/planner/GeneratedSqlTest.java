@@ -1814,7 +1814,7 @@ class GeneratedSqlTest {
    * F339: Calcite writes a {@code FULL JOIN} for MySQL, whose dialect says it has none, as a
    * {@code LEFT JOIN} {@code UNION ALL}'d with a {@code RIGHT JOIN} over a derived table that
    * repeats a column name, which MySQL refuses. The join stays in Chalk, over two pushed reads;
-   * PostgreSQL and DuckDB are sent it, and SQLite is sent what it was before.
+   * PostgreSQL, DuckDB and SQLite are sent it as written.
    */
   @Test
   void a_full_join_stays_in_chalk_for_a_dialect_without_one() {
@@ -1827,12 +1827,15 @@ class GeneratedSqlTest {
     assertThat(mysql.queries()).allSatisfy(q -> assertThat(q.getQueryText()).doesNotContain("JOIN"));
     assertThat(mysql.planText()).contains("joinType=[full]");
 
-    for (DialectProfile profile : List.of(TestCatalogs.postgresProfile(), TestCatalogs.duckDbProfile())) {
-      assertThat(remoteQuery(profile, sql).getQueryText()).contains("FULL JOIN");
+    for (DialectProfile profile :
+        List.of(
+            TestCatalogs.postgresProfile(),
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.sqliteProfile())) {
+      assertThat(remoteQuery(profile, sql).getQueryText())
+          .contains("FULL JOIN")
+          .doesNotContain("UNION ALL");
     }
-    assertThat(remoteQuery(TestCatalogs.sqliteProfile(), sql).getQueryText())
-        .contains("LEFT JOIN")
-        .contains("UNION ALL");
   }
 
   /** A dynamic parameter becomes a positional placeholder, and the plan records it. */
