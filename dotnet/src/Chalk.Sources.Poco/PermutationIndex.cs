@@ -2365,9 +2365,11 @@ public sealed class PermutationIndex<T> : IPositionalPocoIndex<T>, IReversiblePo
                 TCode.CreateChecked(code);
         }
 
+        // Where NULLs come first the first code is theirs, and every value's is one more, whether or
+        // not there is a NULL (F571).
         var bucketCount =
             cardinality +
-            (nulls is null ? 0 : 1);
+            (nulls is null && !nullsFirst ? 0 : 1);
 
         return new SymbolKey<TCode>(
             codes,
