@@ -59,6 +59,9 @@ public static class DialectProfiles
     /// go, which SQLite has taken since 3.30 (2019) and the engine Microsoft.Data.Sqlite bundles takes;
     /// without it no sort could be pushed (D384). A host on an older SQLite declares
     /// <c>DialectProfiles.Sqlite.With(supportsNullOrderingClause: false)</c>, and its sorts run in Chalk.
+    /// <c>RIGHT JOIN</c> and <c>FULL JOIN</c> are sent as written, which SQLite has taken since 3.39 (2022):
+    /// a host on an older one declares <see cref="SourceCapabilities.SupportsOuterJoin"/> false, and its
+    /// outer joins run in Chalk.
     /// DECIMAL is REAL underneath, so the precision is the double's, and every floating-point value is
     /// an 8-byte double, a column declared <c>REAL</c> included (F356).
     /// </summary>

@@ -332,6 +332,19 @@ public final class ChalkSqlDialects {
       return false;
     }
 
+    /**
+     * {@code FULL JOIN} as written. Calcite says no for a SQLite whose version it isn't told, and
+     * writes two left joins instead, the second one's unmatched rows picked by {@code a.id <> b.id}:
+     * never true of a row with no {@code a}, so every row found only on the right was lost where the
+     * keys can't be NULL. SQLite has taken {@code FULL JOIN} since 3.39 (2022), as it has the
+     * {@code RIGHT JOIN} it is sent.
+     */
+    @Override
+    public boolean supportsJoinType(org.apache.calcite.rel.core.JoinRelType joinType) {
+      return joinType == org.apache.calcite.rel.core.JoinRelType.FULL
+          || super.supportsJoinType(joinType);
+    }
+
     @Override
     public void unparseDateTimeLiteral(
         SqlWriter writer, SqlAbstractDateTimeLiteral literal, int leftPrec, int rightPrec) {
