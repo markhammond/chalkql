@@ -301,6 +301,27 @@ public sealed class DialectTests(SharedSidecar sidecar)
     }
 
     /// <summary>
+    /// <c>TOP</c> in a query that stands for a value limits that query, for each row of the one around it, which
+    /// keeps its own.
+    /// </summary>
+    [Fact]
+    public async Task A_top_in_a_query_that_stands_for_a_value_limits_it()
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+        async Task<List<string>> Rows(string sql) => (await host.QueryAsync(sql)).Select(row => string.Join('|', row.Select(v => v ?? "null"))).ToList();
+        const string Next = "(SELECT TOP(1) [u].[Id] FROM [trades] AS [u] WHERE [u].[Id] > [t].[Id] ORDER BY [u].[Id])";
+
+        Assert.Equal(["1|2", "2|3", "3|4"], await Rows($"SELECT TOP 3 [t].[Id], {Next} AS [Next] FROM [trades] AS [t] ORDER BY [t].[Id]"));
+        Assert.Equal(["12|null", "11|12"], await Rows($"SELECT TOP 2 [t].[Id], ({Next}) FROM [trades] AS [t] ORDER BY [t].[Id] DESC"));
+        Assert.Equal(["4"], await Rows($"SELECT [t].[Id] FROM [trades] AS [t] WHERE {Next} = 5"));
+        Assert.Equal(["12"], await Rows("SELECT [Id] FROM [trades] WHERE [Id] = (SELECT TOP 1 [Id] FROM [trades] ORDER BY [Id] DESC)"));
+        Assert.Equal(
+            ["1|12", "2|0"],
+            await Rows("SELECT TOP 2 [Id], CASE WHEN [Id] = 1 THEN (SELECT TOP 1 [Id] FROM [trades] ORDER BY [Id] DESC) ELSE 0 END FROM [trades] ORDER BY [Id]"));
+    }
+
+    /// <summary>
     /// <c>TOP</c> with its number in brackets, or a parameter there. The other parameters keep their values, those
     /// before it in the text and those after it.
     /// </summary>
