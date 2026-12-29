@@ -1031,7 +1031,7 @@ FROM latest_price(@close) p JOIN holdings h ON h.symbol = p.symbol
 
 A query with a parameter is read as a call, with its arguments in the order you declare them. An argument is a
 constant, a parameter of the statement or an expression over them, and not a column: the query is sent
-once.
+once. ADO.NET's `GetSchema` doesn't list it, since it can't be read by its name alone.
 
 - **Take the caller's own values from the context**, with `Context` for one value and `ContextList` for a
   list. A statement can't choose or change these:

@@ -935,6 +935,46 @@ public sealed class NativeQueryTests(SharedSidecar sidecar, SharedPostgres postg
         }
     }
 
+    /// <summary>
+    /// Every table <c>GetSchema</c> lists can be read by its name, so a query that takes arguments, which
+    /// is only ever called, is in none of its collections. One that takes the caller's values is read by
+    /// its name and is listed.
+    /// </summary>
+    [Fact]
+    public async Task GetSchema_lists_what_can_be_read_by_name()
+    {
+        Skip("duckdb");
+        var ct = TestContext.Current.CancellationToken;
+        await using var engine = await EngineAsync(await SourceAsync("duckdb", s => WithMine(s, t => t.Public())
+            .AddNativeQuery("latest", Latest, t => t.Public())
+            .AddNativeQuery("sized", "SELECT id FROM trades WHERE qty >= @least", t => t.UniqueKey("id").Parameter("least", ChalkType.Int64()).Public())));
+        await using var source = engine.AsDataSource();
+        await using var connection = source.CreateConnection();
+        connection.Context = Caller(["FX"], 0, 99);
+        await connection.OpenAsync(ct);
+
+        var tables = Names("Tables");
+        Assert.Equal(["latest", "mine", "trades"], tables);
+        Assert.Equal(tables, Names("Columns"));
+        Assert.Equal(["mine"], Names("Indexes"));
+        foreach (var name in tables)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT * FROM " + name;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct), name);
+        }
+
+        // Asked for by its name it is not there either, and a call of it still answers.
+        Assert.All(["Tables", "Columns", "Indexes"], collection => Assert.Empty(connection.GetSchema(collection, [null, "sized"]).Rows));
+        await using var call = connection.CreateCommand();
+        call.CommandText = "SELECT COUNT(*) FROM sized(20)";
+        Assert.Equal(4L, await call.ExecuteScalarAsync(ct));
+
+        string[] Names(string collection) =>
+            [.. connection.GetSchema(collection).Rows.Cast<System.Data.DataRow>().Select(r => (string)r["TABLE_NAME"]).Distinct().Order(StringComparer.Ordinal)];
+    }
+
     /// <summary>With a value missing or of the wrong kind the query is refused, never sent without it.</summary>
     [Fact]
     public async Task A_caller_without_the_values_is_refused()
