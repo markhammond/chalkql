@@ -1627,6 +1627,9 @@ public final class PlannerPipeline implements AutoCloseable {
       reduced = rewrite(reduced, RuleSets.windows());
     }
 
+    // Before the trimmer, which fails over a projection of no columns.
+    reduced = WindowsOverNothing.rewrite(reduced);
+
     // Too many joins for Volcano to enumerate: fix an order heuristically first (D44).
     reduced = orderJoins(reduced);
 
