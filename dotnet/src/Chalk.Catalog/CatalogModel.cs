@@ -126,6 +126,29 @@ public sealed class SchemaDescriptor
     /// </summary>
     public string Zone { get; init; } = string.Empty;
 
+    /// <summary>
+    /// The catalog this schema belongs to, for an engine made with a list of them: the engine says it,
+    /// never the source. Empty for an engine made with sources alone.
+    /// </summary>
+    public string Catalog { get; init; } = string.Empty;
+
+    /// <summary>The same schema, belonging to <paramref name="catalog"/>.</summary>
+    public SchemaDescriptor In(string catalog) => new()
+    {
+        SourceId = SourceId,
+        Name = Name,
+        Kind = Kind,
+        Dialect = Dialect,
+        Capabilities = Capabilities,
+        DialectProfile = DialectProfile,
+        CostProfile = CostProfile,
+        Tables = Tables,
+        Functions = Functions,
+        TrustSourceRowLevelSecurity = TrustSourceRowLevelSecurity,
+        Zone = Zone,
+        Catalog = catalog,
+    };
+
     /// <summary>Finds a table by name, case-insensitively (D15).</summary>
     public TableDescriptor? FindTable(string name) =>
         Tables.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));

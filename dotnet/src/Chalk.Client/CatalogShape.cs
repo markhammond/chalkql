@@ -254,6 +254,7 @@ internal sealed class CatalogShape
             Dialect = schema.Dialect,
             TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
             Zone = schema.Zone,
+            Catalog = schema.Catalog,
         };
         if (schema.Capabilities is not null)
         {

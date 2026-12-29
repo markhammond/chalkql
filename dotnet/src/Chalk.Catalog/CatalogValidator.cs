@@ -30,7 +30,13 @@ public static class CatalogValidator
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(options);
 
-        ValidateZones(catalog);
+        // One catalog is one zone; an engine with a list of them may hold several.
+        foreach (var one in catalog.Schemas.GroupBy(s => s.Catalog, StringComparer.Ordinal))
+        {
+            ValidateZones([.. one]);
+        }
+
+        ValidateCatalogs(catalog);
 
         if (string.IsNullOrWhiteSpace(catalog.ContextId))
         {
@@ -49,7 +55,7 @@ public static class CatalogValidator
                 ChalkErrorCodes.IncompleteDeclaration, "schemas", "a catalog needs at least one schema");
         }
 
-        var schemaNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var schemaNames = new Dictionary<string, SchemaDescriptor>(StringComparer.OrdinalIgnoreCase);
         for (var s = 0; s < catalog.Schemas.Count; s++)
         {
             var schema = catalog.Schemas[s];
@@ -66,11 +72,13 @@ public static class CatalogValidator
                     ChalkErrorCodes.EmptyName, $"{path} ({schema.Name})", "the source id is empty");
             }
 
-            if (!schemaNames.Add(schema.Name))
+            if (!schemaNames.TryAdd(schema.Name, schema))
             {
                 throw new CatalogValidationException(
                     ChalkErrorCodes.DuplicateName,
-                    path, $"schema name '{schema.Name}' is used twice (names match case-insensitively)");
+                    path,
+                    $"schema name '{schema.Name}' is used twice (names match case-insensitively)"
+                    + AnotherName(schemaNames[schema.Name], schema));
             }
 
             if (schema.Kind == SourceKind.Unspecified)
@@ -2705,6 +2713,109 @@ public static class CatalogValidator
         }
     }
 
+    /// <summary>Which two sources have one name, and how one of them gets another. Empty without a list of catalogs.</summary>
+    private static string AnotherName(SchemaDescriptor first, SchemaDescriptor second) =>
+        second.Catalog.Length == 0
+            ? string.Empty
+            : $": by the source '{first.SourceId}' of the catalog '{first.Catalog}' and the source "
+              + $"'{second.SourceId}' of '{second.Catalog}'. A statement may name a table by its schema alone, so "
+              + "give one of them another where the source is built, as the schema name of its builder: "
+              + $"new PocoSourceBuilder(\"{second.SourceId}\", schemaName: \"{second.Catalog}_{second.Name}\").";
+
+    /// <summary>
+    /// The rule an engine with a list of catalogs keeps: what a catalog is asked depends on the
+    /// statement and on that catalog. A policy, a declared key or a partition that reaches into another
+    /// catalog would make one catalog's query carry what another holds, so each is refused by name.
+    /// </summary>
+    private static void ValidateCatalogs(CatalogContext catalog)
+    {
+        var named = catalog.Schemas.Where(s => s.Catalog.Length > 0).ToList();
+        if (named.Count == 0)
+        {
+            return;
+        }
+
+        if (catalog.Schemas.FirstOrDefault(s => s.Catalog.Length == 0) is { } loose)
+        {
+            throw new CatalogValidationException(
+                ChalkErrorCodes.IncompleteDeclaration,
+                "schemas",
+                $"'{loose.Name}' belongs to no catalog, and this engine has a list of them. Put its source in one.");
+        }
+
+        foreach (var schema in named)
+        {
+            // `eu.orders` would name a table of the schema `eu` and a schema of the catalog `eu`.
+            if (named.FirstOrDefault(s => string.Equals(s.Name, schema.Catalog, StringComparison.OrdinalIgnoreCase)) is { } same)
+            {
+                throw new CatalogValidationException(
+                    ChalkErrorCodes.DuplicateName,
+                    "schemas",
+                    $"'{schema.Catalog}' names a catalog and a source of '{same.Catalog}'. A statement writes "
+                    + "either before a table's name, so the two must differ.");
+            }
+        }
+
+        string CatalogOf(string name, SchemaDescriptor from) =>
+            name.Length == 0
+                ? from.Catalog
+                : catalog.Schemas.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
+                    ?.Catalog ?? from.Catalog;
+
+        foreach (var association in catalog.Associations)
+        {
+            var from = CatalogOf(association.FromSchema, catalog.Schemas[0]);
+            var to = CatalogOf(association.ToSchema, catalog.Schemas[0]);
+            RefuseAcross(
+                from, to, ChalkErrorCodes.InvalidTenancyPath,
+                $"the association from '{association.FromSchema}.{association.FromTable}' to "
+                + $"'{association.ToSchema}.{association.ToTable}'");
+        }
+
+        foreach (var schema in named)
+        {
+            foreach (var table in schema.Tables)
+            {
+                foreach (var parent in table.Entitlement?.Through ?? [])
+                {
+                    RefuseAcross(
+                        schema.Catalog, CatalogOf(parent.ParentSchema, schema), ChalkErrorCodes.InvalidTenancyPath,
+                        $"the policy of '{schema.Name}.{table.Name}', whose rows are seen through "
+                        + $"'{Qualified(parent, schema)}',");
+                }
+
+                foreach (var (at, on) in (table.Entitlement?.Inherited ?? []).SelectMany(
+                    path => path.Steps.Select(step => (step.Schema, step.Table)).Append((path.EndpointSchema, path.EndpointTable))))
+                {
+                    RefuseAcross(
+                        schema.Catalog, CatalogOf(at, schema), ChalkErrorCodes.InvalidTenancyPath,
+                        $"the policy of '{schema.Name}.{table.Name}', whose rows are seen along a path to "
+                        + $"'{(at.Length == 0 ? schema.Name : at)}.{on}',");
+                }
+
+                foreach (var partition in table.Partitioning?.Partitions ?? [])
+                {
+                    RefuseAcross(
+                        schema.Catalog, CatalogOf(partition.Schema, schema), ChalkErrorCodes.InvalidPartitioning,
+                        $"'{schema.Name}.{table.Name}', with a partition in '{partition.Schema}.{partition.Table}',");
+                }
+            }
+        }
+    }
+
+    private static void RefuseAcross(string from, string to, string code, string what)
+    {
+        if (!string.Equals(from, to, StringComparison.Ordinal))
+        {
+            throw new CatalogValidationException(
+                code,
+                "schemas",
+                $"{what} reaches from the catalog '{from}' into '{to}'. What a catalog is asked depends on "
+                + "that catalog alone, so nothing declared in one may name another's table. Put both "
+                + "sources in one catalog, or declare it within one.");
+        }
+    }
+
     /// <summary>
     /// One catalog is one zone (D311). A source's zone is a declaration, checked here and read nowhere
     /// else: a catalog whose sources declare two zones, or where some declare one and others none, is
@@ -2712,13 +2823,13 @@ public static class CatalogValidator
     /// per zone over that zone's sources alone. Zones match exactly, so one with white space around it
     /// is refused where it is declared rather than becoming a zone of its own.
     /// </summary>
-    private static void ValidateZones(CatalogContext catalog)
+    private static void ValidateZones(IReadOnlyList<SchemaDescriptor> schemas)
     {
         var declared = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         var undeclared = new List<string>();
-        for (var s = 0; s < catalog.Schemas.Count; s++)
+        for (var s = 0; s < schemas.Count; s++)
         {
-            var schema = catalog.Schemas[s];
+            var schema = schemas[s];
             var zone = schema.Zone ?? string.Empty;
             if (zone.Length == 0)
             {

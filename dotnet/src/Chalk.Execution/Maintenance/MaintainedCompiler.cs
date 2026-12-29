@@ -113,6 +113,17 @@ internal sealed class MaintainedCompiler
             };
         }
 
+        if (CatalogsApart.HasParts(_plan))
+        {
+            throw new NotMaintainedException(
+                "the statement reads several catalogs ("
+                + string.Join(", ", _plan.Shared.Select(s => $"'{s.Catalog}'").Distinct())
+                + "), and keeping its rows would ask one for what changed in another.")
+            {
+                Path = "root",
+            };
+        }
+
         var rewritten = Rewrite(_plan.Root, "root");
         var root = Node(rewritten, string.Empty);
         PolicyNodes.Check(_plan, Governed, _compiled, _evaluated);

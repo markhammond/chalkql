@@ -86,6 +86,7 @@ internal sealed class CatalogChange
         nameof(SchemaDescriptor.DialectProfile), nameof(SchemaDescriptor.CostProfile),
         nameof(SchemaDescriptor.Tables), nameof(SchemaDescriptor.Functions),
         nameof(SchemaDescriptor.TrustSourceRowLevelSecurity), nameof(SchemaDescriptor.Zone),
+        nameof(SchemaDescriptor.Catalog),
     ];
 
     /// <inheritdoc cref="CatalogMembers"/>
@@ -170,6 +171,7 @@ internal sealed class CatalogChange
         && ReferenceEquals(was.Functions, now.Functions)
         && was.TrustSourceRowLevelSecurity == now.TrustSourceRowLevelSecurity
         && string.Equals(was.Zone, now.Zone, StringComparison.Ordinal)
+        && string.Equals(was.Catalog, now.Catalog, StringComparison.Ordinal)
         && was.Tables.Count == now.Tables.Count;
 
     /// <summary>A table's parts but its numbers: its row count, and its columns, which carry their statistics.</summary>
