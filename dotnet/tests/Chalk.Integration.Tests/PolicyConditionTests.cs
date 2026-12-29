@@ -118,6 +118,52 @@ public sealed class PolicyConditionTests(SharedSidecar sidecar, SharedPostgres p
         Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
+    /// <summary>
+    /// The same conditions in a column's rule: its value where the condition holds, and NULL elsewhere.
+    /// Alone, and beside the same row condition, under which the rule always holds.
+    /// </summary>
+    [Theory]
+    [InlineData("poco")]
+    [InlineData("sqlite")]
+    [InlineData("duckdb")]
+    [InlineData("postgresql")]
+    public async Task A_rule_that_works_something_out_discloses_its_rows(string place)
+    {
+        Skip(place);
+        var database = await DatabaseAsync(place);
+        List<string> wrong = [];
+        foreach (var (condition, first, second) in Conditions.Append(("@ctx.most * 2 = 4", "1 2 3 4 5 6", "")))
+        {
+            foreach (var row in new[] { string.Empty, condition })
+            {
+                await using var engine = await EngineAsync(place, database, row, rule: condition);
+                var entitled = engine.WithEntitlements();
+                foreach (var where in new[] { string.Empty, " WHERE org_id = 3", " WHERE org_id IS NULL" })
+                {
+                    var sql = "SELECT id, text FROM notes" + where;
+                    var shared = await entitled.PrepareAsync(sql, Caller(2, "acme", 4).Shape(), ct: Ct);
+                    foreach (var (caller, sees) in new[] { (Caller(2, "acme", 4), first), (Caller(4, "beta", 1), second) })
+                    {
+                        var held = sees.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToHashSet();
+                        var expected = string.Join(" ", Notes
+                            .Where(n => row.Length == 0 || held.Contains(n.Id))
+                            .Where(n => where.Length == 0 || (where.EndsWith('3') ? n.OrgId == 3 : n.OrgId is null))
+                            .Select(n => $"{n.Id}:{(held.Contains(n.Id) ? n.Text : null)}"));
+                        var own = await entitled.PrepareAsync(sql, caller, ct: Ct);
+                        var byOwn = await TextsAsync(await engine.ExecuteAsync(own.Query, ct: Ct));
+                        var byShared = await TextsAsync(await engine.ExecuteAsync(shared.Query, caller, ct: Ct));
+                        if (byOwn != expected || byShared != expected)
+                        {
+                            wrong.Add($"{condition} | {(row.Length == 0 ? "every row" : "its rows")} | {sql}: expected '{expected}', own plan '{byOwn}', shared plan '{byShared}'");
+                        }
+                    }
+                }
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
     /// <summary>Through ADO.NET, each connection's caller is given the rows its own values allow.</summary>
     [Fact]
     public async Task Each_connection_reads_what_its_callers_values_allow()
@@ -158,6 +204,23 @@ public sealed class PolicyConditionTests(SharedSidecar sidecar, SharedPostgres p
             ["most"] = most, ["tenant"] = tenant, ["flag"] = flag,
         },
     };
+
+    private static async Task<string> TextsAsync(QueryExecution execution)
+    {
+        await using (execution)
+        {
+            List<string> rows = [];
+            await foreach (var batch in execution.Batches.WithCancellation(Ct))
+            {
+                using (batch)
+                {
+                    rows.AddRange(batch.ToRows().Select(row => $"{row[0]}:{row[1]}"));
+                }
+            }
+
+            return string.Join(" ", rows.Order(StringComparer.Ordinal));
+        }
+    }
 
     private static async Task<string> IdsAsync(QueryExecution execution)
     {
@@ -221,9 +284,15 @@ public sealed class PolicyConditionTests(SharedSidecar sidecar, SharedPostgres p
         return path;
     }
 
-    private async Task<ChalkEngine> EngineAsync(string place, string database, string condition)
+    private async Task<ChalkEngine> EngineAsync(string place, string database, string condition, string? rule = null)
     {
-        var policy = new TableEntitlementDescriptor { RowPredicate = condition };
+        var policy = new TableEntitlementDescriptor
+        {
+            RowPredicate = condition,
+            Columns = rule is null
+                ? []
+                : [new() { Column = 3, Rules = [new() { When = rule, Then = Disclosure.Full }], Otherwise = Disclosure.None }],
+        };
         AdoSourceBuilder Ado(AdoSourceBuilder builder, DialectProfileDescriptor profile) =>
             builder.Dialect(profile).Capabilities(AdoCapabilities.For(profile)).DiscoverTables().Entitlement("notes", policy);
         ISourceRuntime source = place switch
