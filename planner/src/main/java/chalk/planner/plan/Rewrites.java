@@ -24,11 +24,18 @@ public final class Rewrites {
   /**
    * Each pass as {@code name:version}, in a fixed order.
    *
-   * <p>{@code literal-aggregates} is the one this run has: {@code LITERAL_AGG} written as the
-   * projected literal it means, after every rule phase and after the trim (F71, ADR 0054). Version
-   * 1 is that rewrite as ADR 0054 built it; bump it when what the pass produces changes.
+   * <ul>
+   *   <li>{@code inferred-predicates}: what one side of a join must satisfy, put on the other side
+   *       too, after the pre-pass ({@link InferredPredicates}, F562).
+   *   <li>{@code literal-aggregates}: {@code LITERAL_AGG} written as the projected literal it means,
+   *       after every rule phase and after the trim (F71, ADR 0054). Version 1 is that rewrite as
+   *       ADR 0054 built it.
+   * </ul>
+   *
+   * <p>Bump a pass's version when what it produces changes.
    */
-  private static final List<String> PASSES = ImmutableList.of("literal-aggregates:1");
+  private static final List<String> PASSES =
+      ImmutableList.of("inferred-predicates:1", "literal-aggregates:1");
 
   /** The passes, for {@link PlannerConfig#configHash}. */
   public static List<String> names() {

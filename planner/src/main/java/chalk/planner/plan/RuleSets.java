@@ -157,8 +157,8 @@ public final class RuleSets {
 
         // 4. Joins: a predicate that belongs to one side belongs on that side (D43). All of these
         //    are unambiguous improvements — they shrink what a join has to read — so they run here
-        //    rather than costing alternatives in Volcano. JOIN_PUSH_TRANSITIVE_PREDICATES is the
-        //    fifth of them and is not in this collection: see {@link #transitivePredicates} (F66).
+        //    rather than costing alternatives in Volcano. What one side makes the other satisfy
+        //    is the fifth of them and is not in this collection: see InferredPredicates (F66).
         CoreRules.FILTER_INTO_JOIN,
         CoreRules.JOIN_CONDITION_PUSH,
         CoreRules.JOIN_PUSH_EXPRESSIONS,
@@ -226,29 +226,6 @@ public final class RuleSets {
     rules.add(CoreRules.WINDOW_REDUCE_EXPRESSIONS);
     rules.add(CoreRules.PROJECT_WINDOW_TRANSPOSE);
     return rules.build();
-  }
-
-  /**
-   * The fifth join rule of {@link #hep}, in a phase of its own after it (F66).
-   *
-   * <p>{@code JOIN_PUSH_TRANSITIVE_PREDICATES} reads what a join's two sides are already known to
-   * satisfy, infers what that makes the <em>other</em> side satisfy, and wraps each side in a
-   * {@code Filter} carrying it. {@code FILTER_REDUCE_EXPRESSIONS} deletes a {@code Filter} whose
-   * condition it can prove from what the input already says. Those are inverses whenever the
-   * inference is one the simplifier can prove, and in one Hep collection they undo each other for
-   * ever — which is the disease {@link #joinOrdering} already carries the cure for, and which F66
-   * is: an entitled column pinned to a constant by its own {@code Filter_R} reaches the join as a
-   * <em>nullable</em> constant (D161 — the disclosed row shape is the catalog's, not this
-   * principal's), so Calcite's metadata publishes it as {@code IS NOT DISTINCT FROM} while the
-   * inference asks for {@code =}, the two never match, and the rule infers the same predicate again
-   * every time the reduce rule removes it.
-   *
-   * <p>A {@code HepProgram}'s phases run to fixpoint in order, so the inference runs after the
-   * collection has finished and nothing is left to undo it; what it infers still reaches the leaves,
-   * because {@link #afterDecorrelation} pushes and merges filters and carries no reduce rule.
-   */
-  public static List<RelOptRule> transitivePredicates() {
-    return ImmutableList.of(CoreRules.JOIN_PUSH_TRANSITIVE_PREDICATES);
   }
 
   /**
