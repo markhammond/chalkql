@@ -561,7 +561,7 @@ public sealed class TimingTests
             await live;
         }
 
-        /// <summary>Moves the clock on, and turns nothing.</summary>
+        /// <summary>Just advances the clock.</summary>
         public void Wait(TimeSpan span) => time.Advance(span);
 
         /// <summary>The house does what is due now, and then the host takes a turn.</summary>
