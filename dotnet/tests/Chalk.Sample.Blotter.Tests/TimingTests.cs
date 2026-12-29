@@ -400,6 +400,67 @@ public sealed class TimingTests
         Assert.Equal([first, second], written);
     }
 
+    // ---- 14. How far the streams were read, where the database was first ----
+
+    [Theory]
+    [InlineData("order_time")]
+    [InlineData("filled_qty")]
+    public async Task Arrivals_above_a_held_view_count_an_order_the_database_had_before_the_host_read_it(string sortedBy)
+    {
+        await using var house = await SteppedAsync(sync: CurrentSync.Trigger, written: 0.2, newShare: 0.5);
+        var host = house.Host;
+        await house.GoLiveAsync();
+        var scope = await house.AcquireAsync(Tabs.Orders, FilterSpec.None);
+        var order = sortedBy == "order_time"
+            ? Tabs.Orders.DefaultSort
+            : SortSpec.Of(Tabs.Orders, new SortColumn(Tabs.Orders.Named(sortedBy), Descending: false));
+
+        // An order placed, and not filled at once, with nothing else in the tail: a tail with rows to
+        // confirm would bring the views a refresh of its own.
+        Order? placed = null;
+        while (placed is null)
+        {
+            if (house.Send(1) is [{ Version: 1 } alone])
+            {
+                placed = alone;
+                break;
+            }
+
+            for (var turns = 0; turns < 16; turns++)
+            {
+                await house.AtAsync(house.Now + TimeSpan.FromMilliseconds(500));
+            }
+        }
+
+        // The host is late: the database writes the order first, and then the host reads it.
+        house.Wait(TimeSpan.FromMilliseconds(300));
+        host.Exchange.Turn();
+        await host.TurnAsync();
+
+        // Held here, with the order above the row held.
+        var held = scope.State;
+        var top = (await host.Pages.FromAsync(held, order, null, true, 500, CancellationToken.None))[^1];
+        Assert.True(order.Compare(placed, top) < 0);
+        var was = await AboveAsync(held);
+        using var arrivals = new ArrivalsAbove(host, order, () => held);
+
+        // Until the market works that order, so that the count must know it was there.
+        var counted = 0L;
+        var worked = false;
+        for (var turns = 0; turns < 50 && !worked; turns++)
+        {
+            worked = house.Send(500).Any(o => o.OrderId == placed.OrderId);
+            await house.TurnAsync();
+            counted += await arrivals.TakeAsync(top, CancellationToken.None);
+        }
+
+        Assert.True(worked, "the market never worked the order");
+        Assert.Equal(await AboveAsync(scope.State) - was, counted);
+
+        async Task<long> AboveAsync(ScopeState state) =>
+            (await host.Pages.FromAsync(state, order, null, true, 8192, CancellationToken.None)).Count(r => order.Compare(r, top) < 0);
+    }
+
     // ---- The harness ----
 
     private static DateTimeOffset WholeSecond() => DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -499,6 +560,9 @@ public sealed class TimingTests
 
             await live;
         }
+
+        /// <summary>Moves the clock on, and turns nothing.</summary>
+        public void Wait(TimeSpan span) => time.Advance(span);
 
         /// <summary>The house does what is due now, and then the host takes a turn.</summary>
         public async Task TurnAsync()
