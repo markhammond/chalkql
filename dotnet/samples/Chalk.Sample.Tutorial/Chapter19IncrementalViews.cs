@@ -88,7 +88,6 @@ public static class Chapter19IncrementalViews
         await using var view = await engine.MaterializeAsync(OnHand, new ViewOptions<StockKey, Stock>
         {
             Key = ["warehouse", "product"],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Map = Map,
             RowHash = Hash,
         });
@@ -143,7 +142,6 @@ public static class Chapter19IncrementalViews
                 new ViewOptions<StockKey, Stock>
                 {
                     Key = ["warehouse", "product"],
-                    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
                     Map = Map,
                 });
         }
@@ -158,7 +156,6 @@ public static class Chapter19IncrementalViews
         await using var maintained = await engine.MaterializeAsync(OnHand, new ViewOptions<StockKey, Stock>
         {
             Key = ["warehouse", "product"],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Map = Map,
             RowHash = Hash,
             Maintenance = ViewMaintenance.Incremental,

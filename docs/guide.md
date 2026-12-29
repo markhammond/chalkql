@@ -3827,7 +3827,6 @@ one past the last.
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],   // the result's key columns
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,   // required: see below
     Map = Cells.Map,                   // (in ViewRow row, out CellKey key, out Cell cell)
     RowHash = Cells.Hash,              // optional: summed over the live rows as the checksum
     Parameters = new { venue = "LMAX" },
@@ -3854,9 +3853,9 @@ var outcome = view.Drain(ref cursor, sink, 4096); // copies what changed since t
 - **A view of a prepared statement.** `engine.MaterializeAsync(prepared, options)` makes a view of
   a statement the host has already prepared on the engine, and runs its plan: a run of that
   statement at the view's epoch gives the view's rows bit for bit, `DOUBLE` sums included, so a
-  host can check a view by its checksum. `ViewOptions.Prepare` is refused beside it, and a view of a
-  prepared statement that reads a database needs the statement planned with the view's
-  `LocalJoinMaxRows`. Two plans of one statement can sum `DOUBLE`s in different orders, and so
+  host can check a view by its checksum. `ViewOptions.Prepare` is refused beside it, and where a view
+  of a prepared statement that reads a database sets `LocalJoinMaxRows`, the statement has to be
+  planned with the same. Two plans of one statement can sum `DOUBLE`s in different orders, and so
   differ in the last bits; one plan, run twice over the same rows, does not.
 - **A statement prepared again.** Once a table its statement reads has changed shape (see
   [Preparing again](#preparing-again)), a view prepares the statement again at its next update. If
@@ -3871,11 +3870,11 @@ var outcome = view.Drain(ref cursor, sink, 4096); // copies what changed since t
   as to any new plan (see [Plans a view takes](#plans-a-view-takes)). Only a statement the background
   cannot plan again, one an extension decorated without a check on later plans, is prepared anew for
   a drift.
-- **The local-join cap** is required of every view: `LocalJoinMaxRows`, the most rows a
-  cross-source join may fetch from any one database to join locally, by the planner's estimate. A
-  statement whose plan would fetch more is refused when the view is made, and zero or less is
-  refused outright. `StandingViews.DefaultLocalJoinMaxRows`, a million rows, is the planner's
-  assumption for a table of unknown size, so it admits one such table of each database to a join.
+- **What a view may read from a database** is bounded by `StateBudget`, 64 MB unless you say. It
+  is counted as the rows arrive, so a read that grows past it stops there, and the view keeps what
+  it held. To be told before anything is read, set `LocalJoinMaxRows`: the most rows a join may
+  fetch from any one database, by the planner's estimate. A statement whose plan would fetch more
+  is refused when the view is made. A view that sets none is held to the engine's, if it has one.
 
 ### Views and refreshes
 
@@ -4089,8 +4088,8 @@ await view.UpdateAsync(); // reads instruments again, and replays what else it r
   it, for which version, how many times it has, and the rows it keeps.
 - **Joins are local.** Every cross-source join runs in ChalkQL, so no database read takes values
   from the rest of the statement; a join the view's own `Prepare.JoinPolicy` asks to look up is
-  refused. The database side is read whole after its own filters and kept: `LocalJoinMaxRows`
-  bounds it by estimate, and `StateBudget` in bytes.
+  refused. The database side is read whole after its own filters and kept: `StateBudget` bounds it
+  in bytes, and `LocalJoinMaxRows`, where it is set, by estimate.
 - **The clock.** `CURRENT_TIMESTAMP` is never pushed into a database, so a comparison with it
   filters what the view kept. The clock's parameter can be pushed, and a read compared with it is
   read again when the clock moves.
@@ -4108,7 +4107,6 @@ incremental maintenance:
 await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKey, Cell>
 {
     Key = ["row_key", "column_key"],
-    LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
     Exactness = ViewExactness.EqualUpToRounding,   // the statement sums DOUBLE
     Maintenance = ViewMaintenance.Incremental,
     Map = Cells.Map,

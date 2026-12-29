@@ -146,7 +146,6 @@ public sealed class AlertView : IAsyncDisposable, IViewSink<AlertKey, AlertKey>
         var view = await engine.MaterializeAsync(spec.Sql(), new ViewOptions<AlertKey, AlertKey>
         {
             Key = ["id", "since"],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Map = Map,
             StateBudget = budget,
             Maintenance = ViewMaintenance.Incremental,
@@ -277,7 +276,6 @@ public sealed class CountView : IAsyncDisposable, IViewSink<int, long>
         var view = await engine.MaterializeAsync(spec.Sql(counter, judgedFrom), new ViewOptions<int, long>
         {
             Key = ["id"],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Map = Map,
             StateBudget = budget,
             Maintenance = ViewMaintenance.Incremental,

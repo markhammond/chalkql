@@ -115,7 +115,6 @@ public sealed class LiveScope : IAsyncDisposable, IViewSink<ScopeKey, ScopeRow>
         var view = await engine.MaterializeAsync(Sql(tab, filter), new ViewOptions<ScopeKey, ScopeRow>
         {
             Key = [tab.Key.Name],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
             Map = Map,
             Parameters = filter.Parameters(),
             StateBudget = budget,

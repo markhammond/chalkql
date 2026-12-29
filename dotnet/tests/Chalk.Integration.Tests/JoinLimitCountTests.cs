@@ -135,8 +135,8 @@ public sealed class JoinLimitCountTests(SharedSidecar sidecar)
     }
 
     /// <summary>
-    /// A view always has a limit, and the usual one is what a table nobody has counted is taken to have. So
-    /// a join takes one such table of each database, or as many as the database joins itself.
+    /// Under a view's usual limit, which is what a table nobody has counted is taken to have, a join takes
+    /// one such table of each database, or as many as the database joins itself.
     /// </summary>
     [Theory]
     [InlineData("SELECT p.id, s.part FROM main.people p JOIN warehouse.sales s ON s.id = p.id", 5)]
@@ -145,17 +145,7 @@ public sealed class JoinLimitCountTests(SharedSidecar sidecar)
     public async Task A_view_takes_one_table_of_unknown_size_from_each_database(string sql, int? rows)
     {
         await using var world = await StartAsync(0, counted: AdoSourceBuilder.RowCountMode.Unknown);
-        var options = new ViewOptions<Id, Part>
-        {
-            Key = ["id"],
-            LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
-            DatabaseReads = ViewDatabaseReads.WhenRefreshed,
-            Map = static (in ViewRow row, out Id key, out Part value) =>
-            {
-                key = new Id { Value = row.GetInt32(0) };
-                value = new Part { Value = row.GetInt32(1) };
-            },
-        };
+        var options = View(StandingViews.DefaultLocalJoinMaxRows);
 
         if (rows is not null)
         {
@@ -168,6 +158,73 @@ public sealed class JoinLimitCountTests(SharedSidecar sidecar)
         Assert.Equal(ChalkErrorCodes.CrossSourceJoinRefused, refused.Code);
         Assert.Contains("Nobody has counted plain.sales", refused.Message, StringComparison.Ordinal);
     }
+
+    private const string OneRead = "SELECT s.id, s.part FROM main.people p JOIN plain.sales s ON s.id = p.id";
+
+    /// <summary>
+    /// A view needs no limit, and then has the engine's, which is none unless the host gives one. Its own
+    /// replaces the engine's. The join fetches 1,000 rows, or a table nobody has counted.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0, AdoSourceBuilder.RowCountMode.Unknown, true)]
+    [InlineData(0, 0, AdoSourceBuilder.RowCountMode.Exact, true)]
+    [InlineData(999, 0, AdoSourceBuilder.RowCountMode.Exact, false)]
+    [InlineData(1_000, 0, AdoSourceBuilder.RowCountMode.Exact, true)]
+    [InlineData(999, 1_000, AdoSourceBuilder.RowCountMode.Exact, true)]
+    [InlineData(0, 999, AdoSourceBuilder.RowCountMode.Exact, false)]
+    public async Task A_view_without_a_limit_has_the_engines(long engines, long views, AdoSourceBuilder.RowCountMode counted, bool runs)
+    {
+        await using var world = await StartAsync(engines, counted: counted);
+        var prepared = await world.Engine.PrepareAsync(
+            OneRead, new PrepareOptions { ResultKey = ["id"], JoinPolicy = new CrossSourceJoinPolicy { LocalJoinMaxRows = 9_000_000 } }, Ct);
+
+        if (runs)
+        {
+            await using var view = await world.Engine.MaterializeAsync(OneRead, View(views), Ct);
+            Assert.Equal(5, view.Count);
+        }
+        else
+        {
+            var refused = await Assert.ThrowsAnyAsync<ChalkException>(() => world.Engine.MaterializeAsync(OneRead, View(views), Ct).AsTask());
+            Assert.Equal(ChalkErrorCodes.CrossSourceJoinRefused, refused.Code);
+        }
+
+        // One made from a prepared statement takes it as it was planned, unless it has a limit of its own.
+        if (views == 0)
+        {
+            await using var view = await world.Engine.MaterializeAsync(prepared, View(0), Ct);
+            Assert.Equal(5, view.Count);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => world.Engine.MaterializeAsync(prepared, View(views), Ct).AsTask());
+        }
+    }
+
+    /// <summary>What a view reads is bounded by the bytes it may keep, so none is needed to be safe.</summary>
+    [Fact]
+    public async Task A_view_without_a_limit_stops_reading_at_its_budget()
+    {
+        await using var world = await StartAsync(0, counted: AdoSourceBuilder.RowCountMode.Unknown);
+
+        var refused = await Assert.ThrowsAsync<StandingViewException>(
+            () => world.Engine.MaterializeAsync(OneRead, View(0, budget: 4 << 10), Ct).AsTask());
+
+        Assert.Equal(ChalkErrorCodes.MemoryBudgetExceeded, refused.Code);
+    }
+
+    private static ViewOptions<Id, Part> View(long most, long budget = 64L << 20) => new()
+    {
+        Key = ["id"],
+        LocalJoinMaxRows = most,
+        StateBudget = budget,
+        DatabaseReads = ViewDatabaseReads.WhenRefreshed,
+        Map = static (in ViewRow row, out Id key, out Part value) =>
+        {
+            key = new Id { Value = row.GetInt32(0) };
+            value = new Part { Value = row.GetInt32(1) };
+        },
+    };
 
     /// <summary>The engine's limit, the statement's own, which replaces it, and whether the statement runs.</summary>
     public static TheoryData<long, long, bool> Limits => new()
