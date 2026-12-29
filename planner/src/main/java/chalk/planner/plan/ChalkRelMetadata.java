@@ -252,6 +252,18 @@ public final class ChalkRelMetadata {
       return rel.estimateRowCount(mq);
     }
 
+    /** A table's own number, but for one nobody has counted while a limit is checked. */
+    public @Nullable Double getRowCount(
+        org.apache.calcite.rel.core.TableScan rel, RelMetadataQuery mq) {
+      Double assumed = chalk.planner.catalog.ChalkTable.assumedRowsOf(rel.getTable());
+      if (assumed == null) {
+        return rel.estimateRowCount(mq);
+      }
+      return rel instanceof chalk.planner.plan.rel.ChalkTableScan scan && scan.rowGoal() > 0
+          ? Math.min(assumed, scan.rowGoal())
+          : assumed;
+    }
+
     /**
      * A join's rows from uniqueness, foreign keys and distinct counts rather than from a guessed
      * selectivity times the product of the inputs (F14, {@link JoinCardinality}). This handler

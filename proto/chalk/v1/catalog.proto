@@ -61,10 +61,12 @@ message CrossSourceJoinPolicy {
   // An adaptive join takes its lookup branch only if the small side's distinct keys fit in this many
   // IN-list calls. 0 = the planner's default (64).
   int32 lookup_max_calls = 3;
-  // A plan that would fetch more than this into a local join fails at planning with UNSUPPORTED
-  // naming the join and the estimate. 0 = unlimited.
+  // The most rows one local join may fetch from any one source that isn't in the engine's process. A
+  // plan that would fetch more fails at planning with UNSUPPORTED, naming the join, the source and the
+  // estimate. 0 = unlimited.
   int64 local_join_max_rows = 4;
-  // What an unknown remote cardinality is taken to be. 0 = the planner's default (1 000 000).
+  // The rows a remote table of unknown size counts as against `local_join_max_rows`. 0 = the
+  // planner's default (1 000 000).
   int64 unknown_row_count_assumption = 5;
   // Per (left source, right source). The first rule whose pair matches wins; a rule with an empty
   // source id matches any source on that side.

@@ -97,7 +97,12 @@ public final class JoinPolicy {
     return declared > 0 ? declared : DEFAULT_LOOKUP_MAX_CALLS;
   }
 
-  /** The local-join guardrail: 0 is unlimited. */
+  /** Whether a join made here may fetch {@code rel}, which is one source's, whole. */
+  public boolean mayFetch(org.apache.calcite.rel.RelNode rel) {
+    return localJoinMaxRows() == 0 || FetchedRows.estimate(rel, this) <= localJoinMaxRows();
+  }
+
+  /** The local-join guardrail, for each source apart: 0 is unlimited. */
   public long localJoinMaxRows() {
     return Math.max(0L, descriptor.getLocalJoinMaxRows());
   }

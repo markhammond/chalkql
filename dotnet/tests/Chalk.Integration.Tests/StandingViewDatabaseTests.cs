@@ -141,7 +141,7 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
 
     /// <summary>
     /// The cap on local joins is the view's: past it the statement is refused when the view is made,
-    /// a cap of none is refused outright, and a second cap in the join policy is refused as a conflict.
+    /// a cap below none is refused outright, and a second cap in the join policy is refused as a conflict.
     /// </summary>
     [Fact]
     public async Task The_cap_on_local_joins_is_held_and_stated_once()
@@ -157,7 +157,7 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
         Assert.Contains("local_join_max_rows is 10", capped.Message, StringComparison.Ordinal);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => desk.Engine
-            .MaterializeAsync(Exposure, Options(PushdownLevel.Full, cap: 0), Ct)
+            .MaterializeAsync(Exposure, Options(PushdownLevel.Full, cap: -1), Ct)
             .AsTask());
 
         var twice = await Assert.ThrowsAsync<ArgumentException>(() => desk.Engine

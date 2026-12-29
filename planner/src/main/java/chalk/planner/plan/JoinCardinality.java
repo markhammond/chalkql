@@ -63,6 +63,9 @@ public final class JoinCardinality {
   /**
    * The join's row count, or null when the join is one this class does not model (semi and anti
    * joins keep Calcite's own numbers, which are already bounded by the left input).
+   *
+   * <p>While a limit is checked, and a table has only its assumed size, an equi-join nothing is known of
+   * has the rows of its larger side.
    */
   public static @Nullable Double rowCount(Join rel, RelMetadataQuery mq) {
     Double guess = RelMdUtil.getJoinRowCount(mq, rel, rel.getCondition());
@@ -90,6 +93,11 @@ public final class JoinCardinality {
     double residual = remaining == null ? 1.0 : RelMdUtil.guessSelectivity(remaining);
 
     Double inner = equiRowCount(rel, mq, info, leftRows, rightRows);
+    if (inner == null && ChalkTable.isAssuming() && !FetchedRows.tablesOfUnknownSize(rel, null).isEmpty()) {
+      // A share guessed of two sizes that are guesses too says a database would send billions of rows,
+      // and a limit would refuse every such query. Its larger side is as good a guess, and a usable one.
+      inner = Math.max(leftRows, rightRows);
+    }
     if (inner == null) {
       return guess;
     }

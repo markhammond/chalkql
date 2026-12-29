@@ -185,6 +185,43 @@ public final class ChalkTable extends AbstractTable implements ScannableTable, T
     };
   }
 
+  /** What a table nobody has counted is taken to have, on the thread that is asking. */
+  private static final ThreadLocal<Double> ASSUMED = new ThreadLocal<>();
+
+  /**
+   * Until the scope is closed, a table outside this process whose source doesn't know its size has
+   * {@code rows}. Otherwise it has Calcite's hundred, which a plan is chosen by; a limit on what may be
+   * fetched is not held to by a guess that low.
+   */
+  public static PricingScope assuming(long rows) {
+    Double previous = ASSUMED.get();
+    ASSUMED.set((double) rows);
+    return () -> {
+      if (previous == null) {
+        ASSUMED.remove();
+      } else {
+        ASSUMED.set(previous);
+      }
+    };
+  }
+
+  /** Whether a limit is being checked on this thread, so that tables of unknown size have one assumed. */
+  public static boolean isAssuming() {
+    return ASSUMED.get() != null;
+  }
+
+  /** What {@code table} is assumed to have, or null where nothing is assumed or its size is known. */
+  public static @org.checkerframework.checker.nullness.qual.Nullable Double assumedRowsOf(
+      RelOptTable table) {
+    Double assumed = ASSUMED.get();
+    ChalkTable chalk = assumed == null ? null : table.unwrap(ChalkTable.class);
+    return chalk != null
+            && chalk.sourceKind() == SourceKind.SOURCE_KIND_REMOTE
+            && chalk.rowCount() == null
+        ? assumed
+        : null;
+  }
+
   private static String key(String sourceId, String schema, String table) {
     return sourceId
         + '\u0000'

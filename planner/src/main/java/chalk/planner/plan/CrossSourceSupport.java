@@ -4,10 +4,10 @@ import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import chalk.planner.plan.rel.SourceToLocalConverter;
 import java.util.Locale;
+import java.util.Set;
 import org.apache.calcite.plan.volcano.RelSubset;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Join;
-import org.apache.calcite.rel.metadata.RelMetadataQuery;
 
 /**
  * What a federated plan may not be, refused on the physical tree (D104).
@@ -16,9 +16,11 @@ import org.apache.calcite.rel.metadata.RelMetadataQuery;
  * chose. A rule cannot know: at the time it fires, its inputs are {@code RelSubset}s and whether a
  * side will end up as a remote query or a local scan has not been decided.
  *
- * <p><b>The local-join guardrail.</b> {@code CrossSourceJoinPolicy.local_join_max_rows} caps what a
- * plan may fetch across a boundary into a local join, a nested loop's inner side included. Zero is
- * unlimited, which is the default; a host that sets it is saying "I would rather be told than wait".
+ * <p><b>The local-join guardrail.</b> {@code CrossSourceJoinPolicy.local_join_max_rows} caps what one
+ * join made here may fetch from any one database, a nested loop's inner side included. Each database
+ * is counted by itself ({@link FetchedRows}), so what one may be asked for never depends on another,
+ * and a table in this process is never fetched. Zero is unlimited, which is the default; a host that
+ * sets it is saying "I would rather be told than wait".
  *
  * <p>A second rule refused any remote query on a nested loop's inner side (D105), on the reasoning
  * that a streaming nested loop re-reads that side per outer row. No such loop exists: the executor's
@@ -30,58 +32,67 @@ import org.apache.calcite.rel.metadata.RelMetadataQuery;
 public final class CrossSourceSupport {
   private CrossSourceSupport() {}
 
-  /** Refuses a physical plan that breaks the guardrail, naming the join and the estimate. */
+  /** Refuses a physical plan that breaks the guardrail, naming the join, the source and the estimate. */
   public static void check(RelNode physical, JoinPolicy policy) {
-    RelMetadataQuery mq = physical.getCluster().getMetadataQuery();
-    walk(physical, policy, mq);
+    if (policy.localJoinMaxRows() > 0) {
+      walk(physical, policy);
+    }
   }
 
-  private static void walk(RelNode rel, JoinPolicy policy, RelMetadataQuery mq) {
+  private static void walk(RelNode rel, JoinPolicy policy) {
     RelNode node = resolve(rel);
     if (node instanceof Join join
         && !(node instanceof chalk.planner.plan.rel.ChalkLookupJoin)
         && !(node instanceof chalk.planner.plan.rel.ChalkAdaptiveJoin)) {
-      checkGuardrail(join, policy, mq);
+      checkGuardrail(join, policy);
     }
     for (RelNode input : node.getInputs()) {
-      walk(input, policy, mq);
+      walk(input, policy);
     }
   }
 
   /**
-   * A local join over one or two remote boundaries fetches both sides in full. When the policy caps
-   * that, the sum of what would be fetched is what it is capped against — not the join's output,
-   * because a join that returns nothing can still have pulled sixty thousand rows to find out.
+   * A join made here fetches what it reads of each database in full. That is what is capped, and not
+   * the join's output, because a join that returns nothing can still have pulled sixty thousand rows
+   * to find out.
    */
-  private static void checkGuardrail(Join join, JoinPolicy policy, RelMetadataQuery mq) {
+  private static void checkGuardrail(Join join, JoinPolicy policy) {
     long ceiling = policy.localJoinMaxRows();
-    if (ceiling <= 0) {
-      return;
-    }
+    FetchedRows.of(join, policy)
+        .forEach(
+            (source, rows) -> {
+              if (rows > ceiling) {
+                throw refusal(join, source, Math.round(rows), policy);
+              }
+            });
+  }
 
-    double fetched = 0;
-    for (RelNode input : join.getInputs()) {
-      if (chalk.planner.plan.rel.SourceCosts.isRemote(input)) {
-        Double rows = mq.getRowCount(resolve(input));
-        fetched += rows == null ? policy.unknownRowCount() : rows;
-      }
-    }
-    if (fetched <= ceiling) {
-      return;
-    }
-
-    throw new UnsupportedFeatureException(
+  private static UnsupportedFeatureException refusal(
+      Join join, String source, long rows, JoinPolicy policy) {
+    Set<String> unknown = FetchedRows.tablesOfUnknownSize(join, source);
+    String guessed =
+        unknown.isEmpty()
+            ? ""
+            : String.format(
+                Locale.ROOT,
+                " Nobody has counted %s, which is taken to have %d rows (unknown_row_count_assumption);"
+                    + " a row count of its own may be all this needs.",
+                String.join(" or ", unknown),
+                policy.unknownRowCount());
+    return new UnsupportedFeatureException(
         ErrorCode.CROSS_SOURCE_JOIN_REFUSED,
-        "a local cross-source join over " + Math.round(fetched) + " fetched rows",
+        "a local cross-source join over " + rows + " fetched rows of one source",
         String.format(
             Locale.ROOT,
-            "The plan would fetch about %d rows into a local %s to join %s, and the join policy's "
-                + "local_join_max_rows is %d. Raise it, narrow the query, or allow a lookup or "
-                + "broadcast strategy for this pair of sources.",
-            Math.round(fetched),
+            "The plan would fetch about %d rows from '%s' into a local %s to join %s, and the join "
+                + "policy's local_join_max_rows is %d for each source. Raise it, narrow the query, or "
+                + "allow a lookup or broadcast strategy for this pair of sources.%s",
+            rows,
+            source,
             join.getClass().getSimpleName(),
             describe(join),
-            ceiling));
+            policy.localJoinMaxRows(),
+            guessed));
   }
 
   private static String describe(Join join) {

@@ -248,12 +248,15 @@ public sealed class ViewOptions<TKey, TRow>
     public long StateBudget { get; init; } = 64L << 20;
 
     /// <summary>
-    /// The most rows a cross-source join in the view may fetch to join locally, by the planner's
-    /// estimate: a statement whose plan would fetch more is refused when the view is made (D340).
-    /// Required, so that every view states it; zero or less is refused.
-    /// <see cref="StandingViews.DefaultLocalJoinMaxRows"/> is the value to pass without a better one.
+    /// The most rows a join in the view may fetch from any one database to join locally, by the planner's
+    /// estimate: a statement whose plan would fetch more is refused when the view is made (D340). Zero,
+    /// the default, leaves it to the engine's join policy, which has no limit unless the host gives one.
     /// </summary>
-    public required long LocalJoinMaxRows { get; init; }
+    /// <remarks>
+    /// With or without a limit, <see cref="StateBudget"/> bounds what a view reads from its databases: in
+    /// bytes, counted as the rows arrive, where this is an estimate made before any do.
+    /// </remarks>
+    public long LocalJoinMaxRows { get; init; }
 
     /// <summary>
     /// Whether the view may read a database, and how (D340). <see cref="ViewDatabaseReads.None"/>,
