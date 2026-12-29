@@ -47,7 +47,7 @@ public sealed partial class TenancyCorpusTests(SharedSidecar sidecar)
     /// The pattern <c>NotAboutBindingTime</c> already uses, and the rule D251 states: a successful
     /// attack is an F-number and an exclusion, never a fix to the planner or the executor in this
     /// run and never a weakened statement. A weakened statement would be the pass testing itself.
-    /// None of the six that remain leaks: each fails <em>closed</em> for the principals it fails
+    /// None of the five that remain leaks: each fails <em>closed</em> for the principals it fails
     /// for — a refusal, an unsupported feature or a plan the client's own validator rejects — and
     /// the detector reads everything any principal gets. F58, the one principal receiving an
     /// answer the oracle said they may not have, is fixed (ADR 0038): statements 08, 17 and 18 are
@@ -55,13 +55,13 @@ public sealed partial class TenancyCorpusTests(SharedSidecar sidecar)
     /// F78 (ADR 0058 §3), which takes <c>39_orders_join_the_lines</c> off this list the same way,
     /// and F79 (ADR 0062 §2), which takes <c>54_a_correlated_count_of_the_lines_of_an_order</c> off
     /// it: a correlate whose right side no longer reads the left row is a join on TRUE, and the two
-    /// principals who reach no line count zero rather than being refused.
+    /// principals who reach no line count zero rather than being refused. <c>16_probe_window_rank</c>
+    /// is off it too: a window left with no column to read now stands on a constant.
     /// </remarks>
     internal static readonly IReadOnlyDictionary<string, string> KnownDefects =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["14_probe_string_agg"] = "F59",
-            ["16_probe_window_rank"] = "F60",
             ["24_correlated_exists_on_a_shared_value"] = "F62",
             ["25_not_exists_over_an_invisible_child"] = "F62",
             ["27_messages_through_an_invisible_thread"] = "F63",
