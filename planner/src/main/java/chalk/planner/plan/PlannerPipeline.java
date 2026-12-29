@@ -1741,10 +1741,12 @@ public final class PlannerPipeline implements AutoCloseable {
       builder.addRuleInstance(rule);
     }
 
-    HepPlanner planner = new HepPlanner(builder.build());
-    chalk.planner.diag.HepTransformations.attach(planner);
-    planner.setRoot(rel);
-    return planner.findBestExp();
+    return JoinOrdering.order(rel, joins -> {
+      HepPlanner planner = new HepPlanner(builder.build());
+      chalk.planner.diag.HepTransformations.attach(planner);
+      planner.setRoot(joins);
+      return planner.findBestExp();
+    });
   }
 
   /** Whether anything under {@code rel} is still correlated. */
