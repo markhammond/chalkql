@@ -2444,8 +2444,8 @@ public static class PlanValidator
 
         /// <summary>
         /// I-IR-2: value operands of comparisons, arithmetic, NULLIF and COALESCE share a TypeKind
-        /// (and, for temporal kinds, a precision; for DECIMAL, a scale, except in arithmetic, whose
-        /// kernels read each operand's own). Temporal arithmetic against an
+        /// (and, for temporal kinds, a precision; for DECIMAL, a scale in COALESCE only, since every other
+        /// kernel reads each operand's own). Temporal arithmetic against an
         /// interval is exempt: <c>(TIMESTAMP, INTERVAL_DAY) -&gt; TIMESTAMP</c> is heterogeneous by
         /// definition (02-ir.md §6). For arithmetic the rule reaches the call's own result as well;
         /// see <see cref="CheckArithmeticResult"/>.
@@ -2455,6 +2455,12 @@ public static class PlanValidator
             if (call.Function is FunctionId.RowLt or FunctionId.RowLe or FunctionId.RowGt or FunctionId.RowGe)
             {
                 CheckRowComparison(call, path);
+                return;
+            }
+
+            if (call.Function == FunctionId.OneRow)
+            {
+                CheckOneRow(call, path, declared);
                 return;
             }
 
@@ -2470,10 +2476,9 @@ public static class PlanValidator
             }
 
             var first = call.Args[0].Type!;
-            var arithmetic = Array.IndexOf(ArithmeticFunctions, call.Function) >= 0;
             for (var i = 1; i < call.Args.Count; i++)
             {
-                if (arithmetic && kinds[0] == TypeKind.Decimal && kinds[i] == TypeKind.Decimal)
+                if (call.Function != FunctionId.Coalesce && kinds[0] == TypeKind.Decimal && kinds[i] == TypeKind.Decimal)
                 {
                     continue;
                 }
@@ -2482,6 +2487,24 @@ public static class PlanValidator
             }
 
             CheckArithmeticResult(call, path, declared, first.Kind);
+        }
+
+        /// <summary>
+        /// A subquery's one value: the value, of the call's own kind, and the count of its rows. The call may be NULL,
+        /// since the subquery may have no row.
+        /// </summary>
+        private void CheckOneRow(ScalarCall call, string path, Type? declared)
+        {
+            if (call.Args.Count != 2 || call.Args[1].Type?.Kind != TypeKind.I64)
+            {
+                throw Invalid("I-IR-2", path, $"{call.Function} takes a value and an I64 count of rows");
+            }
+
+            RequireSameKind(call.Args[0].Type!, declared, path, $"args[0]'s type {IrTypes.Describe(call.Args[0].Type!)}");
+            if (declared is { Nullable: false })
+            {
+                throw Invalid("I-IR-4", path, $"{call.Function} is NULL where the subquery has no row, and its type says it is never NULL");
+            }
         }
 
         /// <summary>
@@ -2501,6 +2524,11 @@ public static class PlanValidator
             var width = call.Args.Count / 2;
             for (var i = 0; i < width; i++)
             {
+                if (call.Args[i].Type?.Kind == TypeKind.Decimal && call.Args[width + i].Type?.Kind == TypeKind.Decimal)
+                {
+                    continue; // compared at each one's own scale, as a comparison of the two is
+                }
+
                 RequireSameKind(
                     call.Args[i].Type!,
                     call.Args[width + i].Type,

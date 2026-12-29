@@ -63,7 +63,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * can be replaced. The one here reads each token once, from Calcite's lexer, and a token it hands on
  * in place of others has their position, so every position in a message is the statement's own. A
  * {@code TOP n} straight after a {@code SELECT} is kept with that {@code SELECT}'s position, and
- * once the statement is parsed becomes the row limit of the query that began there.
+ * once the statement is parsed becomes the row limit of the query that began there, or at a bracket
+ * straight before it.
  *
  * <p>A parameter in {@code TOP (?)} is the query's row limit, and the parser never meets it. It numbers
  * the others without it, so each is given the number of its place in the text once more.
@@ -176,7 +177,7 @@ final class SqlServerParser extends SqlParserImpl {
       return parsed;
     }
 
-    Limiting limiting = new Limiting(tokens.limits);
+    Limiting limiting = new Limiting(tokens.limits, tokens.opened);
     SqlNode limited = parsed.accept(limiting);
     if (limited == null || !limiting.left.isEmpty()) {
       // Never dropped in silence: a limit that found no query would return more rows than asked for.
@@ -252,6 +253,9 @@ final class SqlServerParser extends SqlParserImpl {
   private static final class Tokens extends SqlParserImplTokenManager {
     final Map<At, SqlNode> limits = new HashMap<>();
 
+    /** For each bracket straight before a {@code SELECT} or another bracket, where that one begins. */
+    final Map<At, At> opened = new HashMap<>();
+
     /** Where each {@code CONVERT} begins that was written {@code TRY_CONVERT}. */
     final Set<At> tries = new HashSet<>();
 
@@ -273,6 +277,9 @@ final class SqlServerParser extends SqlParserImpl {
     private final Deque<Token> ready = new ArrayDeque<>();
 
     private int last = EOF;
+
+    /** Where the last token handed on begins. */
+    private At lastAt = new At(0, 0);
 
     /** Whether what is read is a statement, which a semicolon may end, and not a part of one. */
     private boolean endsWithSemicolon;
@@ -296,7 +303,12 @@ final class SqlServerParser extends SqlParserImpl {
       if (next.kind == EOF && braces.contains(false)) {
         throw refused(position(next, next), "{oj has no } after it");
       }
+      At at = new At(next.beginLine, next.beginColumn);
+      if (last == LPAREN && (next.kind == SELECT || next.kind == LPAREN)) {
+        opened.put(lastAt, at);
+      }
       last = next.kind;
+      lastAt = at;
       return next;
     }
 
@@ -562,9 +574,11 @@ final class SqlServerParser extends SqlParserImpl {
   /** Puts each number on the query that began at its {@code SELECT}. */
   private static final class Limiting extends SqlShuttle {
     final Map<At, SqlNode> left;
+    private final Map<At, At> opened;
 
-    Limiting(Map<At, SqlNode> limits) {
+    Limiting(Map<At, SqlNode> limits, Map<At, At> opened) {
       this.left = new HashMap<>(limits);
+      this.opened = opened;
     }
 
     @Override
@@ -595,10 +609,20 @@ final class SqlServerParser extends SqlParserImpl {
       return visited;
     }
 
+    /**
+     * The limit written in {@code select}. The grammar gives a query that stands for a value the position of
+     * the bracket before it, so from a bracket the query is looked for where the bracket opens onto.
+     */
     private @Nullable SqlNode take(@Nullable SqlSelect select) {
-      return select == null
-          ? null
-          : left.remove(At.of(select.getParserPosition()));
+      if (select == null) {
+        return null;
+      }
+
+      At at = At.of(select.getParserPosition());
+      while (opened.containsKey(at)) {
+        at = opened.get(at);
+      }
+      return left.remove(at);
     }
 
     /** The query an ORDER BY orders, when it is one SELECT and not a set operation over several. */

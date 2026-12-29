@@ -122,6 +122,16 @@ public final class SourceSql {
               written,
               rel -> ParameterLists.of(rel.getCluster().getRexBuilder(), convention.capabilities()));
     }
+    if (SourceDialects.bindsDecimalsAsText(dialect)) {
+      written =
+          SourceRelToSqlConverter.substitute(
+              written,
+              // A LIMIT's count is a whole number, and is one wherever it stands.
+              rel ->
+                  rel instanceof org.apache.calcite.rel.core.Sort
+                      ? new RexShuttle()
+                      : new SourceRelToSqlConverter.TypedDecimals(rel.getCluster().getRexBuilder()));
+    }
     SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
@@ -1081,6 +1091,37 @@ public final class SourceSql {
         return rexBuilder.makeCast(
             cast.getType(),
             rexBuilder.makeCall(operand.getType(), chalk.planner.plan.ChalkSqlDialects.ORACLE_ROUND_HALF_EVEN, List.of(operand)));
+      }
+    }
+
+    /**
+     * A DECIMAL parameter written {@code CAST(? AS DECIMAL(p, s))}, for a database whose driver sends one
+     * as text (F512). SQLite reads such a text as a number beside a column, whose declared type says to,
+     * and beside nothing else: every number is less than every text there, so {@code price * 1.5 > ?} kept
+     * no row. The cast says it everywhere, and SQLite still seeks its index with it (measured on 3.51). A
+     * look-up's keys are only ever compared with a column.
+     */
+    private static final class TypedDecimals extends RexShuttle {
+      private final RexBuilder rexBuilder;
+
+      TypedDecimals(RexBuilder rexBuilder) {
+        this.rexBuilder = rexBuilder;
+      }
+
+      @Override
+      public RexNode visitDynamicParam(org.apache.calcite.rex.RexDynamicParam parameter) {
+        return SqlTypeUtil.isDecimal(parameter.getType())
+            ? rexBuilder.makeAbstractCast(parameter.getType(), parameter, false)
+            : parameter;
+      }
+
+      @Override
+      public RexNode visitCall(RexCall call) {
+        boolean typed =
+            call.getKind() == SqlKind.CAST
+                && call.getOperands().get(0) instanceof org.apache.calcite.rex.RexDynamicParam
+                && SqlTypeUtil.isDecimal(call.getType());
+        return typed ? call : super.visitCall(call);
       }
     }
 

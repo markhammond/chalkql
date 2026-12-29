@@ -61,7 +61,7 @@ public final class ChalkAsOfJoinRule extends ConverterRule {
     // and an ASOF join's keys are plain. An ordinary join falls back to a nested loop that carries
     // the condition whole; an ASOF join has no such fallback, so this is a refusal rather than a
     // slower plan.
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       throw new UnsupportedFeatureException(
           ErrorCode.UNSUPPORTED_SQL,
           "ASOF JOIN ON " + join.getCondition(),

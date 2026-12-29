@@ -358,6 +358,15 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether this dialect's {@code MIN} and {@code MAX} of a {@code UUID} were measured to be ChalkQL's,
+   * which orders them by their bytes. PostgreSQL 16 has neither, and SQL Server has both, but orders a
+   * {@code UNIQUEIDENTIFIER} by its last six bytes first.
+   */
+  public static boolean hasAnExtremumOfUuids(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.DuckDb;
+  }
+
+  /**
    * Whether functions over binary values were measured on this dialect's database, so that {@link
    * #answersOverBytesAsChalkDoes} is what it does and not a default. Of any other, only the host knows
    * ({@code binary_functions_count_bytes}).
@@ -695,6 +704,15 @@ public final class SourceDialects {
     return dialect instanceof ChalkSqlDialects.Postgres
         || dialect instanceof ChalkSqlDialects.DuckDb
         || dialect instanceof ChalkSqlDialects.Oracle;
+  }
+
+  /**
+   * Whether this dialect's driver sends a DECIMAL parameter as text, which the database then compares as
+   * text wherever nothing says it is a number (F512). Microsoft.Data.Sqlite does, since SQLite has no
+   * decimal: a double would lose digits.
+   */
+  public static boolean bindsDecimalsAsText(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite;
   }
 
   /**

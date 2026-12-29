@@ -95,10 +95,12 @@ public final class RuleSets {
         //    MARK_TO_SEMI_OR_ANTI_JOIN_RULE turns into the semi or anti join the query means (D43).
         //    Before joins existed the plain variants were enough, because anything that survived was
         //    rejected anyway.
-        CoreRules.FILTER_SUB_QUERY_TO_CORRELATE);
+        //    One that stands for a value is ChalkQL's own: Calcite's raises for a second row wherever the
+        //    inner table has one, and not only where the statement asks.
+        chalk.planner.plan.rules.OneValueSubQueryRule.FILTER);
     rules.add(
-        CoreRules.PROJECT_SUB_QUERY_TO_CORRELATE,
-        CoreRules.JOIN_SUB_QUERY_TO_CORRELATE,
+        chalk.planner.plan.rules.OneValueSubQueryRule.PROJECT,
+        chalk.planner.plan.rules.OneValueSubQueryRule.JOIN,
 
         // 2. Constant folding and the usual filter/project tidying. This is what turns
         //    `date '1998-12-01' - interval '90' day` into a literal (TPC-H Q1).
@@ -161,6 +163,8 @@ public final class RuleSets {
         //    fifth of them and is not in this collection: see {@link #transitivePredicates} (F66).
         CoreRules.FILTER_INTO_JOIN,
         CoreRules.JOIN_CONDITION_PUSH,
+        // F511: an equality of two DECIMALs that share no type, over keys that do.
+        chalk.planner.plan.rules.DecimalJoinKeysRule.INSTANCE,
         CoreRules.JOIN_PUSH_EXPRESSIONS,
         // An ASOF join's match condition the same way: each side of it a column of its own input
         // (D337, design 63 §3).
@@ -293,6 +297,8 @@ public final class RuleSets {
         OneRowJoinRules.RIGHT_PROJECT,
         CoreRules.FILTER_INTO_JOIN,
         CoreRules.JOIN_CONDITION_PUSH,
+        // F511 again, for the semi and anti joins above and what decorrelation compared.
+        chalk.planner.plan.rules.DecimalJoinKeysRule.INSTANCE,
         CoreRules.FILTER_MERGE,
         CoreRules.FILTER_PROJECT_TRANSPOSE,
         CoreRules.PROJECT_MERGE,

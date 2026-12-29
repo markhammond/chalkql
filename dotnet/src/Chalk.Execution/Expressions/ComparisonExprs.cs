@@ -1,6 +1,7 @@
 using Chalk.Catalog;
 using Chalk.Execution.Numeric;
 using Chalk.Execution.Vectors;
+using Chalk.Ir;
 
 namespace Chalk.Execution.Expressions;
 
@@ -78,19 +79,42 @@ internal sealed class VarBytesComparisonExpr<TResult> : BinaryPredicateExpr
     }
 }
 
-/// <summary>Comparison of the 16-byte layouts: UUID by byte order, DECIMAL by unscaled magnitude.</summary>
+/// <summary>
+/// Comparison of the 16-byte layouts: UUID by byte order, DECIMAL by unscaled magnitude, or exactly
+/// where the two sides have different scales (F511).
+/// </summary>
 internal sealed class FixedBytesComparisonExpr<TResult> : BinaryPredicateExpr
     where TResult : struct, ICompareResultOp
 {
     private readonly bool _decimal;
+    private readonly int _finer;
+    private readonly Int128 _unit;
 
     public FixedBytesComparisonExpr(ChalkType type, IVectorExpr left, IVectorExpr right, bool isDecimal)
-        : base(type, left, right) => _decimal = isDecimal;
+        : base(type, left, right)
+    {
+        _decimal = isDecimal;
+        _finer = isDecimal ? left.Type.Scale - right.Type.Scale : 0;
+        _unit = Decimals.Pow10(Math.Abs(_finer));
+    }
 
     protected override void Compute(in Vector left, in Vector right, Span<byte> result, int length)
     {
         var a = RawLanes.From(left, 16);
         var b = RawLanes.From(right, 16);
+        if (_finer != 0)
+        {
+            for (var i = 0; i < length; i++)
+            {
+                var order = _finer > 0
+                    ? Decimals.CompareFiner(a[i], b[i], _unit)
+                    : -Decimals.CompareFiner(b[i], a[i], _unit);
+                result[i] = (byte)(TResult.Apply(order) ? 1 : 0);
+            }
+
+            return;
+        }
+
         for (var i = 0; i < length; i++)
         {
             var comparison = _decimal ? Decimals.Compare(a[i], b[i]) : a[i].SequenceCompareTo(b[i]);
@@ -182,13 +206,25 @@ internal sealed class VarBytesDistinctFromExpr : DistinctFromExpr
     }
 }
 
-/// <summary>The UUID and DECIMAL instantiation.</summary>
+/// <summary>The UUID and DECIMAL instantiation, two DECIMALs of different scales compared exactly.</summary>
 internal sealed class FixedBytesDistinctFromExpr : DistinctFromExpr
 {
+    private readonly int _finer;
+    private readonly Int128 _unit;
+
     public FixedBytesDistinctFromExpr(ChalkType type, IVectorExpr left, IVectorExpr right, bool negate)
         : base(type, left, right, negate)
     {
+        _finer = left.Type.Kind == TypeKind.Decimal ? left.Type.Scale - right.Type.Scale : 0;
+        _unit = Decimals.Pow10(Math.Abs(_finer));
     }
+
+    private bool Equal(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) => _finer switch
+    {
+        0 => left.SequenceEqual(right),
+        > 0 => Decimals.CompareFiner(left, right, _unit) == 0,
+        _ => Decimals.CompareFiner(right, left, _unit) == 0,
+    };
 
     protected override void Compute(in Vector left, in Vector right, Span<byte> result, int length)
     {
@@ -198,7 +234,7 @@ internal sealed class FixedBytesDistinctFromExpr : DistinctFromExpr
         {
             var leftValid = a.IsValid(i);
             var rightValid = b.IsValid(i);
-            result[i] = Result(leftValid, rightValid, leftValid && rightValid && a[i].SequenceEqual(b[i]));
+            result[i] = Result(leftValid, rightValid, leftValid && rightValid && Equal(a[i], b[i]));
         }
     }
 }

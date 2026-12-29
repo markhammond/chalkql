@@ -370,6 +370,12 @@ internal sealed class ReferenceInterpreter
                     return null;
                 }
 
+            // A subquery's one value: its rows are counted first, whether or not the value is NULL.
+            case FunctionId.OneRow:
+                return Evaluate(call.Args[1], row) is long and > 1
+                    ? throw Chalk.Execution.Expressions.OneRowExpr.MoreThanOne()
+                    : Evaluate(call.Args[0], row);
+
             // PRESENT sees its argument NULL or not and answers either way, so it belongs here
             // rather than among the calls whose operands are evaluated strictly (§4).
             case FunctionId.Present:

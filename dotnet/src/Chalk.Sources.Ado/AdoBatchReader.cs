@@ -109,6 +109,12 @@ internal sealed class AdoBatchReader : IDisposable
             for (var c = 0; c < _types.Length; c++)
             {
                 var column = _columns[c];
+                if (_types[c].Kind == TypeKind.Time && IsOdbc(reader.GetType()) && reader.GetFieldType(c) == typeof(TimeSpan))
+                {
+                    column.SetTimeText(rows, OdbcTimeText(reader, c));
+                    continue;
+                }
+
                 var isNull = _nullCheckIsSynchronous
                     ? reader.IsDBNull(c)
                     : await reader.IsDBNullAsync(c, ct).ConfigureAwait(false);
@@ -339,7 +345,31 @@ internal sealed class AdoBatchReader : IDisposable
     /// </para>
     /// </remarks>
     internal static bool CanBeProbed(System.Type reader) =>
-        reader.FullName is not ("Microsoft.Data.Sqlite.SqliteDataReader" or "System.Data.Odbc.OdbcDataReader");
+        reader.FullName != "Microsoft.Data.Sqlite.SqliteDataReader" && !IsOdbc(reader);
+
+    /// <summary>
+    /// Microsoft's ODBC reader. Its <c>TimeSpan</c> has whole seconds alone, as ODBC's time structure
+    /// has, and says nothing of the fraction it dropped; as text the driver gives all of it. A driver may
+    /// also give a BOOLEAN as text. Both are read so.
+    /// </summary>
+    internal static bool IsOdbc(System.Type reader) => reader.FullName == "System.Data.Odbc.OdbcDataReader";
+
+    /// <summary>
+    /// An ODBC column's time as text, or null. Read before <c>IsDBNull</c>, which fetches the value as a
+    /// <c>TimeSpan</c> and keeps that: the text can't be had after it. The provider answers a NULL asked
+    /// for as text by failing to cast it, and <c>IsDBNull</c> then says that is what it was.
+    /// </summary>
+    private static string? OdbcTimeText(DbDataReader reader, int c)
+    {
+        try
+        {
+            return reader.GetString(c);
+        }
+        catch (InvalidCastException) when (reader.IsDBNull(c))
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// One reflection answer per reader type for the whole process (D263, ADR 0046 §1): the type
@@ -502,6 +532,21 @@ internal sealed class AdoBatchReader : IDisposable
             {
                 boxed[row] = null;
             }
+        }
+
+        /// <summary>A TIME the driver gave as text, or null (<see cref="OdbcTimeText"/>).</summary>
+        public void SetTimeText(int row, string? text)
+        {
+            if (text is null)
+            {
+                SetNull(row);
+                return;
+            }
+
+            // The path whose staging a time's units go to, whichever read them.
+            Path = ReadPath.TimeSpan;
+            Fixed<long>()[row] = Units(TimeOnly.Parse(text, System.Globalization.CultureInfo.InvariantCulture).Ticks);
+            _valid[row] = 1;
         }
 
         /// <summary>
@@ -994,6 +1039,12 @@ internal sealed class AdoBatchReader : IDisposable
             ReadPath.Int16 => reader.GetInt16(c) != 0,
             ReadPath.Int32 => reader.GetInt32(c) != 0,
             ReadPath.Int64 => reader.GetInt64(c) != 0,
+            ReadPath.BooleanText => reader.GetString(c) switch
+            {
+                "1" or "t" or "true" or "TRUE" => true,
+                "0" or "f" or "false" or "FALSE" => false,
+                var text => throw new FormatException($"column '{_name}' is a BOOL, and the driver gave '{text}'."),
+            },
             _ => throw Unexpected(),
         };
 
@@ -1101,6 +1152,9 @@ internal enum ReadPath
     TimeSpan,
     Guid,
     String,
+
+    /// <summary>A BOOLEAN an ODBC driver gives as text.</summary>
+    BooleanText,
 }
 
 /// <summary>
@@ -1138,6 +1192,11 @@ internal static class TypedReads
         catch (NotSupportedException)
         {
             return ReadPath.Boxed;
+        }
+
+        if (kind == TypeKind.Bool && field == typeof(string) && AdoBatchReader.IsOdbc(reader.GetType()))
+        {
+            return ReadPath.BooleanText;
         }
 
         var path =

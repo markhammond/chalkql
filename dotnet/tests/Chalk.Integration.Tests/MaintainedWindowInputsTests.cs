@@ -77,7 +77,7 @@ public sealed class MaintainedWindowInputsTests(SharedSidecar sidecar, ITestOutp
     [MemberData(nameof(Statements))]
     public async Task A_window_input_is_maintained(string what, string sql, bool ranged)
     {
-        var (engine, positions) = await DeskAsync();
+        var (engine, positions) = await DeskAsync(threshold: 0);
         await using var _ = engine;
         if (ranged)
         {
@@ -113,7 +113,7 @@ public sealed class MaintainedWindowInputsTests(SharedSidecar sidecar, ITestOutp
     private static Position[] Positions(int from, int count) =>
         [.. Enumerable.Range(from, count).Select(i => new Position(i, i % 4, (i / 4) % 2, Open.AddSeconds(15 * i), (i * 37) % 11))];
 
-    private async Task<(ChalkEngine Engine, PocoTable<Position> Positions)> DeskAsync()
+    private async Task<(ChalkEngine Engine, PocoTable<Position> Positions)> DeskAsync(double threshold)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var source = new PocoSourceBuilder("desk")
@@ -129,7 +129,14 @@ public sealed class MaintainedWindowInputsTests(SharedSidecar sidecar, ITestOutp
                 t => t.UniqueKey(x => x.Account))
             .Build();
         var engine = await ChalkEngine.CreateAsync(
-            new ChalkEngineOptions { Sources = [source], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+            new ChalkEngineOptions
+            {
+                Sources = [source],
+                Planner = sidecar.CreatePlanner(),
+                Clock = "now",
+                Execution = new ExecutionOptions { SelectionCompactionThreshold = threshold },
+            },
+            Ct);
         await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open.AddHours(12), TimeSpan.Zero)), Ct);
         return (engine, positions);
     }

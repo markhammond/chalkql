@@ -1,3 +1,4 @@
+using System.Globalization;
 using Chalk.Catalog;
 
 namespace Chalk.Sources.Ado.Tests;
@@ -136,6 +137,24 @@ public sealed class ConnectionTimeLimitTests
 
         Assert.IsType<SourceExecutionException>(unclassified);
         Assert.Equal(SourceTimeLimit.Connection, Assert.IsType<SourceTimeoutException>(classified).Limit);
+    }
+
+    /// <summary>
+    /// Microsoft's ODBC provider leaves <c>SqlState</c> null and keeps the code in its list of errors. The
+    /// host says where: the failure answers with it, and 57014 is a time limit as it is anywhere else.
+    /// </summary>
+    [Fact]
+    public async Task A_sqlstate_the_host_reads_is_the_failures()
+    {
+        var traits = new AdoProviderTraits { SqlState = e => e is FakeDbException { Number: 57014 or 42501 } own ? own.Number.ToString(CultureInfo.InvariantCulture) : null };
+
+        var denied = await FailAsync(new FakeProvider { FailOnExecute = new FakeDbException("permission denied", number: 42501) }, traits);
+        var stopped = await FailAsync(new FakeProvider { FailOnExecute = new FakeDbException("canceling statement", number: 57014) }, traits);
+        var unread = await FailAsync(new FakeProvider { FailOnExecute = new FakeDbException("permission denied", "42000") }, traits);
+
+        Assert.Equal("42501", Assert.IsType<SourceExecutionException>(denied).SqlState);
+        Assert.Equal(SourceTimeLimit.Connection, Assert.IsType<SourceTimeoutException>(stopped).Limit);
+        Assert.Equal("42000", Assert.IsType<SourceExecutionException>(unread).SqlState);
     }
 
     /// <summary>

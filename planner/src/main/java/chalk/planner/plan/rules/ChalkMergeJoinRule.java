@@ -58,7 +58,7 @@ public final class ChalkMergeJoinRule extends ConverterRule {
     }
 
     // V50: the same null-safe equality a hash join refuses; a merge join's keys are plain too.
-    if (ChalkInputs.hasNullSafeEquality(join)) {
+    if (ChalkInputs.needsItsWholeCondition(join)) {
       return null;
     }
 

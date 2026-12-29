@@ -13,10 +13,10 @@ import chalk.planner.catalog.InvalidCatalogException;
 import chalk.planner.catalog.UserFunctions;
 import chalk.planner.plan.ChalkOperatorTable;
 import chalk.planner.plan.SqlConfigs;
+import chalk.planner.types.ChalkTypeFactory;
 import chalk.planner.types.ChalkTypeSystem;
 import java.util.BitSet;
 import java.util.List;
-import org.apache.calcite.jdbc.JavaTypeFactoryImpl;
 import org.apache.calcite.plan.RelOptCluster;
 import org.apache.calcite.plan.RelOptUtil;
 import org.apache.calcite.plan.hep.HepPlanner;
@@ -83,7 +83,7 @@ public final class EntitlementRegistration {
    */
   public static DisclosedNullability check(
       CatalogContext descriptor, SchemaPlus defaultSchema, UserFunctions functions) {
-    RelDataTypeFactory typeFactory = new JavaTypeFactoryImpl(ChalkTypeSystem.INSTANCE);
+    RelDataTypeFactory typeFactory = new ChalkTypeFactory(ChalkTypeSystem.INSTANCE);
     RelOptCluster cluster =
         RelOptCluster.create(
             new HepPlanner(HepProgram.builder().build()), new RexBuilder(typeFactory));

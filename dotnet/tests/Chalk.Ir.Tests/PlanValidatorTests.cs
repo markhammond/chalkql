@@ -182,8 +182,8 @@ public sealed class PlanValidatorTests
     }
 
     /// <summary>
-    /// DECIMAL arithmetic reads each operand at its own scale, so its operands need not share one. A
-    /// comparison's do, as the next test says, and an integer is still cast to a DECIMAL.
+    /// DECIMAL arithmetic reads each operand at its own scale, so its operands need not share one, and an
+    /// integer is still cast to a DECIMAL.
     /// </summary>
     [Theory]
     [InlineData(FunctionId.Add)]
@@ -201,13 +201,32 @@ public sealed class PlanValidatorTests
         Assert.Equal("I-IR-2", AssertInvalid(Over(Lit(7L))).Invariant);
     }
 
-    [Fact]
-    public void Decimals_of_different_scales_are_not_operand_compatible()
+    /// <summary>A comparison of two DECIMALs reads each at its own scale too, alone or in a row (F511).</summary>
+    [Theory]
+    [InlineData(FunctionId.Eq)]
+    [InlineData(FunctionId.Ne)]
+    [InlineData(FunctionId.Lt)]
+    [InlineData(FunctionId.Le)]
+    [InlineData(FunctionId.Gt)]
+    [InlineData(FunctionId.Ge)]
+    [InlineData(FunctionId.IsDistinctFrom)]
+    [InlineData(FunctionId.IsNotDistinctFrom)]
+    public void A_comparison_takes_decimals_of_different_scales(FunctionId function)
     {
-        var plan = Restamp(IrBuilder.Plan(
-            Filter(
-                BarsRead(),
-                Call(FunctionId.Eq, Bool(), Ref(Bars, 4), LitDecimal(1m, 28, 2)))));
+        Plan Over(Expr right) =>
+            Restamp(IrBuilder.Plan(Filter(BarsRead(), Call(function, Bool(), Ref(Bars, 4), right))));
+
+        PlanValidator.Validate(Over(LitDecimal(1m, 28, 2)));
+        Assert.Equal("I-IR-2", AssertInvalid(Over(Lit(7L))).Invariant);
+    }
+
+    /// <summary>COALESCE answers with one of its operands as it is, so they share a scale.</summary>
+    [Fact]
+    public void Coalesce_does_not_take_decimals_of_different_scales()
+    {
+        var plan = Restamp(IrBuilder.Plan(Project(
+            BarsRead(),
+            [("v", Call(FunctionId.Coalesce, Dec(28, 10), Ref(Bars, 4), LitDecimal(1m, 28, 2)))])));
 
         Assert.Equal("I-IR-2", AssertInvalid(plan).Invariant);
     }

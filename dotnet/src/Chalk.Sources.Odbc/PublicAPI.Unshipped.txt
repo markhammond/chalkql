@@ -1,0 +1,4 @@
+#nullable enable
+Chalk.Sources.Odbc.OdbcSources
+static Chalk.Sources.Odbc.OdbcSources.Builder(string! sourceId, string! connectionString, Chalk.Catalog.DialectProfileDescriptor! profile, string! schemaName = "main") -> Chalk.Sources.Ado.AdoSourceBuilder!
+static Chalk.Sources.Odbc.OdbcSources.Builder(string! sourceId, System.Func<System.Data.Odbc.OdbcConnection!>! connect, Chalk.Catalog.DialectProfileDescriptor! profile, string! schemaName = "main") -> Chalk.Sources.Ado.AdoSourceBuilder!

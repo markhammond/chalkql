@@ -61,6 +61,27 @@ final class ChalkInputs {
   }
 
   /**
+   * Whether this join's keys say less than its condition does, so a join that carries keys would answer
+   * otherwise: an equality that matches NULL to NULL, or one of two DECIMALs that share no type, which
+   * {@link DecimalJoinKeysRule} writes over one where it can (F511).
+   */
+  static boolean needsItsWholeCondition(Join join) {
+    if (hasNullSafeEquality(join)) {
+      return true;
+    }
+    org.apache.calcite.rel.core.JoinInfo info = join.analyzeCondition();
+    List<RelDataTypeField> left = join.getLeft().getRowType().getFieldList();
+    List<RelDataTypeField> right = join.getRight().getRowType().getFieldList();
+    for (int i = 0; i < info.leftKeys.size(); i++) {
+      if (chalk.planner.types.DecimalsApart.apart(
+          left.get(info.leftKeys.get(i)).getType(), right.get(info.rightKeys.get(i)).getType())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Whether this join's condition holds an equality that must match NULL to NULL —
    * {@code a IS NOT DISTINCT FROM b}, and the condition Calcite's own
    * {@code MinusToAntiJoinRule} builds.
@@ -93,7 +114,7 @@ final class ChalkInputs {
    * sanitiser types the decorrelated count's key nullable, {@code members.id} on the other side
    * stays NOT NULL, and a join whose two operators cannot differ lost the hash join anyway.
    */
-  static boolean hasNullSafeEquality(Join join) {
+  private static boolean hasNullSafeEquality(Join join) {
     List<Integer> leftKeys = new ArrayList<>();
     List<Integer> rightKeys = new ArrayList<>();
     List<Boolean> filterNulls = new ArrayList<>();

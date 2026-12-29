@@ -62,6 +62,18 @@ public sealed class DisclosureColumnTests(SharedSidecar sidecar)
     }
 
     [Fact]
+    public async Task A_subquery_for_a_value_says_what_its_own_column_disclosed()
+    {
+        var rows = await RowsAsync(
+            "SELECT (SELECT MAX(m.national_id) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o WHERE o.id = 1", TenancyFixture.U2, Siblings);
+        Assert.Equal(["<null>|REDACTED"], rows);
+
+        var masked = await RowsAsync(
+            "SELECT (SELECT MAX(m.first_name) FROM members m WHERE m.org_id = o.id) AS v FROM orgs o WHERE o.id = 1", TenancyFixture.U2, Siblings);
+        Assert.Equal(["T|MASKED"], masked);
+    }
+
+    [Fact]
     public async Task A_derived_column_takes_the_per_row_meet_of_its_origins()
     {
         // first_name is full in O1 for u1 and masked in O2; national_id is redacted everywhere. The

@@ -1159,6 +1159,33 @@ A provider that refuses a value or a `DbType` outright gets the classic one that
 with nothing declared: ODP.NET refuses a `DateOnly`, a `TimeOnly`, an `sbyte` and
 `DbType.DateTime2`, and is bound a `DateTime`, a `TimeSpan`, a `short` and `DbType.DateTime`.
 
+### ODBC
+
+`Chalk.Sources.Odbc` reads a database through its ODBC driver. Prefer the database's own ADO.NET
+provider where it has one; it is faster. Name the driver, the dialect and the schema:
+
+```csharp
+var source = OdbcSources.Builder("sales", "Driver={PostgreSQL};Servername=…;Database=sales", DialectProfiles.PostgreSql)
+    .DiscoverTables("public")
+    .Build();
+```
+
+- **Keep the session in UTC.** ODBC gives a zoned timestamp without its zone. `Build()` checks, and
+  refuses a session in another zone. For PostgreSQL, add `ConnSettings={SET TIME ZONE 'UTC'}`. For
+  DuckDB, start the process with `TZ=UTC`: its driver uses the machine's zone, not the session's.
+- **Set time limits on the connection or the pool, as elsewhere.** ChalkQL turns off the provider's own
+  30 seconds, which PostgreSQL's driver would otherwise set over the server's `statement_timeout`.
+- **Read a large PostgreSQL result in parts.** Add `UseDeclareFetch=1;Fetch=10000`. Without it,
+  PostgreSQL's driver holds the whole result in memory before the first row. Keep it to the source that
+  needs it: `statement_timeout` then limits each part and not the query, so set `QueryTimeout` too;
+  PostgreSQL plans nothing in parallel; and a transaction stays open while you read.
+- **Install the driver, and unixODBC on Linux and macOS.** The package has neither.
+
+ODBC's own types drop part of some values: a timestamp parameter keeps only milliseconds. The package
+writes each parameter's type into the SQL instead, `CAST(? AS TIMESTAMP)`, and sends its value as text.
+Tested with PostgreSQL's and DuckDB's drivers. In another dialect, a type that database doesn't have
+fails the statement.
+
 ### DuckDB — the same source, without the per-row cost
 
 `Chalk.Sources.DuckDb` is `Chalk.Sources.Ado` with a different reader underneath.
@@ -2874,6 +2901,32 @@ only under `C`). DuckDB folds a Turkish capital that `LOWER` leaves alone. Calci
 runtime folds ASCII only. So Chalk always evaluates an `ILIKE` itself, over the rows a
 source returns, and no index answers it, because an index is case-sensitive.
 
+### A subquery for one value
+
+A subquery may stand where a value does, in a select list, a condition or an order:
+
+```sql
+SELECT o.id, (SELECT c.name FROM customers c WHERE c.id = o.customer_id) AS customer
+FROM orders o
+```
+
+It gives its value where it has one row, NULL where it has none, and an error where it has
+more: "A subquery that stands for one value gave more than one row." SQLite gives the first
+row's value instead. ChalkQL does not, even for a table in SQLite.
+
+- **A second row is an error only where the statement asks about it.** If one customer is
+  listed twice, an order of theirs fails the statement above. The same statement with
+  `WHERE o.id = 7` fails only if order 7 is theirs. A branch of a `CASE` that is not taken
+  does not fail either.
+- **A subquery inside another** is worked out for every row of the one around it. So a second
+  row there may be an error, even if no row of the outer query uses it.
+- **Declare the table's key.** If the subquery compares a declared key with `=`, as `c.id`
+  above, it has one row at most, and it is planned as an ordinary join with nothing to count.
+- **An array, a composite value or an interval** needs a subquery that a key holds to one row,
+  or that ends with `LIMIT 1`. Any other is refused when the statement is prepared.
+
+In a standing view, an update that finds a second row fails, and the view keeps what it had.
+
 ### `ASOF JOIN`
 
 An `ASOF JOIN` pairs each left row with the last right row its `MATCH_CONDITION` allows,
@@ -3027,6 +3080,16 @@ and DuckDB.
 SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
 ([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
 column doesn't serve a filter like these. Keep a flag you often search by in a column of its own.
+
+### A `NULL` with no type
+
+A `NULL` takes the type of what it meets: the other side of a comparison, another branch of a
+`CASE`, or the same column of a `UNION`. Where it meets nothing, as in `SELECT id, NULL AS note`,
+the column is an `INTEGER`, as in SQL Server and DuckDB. To give it another type, write
+`CAST(NULL AS VARCHAR)`.
+
+A `NULL` gives no type to a parameter. `COALESCE(@x, NULL)` is refused until something else says
+what `@x` is.
 
 ### Text cut to a length
 

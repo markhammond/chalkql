@@ -58,6 +58,43 @@ class SqlServerParserTest {
         .doesNotEndWith("ROWS ONLY");
   }
 
+  /**
+   * The grammar gives a query that stands for a value the position of the bracket before it, and one in two
+   * pairs of brackets the outer one's.
+   */
+  @Test
+  void a_top_in_a_query_that_stands_for_a_value_limits_that_query() throws Exception {
+    assertThat(read("select (select top 1 [b] from [u]) from [t]"))
+        .isEqualTo("SELECT (SELECT `b` FROM `u` FETCH NEXT 1 ROWS ONLY) FROM `t`");
+    assertThat(read("select ( ((select top (1) [b] from [u]))) from [t]"))
+        .isEqualTo("SELECT (SELECT `b` FROM `u` FETCH NEXT 1 ROWS ONLY) FROM `t`");
+    assertThat(read("select top 5 [a] from [t] where [a] > (select top 2 [b] from [u] order by [c] desc)"))
+        .contains("ORDER BY `c` DESC NULLS LAST FETCH NEXT 2 ROWS ONLY)")
+        .endsWith("FETCH NEXT 5 ROWS ONLY");
+    assertThat(read("select [a], (select distinct top 3 [b] from [u] where [c] = (select top 4 [d] from [v])) from [t]"))
+        .contains("`v` FETCH NEXT 4 ROWS ONLY) FETCH NEXT 3 ROWS ONLY)")
+        .endsWith("FROM `t`");
+    assertThat(read("select case when exists (select top 1 [b] from [u]) then (select top 2 [b] from [u]) else 0 end from [t]"))
+        .contains("EXISTS (SELECT `b` FROM `u` FETCH NEXT 1 ROWS ONLY)")
+        .contains("THEN (SELECT `b` FROM `u` FETCH NEXT 2 ROWS ONLY)");
+  }
+
+  /** A limit is the query's it is written in, whatever stands beside that query in the brackets. */
+  @Test
+  void a_top_in_brackets_is_not_another_querys() throws Exception {
+    assertThat(read("select (select top 1 [b] from [u] union all select [c] from [v]) from [t]"))
+        .contains("`u` FETCH NEXT 1 ROWS ONLY")
+        .doesNotContain("`v` FETCH");
+    assertThat(read("select ((select [b] from [u]) union all (select top 2 [c] from [v])) from [t]"))
+        .contains("`v` FETCH NEXT 2 ROWS ONLY")
+        .doesNotContain("`u` FETCH");
+    assertThat(read("select [a] from [t] where [a] in ((select top 1 [b] from [u]), (select top 2 [c] from [v]))"))
+        .contains("`u` FETCH NEXT 1 ROWS ONLY")
+        .contains("`v` FETCH NEXT 2 ROWS ONLY");
+    assertThat(read("select [a] from [t] where [a] = any (select top 3 [b] from [u])"))
+        .contains("`u` FETCH NEXT 3 ROWS ONLY");
+  }
+
   @Test
   void a_top_after_distinct_limits_the_distinct_rows() throws Exception {
     assertThat(read("select distinct top 5 [a] from [t]")).isEqualTo("SELECT DISTINCT `a` FROM `t` FETCH NEXT 5 ROWS ONLY");

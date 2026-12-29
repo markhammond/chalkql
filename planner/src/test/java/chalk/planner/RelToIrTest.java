@@ -349,6 +349,111 @@ class RelToIrTest {
     }
   }
 
+  private static final String FINE = "CAST(vwap AS DECIMAL(38, 18))";
+  private static final String WHOLE = "CAST(volume AS DECIMAL(38, 0))";
+
+  /**
+   * No DECIMAL of 38 digits holds every value of these two, so each is compared as it is. The type they
+   * would share is {@code DECIMAL(38, 0)}, in which 0.6 is 1. Two that share one are still cast to it.
+   */
+  @Test
+  void a_comparison_takes_two_decimals_that_share_no_type_as_they_are() {
+    for (String operator : List.of("=", "<>", "<", "<=", ">", ">=")) {
+      assertThat(operandsOf(FINE + " " + operator + " " + WHOLE))
+          .as(operator)
+          .containsExactly("CAST DECIMAL(38, 18)", "CAST DECIMAL(38, 0)");
+      assertThat(operandsOf("CAST(vwap AS DECIMAL(20, 4)) " + operator + " CAST(volume AS DECIMAL(20, 0))"))
+          .as(operator)
+          .containsExactly("CAST DECIMAL(24, 4)", "CAST DECIMAL(24, 4)");
+    }
+  }
+
+  /** A constant between two of a sum's values becomes the nearest one the comparison points to. */
+  @Test
+  void a_constant_with_more_places_than_a_sum_is_fitted_to_it() {
+    for (List<String> each :
+        List.of(
+            List.of("> 100.005", "FUNCTION_ID_GE 100.01"),
+            List.of(">= 100.005", "FUNCTION_ID_GE 100.01"),
+            List.of("< 100.005", "FUNCTION_ID_LE 100.00"),
+            List.of("<= -100.005", "FUNCTION_ID_LE -100.01"),
+            List.of("> 100.01", "FUNCTION_ID_GT 100.01"),
+            List.of("= 100.010", "FUNCTION_ID_EQ 100.01"))) {
+      Plan plan =
+          planner.plan(
+              "SELECT symbol FROM bars GROUP BY symbol HAVING SUM(CAST(vwap AS DECIMAL(10, 2))) " + each.get(0),
+              PushdownPolicy.none());
+      chalk.ir.v1.ScalarCall condition = find(plan, Rel.KindCase.FILTER).getFilter().getCondition().getCall();
+      Expr constant = condition.getArgs(1);
+      assertThat(
+              condition.getFunction().name()
+                  + " "
+                  + new java.math.BigDecimal(
+                      chalk.planner.ir.LiteralConverter.fromLittleEndian16(
+                          constant.getLiteral().getDecimalValue().getUnscaled().toByteArray()),
+                      constant.getType().getScale()))
+          .as(each.get(0))
+          .isEqualTo(each.get(1));
+    }
+  }
+
+  /** The keys of a join are matched in one type, and a value it does not hold has a NULL key. */
+  @Test
+  void a_join_on_two_that_share_no_type_matches_keys_of_one() {
+    for (String join : List.of("JOIN", "LEFT JOIN", "FULL JOIN")) {
+      Plan plan =
+          planner.plan(
+              "SELECT a.symbol, b.ts FROM (SELECT symbol, " + FINE + " AS v FROM bars) a "
+                  + join
+                  + " (SELECT ts, " + WHOLE + " AS v FROM bars) b ON a.v = b.v",
+              PushdownPolicy.none());
+      chalk.ir.v1.HashJoin hash = find(plan, Rel.KindCase.HASH_JOIN).getHashJoin();
+      assertThat(hash.getLeftKeysCount()).isEqualTo(1);
+      for (Type key :
+          List.of(
+              hash.getLeft().getRowType().getFields(hash.getLeftKeys(0)).getType(),
+              hash.getRight().getRowType().getFields(hash.getRightKeys(0)).getType())) {
+        assertThat(key.getPrecision() + ", " + key.getScale()).as(join).isEqualTo("38, 0");
+      }
+    }
+  }
+
+  /**
+   * A value that is one of two has one type. It keeps the places of both, so 0.6 stays 0.6, and a whole
+   * number of more than 20 digits beside it is refused when it is met. Two that share a type take it.
+   */
+  @Test
+  void a_choice_of_two_that_share_no_type_keeps_the_places_of_both() {
+    for (String choice :
+        List.of(
+            "SELECT COALESCE(%s, %s) AS v FROM bars",
+            "SELECT CASE WHEN symbol = 'A' THEN %s ELSE %s END AS v FROM bars",
+            "SELECT CASE WHEN symbol = 'A' THEN %s WHEN symbol = 'B' THEN %s END AS v FROM bars",
+            "SELECT GREATEST(%s, %s) AS v FROM bars",
+            "SELECT LEAST(%s, %s) AS v FROM bars",
+            "SELECT %s AS v FROM bars UNION ALL SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars UNION SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars EXCEPT SELECT %s FROM bars",
+            "SELECT %s AS v FROM bars INTERSECT SELECT %s FROM bars")) {
+      assertThat(chosenType(choice.formatted(FINE, WHOLE))).as(choice).isEqualTo("38, 18");
+      assertThat(chosenType(choice.formatted(WHOLE, FINE))).as(choice).isEqualTo("38, 18");
+      assertThat(
+              chosenType(
+                  choice.formatted("CAST(vwap AS DECIMAL(20, 4))", "CAST(volume AS DECIMAL(20, 0))")))
+          .as(choice)
+          .isEqualTo("24, 4");
+    }
+    assertThat(
+            chosenType(
+                "SELECT COALESCE(SUM(CAST(vwap AS DECIMAL(10, 4))), SUM(CAST(vwap AS DECIMAL(10, 2)))) AS v FROM bars"))
+        .isEqualTo("38, 4");
+  }
+
+  private String chosenType(String sql) {
+    Type type = planner.plan(sql, PushdownPolicy.none()).getRoot().getRowType().getFields(0).getType();
+    return type.getPrecision() + ", " + type.getScale();
+  }
+
   private List<String> operandsOf(String expression) {
     Plan plan = planner.plan("SELECT " + expression + " AS v FROM bars", PushdownPolicy.none());
     Expr call =

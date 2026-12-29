@@ -49,13 +49,16 @@ public sealed class AsofSeekTests(SharedSidecar sidecar) : IClassFixture<SharedS
     /// the row it left out, the first of them, is still in the batch the join reads.
     /// </summary>
     [Theory]
-    [InlineData(ExecutionEngine.Vectorised, "ASOF")]
-    [InlineData(ExecutionEngine.Vectorised, "LEFT ASOF")]
-    [InlineData(ExecutionEngine.Reference, "LEFT ASOF")]
-    public async Task A_seek_over_filtered_rows_gives_the_plain_joins_rows(ExecutionEngine executor, string join)
+    [InlineData(ExecutionEngine.Vectorised, "ASOF", 0)]
+    [InlineData(ExecutionEngine.Vectorised, "ASOF", 1)]
+    [InlineData(ExecutionEngine.Vectorised, "LEFT ASOF", 0)]
+    [InlineData(ExecutionEngine.Vectorised, "LEFT ASOF", 1)]
+    [InlineData(ExecutionEngine.Reference, "LEFT ASOF", 0.5)]
+    public async Task A_seek_over_filtered_rows_gives_the_plain_joins_rows(
+        ExecutionEngine executor, string join, double threshold)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
-        await using var engine = await CreateEngineAsync(executor);
+        await using var engine = await CreateEngineAsync(executor, threshold);
 
         var sql = $"SELECT p.id, m.price FROM (SELECT * FROM positions WHERE id <> 1) p {join} JOIN {{0}} m "
             + "MATCH_CONDITION p.as_of >= m.ts ON p.symbol = m.symbol ORDER BY p.id";
@@ -221,7 +224,7 @@ public sealed class AsofSeekTests(SharedSidecar sidecar) : IClassFixture<SharedS
         new(31, "\U0001F601", Day.AddHours(5)),
     ];
 
-    private async Task<ChalkEngine> CreateEngineAsync(ExecutionEngine executor) =>
+    private async Task<ChalkEngine> CreateEngineAsync(ExecutionEngine executor, double threshold = 0.5) =>
         await ChalkEngine.CreateAsync(new ChalkEngineOptions
         {
             ContextId = "asof-seek",
@@ -240,7 +243,7 @@ public sealed class AsofSeekTests(SharedSidecar sidecar) : IClassFixture<SharedS
                     .Build(),
             ],
             Planner = sidecar.CreatePlanner(),
-            Execution = new ExecutionOptions { Engine = executor },
+            Execution = new ExecutionOptions { Engine = executor, SelectionCompactionThreshold = threshold },
         });
 
     /// <summary>Each row as its values joined by '|', NULL as '∅', and the rows the sources read.</summary>
