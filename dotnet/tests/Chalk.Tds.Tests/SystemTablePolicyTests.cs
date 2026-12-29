@@ -21,7 +21,7 @@ namespace Chalk.Tds.Tests;
 public sealed class SystemTablePolicyTests(SharedSidecar sidecar)
 {
     /// <summary>A caller of the fixture whom the policy gives nothing.</summary>
-    private const string Bare = "bare";
+    internal const string Bare = "bare";
 
     /// <summary>
     /// For every caller of the fixture, the tables tell what SQL Server's procedures tell: the same tables, columns, keys,
@@ -372,7 +372,9 @@ public sealed class SystemTablePolicyTests(SharedSidecar sidecar)
 
     // ------------------------------------------------------------------ helpers
 
-    private async Task<ChalkEngine> EngineAsync()
+    private Task<ChalkEngine> EngineAsync() => EngineAsync(sidecar);
+
+    internal static async Task<ChalkEngine> EngineAsync(SharedSidecar sidecar)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         return await ChalkEngine.CreateAsync(
@@ -380,7 +382,7 @@ public sealed class SystemTablePolicyTests(SharedSidecar sidecar)
     }
 
     /// <summary>The endpoint over the fixture's policy, where each of its callers logs in by name, and one more whom it gives nothing.</summary>
-    private static Task<TdsHost> HostAsync(ChalkEngine engine) => TdsHost.StartAsync(
+    internal static Task<TdsHost> HostAsync(ChalkEngine engine) => TdsHost.StartAsync(
         engine.WithEntitlements(),
         attempt => attempt.UserName == Bare ? TdsLoginResult.Accept(Bare, RequestContext.Empty) : PolicyCorpus.Login(attempt),
         new ChalkDataSourceOptions(),

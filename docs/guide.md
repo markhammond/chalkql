@@ -2597,6 +2597,29 @@ until the last connection that used it closes. Callers with the same rights shar
 so this suits people who browse, and not thousands connected at once with rights of their own. Each new statement
 takes a few tens of milliseconds the first time, and about one after that.
 
+### Classes from the tables, with EF Core
+
+EF Core writes C# classes from a database's tables, and reads them through SQL Server's own, so a host has to
+[turn those on](#sql-servers-own-tables):
+
+```bash
+dotnet ef dbcontext scaffold Name=ConnectionStrings:Desk Microsoft.EntityFrameworkCore.SqlServer --no-onconfiguring
+```
+
+`Name=` and `--no-onconfiguring` keep your connection key out of the code it writes. It finds the tables and columns
+you may see, with their types, keys, relations and indexes. `--table` and `--schema` work. It warns that you lack
+`VIEW DEFINITION` rights, which is so: it cannot tell what else there is.
+
+**To query from a program, prefer ChalkQL's own provider** (see [EF Core: LINQ over ChalkQL](#ef-core-linq-over-chalkql)).
+The written classes compile, and most queries answer through Microsoft's provider, but these fail with an error:
+
+| LINQ | Why |
+|---|---|
+| `Count()` as a result, and `date.Month` or any other part of a date | Each is a `bigint` here, and Microsoft's provider reads an `int`. `LongCount()` works, and so does `Count()` in a condition |
+| `Where(t => t.Live)`, and `Any(…)` and `All(…)` as a result | It writes `CAST(1 AS bit)`, which is not read |
+| A number joined to text | It writes `CAST(n AS nvarchar(max))`, which is not read |
+| `SaveChanges` and `BeginTransaction` | ChalkQL only reads |
+
 ### Behind a load balancer
 
 The balancer must pass TCP through untouched, since TLS begins inside the protocol. It then opens a connection
