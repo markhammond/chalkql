@@ -61,6 +61,12 @@ public sealed class PolicyConditionTests(SharedSidecar sidecar, SharedPostgres p
         ("MOD(flags / (2 * 2), 2) = 1", "2 3 5", "2 3 5"),
         ("MOD(flags / @ctx.flag, 2) = 1", "2 3 5", "1 3 5"),
         ("NOT (id < 10 - 7)", "3 4 5 6", "3 4 5 6"),
+        ("BITAND(flags, @ctx.flag) <> 0", "2 3 5", "1 3 5"),
+        ("BITAND(@ctx.flag, 4) = 4", "1 2 3 4 5 6", ""),
+        ("org_id = 3 OR BITAND(@ctx.flag, 4) = 4", "1 2 3 4 5 6", "1 2 5"),
+        ("BITAND(flags, BITNOT(@ctx.flag)) = 0", "2 4", "1 4"),
+        ("BITAND(BITOR(@ctx.flag, 2), 6) = 6", "1 2 3 4 5 6", ""),
+        ("BITAND(flags, 2 * 2) = BITXOR(5, 1)", "2 3 5", "2 3 5"),
     ];
 
     /// <summary>What a statement asks on top, and which of the visible rows it keeps.</summary>
