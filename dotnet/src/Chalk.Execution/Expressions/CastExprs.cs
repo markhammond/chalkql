@@ -5,6 +5,7 @@ using Chalk.Catalog;
 using Chalk.Execution.Numeric;
 using Chalk.Execution.Vectors;
 using Chalk.Ir;
+using Chalk.Sources;
 
 namespace Chalk.Execution.Expressions;
 
@@ -144,7 +145,8 @@ internal sealed class FixedCastExpr : CastExprBase
 
 /// <summary>
 /// A cast whose target is STRING: the numeric and boolean spellings of <c>02-ir.md</c> §6, and a date,
-/// a time or a timestamp, with a time zone or without, as <see cref="TemporalText"/> writes one (F193).
+/// a time or a timestamp, with a time zone or without, as <see cref="TemporalText"/> writes one (F193). A UUID
+/// is its 36 characters in lower case.
 /// </summary>
 internal sealed class CastToStringExpr : CastExprBase
 {
@@ -198,6 +200,9 @@ internal sealed class CastToStringExpr : CastExprBase
                 return TemporalText.WriteTimestamp(_buffer, NumberLanes.ReadInteger(operand, row, Source), Source.Precision);
             case TypeKind.TimestampTz:
                 return TemporalText.WriteInstant(_buffer, NumberLanes.ReadInteger(operand, row, Source), Source.Precision);
+            case TypeKind.Uuid:
+                ClrStorage.UuidOf(RawLanes.From(operand, 16)[row]).TryFormat(_buffer, out var characters);
+                return characters;
         }
 
         while (true)

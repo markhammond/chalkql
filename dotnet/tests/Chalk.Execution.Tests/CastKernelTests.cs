@@ -34,6 +34,27 @@ public sealed class CastKernelTests
         Assert.Null(values[2]);
     }
 
+    /// <summary>A UUID as text is its 36 characters in lower case, from its bytes in the order they are written.</summary>
+    [Theory]
+    [MemberData(nameof(BatchSizes))]
+    public async Task A_uuid_is_written_in_lower_case(int batchSize)
+    {
+        var table = new TestTable
+        {
+            Name = "ids",
+            Columns = [("id", ChalkType.Uuid(nullable: true))],
+            Rows = [[Convert.FromHexString("6F9619FF8B86D011B42D00C04FC964FF")], [null], [new byte[16]]],
+        };
+        var text = IrBuilder.Cast(IrBuilder.Ref(table.RowType(), 0), IrBuilder.Str(true));
+
+        foreach (var reference in new[] { false, true })
+        {
+            Assert.Equal(
+                ["6f9619ff-8b86-d011-b42d-00c04fc964ff", null, "00000000-0000-0000-0000-000000000000"],
+                await Runner.ProjectAsync(text, TestData.Source(table), table, batchSize, reference));
+        }
+    }
+
     [Theory]
     [MemberData(nameof(BatchSizes))]
     public async Task Narrowing_overflow_raises_or_yields_null(int batchSize)

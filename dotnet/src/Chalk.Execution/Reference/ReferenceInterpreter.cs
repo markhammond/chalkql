@@ -1455,6 +1455,7 @@ internal sealed class ReferenceInterpreter
             {
                 return value switch
                 {
+                    byte[] bytes when source.Kind == TypeKind.Uuid => new Guid(bytes, bigEndian: true).ToString("D"),
                     byte[] bytes => Decoded(bytes),
                     bool flag => flag ? "true" : "false",
                     long temporal when source.Kind is TypeKind.Date or TypeKind.Time or TypeKind.Timestamp

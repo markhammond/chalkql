@@ -626,7 +626,16 @@ internal static class KernelRegistry
         }
 
         var operand = compile(call.Args[1]);
-        RequireTemporal(operand.Type, "EXTRACT");
+        if (operand.Type.Kind != TypeKind.Time)
+        {
+            RequireTemporal(operand.Type, "EXTRACT");
+        }
+        else if (unit is not (TemporalUnit.Hour or TemporalUnit.Minute or TemporalUnit.Second))
+        {
+            throw new UnsupportedFeatureException(
+                ChalkErrorCodes.UnsupportedFunction, $"EXTRACT({unit}) over {operand.Type}", "A TIME has an HOUR, a MINUTE and a SECOND.");
+        }
+
         return new ExtractExpr(result, unit, operand);
     }
 

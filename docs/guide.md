@@ -3127,6 +3127,9 @@ negative `n` is refused, because databases disagree on what it means. With `n` w
 number, a filter on either is sent to SQLite, DuckDB, PostgreSQL and MySQL, and on `LEFT` to
 Oracle too.
 
+A `UUID` cast to `VARCHAR` is its 36 characters in lower case, whichever source holds it. A filter
+on that text is sent to DuckDB and PostgreSQL, which write it the same way, and to no other source.
+
 ### Bytes
 
 `X'ABCDEF'` is three bytes, written as pairs of hexadecimal digits, and `X''` is none. It is the
@@ -3199,6 +3202,9 @@ to a source, which would write its own: SQLite gives back the text it stored. A 
 outside 1 to 9999 has no such text, and fails the cast. A `TIMESTAMP WITH LOCAL TIME ZONE` is
 written as its wall clock in UTC and the zone, `2026-01-08 10:00:00+00`, as PostgreSQL and
 DuckDB write one in a session at UTC, and reads back as the same instant.
+
+`EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
+part of one is refused.
 
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
