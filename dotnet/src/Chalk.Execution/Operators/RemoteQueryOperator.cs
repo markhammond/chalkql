@@ -105,7 +105,7 @@ internal sealed class RemoteQueryOperator : OperatorBase
         _query = query;
         _values = values;
         _redactedQueryText = redactedQueryText;
-        _site = new ReadSite(path, source.SourceId, PlanTables.Of(query.PushedPlan));
+        _site = new ReadSite(query, source.SourceId, PlanTables.Of(query.PushedPlan));
         _timeout = timeout;
         _output = NewOutput();
         _children = ArrowBatchViews.ChildHolders(columnTypes);

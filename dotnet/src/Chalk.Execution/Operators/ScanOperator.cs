@@ -1,5 +1,6 @@
 using Apache.Arrow;
 using Chalk.Catalog;
+using Chalk.Ir;
 using Chalk.Sources;
 using ArrowSchema = Apache.Arrow.Schema;
 
@@ -36,6 +37,7 @@ internal sealed class ScanOperator : OperatorBase
         string path,
         ISourceRuntime source,
         ScanRequest request,
+        Read read,
         ArrowSchema schema,
         IReadOnlyList<ChalkType> columnTypes)
         : base(context, schema, columnTypes, path)
@@ -44,7 +46,7 @@ internal sealed class ScanOperator : OperatorBase
         _request = request;
         _output = NewOutput();
         _children = ArrowBatchViews.ChildHolders(columnTypes);
-        _site = source is IRefreshableSource ? null : new ReadSite(path, source.SourceId, [(source.SourceId, request.Table)]);
+        _site = source is IRefreshableSource ? null : new ReadSite(read, source.SourceId, [(source.SourceId, request.Table)]);
     }
 
     protected override ValueTask DisposeCoreAsync() => default;

@@ -1131,7 +1131,7 @@ internal sealed class ReferenceExecutor
         // A standing view over a database keeps this read and replays it until a refresh names the
         // table (D340), as the vectorised scan does.
         var keeper = source is IRefreshableSource ? null : _settings.Reads;
-        var site = keeper is null ? null : new ReadSite(path, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
+        var site = keeper is null ? null : new ReadSite(rel.Read, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
         if (keeper?.Replay(site!, NoValues) is { } kept)
         {
             foreach (var batch in kept)

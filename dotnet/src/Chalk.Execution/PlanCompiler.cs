@@ -405,6 +405,7 @@ internal static class PlanCompiler
                     // Zero on the wire means "nothing above said", which is null here.
                     RowGoal = read.RowGoal > 0 ? read.RowGoal : null,
                 },
+                read,
                 schema,
                 columnTypes);
         }

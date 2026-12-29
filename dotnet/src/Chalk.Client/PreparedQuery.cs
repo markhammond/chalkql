@@ -2075,7 +2075,11 @@ public sealed class QueryExecution : IAsyncDisposable
     /// Has this execution keep its reads of sources outside epochs in <paramref name="reads"/>, and
     /// replay what it kept, when called before it runs: a standing view over a database (D340).
     /// </summary>
-    internal void UseReads(Chalk.Sources.IReadKeeper reads) => _compiled = _compiled.WithReads(reads);
+    internal void UseReads(Chalk.Sources.IReadKeeper reads)
+    {
+        reads.Runs(_compiled.Plan);
+        _compiled = _compiled.WithReads(reads);
+    }
 
     /// <summary>
     /// Has this execution read its tables as <paramref name="held"/> holds them, when called before it

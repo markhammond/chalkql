@@ -1,4 +1,5 @@
 using Apache.Arrow;
+using Chalk.Ir;
 
 namespace Chalk.Sources;
 
@@ -14,6 +15,12 @@ namespace Chalk.Sources;
 /// </remarks>
 internal interface IReadKeeper
 {
+    /// <summary>
+    /// Said before each execution: the plan it runs. A view moves to new plans, and what it kept for a
+    /// read the plan no longer makes is let go.
+    /// </summary>
+    void Runs(Plan plan);
+
     /// <summary>
     /// The batches the read at <paramref name="site"/> returned when it last ran bound with
     /// <paramref name="values"/>, if no refresh has named its tables since; otherwise null, and the
@@ -31,22 +38,39 @@ internal interface IReadKeeper
     void Kept(ReadSite site, object?[] values);
 }
 
-/// <summary>One read of a source outside epochs, at one place in one plan, and the tables it reads.</summary>
+/// <summary>One read of a source outside epochs: what it asks, and the tables it reads.</summary>
 internal sealed class ReadSite
 {
-    public ReadSite(string path, string sourceId, IReadOnlyList<(string SourceId, string Table)> tables)
+    private int? _hash;
+
+    public ReadSite(object asks, string sourceId, IReadOnlyList<(string SourceId, string Table)> tables)
     {
-        Path = path;
+        Asks = asks;
         SourceId = sourceId;
         Tables = tables;
     }
 
-    /// <summary>The read's place in its plan, which names it among the plan's reads.</summary>
-    public string Path { get; }
+    /// <summary>
+    /// What the source is asked: the plan's own <see cref="RemoteQuery"/> or <see cref="Read"/>, equal to
+    /// another that says the same. It tells a read from the plan's others, and from what a new plan has in
+    /// its place. The operator's path can do neither: it is made of the kinds of operators above, so both
+    /// sides of a join have one path, as do the branches of a union.
+    /// </summary>
+    public object Asks { get; }
 
     /// <summary>The source it reads.</summary>
     public string SourceId { get; }
 
     /// <summary>Every table it reads, by source and name: what a refresh would have to name.</summary>
     public IReadOnlyList<(string SourceId, string Table)> Tables { get; }
+
+    /// <summary>Takes two sites for one when they ask the same.</summary>
+    public static IEqualityComparer<ReadSite> ByWhatIsAsked { get; } = new Asked();
+
+    private sealed class Asked : IEqualityComparer<ReadSite>
+    {
+        public bool Equals(ReadSite? x, ReadSite? y) => ReferenceEquals(x, y) || (x is not null && y is not null && x.Asks.Equals(y.Asks));
+
+        public int GetHashCode(ReadSite site) => site._hash ??= site.Asks.GetHashCode();
+    }
 }
