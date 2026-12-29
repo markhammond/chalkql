@@ -92,7 +92,8 @@ internal static class RemoteFetch
             }
             catch (SourceExecutionException failure)
             {
-                throw new SourceExecutionException(sourceId, redactedSubject, failure.InnerException);
+                throw new SourceExecutionException(
+                    sourceId, redactedSubject, failure.InnerException, failure.SourceState);
             }
             catch (SourceTimeoutException failure)
             {

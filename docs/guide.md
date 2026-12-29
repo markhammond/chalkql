@@ -1159,6 +1159,33 @@ A provider that refuses a value or a `DbType` outright gets the classic one that
 with nothing declared: ODP.NET refuses a `DateOnly`, a `TimeOnly`, an `sbyte` and
 `DbType.DateTime2`, and is bound a `DateTime`, a `TimeSpan`, a `short` and `DbType.DateTime`.
 
+### ODBC
+
+`Chalk.Sources.Odbc` reads a database through its ODBC driver. Prefer the database's own ADO.NET
+provider where it has one; it is faster. Name the driver, the dialect and the schema:
+
+```csharp
+var source = OdbcSources.Builder("sales", "Driver={PostgreSQL};Servername=…;Database=sales", DialectProfiles.PostgreSql)
+    .DiscoverTables("public")
+    .Build();
+```
+
+- **Keep the session in UTC.** ODBC gives a zoned timestamp without its zone. `Build()` checks, and
+  refuses a session in another zone. For PostgreSQL, add `ConnSettings={SET TIME ZONE 'UTC'}`. For
+  DuckDB, start the process with `TZ=UTC`: its driver uses the machine's zone, not the session's.
+- **Set time limits on the connection or the pool, as elsewhere.** ChalkQL turns off the provider's own
+  30 seconds, which PostgreSQL's driver would otherwise set over the server's `statement_timeout`.
+- **Read a large PostgreSQL result in parts.** Add `UseDeclareFetch=1;Fetch=10000`. Without it,
+  PostgreSQL's driver holds the whole result in memory before the first row. Keep it to the source that
+  needs it: `statement_timeout` then limits each part and not the query, so set `QueryTimeout` too;
+  PostgreSQL plans nothing in parallel; and a transaction stays open while you read.
+- **Install the driver, and unixODBC on Linux and macOS.** The package has neither.
+
+ODBC's own types drop part of some values: a timestamp parameter keeps only milliseconds. The package
+writes each parameter's type into the SQL instead, `CAST(? AS TIMESTAMP)`, and sends its value as text.
+Tested with PostgreSQL's and DuckDB's drivers. In another dialect, a type that database doesn't have
+fails the statement.
+
 ### DuckDB — the same source, without the per-row cost
 
 `Chalk.Sources.DuckDb` is `Chalk.Sources.Ado` with a different reader underneath.

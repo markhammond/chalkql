@@ -154,10 +154,20 @@ public sealed class SourceExecutionException : ChalkException
         Subject = subject;
     }
 
+    /// <summary>The same, with the source's SQLSTATE where its provider's exception doesn't answer with it.</summary>
+    internal SourceExecutionException(string sourceId, string subject, Exception? innerException, string? sqlState)
+        : this(sourceId, subject, innerException) => SourceState = sqlState;
+
     public string SourceId { get; }
 
     /// <summary>What it was doing: a table name for a scan, or the query text for a pushed query.</summary>
     public string Subject { get; }
+
+    /// <summary>What the source's own settings read as the provider's SQLSTATE, or null.</summary>
+    internal string? SourceState { get; }
+
+    /// <summary>The database's SQLSTATE where its provider gives one; else ChalkQL's for a source that failed.</summary>
+    public override string? SqlState => SourceState ?? base.SqlState;
 }
 
 /// <summary>Which time limit stopped a source's query (D397).</summary>

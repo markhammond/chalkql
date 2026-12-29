@@ -10,8 +10,8 @@ namespace Chalk.Sources.Ado;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Six traits today: D149's text strategy, D397's classifier for a provider's time limits,
-/// whether a provider reports a computed integer as a decimal, a hook that sets a provider's own
+/// Seven traits today: D149's text strategy, D397's classifier for a provider's time limits, where a
+/// provider keeps its SQLSTATE, whether a provider reports a computed integer as a decimal, a hook that sets a provider's own
 /// type on each parameter, a provider's own discovery, and the profile adjusted to the server.
 /// <c>Chalk.Sources.Ado</c> otherwise names
 /// no provider (D263): the reader decides the synchronous null check by reflection over the type
@@ -57,6 +57,20 @@ public sealed class AdoProviderTraits
     /// </para>
     /// </summary>
     public Func<DbException, bool>? IsTimeout { get; init; }
+
+    /// <summary>
+    /// <para>
+    /// A provider exception's SQLSTATE, where the provider doesn't put it in
+    /// <see cref="DbException.SqlState"/>. The source's errors then answer with it, as they do for a
+    /// provider that does, and 57014 is a time limit whichever way it was read. Null, the default, or a
+    /// null or empty answer, leaves <see cref="DbException.SqlState"/>.
+    /// </para>
+    /// <para>
+    /// Microsoft's ODBC provider keeps it in its list of errors:
+    /// <c>e =&gt; e is OdbcException { Errors.Count: &gt; 0 } odbc ? odbc.Errors[0].SQLState : null</c>.
+    /// </para>
+    /// </summary>
+    public Func<DbException, string?>? SqlState { get; init; }
 
     /// <summary>
     /// <para>
