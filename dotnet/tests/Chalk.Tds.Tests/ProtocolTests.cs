@@ -243,11 +243,15 @@ public sealed class ProtocolTests(SharedSidecar sidecar)
         var prepared = await client.CallAsync(TdsRpc.PrepareAndExecute, Sql, "@P0 int, @P1 decimal(38, 2)", 5, 8);
         var again = await client.CallAsync(TdsRpc.Execute, null, null, Assert.Single(prepared.Returned), 7, 10);
         var tooMany = await client.CallAsync(TdsRpc.ExecuteSql, Sql, "@P0 int", 2, 5);
+        var tooFew = await client.CallAsync(TdsRpc.ExecuteSql, Sql, "@P0 int,@P1 int", 2);
+        var fewerAgain = await client.CallAsync(TdsRpc.Execute, null, null, Assert.Single(prepared.Returned), 7);
 
         Assert.Equal<object?[]>([[3], [4]], once.Rows);
         Assert.Equal<object?[]>([[6], [7]], prepared.Rows);
         Assert.Equal<object?[]>([[8], [9]], again.Rows);
         Assert.Contains("value 2 without a name", Assert.Single(tooMany.Errors).Message, StringComparison.Ordinal);
+        Assert.Contains("uses the parameter @P1", Assert.Single(tooFew.Errors).Message, StringComparison.Ordinal);
+        Assert.Contains("uses the parameter @P1", Assert.Single(fewerAgain.Errors).Message, StringComparison.Ordinal);
     }
 
     [Theory]
