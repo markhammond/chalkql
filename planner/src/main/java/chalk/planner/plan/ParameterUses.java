@@ -16,6 +16,7 @@ import org.apache.calcite.sql.SqlDynamicParam;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.parser.SqlParserPos;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.util.SqlBasicVisitor;
 import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.sql.validate.SqlValidator;
@@ -138,6 +139,21 @@ final class ParameterUses {
         validator.setValidatedNodeType(test, type);
       }
     }
+  }
+
+  /**
+   * Refuses a parameter whose only type is that of a NULL beside it, as {@code COALESCE(?, NULL)}.
+   * Nothing says what it may hold, and the expression would be taken for a NULL whatever is bound.
+   */
+  static void check(SqlNode validated, SqlValidator validator) {
+    each(
+        validated,
+        use -> {
+          if (validator.getValidatedNodeType(use).getSqlTypeName() == SqlTypeName.NULL) {
+            throw validator.newValidationError(
+                use, org.apache.calcite.util.Static.RESOURCE.dynamicParamIllegal());
+          }
+        });
   }
 
   /**
