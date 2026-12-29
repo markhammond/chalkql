@@ -494,6 +494,74 @@ public sealed class SystemTableTests(SharedSidecar sidecar)
         Assert.Equal(["@P0|int"], (await TdsHost.QueryAsync(connection, "EXEC sp_describe_undeclared_parameters N'SELECT name FROM sys.tables WHERE object_id = @P0'")).Select(r => $"{r[1]}|{r[3]}"));
     }
 
+    /// <summary>
+    /// A <c>tinyint</c> beside a wider whole number is of the wider type, as it is in SQL Server, wherever the two meet: a
+    /// client that reads a column as an <c>int</c> is sent one.
+    /// </summary>
+    [Fact]
+    public async Task A_tinyint_beside_a_wider_number_is_of_the_wider_type()
+    {
+        await using var engine = await CatalogEngineAsync(sidecar);
+        await using var host = await TdsHost.StartWithSystemTablesAsync(engine);
+        await using var connection = await host.OpenAsync();
+        foreach (var (value, type, expected) in new (string, string, object)[]
+        {
+            ("compatibility_level", "tinyint", (byte)160),
+            ("MAX(compatibility_level)", "tinyint", (byte)160),
+            ("ISNULL(compatibility_level, 0)", "tinyint", (byte)160),
+            ("COALESCE(compatibility_level, 0)", "int", 160),
+            ("CASE WHEN 1 = 1 THEN compatibility_level ELSE 0 END", "int", 160),
+            ("COALESCE(compatibility_level, CAST(0 AS smallint))", "smallint", (short)160),
+            ("COALESCE(compatibility_level, CAST(0 AS bigint))", "bigint", 160L),
+            ("compatibility_level + 1", "int", 161),
+            ("1 - compatibility_level", "int", -159),
+            ("compatibility_level * 2", "int", 320),
+            ("compatibility_level + CAST(1 AS bigint)", "bigint", 161L),
+            ("compatibility_level * CAST(2 AS bigint)", "bigint", 320L),
+        })
+        {
+            await using var command = new SqlCommand($"SELECT {value} AS v FROM sys.databases", connection);
+            await using var reader = await command.ExecuteReaderAsync(Ct);
+            Assert.Equal($"{value} {type}", $"{value} {reader.GetDataTypeName(0)}");
+            Assert.True(await reader.ReadAsync(Ct));
+            Assert.Equal(expected, reader.GetValue(0));
+        }
+
+        foreach (var (other, type, expected) in new (string, string, object[])[]
+        {
+            ("CAST(1 AS tinyint)", "tinyint", [(byte)1, (byte)160]),
+            ("CAST(-1 AS smallint)", "smallint", [(short)-1, (short)160]),
+            ("1", "int", [1, 160]),
+            ("2147483647", "int", [160, int.MaxValue]),
+            ("CAST(-1 AS bigint)", "bigint", [-1L, 160L]),
+            ("9223372036854775807", "bigint", [160L, long.MaxValue]),
+        })
+        {
+            foreach (var both in new[] { "UNION", "UNION ALL" })
+            {
+                await using var command = new SqlCommand($"SELECT compatibility_level AS v FROM sys.databases {both} SELECT {other}", connection);
+                await using var reader = await command.ExecuteReaderAsync(Ct);
+                Assert.Equal($"{other} {type}", $"{other} {reader.GetDataTypeName(0)}");
+                var values = new List<object>();
+                while (await reader.ReadAsync(Ct))
+                {
+                    values.Add(reader.GetValue(0));
+                }
+
+                Assert.Equal(expected, values.Order());
+            }
+        }
+
+        // SQL Server has these overflow. None is sent as what is left of it.
+        foreach (var (value, type) in new[] { ("compatibility_level * 2147483647", "int"), ("CAST(300 AS tinyint)", "tinyint") })
+        {
+            var refused = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, $"SELECT {value} AS v FROM sys.databases"));
+            Assert.Contains($"which is all a{(type == "int" ? "n" : string.Empty)} {type} holds", refused.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal("160", Assert.Single(Texts(await TdsHost.QueryAsync(connection, "SELECT compatibility_level FROM sys.databases"))));
+    }
+
     [Fact]
     public async Task Nothing_is_changed()
     {

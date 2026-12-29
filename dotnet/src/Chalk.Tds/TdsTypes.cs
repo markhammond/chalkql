@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using Apache.Arrow;
 using Apache.Arrow.Types;
@@ -64,32 +65,43 @@ internal static class TdsTypes
     /// <summary>
     /// The column a type is sent as by a statement that reads SQL Server's own tables. Those hold <c>tinyint</c>, which
     /// ChalkQL has as a decimal of three digits, and a client reads its columns as SQL Server types them: so a decimal
-    /// with no fraction is sent as the smallest whole number that holds its digits.
+    /// with no fraction is sent as a whole number. Where a <c>tinyint</c> meets a wider whole number, in a <c>UNION</c>,
+    /// a <c>CASE</c> or a sum, SQL Server gives the wider type, and the digits say which that was: a <c>smallint</c>
+    /// has 5, an <c>int</c> 10 and a <c>bigint</c> 19, and adding a <c>tinyint</c> or multiplying by one adds 4 at most.
     /// </summary>
     public static TdsColumn SystemColumn(string name, ChalkType type) => Column(name, type) with
     {
-        WholeBytes = type is { Kind: TypeKind.Decimal, Scale: 0 } ? type.Precision switch { 1 or 2 or 3 => 1, > 3 and <= 9 => 4, > 9 and <= 18 => 8, _ => null } : null,
+        WholeBytes = type is { Kind: TypeKind.Decimal, Scale: 0 } ? type.Precision switch { 1 or 2 or 3 => 1, 4 or 5 => 2, > 5 and <= 14 => 4, > 14 and <= 23 => 8, _ => null } : null,
     };
 
     /// <summary>
     /// Refuses rows with a value its column cannot be sent as, before any of them is written: a <c>tinyint</c> is 0 to
-    /// 255, and three digits are more.
+    /// 255, and three digits are more. SQL Server refuses such a value too, as an overflow.
     /// </summary>
     public static void Check(IReadOnlyList<TdsColumn> columns, RecordBatch rows)
     {
         for (var c = 0; c < columns.Count; c++)
         {
-            if (columns[c].WholeBytes != 1)
+            if (columns[c].WholeBytes is not { } size)
             {
                 continue;
             }
 
+            (string Type, Int128 Least, Int128 Most) holds = size switch
+            {
+                1 => ("a tinyint", byte.MinValue, byte.MaxValue),
+                2 => ("a smallint", short.MinValue, short.MaxValue),
+                4 => ("an int", int.MinValue, int.MaxValue),
+                _ => ("a bigint", long.MinValue, long.MaxValue),
+            };
             var values = (Decimal128Array)rows.Column(c);
             for (var row = 0; row < rows.Length; row++)
             {
-                if (!values.IsNull(row) && (long)Unscaled(values, row) is < 0 or > byte.MaxValue)
+                if (!values.IsNull(row) && Unscaled(values, row) is var value && (value < holds.Least || value > holds.Most))
                 {
-                    throw new TdsRefusal($"A value of the column '{columns[c].Name}' is not from 0 to 255, which is all a tinyint holds.");
+                    throw new TdsRefusal(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A value of the column '{columns[c].Name}' is not from {holds.Least} to {holds.Most}, which is all {holds.Type} holds."));
                 }
             }
         }
@@ -271,6 +283,9 @@ internal static class TdsTypes
                 {
                     case 1:
                         writer.Byte((byte)whole);
+                        return;
+                    case 2:
+                        writer.UInt16((ushort)(short)whole);
                         return;
                     case 4:
                         writer.Int32((int)whole);
