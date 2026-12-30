@@ -1266,7 +1266,15 @@ internal sealed class ReferenceInterpreter
             var units = Units(
                 Convert.ToInt64(operands[intervalIndex], System.Globalization.CultureInfo.InvariantCulture),
                 type);
-            return function == FunctionId.Subtract ? current - units : current + units;
+            var moved = function == FunctionId.Subtract ? current - units : current + units;
+            if (type.Kind != TypeKind.Time)
+            {
+                return moved;
+            }
+
+            // A time of day comes round at midnight, either way.
+            var day = 86_400L * (long)IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+            return ((moved % day) + day) % day;
         }
 
         /// <summary>

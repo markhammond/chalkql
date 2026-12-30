@@ -821,6 +821,9 @@ public final class PlannerPipeline implements AutoCloseable {
     // checked again where the plan is written.
     LikeEscapeCheck.check(validated);
 
+    // Part of a row, which LIMIT, OFFSET and a window's offsets cannot count.
+    RowCounts.check(validated);
+
     // Text compared with a number, a date or a time that it cannot be read as, refused with its
     // position and what it meets (F278); before, the cast that can never succeed reached the
     // literal conversion as an internal assertion.
@@ -1393,10 +1396,21 @@ public final class PlannerPipeline implements AutoCloseable {
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
     } catch (RuntimeException e) {
-      throw outerAggregate(e).orElseThrow(() -> e);
+      throw refusalWithin(e).or(() -> outerAggregate(e)).orElseThrow(() -> e);
     }
     // Before the policy step and the writing of a source's SQL, neither of which knows a NULL type.
     return converted.withRel(UntypedNulls.type(converted.rel));
+  }
+
+  /** A refusal of ours, which the converter wraps in an error of its own where the call is within another. */
+  private static java.util.Optional<chalk.planner.UnsupportedFeatureException> refusalWithin(
+      RuntimeException failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof chalk.planner.UnsupportedFeatureException refusal) {
+        return java.util.Optional.of(refusal);
+      }
+    }
+    return java.util.Optional.empty();
   }
 
   /**

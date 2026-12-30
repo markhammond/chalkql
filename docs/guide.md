@@ -2818,7 +2818,8 @@ write the NULL out: `Utf8String? x = default; if (flag) { x = value; }`.
 
 Unquoted identifiers keep their case, but match regardless of case. Double quotes make
 an identifier exact. So `SELECT Symbol FROM Bars` finds a `symbol` column and names the
-output field `Symbol`, while `"symbol"` matches exactly.
+output field `Symbol`, while `"symbol"` matches exactly. A name that `WITH` gives is found the same
+way, before a table of that name.
 
 SQL reserves a few hundred words, among them ordinary .NET property and database names
 such as `Open`, `Close`, `At`, `Value`, `Year` and `national`
@@ -3244,6 +3245,9 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
 part of one is refused.
 
+A `CAST` with a `FORMAT`, such as `CAST(x AS DATE FORMAT 'YYYY-DD-MM')`, is taken over a constant only.
+Over a column it is refused.
+
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
@@ -3319,6 +3323,8 @@ GROUP BY book
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
 - **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
+- **`GROUP_CONCAT`**, with MySQL's library named, puts a comma between the values unless you name another
+  `SEPARATOR`.
 - A group with no rows gives NULL.
 
 A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
@@ -3479,6 +3485,8 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
 
+A `TIME` comes round at midnight, either way: two hours after 23:30 is 01:30.
+
 ### Months, quarters and years added to a date
 
 `placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
@@ -3504,6 +3512,9 @@ mean:
 
 With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
 your own.
+
+Spark's `ADD_MONTHS`, and Spark's and Hive's `DATE_ADD` and `DATE_SUB`, take a whole number, of months or
+of days. An interval is refused there: write `d + INTERVAL '2' MONTH`.
 
 ### `Babel` also changes the parser
 

@@ -69,6 +69,12 @@ final class WrittenOutConvertlets {
               cx.convertExpression(months.operand(0)),
               cx.convertExpression(months.operand(1)));
     }
+    if (operator == SqlLibraryOperators.DATE_ADD_SPARK || operator == SqlLibraryOperators.DATE_SUB_SPARK) {
+      return (cx, days) -> counted(cx, days, "days", "DAY");
+    }
+    if (operator == SqlLibraryOperators.ADD_MONTHS) {
+      return (cx, months) -> counted(cx, months, "months", "MONTH");
+    }
     if (operator == SqlStdOperatorTable.OVERLAY) {
       return WrittenOutConvertlets::overlay;
     }
@@ -85,6 +91,25 @@ final class WrittenOutConvertlets {
             || operator.getKind() == SqlKind.CEIL
         ? WrittenOutConvertlets::rounded
         : null;
+  }
+
+  /**
+   * Spark's and Hive's {@code DATE_ADD}, {@code DATE_SUB} and {@code ADD_MONTHS}, whose second argument
+   * is a whole number, as theirs is. Calcite takes anything, and multiplied an interval by a day:
+   * {@code DATE_ADD(d, INTERVAL '2' MONTH)} was two days on.
+   */
+  private static RexNode counted(SqlRexContext cx, SqlCall call, String units, String unit) {
+    RelDataType by = cx.getValidator().getValidatedNodeType(call.operand(1));
+    boolean fraction = SqlTypeUtil.isApproximateNumeric(by) || SqlTypeUtil.isDecimal(by) && by.getScale() > 0;
+    if (fraction || SqlTypeUtil.isInterval(by)) {
+      String name = call.getOperator().getName();
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_FUNCTION,
+          name + " by " + (fraction ? "part of a number" : "an INTERVAL"),
+          "It counts whole " + units + ", as in " + name + "(d, 2). An interval is added with + or -, as in "
+              + "d + INTERVAL '2' " + unit + ".");
+    }
+    return StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
   }
 
   private static RexNode power(SqlRexContext cx, SqlCall call) {

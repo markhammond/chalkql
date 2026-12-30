@@ -18,6 +18,7 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoField;
 import java.util.UUID;
 import org.apache.calcite.rex.RexLiteral;
+import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.util.TimeString;
 import org.apache.calcite.util.TimestampString;
 
@@ -53,7 +54,7 @@ public final class LiteralConverter {
       case TYPE_KIND_I8 -> builder.setI8Value(value(literal, Integer.class));
       case TYPE_KIND_I16 -> builder.setI16Value(value(literal, Integer.class));
       case TYPE_KIND_I32 -> builder.setI32Value(value(literal, Integer.class));
-      case TYPE_KIND_I64 -> builder.setI64Value(value(literal, Long.class));
+      case TYPE_KIND_I64 -> builder.setI64Value(whole(literal));
       case TYPE_KIND_FP32 -> builder.setFp32Value(value(literal, Float.class));
       case TYPE_KIND_FP64 -> builder.setFp64Value(value(literal, Double.class));
       case TYPE_KIND_STRING -> builder.setStringValue(value(literal, String.class));
@@ -84,6 +85,13 @@ public final class LiteralConverter {
               "literal of type " + type.getKind(), "There is no IR literal encoding for it.");
     }
     return builder.build();
+  }
+
+  /** A number's whole part. Asked for a long, Calcite gives a DECIMAL's digits with no point: 20 for 2.0. */
+  private static long whole(RexLiteral literal) {
+    return literal.getTypeName() == SqlTypeName.DECIMAL
+        ? value(literal, BigDecimal.class).longValue()
+        : value(literal, Long.class);
   }
 
   /** Microseconds since midnight. As an integer, Calcite's own value is whole milliseconds. */

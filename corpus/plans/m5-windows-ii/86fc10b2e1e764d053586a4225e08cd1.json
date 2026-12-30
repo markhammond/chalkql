@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "7157132372933158523",
+  "planDigest": "12958209386551588300",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -14,7 +14,8 @@
       {
         "name": "n",
         "type": {
-          "kind": "TYPE_KIND_I32"
+          "kind": "TYPE_KIND_I32",
+          "nullable": true
         }
       },
       {
@@ -38,7 +39,8 @@
         {
           "name": "n",
           "type": {
-            "kind": "TYPE_KIND_I32"
+            "kind": "TYPE_KIND_I32",
+            "nullable": true
           }
         },
         {
@@ -79,7 +81,8 @@
             {
               "name": "n",
               "type": {
-                "kind": "TYPE_KIND_I32"
+                "kind": "TYPE_KIND_I32",
+                "nullable": true
               }
             },
             {
@@ -106,6 +109,7 @@
                   "name": "closes",
                   "type": {
                     "kind": "TYPE_KIND_LIST",
+                    "nullable": true,
                     "element": {
                       "kind": "TYPE_KIND_FP64"
                     }
@@ -203,6 +207,7 @@
                     ],
                     "type": {
                       "kind": "TYPE_KIND_LIST",
+                      "nullable": true,
                       "element": {
                         "kind": "TYPE_KIND_FP64"
                       }
@@ -235,7 +240,8 @@
             },
             {
               "type": {
-                "kind": "TYPE_KIND_I32"
+                "kind": "TYPE_KIND_I32",
+                "nullable": true
               },
               "call": {
                 "function": "FUNCTION_ID_CARDINALITY",
@@ -243,6 +249,7 @@
                   {
                     "type": {
                       "kind": "TYPE_KIND_LIST",
+                      "nullable": true,
                       "element": {
                         "kind": "TYPE_KIND_FP64"
                       }
@@ -265,6 +272,7 @@
                   {
                     "type": {
                       "kind": "TYPE_KIND_LIST",
+                      "nullable": true,
                       "element": {
                         "kind": "TYPE_KIND_FP64"
                       }
