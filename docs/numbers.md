@@ -136,6 +136,12 @@ sign of `a`: `MOD(-7, 2.5)` is `-2.0`.
 Arithmetic is performed exactly and rounded half away from zero to the result's scale. A
 result whose integer part still does not fit is refused.
 
+**Sums.** A sum of `TINYINT`, `SMALLINT` or `INTEGER` values is a `BIGINT`, so it has room for more than
+its column holds, as PostgreSQL's does. Your host reads it as a `long`. A sum of `BIGINT` values is a
+`BIGINT`, and one past its range fails. A sum of a double or a float keeps its type. In SQL Server's
+SQL, which Excel and EF Core send to [the endpoint](guide.md#where-answers-follow-sql-server), a sum
+of `INT` or less is an `INT`, as it is there.
+
 **Averages.** An average of an integer or a `DECIMAL(p, s)` is a `DECIMAL(38, max(s, 6))`, as
 SQL Server types a DECIMAL's average, so it keeps a fraction: `AVG` over 1 and 2 is
 `1.500000`, and over 1, 2 and 4 `2.333333`. It is computed exactly and rounded half away from

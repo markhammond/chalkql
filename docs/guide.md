@@ -2485,6 +2485,7 @@ SQL Server's answer, in process and from every database:
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
 | `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
 | `COUNT(*)`, `YEAR(Day)`, `DATEPART(hour, At)` | An `int`. A count past 2,147,483,647 is an error, so write `COUNT_BIG` for one. In a `PIVOT`, `COUNT` is a `bigint` |
+| `SUM(Id)` | An `int` for `int`, `smallint` and `tinyint`, and past 2,147,483,647 an error. Write `SUM(CAST(Id AS bigint))` for more |
 | `CAST(Live AS nvarchar(5))`, `CONCAT(Live, '')` | A `bit` as text or as a number is 1 or 0, not `true` or `false` |
 | `CAST(Ref AS varchar(36))` | A `uniqueidentifier` as text is in upper case. Fewer than 36 characters is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |

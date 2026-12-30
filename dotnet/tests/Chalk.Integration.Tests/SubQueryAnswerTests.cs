@@ -120,7 +120,7 @@ public sealed class SubQueryAnswerTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync();
 
         Assert.Equal(
-            Rows(R("A", 2L, 3)),
+            Rows(R("A", 2L, 3L)),
             await RowsAsync(engine,
                 "SELECT CustomerId, COUNT(*), SUM(Id) FROM orders GROUP BY CustomerId HAVING COUNT(*) > 1 "
                 + "ORDER BY COUNT(*), CustomerId"));

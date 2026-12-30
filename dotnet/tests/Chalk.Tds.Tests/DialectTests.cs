@@ -404,6 +404,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT COUNT(*) FROM trades WHERE Id != 5", 11)]
     [InlineData("SELECT ISNULL(CAST(NULL AS int), 2.7)", 2)]
     [InlineData("SELECT ISNULL(SUM(Qty), 0) FROM trades WHERE Id > 100", 0L)]
+    [InlineData("SELECT SUM(Id) FROM trades WHERE Id < 4", 6)] // An INT, as SQL Server's is, and not ChalkQL's BIGINT.
     [InlineData("SELECT ISNULL(Note, 'none') FROM trades WHERE Id = @null", "none")]
     [InlineData("SELECT IIF(Id = 5, 'five', 'other') FROM trades WHERE Id = 5", "five")]
     [InlineData("SELECT CHARINDEX('P', Symbol) FROM trades WHERE Id = 1", 2)]
