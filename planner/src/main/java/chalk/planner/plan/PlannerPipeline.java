@@ -821,6 +821,9 @@ public final class PlannerPipeline implements AutoCloseable {
     // checked again where the plan is written.
     LikeEscapeCheck.check(validated);
 
+    // Part of a row, which LIMIT, OFFSET and a window's offsets cannot count.
+    RowCounts.check(validated);
+
     // Text compared with a number, a date or a time that it cannot be read as, refused with its
     // position and what it meets (F278); before, the cast that can never succeed reached the
     // literal conversion as an internal assertion.
