@@ -36,7 +36,7 @@ namespace Chalk.Execution.Operators;
 /// see whether pushdown is working and the adapter should not have to remember to.
 /// </para>
 /// </remarks>
-internal sealed class RemoteQueryOperator : OperatorBase
+internal sealed class RemoteQueryOperator : OperatorBase, IKeptReadOperator
 {
     private readonly ISourceRuntime _source;
     private readonly RemoteQuery _query;
@@ -125,20 +125,43 @@ internal sealed class RemoteQueryOperator : OperatorBase
     /// <summary>One pushed bound the executor renders: where it is, what it reads, what to call it.</summary>
     internal readonly record struct RenderedBound(int Position, RowBound Bound, string Clause);
 
-    protected override ValueTask DisposeCoreAsync() => default;
+    /// <inheritdoc />
+    public KeptRead? Whole { get; private set; }
 
-    protected override async IAsyncEnumerable<ColumnarBatch> RunAsync(
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    /// <inheritdoc />
+    public KeptRead? Standing()
     {
-        // The bounds this execution runs under, read before any row moves and before the round trip
-        // is even made: a negative, a NULL and a fraction are refused by the names D285 gave them,
-        // and the number is written into the text in the placeholder's place (D288).
+        if (Context.Settings.Reads is not { } keeper)
+        {
+            return null;
+        }
+
+        ReadValues();
+        return keeper.Standing(_site, KeptValues());
+    }
+
+    /// <summary>
+    /// The bounds and the values this execution runs under, read before any row moves and before the
+    /// round trip is even made: a negative, a NULL and a fraction are refused by the names D285 gave
+    /// them, and the number is written into the text in the placeholder's place (D288).
+    /// </summary>
+    private void ReadValues()
+    {
         for (var i = 0; i < _renderedBounds.Length; i++)
         {
             _rendered[i] = _renderedBounds[i].Resolve(Context.Parameters, _renderedClauses[i]);
         }
 
         _values.Read();
+    }
+
+    protected override ValueTask DisposeCoreAsync() => default;
+
+    protected override async IAsyncEnumerable<ColumnarBatch> RunAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        ReadValues();
+        Whole = null;
 
         // A standing view over a database keeps what this read returned, and replays it until a
         // refresh names one of its tables (D340): no round trip, and no fetch to record.
@@ -146,7 +169,8 @@ internal sealed class RemoteQueryOperator : OperatorBase
         var values = keeper is null ? null : KeptValues();
         if (keeper?.Replay(_site, values!) is { } kept)
         {
-            foreach (var batch in kept)
+            Whole = kept;
+            foreach (var batch in kept.Batches)
             {
                 ArrowBatchViews.Fill(_output, batch, ColumnTypes, _children);
                 yield return _output;
@@ -268,18 +292,27 @@ internal sealed class RemoteQueryOperator : OperatorBase
 
             Context.Arena.Indeterminate?.Record(_quarantine!, IndeterminateResolution.EvaluatedHere, 1, raised);
             await using var local = _fallback(Context);
+            var copies = keeper is null ? null : new OutputMaterialiser(Context, Schema, ColumnTypes, pooled: false);
             await foreach (var batch in local.ExecuteAsync(ct).ConfigureAwait(false))
             {
+                if (copies is not null)
+                {
+                    // What was evaluated here is this read's answer, for a view to keep as it does the source's.
+                    using var copy = copies.Materialise(batch);
+                    keeper!.Keep(_site, values!, copy);
+                }
+
                 yield return batch;
             }
 
+            Whole = keeper?.Kept(_site, values!);
             yield break;
         }
 
         // D98, D101: no cross-source snapshot, so a host is told which moment each source was read
         // at rather than being left to assume they agree.
         Context.Stats.RecordFetch(_source.SourceId, rows, Context.Settings.TimeProvider.GetUtcNow());
-        keeper?.Kept(_site, values!);
+        Whole = keeper?.Kept(_site, values!);
     }
 
     /// <summary>

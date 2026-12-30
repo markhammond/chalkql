@@ -117,7 +117,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             foreach (var (site, read) in _kept.Where(kept => !asked.Contains(Asked(kept.Key.Asks))).ToList())
             {
                 _kept.Remove(site);
-                read.Dispose();
+                read.LetGo();
             }
         }
 
@@ -131,7 +131,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     /// overtaken, or for another place in the plan that asks the same. Returning null starts the read
     /// afresh.
     /// </remarks>
-    public IReadOnlyList<RecordBatch>? Replay(ReadSite site, object?[] values)
+    public KeptRead? Replay(ReadSite site, object?[] values)
     {
         lock (_gate)
         {
@@ -139,7 +139,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             {
                 if (Current(staged, values))
                 {
-                    return staged.Batches;
+                    return staged;
                 }
 
                 // Let go with the update: another place that asks the same may be reading it now.
@@ -149,18 +149,30 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
 
             if (_kept.TryGetValue(site, out var kept) && Current(kept, values))
             {
-                return kept.Batches;
+                return kept;
             }
 
             var stamp = _stamp ?? throw new InvalidOperationException("a view's read was made outside an update.");
             if (_running.Remove(site, out var partial))
             {
-                partial.Dispose();
+                partial.LetGo();
             }
 
             _running[site] = new Read(site, values, stamp.Epoch, stamp.Version, DateTimeOffset.UtcNow);
             _reads[site.SourceId] = _reads.GetValueOrDefault(site.SourceId) + 1;
             return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public KeptRead? Standing(ReadSite site, object?[] values)
+    {
+        lock (_gate)
+        {
+            return (_staged.TryGetValue(site, out var staged) && Current(staged, values))
+                || (_kept.TryGetValue(site, out staged) && Current(staged, values))
+                    ? staged
+                    : null;
         }
     }
 
@@ -193,15 +205,17 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     }
 
     /// <inheritdoc />
-    public void Kept(ReadSite site, object?[] values)
+    public KeptRead? Kept(ReadSite site, object?[] values)
     {
         lock (_gate)
         {
             // Two places that ask the same may read at once: the first to end is the one kept.
             if (_running.Remove(site, out var read) && !_staged.TryAdd(site, read))
             {
-                read.Dispose();
+                read.LetGo();
             }
+
+            return _staged.GetValueOrDefault(site);
         }
     }
 
@@ -214,7 +228,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             {
                 if (_kept.Remove(site, out var replaced))
                 {
-                    replaced.Dispose();
+                    replaced.LetGo();
                 }
 
                 _kept[site] = read;
@@ -250,7 +264,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         foreach (var read in reads)
         {
-            read.Dispose();
+            read.LetGo();
         }
     }
 
@@ -401,25 +415,14 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     }
 
     /// <summary>One read: what it asked, what it was bound with, when it was made, and what it returned.</summary>
-    private sealed class Read(ReadSite site, object?[] values, long epoch, long version, DateTimeOffset at)
+    private sealed class Read(ReadSite site, object?[] values, long epoch, long version, DateTimeOffset at) : KeptRead
     {
         public ReadSite Site { get; } = site;
         public object?[] Values { get; } = values;
         public long Epoch { get; } = epoch;
         public long Version { get; } = version;
         public DateTimeOffset At { get; } = at;
-        public List<RecordBatch> Batches { get; } = [];
         public long Bytes { get; set; }
         public long Rows { get; set; }
-
-        public void Dispose()
-        {
-            foreach (var batch in Batches)
-            {
-                batch.Dispose();
-            }
-
-            Batches.Clear();
-        }
     }
 }

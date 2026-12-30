@@ -23,6 +23,12 @@ namespace Chalk.Execution.Maintenance;
 /// The states are made here, once for the plan, and every operator tree built over it shares them.
 /// </para>
 /// <para>
+/// A statement over several catalogs is a shared subtree for each, and a rest that reads only those
+/// (design 100 §6). Each is kept by itself, and what joins them keeps the rows of both sides, so that a
+/// change in one catalog meets the other's rows here: nothing looks through a shared subtree for a table
+/// to seek (<see cref="TableUnder"/>), and no catalog is asked for what changed in another.
+/// </para>
+/// <para>
 /// A plan under an access policy is kept as any other (D361): its row filters and sanitisers are
 /// filters and projections, and its paths joins. The compiled plan is then held to keep every filter
 /// and projection over a governed read (<see cref="PolicyNodes"/>).
@@ -113,21 +119,33 @@ internal sealed class MaintainedCompiler
             };
         }
 
-        if (CatalogsApart.HasParts(_plan))
-        {
-            throw new NotMaintainedException(
-                "the statement reads several catalogs ("
-                + string.Join(", ", _plan.Shared.Select(s => $"'{s.Catalog}'").Distinct())
-                + "), and keeping its rows would ask one for what changed in another.")
-            {
-                Path = "root",
-            };
-        }
-
         var rewritten = Rewrite(_plan.Root, "root");
         var root = Node(rewritten, string.Empty);
+        if (CatalogsApart.HasParts(_plan))
+        {
+            root = PartsFirst(root);
+        }
+
         PolicyNodes.Check(_plan, Governed, _compiled, _evaluated);
         return root;
+    }
+
+    /// <summary>
+    /// <paramref name="root"/>, run in each update once every catalog's part has been, as an execution
+    /// runs it: one the rest of the plan came to need no more would otherwise not be asked, and say so.
+    /// </summary>
+    private OperatorFactory PartsFirst(OperatorFactory root)
+    {
+        OperatorFactory[] parts =
+        [
+            .. _plan.Shared.Where(s => s.Catalog.Length > 0).Select(s => Node(
+                Shared(new Rel { RowType = s.Rel.RowType, SharedRef = new SharedRef { Id = s.Id } }, "root"), "root")),
+        ];
+        var weighted = Weighted(_plan.Root.RowType);
+        var schema = ArrowTypeMapping.ToArrowSchema(weighted);
+        var types = Types(weighted);
+        return context => new CatalogPartsChanges(
+            context, schema, types, root(context), [.. parts.Select(part => part(context))]);
     }
 
     /// <summary>A tree compiled into the maintained plan: its operators, and a record of it for the policy's check.</summary>
@@ -152,14 +170,24 @@ internal sealed class MaintainedCompiler
 
     private bool Entitled(TableRef table) => _catalog.FindTable(table.Schema, table.Table)?.Table.Entitlement is not null;
 
+    /// <summary>The entitled tables of the nearest quarantined node above the one being rewritten, or none.</summary>
+    private string _quarantine = string.Empty;
+
     private Rel Rewrite(Rel rel, string parent)
     {
         var path = $"{parent}/{rel.KindCase}";
+        var outer = _quarantine;
+        _quarantine = rel.Quarantine.Length > 0 ? rel.Quarantine : outer;
         try
         {
             if (!ReadsTable(rel))
             {
                 return Island(rel, path);
+            }
+
+            if (OutsideEpochs(rel))
+            {
+                return Quarantined(rel, DatabaseRead(rel, path));
             }
 
             return Quarantined(rel, rel.KindCase switch
@@ -198,6 +226,10 @@ internal sealed class MaintainedCompiler
         {
             throw new NotMaintainedException(refusal.Message) { Path = path };
         }
+        finally
+        {
+            _quarantine = outer;
+        }
     }
 
     /// <summary>
@@ -223,7 +255,8 @@ internal sealed class MaintainedCompiler
         Rel.KindOneofCase.Unnest => "UNNEST over a table is not maintained.",
         Rel.KindOneofCase.RemoteQuery or Rel.KindOneofCase.LookupJoin or Rel.KindOneofCase.AdaptiveJoin
             or Rel.KindOneofCase.PartitionedScan or Rel.KindOneofCase.MaterialisedInput =>
-            "a read of a source outside the engine's epochs is not maintained.",
+            "a read of a source outside the engine's epochs is maintained only as a scan or a query of its "
+            + "own, in a view that reads databases when they are refreshed.",
         _ => $"the operator {rel.KindCase} is not maintained.",
     };
 
@@ -238,6 +271,37 @@ internal sealed class MaintainedCompiler
         var schema = ArrowTypeMapping.ToArrowSchema(weighted);
         var weightedTypes = Types(weighted);
         return Substituted(weighted, context => new IslandChanges(context, path, schema, weightedTypes, state));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="rel"/> is itself a read of a source whose rows change outside the engine's
+    /// refreshes, in a view that keeps such reads: a scan of its table, or a query it runs.
+    /// </summary>
+    private bool OutsideEpochs(Rel rel) =>
+        _settings.Reads is not null
+        && rel.KindCase switch
+        {
+            Rel.KindOneofCase.Read => rel.Read.Table.SourceId,
+            Rel.KindOneofCase.RemoteQuery => rel.RemoteQuery.SourceId,
+            _ => null,
+        } is { } id
+        && _sources.TryGetValue(id, out var source)
+        && source is not IRefreshableSource;
+
+    /// <summary>A database's read: made whole when a refresh names one of its tables, and compared.</summary>
+    private Rel DatabaseRead(Rel rel, string path)
+    {
+        // Compiled by itself, so in the quarantine it stands in (F302): what the source raises there is the
+        // policy's to settle, and is not quoted.
+        var read = rel.KindCase == Rel.KindOneofCase.Read
+            ? new Rel { RowType = rel.RowType, Read = rel.Read, Quarantine = _quarantine }
+            : new Rel { RowType = rel.RowType, RemoteQuery = rel.RemoteQuery, Quarantine = _quarantine };
+        var state = new DatabaseReadState(Node(read, path), Types(rel.RowType), _settings.BatchSize);
+        States.Add(state);
+        var weighted = Weighted(rel.RowType);
+        var schema = ArrowTypeMapping.ToArrowSchema(weighted);
+        var types = Types(weighted);
+        return Substituted(weighted, context => new DatabaseReadChanges(context, path, schema, types, state));
     }
 
     private Rel Read(Rel rel, string path)
@@ -995,7 +1059,8 @@ internal sealed class MaintainedCompiler
 
     /// <summary>
     /// Sets of a relation's fields that no two of its rows share: a table's declared unique keys and unique
-    /// indexes, carried through filters, projections, sorts and windows, and an aggregate's group keys.
+    /// indexes, carried through filters, projections, sorts, limits, windows and a query pushed to a
+    /// database, and an aggregate's group keys.
     /// </summary>
     private List<HashSet<int>> UniqueKeys(Rel rel)
     {
@@ -1009,6 +1074,12 @@ internal sealed class MaintainedCompiler
                 return UniqueKeys(rel.Filter.Input);
             case Rel.KindOneofCase.Sort:
                 return UniqueKeys(rel.Sort.Input);
+            case Rel.KindOneofCase.Fetch:
+                return UniqueKeys(rel.Fetch.Input);
+            case Rel.KindOneofCase.TopN:
+                return UniqueKeys(rel.TopN.Input);
+            case Rel.KindOneofCase.RemoteQuery when rel.RemoteQuery.PushedPlan is { } pushed:
+                return UniqueKeys(pushed);
             case Rel.KindOneofCase.Window:
                 return UniqueKeys(rel.Window.Input);
             case Rel.KindOneofCase.SharedRef when _sharedPlans.TryGetValue(rel.SharedRef.Id, out var body):
@@ -1733,8 +1804,13 @@ internal sealed class MaintainedCompiler
     /// The read or the index lookup at the bottom of an input that is a table read through filters and
     /// projections, or null for any other input (design 68 §5, §19).
     /// </summary>
-    private static Rel? TableUnder(Rel rel) => rel.KindCase switch
+    /// <remarks>
+    /// What is found here may be sought by the keys of a change. So a database's table is not: it would be
+    /// asked for them. Nor is one beneath a shared subtree, which may be another catalog's.
+    /// </remarks>
+    private Rel? TableUnder(Rel rel) => rel.KindCase switch
     {
+        Rel.KindOneofCase.Read when OutsideEpochs(rel) => null,
         Rel.KindOneofCase.Read or Rel.KindOneofCase.IndexLookup => rel,
         Rel.KindOneofCase.Filter => TableUnder(rel.Filter.Input),
         Rel.KindOneofCase.Project => TableUnder(rel.Project.Input),

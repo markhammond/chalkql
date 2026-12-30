@@ -1491,10 +1491,15 @@ for it. A value bound without a catalog, as in any other context, is read by eve
 
 **What is refused.** Between catalogs, a `SourcePairRule` that asks for a lookup or a broadcast is
 refused, since it could only be ignored. So is a call of a native query with arguments in a statement
-over several. A view over several catalogs is computed again at each update: one made with
-`ViewMaintenance.Incremental` is refused, because it follows a change by looking up its matches. A view
-keeps what it read of each catalog, and asks again only the one whose tables a refresh names. The
-SQL Server protocol endpoint serves an engine with one catalog.
+over several. The SQL Server protocol endpoint serves an engine with one catalog.
+
+**A view over several catalogs** keeps what it read of each, and asks again only the one whose tables a
+refresh names. With `ViewMaintenance.Incremental` an update computes only what changed. Within one
+catalog such a view may find a change's matches by looking them up in a table's index; between two it
+never does, and holds in memory the rows it joins of both sides instead. Every catalog's part is still
+followed at each update, whatever the other's rows, so what one is asked says nothing of another. If a
+catalog fails, the update fails, and the view keeps the rows it had. The next update asks again for what
+was read in the one that failed.
 
 **What isn't hidden:**
 
@@ -4256,6 +4261,10 @@ await view.UpdateAsync(); // reads instruments again, and replays what else it r
   from the rest of the statement; a join the view's own `Prepare.JoinPolicy` asks to look up is
   refused. The database side is read whole after its own filters and kept: `StateBudget` bounds it
   in bytes, and `LocalJoinMaxRows`, where it is set, by estimate.
+- **Computed from what changed, if asked.** A database doesn't say which of its rows changed. With
+  [`ViewMaintenance.Incremental`](#incremental-maintenance) a table that a refresh names is still read
+  whole. The view compares that read with the one before, and computes the rest of the statement from
+  the difference alone.
 - **The clock.** `CURRENT_TIMESTAMP` is never pushed into a database, so a comparison with it
   filters what the view kept. The clock's parameter can be pushed, and a read compared with it is
   read again when the clock moves.
@@ -4295,6 +4304,11 @@ left rows and its right rows by key, an aggregate its groups — so an update re
   other change, such as another `Replace`, every old row is out and every new row is in, which costs
   about what a recompute does, in that update only. An aggregate over a table, through filters and
   projections, then takes the new rows only and builds its groups again from them.
+- **What a database gives.** With `DatabaseReads = WhenRefreshed`, the rows by which a read differs
+  from the one before it: a row that changed is one out and one in, and a refresh after which nothing
+  is different gives nothing. In an update for which no refresh named its tables, the database isn't
+  asked. The read is made and compared whole, and while the two are compared the view holds both. A
+  view that starts again, for a new plan or after a failed update, starts from the rows it kept.
 - **Plans made in the background.** Under `DeferPlanning()`, a plan the background made swaps into the
   view's statement at a refresh, at `PlanAsync`, or as a refresh's `PlanNow()` run ends. The view is
   maintained from it from its first update after a refresh, which gives the whole result once;
@@ -4423,7 +4437,9 @@ left rows and its right rows by key, an aggregate its groups — so an update re
     order, through filters and projections;
   - an as-of seek whose key has one type in its table and another on its left;
   - the clock in a join's condition;
-  - a source outside the engine's epochs;
+  - a source outside the engine's epochs, unless `DatabaseReads = WhenRefreshed`; with it, an as-of join
+    whose right input is a database's table or another catalog's, and `PlanSwap = LowJitter`, which
+    would ask the database for a second instance of the view;
   - a `LIST`, composite or `BINARY` value in what an operator keeps;
   - the reference executor.
 

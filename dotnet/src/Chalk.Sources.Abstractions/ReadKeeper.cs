@@ -26,7 +26,13 @@ internal interface IReadKeeper
     /// <paramref name="values"/>, if no refresh has named its tables since; otherwise null, and the
     /// read runs. The batches stay the keeper's: the caller only views them.
     /// </summary>
-    IReadOnlyList<RecordBatch>? Replay(ReadSite site, object?[] values);
+    KeptRead? Replay(ReadSite site, object?[] values);
+
+    /// <summary>
+    /// What <see cref="Replay"/> would give, without starting the read where that is nothing: for a
+    /// caller that only asks whether what it has of the read still stands.
+    /// </summary>
+    KeptRead? Standing(ReadSite site, object?[] values);
 
     /// <summary>Keeps a copy of a batch the read at <paramref name="site"/> returned, in order.</summary>
     void Keep(ReadSite site, object?[] values, RecordBatch batch);
@@ -35,7 +41,40 @@ internal interface IReadKeeper
     /// The read at <paramref name="site"/> ran to its end, so what was kept of it is the whole read.
     /// A read abandoned part-way never gets here, and is not replayed.
     /// </summary>
-    void Kept(ReadSite site, object?[] values);
+    /// <returns>The whole read, or null when the keeper was not keeping it.</returns>
+    KeptRead? Kept(ReadSite site, object?[] values);
+}
+
+/// <summary>
+/// One whole read, as a keeper holds it. The same object for as long as nothing has been read again, so
+/// that whoever computed something from it can tell by reference that nothing has changed. Its batches
+/// stand until everyone who holds it has let go.
+/// </summary>
+internal class KeptRead
+{
+    private int _holders = 1;
+
+    /// <summary>The batches the read returned, in order.</summary>
+    public List<RecordBatch> Batches { get; } = [];
+
+    /// <summary>Holds the read beside the keeper, past the time the keeper replaces it.</summary>
+    public void Hold() => Interlocked.Increment(ref _holders);
+
+    /// <summary>Lets go of the read, and of its batches where nobody else holds it.</summary>
+    public void LetGo()
+    {
+        if (Interlocked.Decrement(ref _holders) != 0)
+        {
+            return;
+        }
+
+        foreach (var batch in Batches)
+        {
+            batch.Dispose();
+        }
+
+        Batches.Clear();
+    }
 }
 
 /// <summary>One read of a source outside epochs: what it asks, and the tables it reads.</summary>

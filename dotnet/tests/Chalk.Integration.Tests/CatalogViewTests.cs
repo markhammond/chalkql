@@ -1,17 +1,18 @@
-using System.Globalization;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Incremental;
 using Chalk.Ir;
 using Chalk.Sources;
 using Chalk.Sources.Poco;
+using static Chalk.Integration.Tests.CatalogViews;
 using JoinStrategy = Chalk.Catalog.JoinStrategy;
 
 namespace Chalk.Integration.Tests;
 
 /// <summary>
-/// A standing view over two catalogs is a composite of both: it keeps what it read of each, and asks a
-/// catalog again only once a refresh has named one of that catalog's tables.
+/// A standing view over two catalogs is a composite of both, computed again or kept up to date: it keeps
+/// what it read of each, and asks a catalog again only once a refresh has named one of that catalog's
+/// tables.
 /// </summary>
 [Collection(SidecarCollection.Name)]
 public sealed class CatalogViewTests(SharedSidecar sidecar)
@@ -24,11 +25,13 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
     private const string Large =
         "SELECT v.id AS k, n.city AS v, v.fee AS w FROM db.near n JOIN other.visits v ON v.firm = n.name WHERE v.id < 4";
 
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
-    public static TheoryData<bool, PushdownLevel> Ways => new()
+    public static TheoryData<bool, PushdownLevel, ViewMaintenance> Ways => new()
     {
-        { false, PushdownLevel.Full }, { false, PushdownLevel.None }, { true, PushdownLevel.None },
+        { false, PushdownLevel.Full, ViewMaintenance.Recompute },
+        { false, PushdownLevel.None, ViewMaintenance.Recompute },
+        { true, PushdownLevel.None, ViewMaintenance.Recompute },
+        { false, PushdownLevel.Full, ViewMaintenance.Incremental },
+        { false, PushdownLevel.None, ViewMaintenance.Incremental },
     };
 
     private Task<RunningWorld> StartAsync(bool reference, PushdownLevel pushdown)
@@ -57,14 +60,14 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
     /// <summary>The view gives the statement's rows, each column under its own catalog's policy, and again from what it kept.</summary>
     [Theory]
     [MemberData(nameof(Ways))]
-    public async Task A_view_gives_its_statements_rows_under_both_policies(bool reference, PushdownLevel pushdown)
+    public async Task A_view_gives_its_statements_rows_under_both_policies(bool reference, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         await using var running = await StartAsync(reference, pushdown);
         string[] rows = ["2|m2|A", "3|A|Z", "4|n4|A"];
         var prepared = await running.PrepareAsync(Masked);
         Assert.Equal(rows, (await running.AskAsync(prepared)).Rows);
 
-        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(), Ct);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(maintenance), Ct);
         Assert.Equal(rows, Held(view));
 
         running.Asked();
@@ -89,11 +92,11 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
     /// </summary>
     [Theory]
     [MemberData(nameof(Ways))]
-    public async Task A_refresh_of_one_catalog_never_asks_the_other(bool reference, PushdownLevel pushdown)
+    public async Task A_refresh_of_one_catalog_never_asks_the_other(bool reference, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         await using var running = await StartAsync(reference, pushdown);
         var prepared = await running.PrepareAsync(Large);
-        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(), Ct);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(maintenance), Ct);
         Assert.Equal(["1|Rome|10", "2|Rome|20", "3|Bern|30"], Held(view));
         running.Asked();
         var planned = prepared.Plan.PlanDigest;
@@ -128,11 +131,11 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
     /// </summary>
     [Theory]
     [MemberData(nameof(Ways))]
-    public async Task An_update_that_fails_after_one_catalog_keeps_the_rows_of_both(bool reference, PushdownLevel pushdown)
+    public async Task An_update_that_fails_after_one_catalog_keeps_the_rows_of_both(bool reference, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         await using var running = await StartAsync(reference, pushdown);
         var prepared = await running.PrepareAsync(Large);
-        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(), Ct);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(maintenance), Ct);
         string[] before = ["1|Rome|10", "2|Rome|20", "3|Bern|30"];
         Assert.Equal(before, Held(view));
         await running.ChangeAsync("db", "UPDATE near SET city = 'Pisa' WHERE name = 'acme'");
@@ -156,33 +159,91 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
     private sealed record Row(int Id, string Name);
 
     /// <summary>
-    /// A view kept up to date finds the rows that match a change by looking them up, which would ask one
-    /// catalog for what changed in another. One that is computed again reads each whole.
+    /// The same over two catalogs in the process, whose tables say what changed in them: a view kept up to
+    /// date reads neither whole again. What is joined to what changed is found among the rows it keeps.
     /// </summary>
-    [Fact]
-    public async Task A_view_kept_up_to_date_over_two_catalogs_is_refused_when_made()
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_view_over_two_catalogs_in_the_process_follows_both(ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var (east, west) = (Source("a"), Source("b"));
         await using var engine = await ChalkEngine.CreateAsync(
             new() { Catalogs = [new("east", [east]), new("west", [west])], Planner = sidecar.CreatePlanner() }, Ct);
-        const string Sql = "SELECT a.id AS k, a.name AS v, b.name AS w FROM a.rows a JOIN b.rows b ON a.id = b.id";
-
-        var refused = await Assert.ThrowsAnyAsync<ChalkException>(
-            async () => await engine.MaterializeAsync(Sql, Options(ViewMaintenance.Incremental), Ct));
-        Assert.Equal(ChalkErrorCodes.UnsupportedInView, refused.Code);
-        Assert.Contains("the statement reads several catalogs ('east', 'west')", refused.Message);
-        Assert.Contains("Make the view with ViewMaintenance.Recompute", refused.Message);
-
-        await using var view = await engine.MaterializeAsync(Sql, Options(ViewMaintenance.Recompute), Ct);
+        await using var view = await engine.MaterializeAsync(
+            "SELECT a.id AS k, a.name AS v, b.name AS w FROM a.rows a JOIN b.rows b ON a.id = b.id", Options(maintenance), Ct);
         Assert.Equal(["1|x|x", "2|y|y"], Held(view));
+
         await engine.RefreshAsync(r => r.Replace(east, "rows", [new Row(2, "z"), new Row(3, "q")]), Ct);
         await view.UpdateAsync(Ct);
         Assert.Equal(["2|z|y"], Held(view));
+        await engine.RefreshAsync(r => r.Append(west, "rows", [new Row(3, "w")]), Ct);
+        await view.UpdateAsync(Ct);
+        Assert.Equal(["2|z|y", "3|q|w"], Held(view));
+        await engine.RefreshAsync(r => r.Replace(east, "rows", [new Row(3, "p")]).Replace(west, "rows", [new Row(3, "t"), new Row(1, "s")]), Ct);
+        await view.UpdateAsync(Ct);
+        Assert.Equal(["3|p|t"], Held(view));
 
         static PocoSource Source(string id) =>
             new PocoSourceBuilder(id, id).NamingPolicy(PocoNamingPolicy.SnakeCase)
                 .AddTable("rows", new[] { new Row(1, "x"), new Row(2, "y") }, t => t.UniqueKey(r => r.Id)).Build();
+    }
+
+    /// <summary>
+    /// A refresh that names a catalog which then can't be reached is that catalog's affair. The update that
+    /// fails for it, and the one after it that computes the view from nothing where it is kept up to date,
+    /// use what the view has of the other.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task A_catalog_that_fails_has_no_other_asked(bool reference, PushdownLevel pushdown, ViewMaintenance maintenance)
+    {
+        await using var running = await StartAsync(reference, pushdown);
+        var prepared = await running.PrepareAsync(Large);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(maintenance), Ct);
+        await running.ChangeAsync("other", "UPDATE visits SET fee = 11 WHERE id = 1");
+        await running.Engine.RefreshAsync(r => r.Refresh(RefreshTarget.Source("other")), Ct);
+        running.Unreach("other");
+        running.Asked();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => view.UpdateAsync(Ct).AsTask());
+        await Assert.ThrowsAnyAsync<Exception>(() => view.UpdateAsync(Ct).AsTask());
+        Assert.Empty(running.Asked()["db"]);
+        Assert.Equal(["1|Rome|10", "2|Rome|20", "3|Bern|30"], Held(view));
+
+        running.Reach("other");
+        await view.UpdateAsync(Ct);
+        Assert.Equal(["1|Rome|11", "2|Rome|20", "3|Bern|30"], Held(view));
+        var asked = running.Asked();
+        Assert.Empty(asked["db"]);
+        Assert.NotEmpty(asked["other"]);
+    }
+
+    /// <summary>
+    /// An update whose rows the host's own code can't take leaves the view where it was, with what it read
+    /// let go of. The next compares its rows with those the view's plan was last given, whichever they were.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task An_update_the_host_fails_leaves_the_next_one_right(bool reference, PushdownLevel pushdown, ViewMaintenance maintenance)
+    {
+        await using var running = await StartAsync(reference, pushdown);
+        var prepared = await running.PrepareAsync(Large);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(maintenance), Ct);
+        string[] before = ["1|Rome|10", "2|Rome|20", "3|Bern|30"];
+        for (var round = 0; round < 3; round++)
+        {
+            await running.ChangeAsync("db", "UPDATE near SET city = 'far too long' WHERE name = 'acme'; UPDATE near SET city = 'Lodi' WHERE name = 'apex'");
+            await running.Engine.RefreshAsync(r => r.Refresh(RefreshTarget.Source("db")), Ct);
+            await Assert.ThrowsAnyAsync<Exception>(() => view.UpdateAsync(Ct).AsTask());
+            Assert.Equal(before, Held(view));
+
+            await running.ChangeAsync("db", $"UPDATE near SET city = 'R{round}' WHERE name = 'acme'; UPDATE near SET city = 'B{round}' WHERE name = 'apex'");
+            Assert.Equal(["db"], await RefreshedAsync(running, view, "db"));
+            before = [$"1|R{round}|10", $"2|R{round}|20", $"3|B{round}|30"];
+            Assert.Equal(before, Held(view));
+        }
     }
 
     /// <summary>Has the engine read <paramref name="database"/> again and the view follow, and gives the databases that were asked.</summary>
@@ -193,58 +254,5 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
         running.Asked();
         await view.UpdateAsync(Ct);
         return running.Asked().Where(asked => asked.Value.Length > 0).Select(asked => asked.Key);
-    }
-
-    private static ViewOptions<int, Pair> Options(ViewMaintenance maintenance = ViewMaintenance.Recompute) => new()
-    {
-        Key = ["k"],
-        LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
-        DatabaseReads = ViewDatabaseReads.WhenRefreshed,
-        Maintenance = maintenance,
-        Map = static (in ViewRow row, out int key, out Pair value) =>
-        {
-            key = Convert.ToInt32(row.GetValue(0), CultureInfo.InvariantCulture);
-            value = new Pair { V = Packed(row.GetValue(1)), W = Packed(row.GetValue(2)) };
-        },
-    };
-
-    /// <summary>A value of eight characters or fewer as a number: a view's row holds no reference.</summary>
-    private static ulong Packed(object? value)
-    {
-        var text = Convert.ToString(value ?? "NULL", CultureInfo.InvariantCulture)!;
-        Assert.InRange(text.Length, 1, 8);
-        return text.Aggregate(0UL, (packed, letter) => (packed << 8) | (byte)letter);
-    }
-
-    private static string Unpacked(ulong packed) =>
-        string.Concat(Enumerable.Range(0, 8).Select(at => (char)((packed >> (56 - (at * 8))) & 0xFF)).Where(letter => letter != 0));
-
-    private static string[] Held(StandingView<int, Pair> view)
-    {
-        var rows = new Rows();
-        var cursor = ViewCursor.Start;
-        Assert.Equal(DrainOutcome.Complete, view.Drain(ref cursor, rows));
-        return [.. rows.Held.Select(row => $"{row.Key}|{Unpacked(row.Value.V)}|{Unpacked(row.Value.W)}")];
-    }
-
-    private struct Pair
-    {
-        public ulong V;
-        public ulong W;
-    }
-
-    private sealed class Rows : IViewSink<int, Pair>
-    {
-        public SortedDictionary<int, Pair> Held { get; } = [];
-
-        public void Reset() => Held.Clear();
-
-        public void Upsert(in int key, in Pair row) => Held[key] = row;
-
-        public void Delete(in int key) => Held.Remove(key);
-
-        public void Commit(long version, uint checksum)
-        {
-        }
     }
 }
