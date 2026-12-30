@@ -1496,11 +1496,6 @@ public final class PlannerPipeline implements AutoCloseable {
       logical = hep(logical);
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
-    } catch (RuntimeException e) {
-      if (thrownByDecorrelator(e)) {
-        throw decorrelatorFault(e);
-      }
-      throw e;
     }
     WindowSupport.check(logical);
     CorrelateSupport.check(logical);
@@ -1553,7 +1548,7 @@ public final class PlannerPipeline implements AutoCloseable {
     RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(reduced.getCluster(), null);
     if (hasCorrelation(reduced)) {
       reduced = ConstantKeyAggregates.rewrite(reduced, relBuilder);
-      reduced = RelDecorrelator.decorrelateQuery(reduced, relBuilder);
+      reduced = Decorrelation.decorrelate(reduced, relBuilder);
     }
     reduced =
         rewrite(
