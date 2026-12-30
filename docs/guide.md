@@ -2818,7 +2818,8 @@ write the NULL out: `Utf8String? x = default; if (flag) { x = value; }`.
 
 Unquoted identifiers keep their case, but match regardless of case. Double quotes make
 an identifier exact. So `SELECT Symbol FROM Bars` finds a `symbol` column and names the
-output field `Symbol`, while `"symbol"` matches exactly.
+output field `Symbol`, while `"symbol"` matches exactly. A name that `WITH` gives is found the same
+way, before a table of that name.
 
 SQL reserves a few hundred words, among them ordinary .NET property and database names
 such as `Open`, `Close`, `At`, `Value`, `Year` and `national`

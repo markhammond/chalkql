@@ -143,6 +143,7 @@ public final class ReservedWords {
       try {
         T node = parse.parse(current);
         readUnitsFirst(node, current);
+        WithNames.asDeclared(node);
         return new Parsed<>(node, current, labels);
       } catch (SqlParseException e) {
         List<Word> reserved = reservedNear(current, e, config);
