@@ -43,7 +43,6 @@ import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.parser.SqlParseException;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
 import org.apache.calcite.sql.validate.SqlValidatorUtil;
-import org.apache.calcite.sql2rel.RelDecorrelator;
 import org.apache.calcite.tools.FrameworkConfig;
 import org.apache.calcite.tools.Frameworks;
 import org.apache.calcite.tools.Programs;
@@ -1116,11 +1115,6 @@ public final class PlannerPipeline implements AutoCloseable {
       logical = hep(logical);
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
-    } catch (RuntimeException e) {
-      if (thrownByDecorrelator(e)) {
-        throw decorrelatorFault(e);
-      }
-      throw e;
     }
 
     // What this milestone cannot express, refused on the logical tree so a caller gets UNSUPPORTED
@@ -1767,37 +1761,6 @@ public final class PlannerPipeline implements AutoCloseable {
             + "every left row has a match.");
   }
 
-  /** Whether Calcite's decorrelator itself threw, rather than a rule or Chalk's own code. */
-  private static boolean thrownByDecorrelator(RuntimeException failure) {
-    for (StackTraceElement frame : failure.getStackTrace()) {
-      if (frame.getClassName().startsWith("org.apache.calcite.sql2rel.RelDecorrelator")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * A fault inside Calcite's decorrelator, refused as the correlated sub-query it could not rewrite
-   * (F312 (b)). Top-1 sub-queries nested two deep, the inner one reading a column of each query
-   * outside it, end in a {@code NullPointerException} in its value generator
-   * ({@code cm.mapCorToCorRel}); that reached the caller as an internal error.
-   */
-  private static chalk.planner.UnsupportedFeatureException decorrelatorFault(
-      RuntimeException failure) {
-    return new chalk.planner.UnsupportedFeatureException(
-        chalk.planner.ErrorCode.UNSUPPORTED_SQL,
-        "correlated subquery could not be decorrelated: Calcite's decorrelator failed on it ("
-            + failure.getClass().getSimpleName()
-            + ": "
-            + failure.getMessage()
-            + ")",
-        "Chalk decorrelates correlated sub-queries into ordinary joins and never re-runs one per "
-            + "row. A sub-query nested inside another that reads columns of both queries outside it "
-            + "is a shape Calcite's decorrelator does not rewrite; read the inner one in its own "
-            + "sub-query of the outer query instead.");
-  }
-
   /**
    * The unoptimised relational tree: parse, validate, {@code SqlToRel}, and nothing else.
    *
@@ -1924,7 +1887,7 @@ public final class PlannerPipeline implements AutoCloseable {
       // F309: an aggregate grouping by constants over a sub-query that holds its own correlation
       // loses its emptiness in the decorrelator, so it goes in as a fetch of the first row instead.
       reduced = ConstantKeyAggregates.rewrite(reduced, relBuilder);
-      reduced = RelDecorrelator.decorrelateQuery(reduced, relBuilder);
+      reduced = Decorrelation.decorrelate(reduced, relBuilder);
     }
 
     // What decorrelation just produced: LEFT MARK joins to turn into semi/anti joins, and the
