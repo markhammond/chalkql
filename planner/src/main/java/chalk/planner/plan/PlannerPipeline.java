@@ -533,7 +533,8 @@ public final class PlannerPipeline implements AutoCloseable {
         // rewrote: the entitlement descriptor converter has its own, standard, table.
         .convertletTable(chalk.planner.ir.SqlBodyInliner.CONVERTLETS)
         .defaultSchema(defaultSchema)
-        .typeSystem(ChalkTypeSystem.INSTANCE)
+        .typeSystem(
+            dialect == StatementDialect.SQL_SERVER ? ChalkTypeSystem.SQL_SERVER : ChalkTypeSystem.INSTANCE)
         // The standard operators plus Chalk's own (D52): TIME_BUCKET, which is both a function a
         // host may call directly and what the TUMBLE table function is rewritten into; plus the
         // dialect libraries this request asked for (D60), and last the functions this catalog

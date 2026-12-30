@@ -2,23 +2,17 @@ package chalk.planner.plan;
 
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlFunction;
 import org.apache.calcite.sql.SqlKind;
-import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlNodeList;
 import org.apache.calcite.sql.SqlSelectKeyword;
-import org.apache.calcite.sql.fun.SqlInternalOperators;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
-import org.apache.calcite.sql.parser.SqlParserPos;
 import org.apache.calcite.sql.util.SqlBasicVisitor;
-import org.apache.calcite.sql.util.SqlShuttle;
 import org.apache.calcite.util.Litmus;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -54,33 +48,6 @@ public final class ListOrders {
             return super.visit(call);
           }
         });
-  }
-
-  /**
-   * The statement with the comma MySQL puts between {@code GROUP_CONCAT}'s values where no {@code
-   * SEPARATOR} is written. Calcite puts nothing there.
-   */
-  static SqlNode withCommas(SqlNode statement) {
-    return java.util.Objects.requireNonNull(
-        statement.accept(
-            new SqlShuttle() {
-              @Override
-              public @Nullable SqlNode visit(SqlCall call) {
-                SqlNode visited = super.visit(call);
-                if (!(visited instanceof SqlCall list) || list.getKind() != SqlKind.GROUP_CONCAT) {
-                  return visited;
-                }
-                List<SqlNode> operands = new ArrayList<>(list.getOperandList());
-                int values = (int) operands.stream().filter(o -> !(o instanceof SqlNodeList)).count();
-                if (values != 1) {
-                  return visited; // One of them is the separator.
-                }
-                SqlParserPos pos = list.getParserPosition();
-                operands.add(
-                    SqlInternalOperators.SEPARATOR.createCall(pos, SqlLiteral.createCharString(",", pos)));
-                return list.getOperator().createCall(list.getFunctionQuantifier(), pos, operands);
-              }
-            }));
   }
 
   /**
@@ -134,8 +101,10 @@ public final class ListOrders {
   }
 
   private static SqlNode nullsLast(SqlNode key) {
-    return key.getKind() == SqlKind.NULLS_FIRST || key.getKind() == SqlKind.NULLS_LAST
-        ? key
-        : SqlStdOperatorTable.NULLS_LAST.createCall(key.getParserPosition(), key);
+    return saysWhereNullsGo(key) ? key : SqlStdOperatorTable.NULLS_LAST.createCall(key.getParserPosition(), key);
+  }
+
+  static boolean saysWhereNullsGo(SqlNode key) {
+    return key.getKind() == SqlKind.NULLS_FIRST || key.getKind() == SqlKind.NULLS_LAST;
   }
 }

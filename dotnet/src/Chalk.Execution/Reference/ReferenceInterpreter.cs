@@ -1273,7 +1273,7 @@ internal sealed class ReferenceInterpreter
             }
 
             // A time of day comes round at midnight, either way.
-            var day = 86_400L * (long)IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+            const long day = 86_400L * 1_000_000L;
             return ((moved % day) + day) % day;
         }
 
@@ -1310,7 +1310,10 @@ internal sealed class ReferenceInterpreter
                     : ((microseconds + 1) / 86_400_000_000L) - 1;
             }
 
-            var perSecond = (long)IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+            // A time of day counts microseconds however few digits it is declared with.
+            var perSecond = type.Kind == TypeKind.Time
+                ? 1_000_000L
+                : (long)IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
             return perSecond >= 1_000_000L
                 ? microseconds * (perSecond / 1_000_000L)
                 : microseconds / (1_000_000L / perSecond);
@@ -1416,7 +1419,9 @@ internal sealed class ReferenceInterpreter
                 return (raw, 0, 0, 1);
             }
 
-            var unitsPerSecond = IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+            var unitsPerSecond = type.Kind == TypeKind.Time
+                ? 1_000_000L
+                : IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
             var seconds = FloorDiv(raw, unitsPerSecond);
             var days = FloorDiv(seconds, 86_400L);
             return (days, seconds - (days * 86_400L), raw - (seconds * unitsPerSecond), unitsPerSecond);

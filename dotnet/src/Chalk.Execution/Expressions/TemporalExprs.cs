@@ -79,10 +79,16 @@ internal readonly struct CivilInstant
 /// <summary>Splits DATE and TIMESTAMP storage into civil fields.</summary>
 internal static class TemporalLanes
 {
-    /// <summary>How many storage units make one second for this type; 1 for DATE, which counts days.</summary>
-    public static long UnitsPerSecond(ChalkType type) => type.Kind == TypeKind.Date
-        ? 1
-        : IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+    /// <summary>
+    /// How many storage units make one second for this type: 1 for DATE, which counts days, and a million
+    /// for TIME, which counts microseconds however few digits it is declared with.
+    /// </summary>
+    public static long UnitsPerSecond(ChalkType type) => type.Kind switch
+    {
+        TypeKind.Date => 1,
+        TypeKind.Time => 1_000_000L,
+        _ => IrTypes.TimestampUnitsPerSecond((uint)type.Precision),
+    };
 
     public static CivilInstant Split(long value, ChalkType type)
     {
@@ -91,7 +97,7 @@ internal static class TemporalLanes
             return new CivilInstant(value, 0, 0, 1);
         }
 
-        var unitsPerSecond = IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+        var unitsPerSecond = UnitsPerSecond(type);
         var seconds = CivilTime.FloorDiv(value, unitsPerSecond);
         var subSecond = value - (seconds * unitsPerSecond);
         var days = CivilTime.FloorDiv(seconds, CivilTime.SecondsPerDay);
@@ -373,10 +379,10 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
             return CivilTime.FloorDiv(microseconds, 86_400_000_000L);
         }
 
-        var perSecond = IrTypes.TimestampUnitsPerSecond((uint)Type.Precision);
+        var perSecond = TemporalLanes.UnitsPerSecond(Type);
         return perSecond >= 1_000_000L
-            ? microseconds * ((long)perSecond / 1_000_000L)
-            : microseconds / (1_000_000L / (long)perSecond);
+            ? microseconds * (perSecond / 1_000_000L)
+            : microseconds / (1_000_000L / perSecond);
     }
 }
 

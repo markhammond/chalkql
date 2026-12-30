@@ -574,7 +574,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
 
       @Override
       public SqlNode validate(SqlNode written) {
-        SqlNode statement = ListOrders.withCommas(written);
+        SqlNode statement = LibraryForms.writtenOut(written);
         ListOrders.writeOut(statement);
         ChalkOperatorTable.asOwn(statement);
         inText.read(statement);
@@ -593,6 +593,15 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           org.apache.calcite.sql.@Nullable SqlNodeList order,
           org.apache.calcite.sql.validate.SqlValidatorScope scope) {
         super.validateAggregateParams(aggregate, filter, distinct, order, scope);
+        if (filter != null
+            && aggregate.getOperator() instanceof org.apache.calcite.sql.SqlAggFunction function
+            && chalk.planner.ir.FunctionMapping.windowFunction(function) != null) {
+          throw new chalk.planner.UnsupportedFeatureException(
+              chalk.planner.ErrorCode.UNSUPPORTED_SQL,
+              "FILTER on " + function.getName(),
+              "FILTER chooses the rows an aggregate, such as SUM or MAX, is over. "
+                  + "Keep the rows wanted in a sub-query with WHERE, and put the window over that.");
+        }
         if (distinct != null) {
           throw new chalk.planner.UnsupportedFeatureException(
               chalk.planner.ErrorCode.UNSUPPORTED_SQL,
@@ -1010,6 +1019,13 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
                       getTypeFactory()
                           .createSqlType(org.apache.calcite.sql.type.SqlTypeName.BIGINT),
                       derived.isNullable());
+          setValidatedNodeType(expr, derived);
+        }
+        // A date or a time moved by an interval, whose type Calcite takes from the first alone.
+        RelDataType moved =
+            MovedDates.typeOf(expr, derived, operand -> deriveType(scope, operand), getTypeFactory());
+        if (moved != null) {
+          derived = moved;
           setValidatedNodeType(expr, derived);
         }
         return derived;

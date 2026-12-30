@@ -2545,6 +2545,7 @@ SQL Server's answer, in process and from every database:
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
 | `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
 | `COUNT(*)`, `YEAR(Day)`, `DATEPART(hour, At)` | An `int`. A count past 2,147,483,647 is an error, so write `COUNT_BIG` for one. In a `PIVOT`, `COUNT` is a `bigint` |
+| `SUM(Id)` | An `int` for `int`, `smallint` and `tinyint`, and past 2,147,483,647 an error. Write `SUM(CAST(Id AS bigint))` for more |
 | `CAST(Live AS nvarchar(5))`, `CONCAT(Live, '')` | A `bit` as text or as a number is 1 or 0, not `true` or `false` |
 | `CAST(Ref AS varchar(36))` | A `uniqueidentifier` as text is in upper case. Fewer than 36 characters is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
@@ -3383,8 +3384,13 @@ GROUP BY book
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
 - **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
-- **`GROUP_CONCAT`**, with MySQL's library named, puts a comma between the values unless you name another
-  `SEPARATOR`.
+- **`STRING_AGG(x)`**, with no separator, puts a comma between the values, as DuckDB does.
+- **`GROUP_CONCAT`**, with MySQL's library named, is read as MySQL reads it:
+  - A comma stands between the rows unless you name another `SEPARATOR`.
+  - Several values are joined for each row: `GROUP_CONCAT(name, ';')` is `a;,b;`. A row with a NULL among
+    them is left out.
+  - A NULL key is the lowest: first in an ascending order and last with `DESC`. Write `NULLS FIRST` or
+    `NULLS LAST` to say otherwise.
 - A group with no rows gives NULL.
 
 A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
@@ -3545,7 +3551,22 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
 
+A `DATE` moved by hours, minutes or seconds is a `TIMESTAMP`: `DATE '2026-01-08' + INTERVAL '1' HOUR`
+is 01:00 on that day. Moved by days, weeks, months or years, it is still a `DATE`.
+
+A part of a second added to a `TIMESTAMP` of whole seconds is kept: half a second after 12:00:00 is
+12:00:00.5.
+
 A `TIME` comes round at midnight, either way: two hours after 23:30 is 01:30.
+
+### The day of the week
+
+| | Sunday | Monday | Saturday |
+|---|---|---|---|
+| `DAYOFWEEK(x)` | 1 | 2 | 7 |
+| `EXTRACT(DOW FROM x)` | 0 | 1 | 6 |
+
+`DAYOFWEEK` counts as MySQL's does, and `EXTRACT(DOW FROM x)` as PostgreSQL's and DuckDB's do.
 
 ### Months, quarters and years added to a date
 
