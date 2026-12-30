@@ -28,8 +28,7 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
     [MemberData(nameof(TablePlaces.All), MemberType = typeof(TablePlaces))]
     public async Task A_time_of_day_comes_round_at_midnight(string place)
     {
-        await using var engine = await _places.EngineAsync(
-            place, "shifts", Shifts, place == "sqlite" ? Table.Replace("TIME", "TIME(6)", StringComparison.Ordinal) : Table);
+        await using var engine = await _places.EngineAsync(place, "shifts", Shifts, Table);
         var wrong = new List<string>();
 
         await Expect("SELECT \"start\" + INTERVAL '2' HOUR FROM shifts ORDER BY id", "11:04 01:30 02:15");
@@ -59,15 +58,19 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
 
     /// <summary>
     /// SQLite keeps a time as the text it was given, with as many digits as that has. It was sent
-    /// <c>'09:04:07.000000'</c> to compare with it, which only a time stored with six digits is equal to.
+    /// <c>'09:04:07.000000'</c> to compare with it, which only a time stored with six digits is equal to. A column
+    /// declared with no digits was read as having nine, which no <c>TIME</c> has, and its table was refused.
     /// </summary>
-    [Fact]
-    public async Task A_time_kept_as_text_is_found_however_many_digits_it_has()
+    [Theory]
+    [InlineData("TIME(6)")]
+    [InlineData("TIME")]
+    [InlineData("TIME WITHOUT TIME ZONE")]
+    public async Task A_time_kept_as_text_is_found_however_many_digits_it_has(string declared)
     {
-        const string Bells =
-            "CREATE TABLE bells(id INTEGER NOT NULL, rung TIME(6) NOT NULL); INSERT INTO bells VALUES "
+        var bells =
+            $"CREATE TABLE bells(id INTEGER NOT NULL, rung {declared} NOT NULL); INSERT INTO bells VALUES "
             + "(1, '09:04:07'), (2, '09:04:07.000000'), (3, '09:04:07.5'), (4, '09:04:07.500000'), (5, '09:04:08')";
-        await using var engine = await _places.EngineAsync("sqlite", "bells", Array.Empty<Shift>(), Bells);
+        await using var engine = await _places.EngineAsync("sqlite", "bells", Array.Empty<Shift>(), bells);
         var wrong = new List<string>();
         var seven = new TimeOnly(9, 4, 7);
 
@@ -77,6 +80,7 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
         await Expect("SELECT id FROM bells WHERE rung <> TIME '09:04:07' ORDER BY id", "3 4 5");
         await Expect("SELECT id FROM bells WHERE rung > TIME '09:04:07' ORDER BY id", "3 4 5");
         await Expect("SELECT id FROM bells WHERE rung >= TIME '09:04:07.5' ORDER BY id", "3 4 5");
+        await Expect("SELECT id FROM bells WHERE rung >= TIME '09:04:08' ORDER BY id", "5");
         await Expect("SELECT id FROM bells WHERE rung < TIME '09:04:07.5' ORDER BY id", "1 2");
         await Expect("SELECT id FROM bells WHERE rung IN (TIME '09:04:07', TIME '09:04:08') ORDER BY id", "1 2 5");
         await Expect("SELECT id FROM bells WHERE rung NOT IN (TIME '09:04:07', TIME '09:04:08') ORDER BY id", "3 4");
