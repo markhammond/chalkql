@@ -306,6 +306,9 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
     private readonly bool _subtract;
     private readonly bool _wide;
 
+    /// <summary>The units in a day where a time of day is moved, which comes round at midnight; else 0.</summary>
+    private readonly long _day;
+
     public TemporalIntervalExpr(
         ChalkType type, IVectorExpr temporal, IVectorExpr interval, bool subtract)
         : base(type)
@@ -314,6 +317,7 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
         _interval = interval;
         _subtract = subtract;
         _wide = ColumnKinds.Of(type) == ColumnKind.Int64;
+        _day = type.Kind == TypeKind.Time ? CivilTime.SecondsPerDay * TemporalLanes.UnitsPerSecond(type) : 0;
     }
 
     public override Vector Evaluate(EvalContext context)
@@ -351,7 +355,7 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
             var moved = _subtract ? checked(current - units) : checked(current + units);
             if (_wide)
             {
-                wideResult[i] = moved;
+                wideResult[i] = _day == 0 ? moved : CivilTime.FloorMod(moved, _day);
             }
             else
             {
