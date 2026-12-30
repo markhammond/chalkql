@@ -192,6 +192,24 @@ public sealed class DialectTests(SharedSidecar sidecar)
         }
     }
 
+    /// <summary>
+    /// SQL Server ignores the case of a name, in brackets and in quotes, and its clients count on that. In ChalkQL's
+    /// own SQL a quoted name is exact.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT [ID] FROM [MAIN].[Trades] WHERE [iD] = 7")]
+    [InlineData("SELECT \"ID\" FROM \"Main\".\"TRADES\" WHERE \"id\" = 7")]
+    [InlineData("SELECT [T].[id] FROM [trades] AS [t] WHERE [T].[ID] = 7 ORDER BY [t].[iD]")]
+    [InlineData("WITH [Seven] AS (SELECT [Id] AS [Key] FROM [trades] WHERE [Id] = 7) SELECT [KEY] FROM [SEVEN] ORDER BY [key]")]
+    [InlineData("SELECT COUNT(*) + 6 AS [N] FROM [trades] AS [a] JOIN [Trades] AS [b] ON [A].[ID] = [B].[ID] WHERE [a].[ID] = 7 ORDER BY [n]")]
+    public async Task A_name_is_read_in_any_case(string sql)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        Assert.Equal(7, Convert.ToInt32(Assert.Single(await host.QueryAsync(sql))[0], CultureInfo.InvariantCulture));
+    }
+
     /// <summary>One statement to a batch, and a row limit that is not a plain count is refused by name.</summary>
     [Theory]
     [InlineData("select [Id] from [main].[trades]; select [Id] from [main].[trades]", "Encountered \";\"")]

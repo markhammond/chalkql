@@ -2137,6 +2137,11 @@ string concatenation as `||`, `%` as `MOD`, `&`, `|`, `^` and `~` as
 `TRUE`, `DATE '…'`, `TIMESTAMP '…'`. `u.Rights.HasFlag(Rights.Write)`, over a column of a `[Flags]` enum,
 is `BITAND` too.
 
+**Names.** EF Core quotes every name it writes, and [a quoted name is exact](#identifiers). So a model spells
+its schemas, tables, columns and functions as the catalog does: a property `Symbol` over a column `symbol`
+needs `HasColumnName("symbol")`, or a naming convention for the whole model. One that is spelled otherwise
+is refused with the catalog's spelling.
+
 **Lists.** `ids.Contains(t.Id)` sends one parameter per element, EF Core's default, or constants with
 `UseParameterizedCollectionMode(ParameterTranslationMode.Constant)`. A list as one array parameter is
 refused as it is configured: ChalkQL binds no array parameter.
@@ -2817,10 +2822,27 @@ write the NULL out: `Utf8String? x = default; if (flag) { x = value; }`.
 
 ## Identifiers
 
-Unquoted identifiers keep their case, but match regardless of case. Double quotes make
-an identifier exact. So `SELECT Symbol FROM Bars` finds a `symbol` column and names the
-output field `Symbol`, while `"symbol"` matches exactly. A name that `WITH` gives is found the same
-way, before a table of that name.
+Unquoted identifiers keep their case, but match regardless of case. So `SELECT Symbol FROM
+Bars` finds a `symbol` column and names the output field `Symbol`.
+
+Double quotes make an identifier exact, as in PostgreSQL and Oracle. `"symbol"` reads that
+column, and `"Symbol"` is refused with the spelling to use:
+
+```text
+"Symbol" is spelled "symbol": a name in double quotes is matched exactly, and one without them in any case
+```
+
+- **Every name follows this rule**: a schema, table, column or function of the catalog, and a name the
+  statement itself gives, after `AS` or in `WITH`. A name that `WITH` gives is found before a table of
+  that name.
+- **ChalkQL's own functions**, such as `UPPER`, are found in any case, quoted or not.
+- **A policy's conditions and masks** are matched exactly, quoted or not. One that names a column in another
+  case is refused when the catalog is registered.
+- **A client of the [SQL Server endpoint](#excel-chalkql-as-a-sql-server)** may write a name in any case, in brackets
+  or quotes, as SQL Server's clients expect.
+- **Two names in one place may not differ only in case**: two tables of a schema, or two columns of a table.
+  A database may have both `"Emp"` and `emp`. `DiscoverTables` refuses the pair and names both, and
+  `AddTable("staff", "Emp")` gives one of them another name.
 
 SQL reserves a few hundred words, among them ordinary .NET property and database names
 such as `Open`, `Close`, `At`, `Value`, `Year` and `national`

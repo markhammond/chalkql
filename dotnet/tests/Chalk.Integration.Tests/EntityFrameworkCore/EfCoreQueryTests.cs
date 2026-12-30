@@ -236,6 +236,30 @@ public sealed class EfCoreQueryTests(SharedSidecar sidecar)
         Assert.Equal(Rows.Where(t => t.Qty >= qty).Select(t => t.Id), ids);
     }
 
+    private sealed class Misspelt(DbContextOptions<Misspelt> options) : DbContext(options)
+    {
+        public DbSet<Trade> Trades => Set<Trade>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Trade>().ToTable("trades");
+            modelBuilder.Entity<Trade>().Property(t => t.Symbol).HasColumnName("symbol");
+        }
+    }
+
+    /// <summary>EF Core quotes every name, so a model that spells one otherwise than the catalog is told how it is spelled.</summary>
+    [Fact]
+    public async Task A_model_spells_its_names_as_the_catalog_does()
+    {
+        await using var desk = await DeskAsync();
+        await using var db = new Misspelt(new DbContextOptionsBuilder<Misspelt>().UseChalk(desk.DataSource).Options);
+
+        Assert.Equal(Rows.Count, await db.Trades.CountAsync(Ct));
+        var refused = await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => db.Trades.ToListAsync(Ct));
+
+        Assert.Contains("\"symbol\" is spelled \"Symbol\"", refused.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>Queries do not track by default (decision i), and track where asked.</summary>
     [Fact]
     public async Task Queries_do_not_track_unless_asked()
