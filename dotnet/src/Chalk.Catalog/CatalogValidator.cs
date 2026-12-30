@@ -353,6 +353,33 @@ public static class CatalogValidator
 
             ValidateNamed(pair, pair.LeftSource, catalog, path);
             ValidateNamed(pair, pair.RightSource, catalog, path);
+            ValidateWithinCatalog(pair, catalog, path);
+        }
+    }
+
+    /// <summary>
+    /// Between two catalogs no key is sent and no table is shipped, so a rule that asks for a join of that
+    /// kind there could only be ignored. One that a join made here satisfies says what happens anyway.
+    /// </summary>
+    private static void ValidateWithinCatalog(SourcePairRule pair, CatalogContext catalog, string path)
+    {
+        if (pair.LeftSource.Length == 0 || pair.RightSource.Length == 0
+            || ((pair.Allowed.Count == 0 || pair.Allowed.Contains(JoinStrategy.Local))
+                && pair.Preferred is JoinStrategy.Unspecified or JoinStrategy.Local))
+        {
+            return;
+        }
+
+        var left = catalog.Schemas.First(schema => schema.SourceId == pair.LeftSource).Catalog;
+        var right = catalog.Schemas.First(schema => schema.SourceId == pair.RightSource).Catalog;
+        if (left != right)
+        {
+            throw new CatalogValidationException(
+                ChalkErrorCodes.InvalidJoinPolicy,
+                path,
+                $"pair rule '{pair.LeftSource}' -> '{pair.RightSource}' names a source of the catalog '{left}' and one of "
+                + $"'{right}', and asks for a join that sends rows of one to the other. ChalkQL makes every join between two "
+                + "catalogs itself: allow Local, leave the rule out, or put both sources in one catalog");
         }
     }
 

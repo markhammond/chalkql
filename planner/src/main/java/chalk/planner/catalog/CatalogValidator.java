@@ -812,8 +812,37 @@ public final class CatalogValidator {
               + "; an empty id is any of them";
         }
       }
+      if (sendsRows(rule)
+          && !rule.getLeftSource().isEmpty()
+          && !rule.getRightSource().isEmpty()
+          && !catalogOf(catalog, rule.getLeftSource())
+              .equals(catalogOf(catalog, rule.getRightSource()))) {
+        return pair
+            + " names a source of the catalog '"
+            + catalogOf(catalog, rule.getLeftSource())
+            + "' and one of '"
+            + catalogOf(catalog, rule.getRightSource())
+            + "', and asks for a join that sends rows of one to the other; every join between two"
+            + " catalogs is a local one";
+      }
     }
     return null;
+  }
+
+  /** Whether no local join satisfies the rule. */
+  private static boolean sendsRows(chalk.ir.v1.SourcePairRule rule) {
+    chalk.ir.v1.JoinStrategy local = chalk.ir.v1.JoinStrategy.JOIN_STRATEGY_LOCAL;
+    return (rule.getAllowedCount() > 0 && !rule.getAllowedList().contains(local))
+        || (rule.getPreferred() != chalk.ir.v1.JoinStrategy.JOIN_STRATEGY_UNSPECIFIED
+            && rule.getPreferred() != local);
+  }
+
+  private static String catalogOf(CatalogContext catalog, String source) {
+    return catalog.getSchemasList().stream()
+        .filter(schema -> schema.getSourceId().equals(source))
+        .map(Schema::getCatalog)
+        .findFirst()
+        .orElse("");
   }
 
   /** Whether a descriptor claims any work at all beyond a plain scan. */

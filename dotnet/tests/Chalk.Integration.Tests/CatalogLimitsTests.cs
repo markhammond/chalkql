@@ -17,10 +17,10 @@ namespace Chalk.Integration.Tests;
 [Collection(SidecarCollection.Name)]
 public sealed class CatalogLimitsTests(SharedSidecar sidecar)
 {
-    /// <summary>Three rows of each table, neither with a policy or a condition, so that all six are fetched.</summary>
-    private const string SixRows = "SELECT t.id, l.label FROM db.teams t JOIN own.links l ON l.company = t.company";
+    /// <summary>Three rows of each of two databases, neither with a policy or a condition, so that all are fetched.</summary>
+    private const string ThreeOfEach = "SELECT t.id, l.label FROM db.teams t JOIN own.links l ON l.company = t.company";
 
-    private static readonly string[] OfSix = ["1|x", "2|red", "3|y"];
+    private static readonly string[] Joined = ["1|x", "2|red", "3|y"];
 
     private sealed record Place(string Name, string City, int Rank);
 
@@ -43,24 +43,27 @@ public sealed class CatalogLimitsTests(SharedSidecar sidecar)
     {
         var refused = Assert.IsType<PlanningException>(answer.Refused);
         Assert.Equal(ChalkErrorCodes.CrossSourceJoinRefused, refused.Code);
-        Assert.Contains($"a local cross-source join over {fetched} fetched rows", refused.Message);
-        Assert.Contains($"local_join_max_rows is {most}", refused.Message);
+        Assert.Contains($"a local cross-source join over {fetched} fetched rows of one source", refused.Message);
+        Assert.Contains($"local_join_max_rows is {most} for each source", refused.Message);
         Assert.Null(answer.Prepared);
         Assert.All(answer.Asked, asked => Assert.Empty(asked.Value));
     }
 
-    /// <summary>Both catalogs' rows are counted, as both databases' are in one, and nobody is asked when they are too many.</summary>
+    /// <summary>
+    /// Each database's rows are counted by themselves, in catalogs of their own as in one, and nobody is
+    /// asked when one has too many.
+    /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_join_that_would_fetch_too_much_is_refused_when_prepared(bool apart)
     {
         var world = new CatalogWorld { Apart = apart };
-        await using var enough = await StartAsync(world with { OfTheStatement = Here(6) });
-        await using var few = await StartAsync(world with { OfTheStatement = Here(5) });
+        await using var enough = await StartAsync(world with { OfTheStatement = Here(3) });
+        await using var few = await StartAsync(world with { OfTheStatement = Here(2) });
 
-        Assert.Equal(OfSix, (await enough.AskAsync(SixRows)).Rows);
-        IsRefused(await few.AskAsync(SixRows), fetched: 6, most: 5);
+        Assert.Equal(Joined, (await enough.AskAsync(ThreeOfEach)).Rows);
+        IsRefused(await few.AskAsync(ThreeOfEach), fetched: 3, most: 2);
     }
 
     /// <summary>What a statement says is what holds for it, whether that is more than the engine allows or less.</summary>
@@ -68,13 +71,31 @@ public sealed class CatalogLimitsTests(SharedSidecar sidecar)
     public async Task A_statements_own_limit_replaces_the_engines()
     {
         var world = new CatalogWorld();
-        await using var engines = await StartAsync(world with { LocalJoinMaxRows = 5 });
-        await using var raised = await StartAsync(world with { LocalJoinMaxRows = 5, OfTheStatement = Most(6) });
-        await using var lowered = await StartAsync(world with { LocalJoinMaxRows = 1_000, OfTheStatement = Most(4) });
+        await using var engines = await StartAsync(world with { LocalJoinMaxRows = 2 });
+        await using var raised = await StartAsync(world with { LocalJoinMaxRows = 2, OfTheStatement = Most(3) });
+        await using var lowered = await StartAsync(world with { LocalJoinMaxRows = 1_000, OfTheStatement = Most(1) });
 
-        IsRefused(await engines.AskAsync(SixRows), fetched: 6, most: 5);
-        Assert.Equal(OfSix, (await raised.AskAsync(SixRows)).Rows);
-        IsRefused(await lowered.AskAsync(SixRows), fetched: 6, most: 4);
+        IsRefused(await engines.AskAsync(ThreeOfEach), fetched: 3, most: 2);
+        Assert.Equal(Joined, (await raised.AskAsync(ThreeOfEach)).Rows);
+        IsRefused(await lowered.AskAsync(ThreeOfEach), fetched: 3, most: 1);
+    }
+
+    /// <summary>A database read twice is counted for both, and the refusal names the one with too many.</summary>
+    [Fact]
+    public async Task A_database_a_join_reads_twice_is_counted_for_both_reads()
+    {
+        const string Sql =
+            "SELECT t.id FROM db.teams t JOIN (SELECT company FROM own.links UNION ALL SELECT company FROM db.staff) x "
+            + "ON x.company = t.company";
+        var world = new CatalogWorld { Way = JoinStrategy.Local };
+        world = world with { Db = world.Db.With("staff", null) };
+        await using var enough = await StartAsync(world with { LocalJoinMaxRows = 7 });
+        await using var few = await StartAsync(world with { LocalJoinMaxRows = 6 });
+
+        Assert.Equal(["1", "1", "2", "2", "2", "3", "3"], (await enough.AskAsync(Sql)).Rows);
+        var answer = await few.AskAsync(Sql);
+        IsRefused(answer, fetched: 7, most: 6);
+        Assert.Contains("about 7 rows from 'db'", answer.Refused!.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -156,5 +177,59 @@ public sealed class CatalogLimitsTests(SharedSidecar sidecar)
         }
 
         Assert.True(early > 5, $"only {early} were stopped");
+    }
+
+    /// <summary>
+    /// A rule for a source of each of two catalogs that asks for keys to be sent, or rows to be shipped,
+    /// could only be ignored, so it is refused, wherever it is given.
+    /// </summary>
+    [Theory]
+    [InlineData(JoinStrategy.Lookup, true)]
+    [InlineData(JoinStrategy.Broadcast, true)]
+    [InlineData(JoinStrategy.Adaptive, false)]
+    [InlineData(JoinStrategy.Lookup, false)]
+    public async Task A_rule_that_would_send_one_catalogs_rows_to_another_is_refused(JoinStrategy way, bool only)
+    {
+        var rule = new CrossSourceJoinPolicy
+        {
+            Pairs =
+            [
+                new SourcePairRule
+                {
+                    LeftSource = "db", RightSource = "other", Allowed = only ? [way] : [], Preferred = only ? JoinStrategy.Unspecified : way,
+                },
+            ],
+        };
+        const string Why = "pair rule 'db' -> 'other' names a source of the catalog 'east' and one of 'west'";
+
+        var made = await Assert.ThrowsAsync<CatalogValidationException>(() => StartAsync(new CatalogWorld { OfTheEngine = rule }));
+        Assert.Equal(ChalkErrorCodes.InvalidJoinPolicy, made.Code);
+        Assert.Contains(Why, made.Message, StringComparison.Ordinal);
+
+        await using var world = await StartAsync(new CatalogWorld { OfTheStatement = rule });
+        var answer = await world.AskAsync(ThreeOfEach);
+        var refused = Assert.IsAssignableFrom<ChalkException>(answer.Refused);
+        Assert.Equal(ChalkErrorCodes.InvalidJoinPolicy, refused.Code);
+        Assert.Contains(Why, refused.Message, StringComparison.Ordinal);
+
+        await using var one = await StartAsync(new CatalogWorld { Apart = false, OfTheEngine = rule, OfTheStatement = rule });
+        Assert.Equal(Joined, (await one.AskAsync(ThreeOfEach)).Rows);
+    }
+
+    /// <summary>One that names a source of each and allows a join made here says what happens anyway.</summary>
+    [Fact]
+    public async Task A_rule_that_keeps_their_join_here_is_not()
+    {
+        var rule = new CrossSourceJoinPolicy
+        {
+            Pairs =
+            [
+                new SourcePairRule { LeftSource = "db", RightSource = "own", Allowed = [JoinStrategy.Local] },
+                new SourcePairRule { RightSource = "own", Preferred = JoinStrategy.Lookup },
+            ],
+        };
+        await using var world = await StartAsync(new CatalogWorld { OfTheEngine = rule, OfTheStatement = rule });
+
+        Assert.Equal(Joined, (await world.AskAsync(ThreeOfEach)).Rows);
     }
 }
