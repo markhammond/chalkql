@@ -1,4 +1,7 @@
 using System.Net;
+using Chalk.Client;
+using Chalk.Entitlements;
+using Chalk.Sources.Poco;
 using Microsoft.Data.SqlClient;
 using static Chalk.Tds.Tests.Desk;
 
@@ -133,6 +136,45 @@ public sealed class ConnectionTests(SharedSidecar sidecar)
         finally
         {
             File.Delete(expected);
+        }
+    }
+
+    /// <summary>
+    /// A client of this protocol takes a catalog for a database, and the endpoint has one. An engine with
+    /// several is refused as the host sets the endpoint up, by their names, with a policy or without.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_engine_with_several_catalogs_is_refused_when_the_endpoint_is_added(bool entitled)
+    {
+        await using var engine = await OfAsync("east", "west");
+        await using var one = await OfAsync("east");
+
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => StartAsync(engine));
+        Assert.Contains("serves an engine with one catalog, and this one has 'east', 'west'", refused.Message, StringComparison.Ordinal);
+
+        await using var host = await StartAsync(one);
+        Assert.NotNull(host);
+
+        Task<TdsHost> StartAsync(ChalkEngine served) =>
+            entitled ? TdsHost.StartAsync(served.WithEntitlements(), _ => TdsLoginResult.Accept("anyone")) : TdsHost.StartAsync(served);
+
+        async Task<ChalkEngine> OfAsync(params string[] catalogs)
+        {
+            Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+            return await ChalkEngine.CreateAsync(
+                new ChalkEngineOptions
+                {
+                    ContextId = $"tds-catalogs-{catalogs.Length}",
+                    Catalogs =
+                    [
+                        .. catalogs.Select(name => new ChalkCatalog(
+                            name, [new PocoSourceBuilder($"{name}_trades", $"{name}_trades").AddTable("trades", new[] { new { Id = 1 } }).Build()])),
+                    ],
+                    Planner = sidecar.CreatePlanner(),
+                },
+                TestContext.Current.CancellationToken);
         }
     }
 }
