@@ -3,6 +3,7 @@ package chalk.planner.ir;
 import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import chalk.planner.plan.ChalkOperatorTable;
+import chalk.planner.plan.MovedDates;
 import chalk.planner.plan.OracleMonths;
 import chalk.planner.plan.TextCut;
 import java.math.BigDecimal;
@@ -22,6 +23,7 @@ import org.apache.calcite.rex.RexNode;
 import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
 import org.apache.calcite.sql.fun.SqlStdOperatorTable;
@@ -84,6 +86,11 @@ final class WrittenOutConvertlets {
     if (operator == ChalkOperatorTable.OCTET_LENGTH) {
       return WrittenOutConvertlets::octetLength;
     }
+    if (operator == SqlStdOperatorTable.PLUS
+        || operator == SqlStdOperatorTable.MINUS
+        || operator.getKind() == SqlKind.TIMESTAMP_ADD) {
+      return WrittenOutConvertlets::moved;
+    }
     return operator == ChalkOperatorTable.TRUNC
             || operator == SqlStdOperatorTable.ROUND
             || operator == SqlStdOperatorTable.TRUNCATE
@@ -110,6 +117,41 @@ final class WrittenOutConvertlets {
               + "d + INTERVAL '2' " + unit + ".");
     }
     return StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
+  }
+
+  /**
+   * A date or a time moved by an interval, of the type {@link MovedDates} gives it. A {@code DATE} that
+   * becomes a {@code TIMESTAMP} is cast to one first, so that nothing after this counts days as hours.
+   * Any other sum is as Calcite writes it.
+   */
+  private static RexNode moved(SqlRexContext cx, SqlCall call) {
+    RexNode made = StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
+    if (!(made instanceof RexCall sum)
+        || sum.getOperands().size() != 2
+        || !SqlTypeUtil.isDatetime(sum.getOperands().get(0).getType())
+        || !SqlTypeUtil.isInterval(sum.getOperands().get(1).getType())) {
+      return made;
+    }
+    RexBuilder rex = cx.getRexBuilder();
+    RelDataTypeFactory types = rex.getTypeFactory();
+    RexNode from = sum.getOperands().get(0);
+    RexNode by = sum.getOperands().get(1);
+    RelDataType type;
+    if (call.getOperator().getKind() == SqlKind.TIMESTAMP_ADD) {
+      type = MovedDates.typeOfAdded(call, sum.getType(), types);
+    } else {
+      RelDataType first = cx.getValidator().getValidatedNodeTypeIfKnown(call.operand(0));
+      SqlNode interval = call.operand(first != null && SqlTypeUtil.isInterval(first) ? 0 : 1);
+      type = MovedDates.typeOf(from.getType(), by.getType(), interval, types);
+    }
+    type = type == null ? sum.getType() : type;
+    if (from.getType().getSqlTypeName() == SqlTypeName.DATE && type.getSqlTypeName() == SqlTypeName.TIMESTAMP) {
+      from = rex.makeCast(types.createTypeWithNullability(type, from.getType().isNullable()), from);
+    }
+    type = types.createTypeWithNullability(type, sum.getType().isNullable());
+    return from == sum.getOperands().get(0) && type.equals(sum.getType())
+        ? sum
+        : rex.makeCall(type, sum.getOperator(), List.of(from, by));
   }
 
   private static RexNode power(SqlRexContext cx, SqlCall call) {

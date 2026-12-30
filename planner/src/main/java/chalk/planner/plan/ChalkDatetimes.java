@@ -75,7 +75,7 @@ final class ChalkDatetimes {
           new RexVisitorImpl<Void>(true) {
             @Override
             public Void visitCall(RexCall call) {
-              if (movesATimestamp(call) && call.getType().getPrecision() > 3
+              if (movesATimestamp(call)
                   || isScaled(call)
                   || readsFineDigits(call)) {
                 throw Util.FoundOne.NULL;
@@ -103,7 +103,7 @@ final class ChalkDatetimes {
     }
     return switch (call.getKind()) {
       case PLUS, MINUS, CEIL -> true;
-      case CAST -> call.getType().getSqlTypeName() == SqlTypeName.TIME;
+      case CAST -> call.getType().getSqlTypeName() == SqlTypeName.TIME || SqlTypeUtil.isCharacter(call.getType());
       case EXTRACT, FLOOR -> call.getOperands().stream().anyMatch(ChalkDatetimes::isFineUnit);
       default -> false;
     };
@@ -240,8 +240,13 @@ final class ChalkDatetimes {
             isDayTime(by.getType())
                 ? at.plusNanos(amount.movePointRight(6).longValueExact())
                 : at.plusMonths(amount.longValueExact());
-        // A year a literal cannot be written with is the executor's to answer for.
-        return to.getYear() < 1 || to.getYear() > 9999 ? null : literal(to, sum.getType());
+        // A year a literal cannot be written with is the executor's to answer for, and so is part of a
+        // second that the sum's type has no digits for, which the executor keeps.
+        return to.getYear() < 1
+                || to.getYear() > 9999
+                || digits(new TimestampString(to.format(FORMAT))) > sum.getType().getPrecision()
+            ? null
+            : literal(to, sum.getType());
       } catch (ArithmeticException | DateTimeException tooFar) {
         return null;
       }

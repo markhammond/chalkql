@@ -3491,6 +3491,12 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
 
+A `DATE` moved by hours, minutes or seconds is a `TIMESTAMP`: `DATE '2026-01-08' + INTERVAL '1' HOUR`
+is 01:00 on that day. Moved by days, weeks, months or years, it is still a `DATE`.
+
+A part of a second added to a `TIMESTAMP` of whole seconds is kept: half a second after 12:00:00 is
+12:00:00.5.
+
 A `TIME` comes round at midnight, either way: two hours after 23:30 is 01:30.
 
 ### Months, quarters and years added to a date

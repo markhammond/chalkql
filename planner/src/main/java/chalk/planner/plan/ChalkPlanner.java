@@ -1012,6 +1012,13 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
                       derived.isNullable());
           setValidatedNodeType(expr, derived);
         }
+        // A date or a time moved by an interval, whose type Calcite takes from the first alone.
+        RelDataType moved =
+            MovedDates.typeOf(expr, derived, operand -> deriveType(scope, operand), getTypeFactory());
+        if (moved != null) {
+          derived = moved;
+          setValidatedNodeType(expr, derived);
+        }
         return derived;
       }
 
