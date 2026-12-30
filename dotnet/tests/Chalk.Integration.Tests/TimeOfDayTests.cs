@@ -56,4 +56,42 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
         Task Expect(string sql, string answer, params object?[] values) =>
             TablePlaces.ExpectAsync(engine, wrong, sql, answer, values);
     }
+
+    /// <summary>
+    /// SQLite keeps a time as the text it was given, with as many digits as that has. It was sent
+    /// <c>'09:04:07.000000'</c> to compare with it, which only a time stored with six digits is equal to.
+    /// </summary>
+    [Fact]
+    public async Task A_time_kept_as_text_is_found_however_many_digits_it_has()
+    {
+        const string Bells =
+            "CREATE TABLE bells(id INTEGER NOT NULL, rung TIME(6) NOT NULL); INSERT INTO bells VALUES "
+            + "(1, '09:04:07'), (2, '09:04:07.000000'), (3, '09:04:07.5'), (4, '09:04:07.500000'), (5, '09:04:08')";
+        await using var engine = await _places.EngineAsync("sqlite", "bells", Array.Empty<Shift>(), Bells);
+        var wrong = new List<string>();
+        var seven = new TimeOnly(9, 4, 7);
+
+        await Expect("SELECT id FROM bells WHERE rung = TIME '09:04:07' ORDER BY id", "1 2");
+        await Expect("SELECT id FROM bells WHERE rung = TIME '09:04:07.5' ORDER BY id", "3 4");
+        await Expect("SELECT id FROM bells WHERE rung = @at ORDER BY id", "1 2", seven);
+        await Expect("SELECT id FROM bells WHERE rung <> TIME '09:04:07' ORDER BY id", "3 4 5");
+        await Expect("SELECT id FROM bells WHERE rung > TIME '09:04:07' ORDER BY id", "3 4 5");
+        await Expect("SELECT id FROM bells WHERE rung >= TIME '09:04:07.5' ORDER BY id", "3 4 5");
+        await Expect("SELECT id FROM bells WHERE rung < TIME '09:04:07.5' ORDER BY id", "1 2");
+        await Expect("SELECT id FROM bells WHERE rung IN (TIME '09:04:07', TIME '09:04:08') ORDER BY id", "1 2 5");
+        await Expect("SELECT id FROM bells WHERE rung NOT IN (TIME '09:04:07', TIME '09:04:08') ORDER BY id", "3 4");
+        await Expect("SELECT id FROM bells WHERE rung BETWEEN TIME '09:04:07' AND TIME '09:04:07.5' ORDER BY id", "1 2 3 4");
+        await Expect("SELECT id FROM bells WHERE rung IS NOT NULL AND id < 3 ORDER BY id", "1 2");
+        await Expect("SELECT CASE WHEN rung = TIME '09:04:07' THEN 1 ELSE 0 END FROM bells ORDER BY id", "1 1 0 0 0");
+        await Expect("SELECT COUNT(*) FILTER (WHERE rung = TIME '09:04:07') FROM bells", "2");
+        await Expect("SELECT a.id FROM bells AS a JOIN bells AS b ON a.rung = b.rung WHERE b.id = 1 ORDER BY a.id", "1 2");
+        await Expect("SELECT COUNT(*) FROM bells GROUP BY rung ORDER BY rung", "2 2 1");
+        await Expect("SELECT COUNT(DISTINCT rung) FROM bells", "3");
+        await Expect("SELECT COUNT(*) FROM (SELECT DISTINCT rung FROM bells) AS t", "3");
+        await Expect("SELECT id FROM bells WHERE rung = (SELECT MIN(rung) FROM bells) ORDER BY id", "1 2");
+
+        TablePlaces.AssertNone(wrong);
+        Task Expect(string sql, string answer, params object?[] values) =>
+            TablePlaces.ExpectAsync(engine, wrong, sql, answer, values);
+    }
 }

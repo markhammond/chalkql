@@ -707,6 +707,9 @@ public final class PushdownGate {
       int max = profile.getMaxTimestampPrecision();
       return max > 0 && type.getPrecision() > max;
     }
+    if (name == SqlTypeName.TIME) {
+      return SourceDialects.keepsATimeAsWritten(dialect());
+    }
     if (name == SqlTypeName.BOOLEAN) {
       return !profile.getHasBoolean();
     }
