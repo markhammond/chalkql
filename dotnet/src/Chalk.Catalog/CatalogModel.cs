@@ -117,14 +117,26 @@ public sealed class SchemaDescriptor
     public bool TrustSourceRowLevelSecurity { get; init; }
 
     /// <summary>
-    /// The sovereign zone this source's data belongs to (D311): a jurisdiction, a residency boundary,
-    /// whatever the host governs by. A declaration <see cref="CatalogValidator"/> checks and nothing in
-    /// planning reads: one catalog is one zone, so a catalog whose sources declare two zones, or where
-    /// some declare one and others none, is refused when the engine is created. A host serving several
-    /// zones builds one engine per zone over that zone's sources alone. Empty, the default, declares
-    /// nothing and changes nothing. Zones match exactly, as source ids do.
+    /// The catalog this schema belongs to, for an engine made with a list of them: the engine says it,
+    /// never the source. Empty for an engine made with sources alone.
     /// </summary>
-    public string Zone { get; init; } = string.Empty;
+    public string Catalog { get; init; } = string.Empty;
+
+    /// <summary>The same schema, belonging to <paramref name="catalog"/>.</summary>
+    public SchemaDescriptor In(string catalog) => new()
+    {
+        SourceId = SourceId,
+        Name = Name,
+        Kind = Kind,
+        Dialect = Dialect,
+        Capabilities = Capabilities,
+        DialectProfile = DialectProfile,
+        CostProfile = CostProfile,
+        Tables = Tables,
+        Functions = Functions,
+        TrustSourceRowLevelSecurity = TrustSourceRowLevelSecurity,
+        Catalog = catalog,
+    };
 
     /// <summary>Finds a table by name, case-insensitively (D15).</summary>
     public TableDescriptor? FindTable(string name) =>

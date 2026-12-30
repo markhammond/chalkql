@@ -68,6 +68,11 @@ public final class UserFunction {
     return schema.getName();
   }
 
+  /** The catalog this function's schema belongs to, or empty for an engine made with sources alone. */
+  public String catalogName() {
+    return schema.getCatalog();
+  }
+
   public String name() {
     return descriptor.getName();
   }

@@ -140,7 +140,7 @@ public sealed class FederationPostgresTests(SharedSidecar sidecar, SharedPostgre
     /// The corpus query with PostgreSQL in place of one in-process source, and its policy header
     /// pointed at the same place. Skips the whole class's tests when there is no server.
     /// </summary>
-    private CorpusQuery Variant(string name)
+    internal CorpusQuery Variant(string name)
     {
         Assert.SkipWhen(RemoteFixture.SkipReason is not null, RemoteFixture.SkipReason ?? string.Empty);
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);

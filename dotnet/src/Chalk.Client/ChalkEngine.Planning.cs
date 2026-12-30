@@ -722,7 +722,7 @@ public sealed partial class ChalkEngine
                 Tables = tables,
                 Functions = schema.Functions,
                 TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-                Zone = schema.Zone,
+                Catalog = schema.Catalog,
             });
         }
 

@@ -31,13 +31,12 @@ public sealed class CatalogShapeTests
     }
 
     [Fact]
-    public void The_row_level_security_trust_the_dialect_and_the_zone_are_shape()
+    public void The_row_level_security_trust_and_the_dialect_are_shape()
     {
         var before = CatalogShape.Of(Wire());
 
         Assert.Equal([Orders], CatalogShape.Of(Wire(s => s.TrustSourceRowLevelSecurity = true)).ShapeChangesSince(before));
         Assert.Equal([Orders], CatalogShape.Of(Wire(s => s.Dialect = "postgres")).ShapeChangesSince(before));
-        Assert.Equal([Orders], CatalogShape.Of(Wire(s => s.Zone = "eu")).ShapeChangesSince(before));
     }
 
     [Fact]

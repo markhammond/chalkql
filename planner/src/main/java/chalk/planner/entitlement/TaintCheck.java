@@ -209,6 +209,9 @@ public final class TaintCheck {
     if (rel instanceof org.apache.calcite.rel.core.Sort sort) {
       return taintedColumnsOf(sort.getInput());
     }
+    if (rel instanceof chalk.planner.plan.rel.CatalogPart part) {
+      return taintedColumnsOf(part.getInput());
+    }
     return Map.of();
   }
 
@@ -386,6 +389,23 @@ public final class TaintCheck {
         physical, List.of(), rowPredicates, contextTablesIn(physical), mq, rexBuilder, executor);
     throughJoinsSurvived(physical, throughJoins, mq, rexBuilder, executor);
     root(physical, mq);
+  }
+
+  /**
+   * Clause 3 alone, over one catalog's part of a statement over several. A part is asked whether or
+   * not the rest of the plan still reads it, so its own rows are proved admitted by itself; clauses 2
+   * and 4 are about what the whole statement makes of its columns.
+   */
+  public static void part(
+      RelNode part,
+      Map<String, RexNode> rowPredicates,
+      List<ThroughEvidence> throughJoins,
+      RelMetadataQuery mq,
+      RexBuilder rexBuilder,
+      RexExecutor executor) {
+    rowPredicateSurvived(
+        part, List.of(), rowPredicates, contextTablesIn(part), mq, rexBuilder, executor);
+    throughJoinsSurvived(part, throughJoins, mq, rexBuilder, executor);
   }
 
   /**

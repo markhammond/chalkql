@@ -452,9 +452,23 @@ internal sealed class CompiledPlan
     /// Whether the plan holds a quarantine (F302, design 82), found once: an execution of one keeps a
     /// ledger of what its policy could not decide, and one of a plan without any keeps nothing.
     /// </summary>
-    internal bool Quarantined => _quarantined ??= HasQuarantine(Plan.Root);
+    internal bool Quarantined => _quarantined ??= HasQuarantine(Plan.Root) || HasQuarantine(Plan.Shared);
 
     private bool? _quarantined;
+
+    /// <summary>The same of the parts of a statement over several catalogs, which its policies stand in.</summary>
+    private static bool HasQuarantine(Google.Protobuf.Collections.RepeatedField<Chalk.Ir.SharedPlan> parts)
+    {
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (parts[i].Catalog.Length > 0 && HasQuarantine(parts[i].Rel))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static bool HasQuarantine(Chalk.Ir.Rel? rel)
     {

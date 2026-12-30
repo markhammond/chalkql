@@ -80,12 +80,6 @@ public static class ChalkErrorCodes
     /// <summary>Join-policy limits or pair rules that cannot apply.</summary>
     public const string InvalidJoinPolicy = nameof(InvalidJoinPolicy);
 
-    /// <summary>
-    /// The sources of one catalog declare different security domains, or a zone is written with
-    /// white space around it.
-    /// </summary>
-    public const string InvalidZone = nameof(InvalidZone);
-
     // Entitlement declarations.
 
     /// <summary>An entitlement whose rules, masks, tests or defaults cannot take effect as written.</summary>

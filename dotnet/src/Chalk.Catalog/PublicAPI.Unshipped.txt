@@ -713,8 +713,6 @@ Chalk.Entitlements.RowLevelSecurityPreconditions.PoliciesMatchEntitlements = 4 -
 Chalk.Entitlements.RowLevelSecurityPreconditionsExtensions
 static Chalk.Entitlements.RowLevelSecurityPreconditionsExtensions.Missing(this Chalk.Entitlements.RowLevelSecurityPreconditions asserted) -> Chalk.Entitlements.RowLevelSecurityPreconditions
 static Chalk.Entitlements.RowLevelSecurityPreconditionsExtensions.RequireAll(this Chalk.Entitlements.RowLevelSecurityPreconditions asserted, string! paramName) -> void
-Chalk.Catalog.SchemaDescriptor.Zone.get -> string!
-Chalk.Catalog.SchemaDescriptor.Zone.init -> void
 Chalk.Catalog.CatalogVerificationException.CatalogVerificationException(string! table, string! declaration, long rowIndex, string! detail, string! remedy) -> void
 Chalk.Catalog.ColumnDescriptor.StringsDifferInSource.get -> bool
 Chalk.Catalog.ColumnDescriptor.StringsDifferInSource.init -> void
@@ -736,3 +734,6 @@ Chalk.Catalog.ColumnDescriptor.Utf16InSource.init -> void
 Chalk.Catalog.DialectProfileDescriptor.BinaryFunctionsCountBytes.get -> bool
 Chalk.Catalog.DialectProfileDescriptor.BinaryFunctionsCountBytes.init -> void
 static Chalk.Catalog.DialectProfiles.WithBinaryFunctionsCountBytes(this Chalk.Catalog.DialectProfileDescriptor! profile, bool binaryFunctionsCountBytes) -> Chalk.Catalog.DialectProfileDescriptor!
+Chalk.Catalog.SchemaDescriptor.Catalog.get -> string!
+Chalk.Catalog.SchemaDescriptor.Catalog.init -> void
+Chalk.Catalog.SchemaDescriptor.In(string! catalog) -> Chalk.Catalog.SchemaDescriptor!
