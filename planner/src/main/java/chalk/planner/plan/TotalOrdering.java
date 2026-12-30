@@ -396,8 +396,29 @@ public final class TotalOrdering {
    */
   public static Assessment assess(
       RelNode logical, RelCollation resultOrder, boolean keyedResult, RelMetadataQuery mq) {
+    return assess(logical, resultOrder, keyedResult, List.of(), mq);
+  }
+
+  /** What leaves the rows of {@code logical} open, as part of a statement judged for the rest elsewhere. */
+  static List<Reason> openRows(RelNode logical, RelMetadataQuery mq) {
     List<Reason> reasons = new ArrayList<>();
     walk(logical, mq, reasons);
+    return reasons;
+  }
+
+  /**
+   * The same for a statement planned a part at a time, where {@code logical} reads each part as rows it
+   * knows nothing of the making of: {@code below} is what those parts leave open.
+   */
+  static Assessment assess(
+      RelNode logical,
+      RelCollation resultOrder,
+      boolean keyedResult,
+      List<Reason> below,
+      RelMetadataQuery mq) {
+    List<Reason> reasons = new ArrayList<>();
+    walk(logical, mq, reasons);
+    reasons.addAll(below);
 
     if (!keyedResult && !unique(logical, List.of(), mq)) {
       if (resultOrder.getFieldCollations().isEmpty()) {

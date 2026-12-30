@@ -64,16 +64,25 @@ internal sealed record CatalogWorld
 
     public long LocalJoinMaxRows { get; init; }
 
+    /// <summary>The engine's own policy, in place of one made of <see cref="Way"/> and the limit.</summary>
+    public CrossSourceJoinPolicy? OfTheEngine { get; init; }
+
     /// <summary>What each statement says of its joins itself, in place of the engine's own policy.</summary>
     public CrossSourceJoinPolicy? OfTheStatement { get; init; }
 
     /// <summary>What ends the search for each statement's plan early.</summary>
     public PlanningOptions? Planning { get; init; }
 
+    /// <summary>What is said of a statement whose answer its order leaves open.</summary>
+    public TotalOrderingPolicy TotalOrdering { get; init; } = new PrepareOptions().TotalOrdering;
+
     /// <summary>The most memory one execution may hold.</summary>
     public long? MaxBytes { get; init; }
 
     public bool Apart { get; init; } = true;
+
+    /// <summary>Where they aren't apart, the one catalog all are in is a list of one, with a name.</summary>
+    public bool Named { get; init; }
 
     /// <summary><c>own</c> is in <c>east</c> too, which then has two databases.</summary>
     public bool Together { get; init; }
@@ -279,23 +288,25 @@ internal sealed record CatalogWorld
             new ChalkEngineOptions
             {
                 ContextId = "catalog-world",
-                Sources = Apart ? [] : sources,
-                Catalogs = Apart ? [.. sources.GroupBy(s => CatalogOf(s.SourceId)).Select(c => new ChalkCatalog(c.Key, [.. c]))] : [],
+                Sources = Apart || Named ? [] : sources,
+                Catalogs = Apart
+                    ? [.. sources.GroupBy(s => CatalogOf(s.SourceId)).Select(c => new ChalkCatalog(c.Key, [.. c]))]
+                    : Named ? [new ChalkCatalog("all", sources)] : [],
                 Planner = planner,
                 Execution = new ExecutionOptions
                 {
                     Engine = Reference ? ExecutionEngine.Reference : ExecutionEngine.Vectorised,
                     Arena = new ArenaOptions { MaxBytes = MaxBytes },
                 },
-                JoinPolicy = new Preferring(Way, LocalJoinMaxRows),
+                JoinPolicy = new Preferring(OfTheEngine, Way, LocalJoinMaxRows),
             },
             TestContext.Current.CancellationToken);
         return new RunningWorld(this, engine, databases, connections, asked, unreachable);
     }
 
-    private sealed class Preferring(JoinStrategy way, long localJoinMaxRows) : ICrossSourceJoinPolicy
+    private sealed class Preferring(CrossSourceJoinPolicy? given, JoinStrategy way, long localJoinMaxRows) : ICrossSourceJoinPolicy
     {
-        public CrossSourceJoinPolicy Build(CatalogContext catalog) => new()
+        public CrossSourceJoinPolicy Build(CatalogContext catalog) => given ?? new()
         {
             Pairs = way == JoinStrategy.Unspecified ? [] : [new SourcePairRule { Preferred = way }],
             LocalJoinMaxRows = localJoinMaxRows,
@@ -321,6 +332,9 @@ internal sealed class RunningWorld(
 
     /// <summary>From here on no connection to <paramref name="database"/> can be made.</summary>
     public void Unreach(string database) => unreachable.Add(database);
+
+    /// <summary>From here on a connection to it can be made again.</summary>
+    public void Reach(string database) => unreachable.Remove(database);
 
     /// <summary>What each database has been asked since the last statement or the last call of this.</summary>
     public IReadOnlyDictionary<string, string> Asked()
@@ -354,6 +368,7 @@ internal sealed class RunningWorld(
                     Pushdown = world.Pushdown ?? (world.Reference ? PushdownLevel.None : PushdownLevel.Full),
                     JoinPolicy = world.OfTheStatement,
                     Planning = world.Planning,
+                    TotalOrdering = world.TotalOrdering,
                 },
                 TestContext.Current.CancellationToken);
 

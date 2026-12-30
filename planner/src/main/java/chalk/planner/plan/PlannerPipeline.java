@@ -1152,6 +1152,7 @@ public final class PlannerPipeline implements AutoCloseable {
               logical,
               requiredCollation(root, logical),
               keyedResult,
+              parts == null ? List.of() : parts.open(),
               logical.getCluster().getMetadataQuery());
       if (totalOrdering == TotalOrdering.Policy.REQUIRE && !ordering.total()) {
         throw new TotalOrdering.NotTotallyOrderedException(ordering);
@@ -1169,23 +1170,21 @@ public final class PlannerPipeline implements AutoCloseable {
       // because it changes which alternatives are explored and therefore the golden plans.
       volcano.setTopDownOpt(true);
     }
-    if (includePlanText && !ruleTraceInstalled) {
+    if (includePlanText && !search.ruleTraceInstalled) {
       // Once per pipeline, whatever it is re-entered with: the planner's listener is a multicast and
-      // a second registration would count every rule twice (D233).
-      optPlanner.addListener(ruleTrace);
-      ruleTraceInstalled = true;
+      // a second registration would count every rule twice (D233). It is the searching pipeline's: a
+      // statement over several catalogs is searched by a pipeline of this run's own.
+      optPlanner.addListener(search.ruleTrace);
+      search.ruleTraceInstalled = true;
     }
-    ruleTrace.reset();
+    search.ruleTrace.reset();
 
     // The governor, on the same terms and for the same reason (D235). The *slot* is registered once
     // and points at this run's governor; `attach` is what clears the previous run's cancel flag,
     // counts and samples.
-    governorSlot.set(governor);
+    search.governorSlot.set(governor);
     if (governor != null) {
-      if (!governorInstalled) {
-        optPlanner.addListener(governorSlot);
-        governorInstalled = true;
-      }
+      search.installGovernor(optPlanner);
       if (optPlanner instanceof VolcanoPlanner volcano) {
         governor.attach(volcano, cancelFlag);
       }
@@ -1313,13 +1312,17 @@ public final class PlannerPipeline implements AutoCloseable {
       stages.add(STAGE_ASOF_SEEKS + " " + seeksAfterSearch);
     }
     stages.add(STAGE_ROOT_PROJECT);
+    if (parts != null) {
+      // The plan is out of it, and it is the largest thing the plan's cluster holds.
+      optPlanner.clear();
+    }
     return new Result(
         physical,
         parameterRowType,
         logicalDigest,
         logicalText,
         includePlanText ? explainWithCost(physical, redactor) : "",
-        ruleTrace.rulesFired(),
+        search.ruleTrace.rulesFired(),
         ImmutableList.copyOf(stages),
         entitledLeaves,
         explained,
@@ -1395,7 +1398,20 @@ public final class PlannerPipeline implements AutoCloseable {
             cancelFlag,
             parameterHints);
     bare.statementDatabase(statementDatabase);
+    bare.totalOrdering(totalOrdering);
     return bare;
+  }
+
+  private void installGovernor(RelOptPlanner optPlanner) {
+    if (!governorInstalled) {
+      optPlanner.addListener(governorSlot);
+      governorInstalled = true;
+    }
+  }
+
+  /** What may end this run early, for {@link CatalogParts}. */
+  chalk.planner.diag.@Nullable PlanningGovernor governor() {
+    return governor;
   }
 
   /** {@code cut} over the real tables of {@code catalogs}. */
@@ -1467,8 +1483,17 @@ public final class PlannerPipeline implements AutoCloseable {
     }
   }
 
-  /** One catalog's part, optimised by itself. */
-  RelNode planPart(RelNode part) throws RelConversionException {
+  /**
+   * One catalog's part, optimised by itself, and in full whatever may end this run early: only a call
+   * that went away ends it ({@link chalk.planner.diag.PlanningGovernor.Slot#setPart}).
+   *
+   * @param open is given what the part leaves open of the rows it answers with, where that was asked
+   */
+  RelNode planPart(
+      RelNode part,
+      chalk.planner.diag.@Nullable PlanningGovernor governor,
+      List<TotalOrdering.Reason> open)
+      throws RelConversionException {
     RelNode logical = AnyValues.rewrite(part);
     try {
       logical = hep(logical);
@@ -1485,14 +1510,37 @@ public final class PlannerPipeline implements AutoCloseable {
     RelOptCluster cluster = logical.getCluster();
     cluster.setMetadataProvider(ChalkRelMetadata.SOURCE);
     cluster.invalidateMetadataQuery();
+    if (totalOrdering != TotalOrdering.Policy.OFF) {
+      // Here and not over the whole statement, where a part is rows of no known origin.
+      logical = TotalOrdering.stabilise(logical, cluster.getMetadataQuery());
+      cluster.invalidateMetadataQuery();
+      open.addAll(TotalOrdering.openRows(logical, cluster.getMetadataQuery()));
+    }
     if (cluster.getPlanner() instanceof VolcanoPlanner volcano) {
       volcano.setTopDownOpt(true);
     }
-    RelNode optimised =
-        planner.transform(
-            programFor(logical),
-            cluster.traitSet().replace(ChalkConvention.LOCAL).simplify(),
-            logical);
+    // A run of a kept pipeline that was ended early leaves the flag up, and this one starts here.
+    cancelFlag.clearCancel();
+    governorSlot.setPart(governor, cancelFlag);
+    if (governor != null) {
+      installGovernor(cluster.getPlanner());
+    }
+    RelNode optimised;
+    try {
+      optimised =
+          planner.transform(
+              programFor(logical),
+              cluster.traitSet().replace(ChalkConvention.LOCAL).simplify(),
+              logical);
+    } catch (RelOptPlanner.CannotPlanException cannotPlan) {
+      if (governor != null && governor.cancelled()) {
+        throw new PlanningAbortedException(governor, cannotPlan);
+      }
+      throw cannotPlan;
+    }
+    if (governor != null && governor.cancelled()) {
+      throw new PlanningAbortedException(governor, null);
+    }
     return policy.allowsIndexLookup() ? AsOfSeeks.reprice(optimised).plan() : optimised;
   }
 
@@ -1594,7 +1642,7 @@ public final class PlannerPipeline implements AutoCloseable {
     private final transient PlanningState state;
 
     PlanningAbortedException(
-        chalk.planner.diag.PlanningGovernor governor, Throwable cause) {
+        chalk.planner.diag.PlanningGovernor governor, @Nullable Throwable cause) {
       super(
           "planning was ended before the optimiser had a complete plan ("
               + String.valueOf(governor.termination())

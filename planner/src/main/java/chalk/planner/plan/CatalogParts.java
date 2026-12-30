@@ -70,17 +70,26 @@ final class CatalogParts {
   /** Every part by its ordinal, in the order the statement reads them. */
   private final Map<Integer, Part> parts;
 
+  private final List<TotalOrdering.Reason> open;
+
   private CatalogParts(
       PlannerPipeline bare,
       RelRoot root,
       RelNode rest,
       EntitlementPass.@Nullable Result policy,
-      Map<Integer, Part> parts) {
+      Map<Integer, Part> parts,
+      List<TotalOrdering.Reason> open) {
     this.bare = bare;
     this.root = root;
     this.rest = rest;
     this.policy = policy;
     this.parts = parts;
+    this.open = open;
+  }
+
+  /** What the parts leave open of the rows they answer with, where the request asked. */
+  List<TotalOrdering.Reason> open() {
+    return open;
   }
 
   /** The statement converted over bare tables: its output columns and its order. */
@@ -178,6 +187,7 @@ final class CatalogParts {
         });
 
     Map<Integer, Part> parts = new TreeMap<>();
+    List<TotalOrdering.Reason> open = new ArrayList<>();
     for (Map.Entry<Integer, RelNode> one : alone.entrySet()) {
       RelNode logical = one.getValue();
       int width = logical.getRowType().getFieldCount();
@@ -187,7 +197,7 @@ final class CatalogParts {
       asked.addAll(ImmutableBitSet.range(declared, width));
       List<Integer> columns = asked.build().asList();
       statement.start();
-      RelNode physical = bare.planPart(columnsOf(logical, columns));
+      RelNode physical = bare.planPart(columnsOf(logical, columns), request.governor(), open);
       parts.put(
           one.getKey(),
           new Part(
@@ -203,7 +213,7 @@ final class CatalogParts {
                 whole,
                 part -> CatalogPartScan.create(cluster, rows(part, of(parts, part)))));
     statement.start();
-    return new CatalogParts(bare, statement.root(), rest, policy, parts);
+    return new CatalogParts(bare, statement.root(), rest, policy, parts, open);
   }
 
   /** The finished rest with each part's own plan where the leaf for its rows stood. */
