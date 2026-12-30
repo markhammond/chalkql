@@ -135,7 +135,8 @@ public final class SourceSql {
     SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived).visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
-        ByteLiterals.written(SelectStar.named(result.asStatement(), pushed), dialect);
+        ByteLiterals.written(
+            OrderKeys.qualified(SelectStar.named(result.asStatement(), pushed)), dialect);
 
     SqlString sql =
         node.toSqlString(
@@ -1588,7 +1589,7 @@ public final class SourceSql {
     }
 
     /** The names a {@code FROM} binds: an alias, a table's own name, or both sides of a join. */
-    private static void collectBound(SqlNode from, Set<String> into) {
+    static void collectBound(SqlNode from, Set<String> into) {
       if (from == null) {
         return;
       }
