@@ -57,6 +57,41 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
     }
 
     /// <summary>
+    /// A <c>TIME</c> of three digits or fewer is moved and read as any other. In process it was taken to count
+    /// milliseconds, as a <c>TIMESTAMP</c> of so few digits does, where every <c>TIME</c> counts microseconds: an
+    /// hour after one o'clock was a minute past midnight, and its hour was 16.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TablePlaces.All), MemberType = typeof(TablePlaces))]
+    public async Task A_time_of_few_digits_is_moved_and_read_as_any_other(string place)
+    {
+        await using var engine = await _places.EngineAsync(
+            place, "shifts", Shifts, place == "sqlite" ? Table.Replace("TIME", "TIME(6)", StringComparison.Ordinal) : Table);
+        var wrong = new List<string>();
+
+        foreach (var digits in new[] { 0, 3, 6 })
+        {
+            var start = $"CAST(\"start\" AS TIME({digits}))";
+            await Expect($"SELECT {start} + INTERVAL '2' HOUR FROM shifts ORDER BY id", "11:04 01:30 02:15");
+            await Expect($"SELECT {start} - INTERVAL '1' HOUR FROM shifts ORDER BY id", "08:04 22:30 23:15");
+            await Expect($"SELECT TIMESTAMPADD(MINUTE, id, {start}) FROM shifts ORDER BY id", "09:05 23:32 00:18");
+            await Expect($"SELECT EXTRACT(HOUR FROM {start}) FROM shifts ORDER BY id", "9 23 0");
+            await Expect($"SELECT EXTRACT(MINUTE FROM {start}) FROM shifts ORDER BY id", "4 30 15");
+            await Expect($"SELECT id FROM shifts WHERE {start} + INTERVAL '2' HOUR < TIME '03:00:00' ORDER BY id", "2 3");
+            await Expect($"SELECT id FROM shifts WHERE EXTRACT(HOUR FROM {start}) = 23", "2");
+        }
+
+        // Written out, with no digits of a second.
+        const string Bells = "(VALUES (1, TIME '01:00:00'), (2, TIME '23:15:00')) AS b(id, rung)";
+        await Expect($"SELECT rung + INTERVAL '1' HOUR FROM {Bells} ORDER BY id", "02:00 00:15");
+        await Expect($"SELECT EXTRACT(HOUR FROM rung) FROM {Bells} ORDER BY id", "1 23");
+        await Expect($"SELECT id FROM {Bells} WHERE rung + INTERVAL '1' HOUR = TIME '02:00:00'", "1");
+
+        TablePlaces.AssertNone(wrong);
+        Task Expect(string sql, string answer) => TablePlaces.ExpectAsync(engine, wrong, sql, answer);
+    }
+
+    /// <summary>
     /// SQLite keeps a time as the text it was given, with as many digits as that has. It was sent
     /// <c>'09:04:07.000000'</c> to compare with it, which only a time stored with six digits is equal to. A column
     /// declared with no digits was read as having nine, which no <c>TIME</c> has, and its table was refused.
