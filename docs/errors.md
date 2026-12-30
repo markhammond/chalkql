@@ -50,10 +50,12 @@ empty.
 SQLSTATE `42710` (duplicate object).
 
 Two schemas, tables, columns, functions, parameters, indexes, foreign keys or fields share a
-name where names must be unique, or a catalog has the name of a source. Names of schemas,
-catalogs and fields match ignoring case.
+name where names must be unique, or a catalog has the name of a source. Names of schemas, catalogs,
+tables, columns and fields match ignoring case, so discovery refuses a database's two tables `"Emp"`
+and `emp`.
 
-**What to do:** Rename one of them.
+**What to do:** Rename one of them. Give one of two discovered tables another name with
+`AddTable(name, remoteName)`.
 
 ### UnknownName
 
@@ -412,10 +414,12 @@ The statement does not parse.
 
 SQLSTATE `42000` (syntax error or access rule violation).
 
-The statement parses, but names a table or column that does not exist, combines types SQL does
-not allow, or writes a LIKE pattern that is malformed under its escape.
+The statement parses, but names a table or column that does not exist, has a name in double quotes
+that is spelled otherwise in the catalog, combines types SQL does not allow, or writes a LIKE pattern
+that is malformed under its escape.
 
-**What to do:** Correct the SQL at the position the message gives.
+**What to do:** Correct the SQL at the position the message gives. A name in double quotes is matched
+exactly: spell it as the message does, or leave the quotes out.
 
 ### UnsupportedStatement
 

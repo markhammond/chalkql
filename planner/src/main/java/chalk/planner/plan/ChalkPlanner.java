@@ -11,6 +11,7 @@ import java.io.Reader;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.calcite.adapter.java.JavaTypeFactory;
+import org.apache.calcite.avatica.util.Quoting;
 import org.apache.calcite.config.CalciteConnectionConfig;
 import org.apache.calcite.config.CalciteConnectionConfigImpl;
 import org.apache.calcite.config.CalciteConnectionProperty;
@@ -36,6 +37,7 @@ import org.apache.calcite.rel.type.RelDataType;
 import org.apache.calcite.rel.type.RelDataTypeSystem;
 import org.apache.calcite.rex.RexBuilder;
 import org.apache.calcite.rex.RexExecutor;
+import org.apache.calcite.runtime.CalciteContextException;
 import org.apache.calcite.runtime.Hook;
 import org.apache.calcite.schema.SchemaPlus;
 import org.apache.calcite.sql.SqlNode;
@@ -119,6 +121,9 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   private @Nullable JavaTypeFactory typeFactory;
   private @Nullable RelOptPlanner planner;
   private final @Nullable RexExecutor executor;
+
+  // set in STATE_3_PARSED
+  private QuotedNames quotedNames = QuotedNames.NONE;
 
   // set in STATE_4_VALIDATE
   private @Nullable SqlValidator validator;
@@ -271,6 +276,8 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
     if (ambiguous != null) {
       throw new SqlParseException(ambiguous + ".", sqlNode.getParserPosition(), null, null, null);
     }
+    // SQL Server ignores the case of a name in brackets, and its clients count on that.
+    quotedNames = parserConfig.quoting() == Quoting.BRACKET ? QuotedNames.NONE : QuotedNames.of(sqlNode);
     state = State.STATE_3_PARSED;
     return sqlNode;
   }
@@ -380,7 +387,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
   public SqlNode validate(SqlNode sqlNode) throws ValidationException {
     ensure(State.STATE_3_PARSED);
     this.parameterUses = new ParameterUses(parameterSameAs);
-    this.validator = createSqlValidator(createCatalogReader());
+    this.validator = createSqlValidator(createCatalogReader(), quotedNames);
     try {
       validatedSqlNode = validator.validate(parameterUses.matchable(sqlNode));
       parameterUses.settle(validatedSqlNode, validator);
@@ -496,17 +503,23 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       ready();
       planner = requireNonNull(this.planner, "planner");
     }
-    SqlParser parser = SqlParser.create(queryString, bodyParserConfig);
     SqlNode sqlNode;
     try {
-      sqlNode = parser.parseQuery();
+      // As the body's own text was read, whose unquoted names this one leaves unquoted.
+      sqlNode =
+          ReservedWords.parse(
+                  queryString,
+                  bodyParserConfig,
+                  word -> null,
+                  text -> SqlParser.create(text, bodyParserConfig).parseQuery())
+              .node();
     } catch (SqlParseException e) {
       throw new RuntimeException("parse failed", e);
     }
 
     final CalciteCatalogReader catalogReader =
         createCatalogReader().withSchemaPath(schemaPath);
-    final SqlValidator validator = createSqlValidator(catalogReader);
+    final SqlValidator validator = createSqlValidator(catalogReader, QuotedNames.of(sqlNode));
 
     final RexBuilder rexBuilder = createRexBuilder();
     final RelOptCluster cluster = RelOptCluster.create(planner, rexBuilder);
@@ -556,7 +569,10 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         : level;
   }
 
-  private SqlValidator createSqlValidator(CalciteCatalogReader catalogReader) {
+  /**
+   * @param quoted the quoted names of what it will validate, as the parser read them
+   */
+  private SqlValidator createSqlValidator(CalciteCatalogReader catalogReader, QuotedNames quoted) {
     final SqlOperatorTable opTab = SqlOperatorTables.chain(operatorTable, catalogReader);
     final List<@Nullable RelDataType> declared = declaredParameterTypes;
     final ParameterUses parameterUses = this.parameterUses;
@@ -578,7 +594,14 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         ListOrders.writeOut(statement);
         ChalkOperatorTable.asOwn(statement);
         inText.read(statement);
-        return super.validate(statement);
+        SqlNode validated;
+        try {
+          validated = super.validate(statement);
+        } catch (CalciteContextException e) {
+          throw quoted.explained(e);
+        }
+        quoted.check(validated, this);
+        return validated;
       }
 
       /**
