@@ -194,6 +194,12 @@ public sealed class EntitlementsReport
 /// </summary>
 public sealed class EntitledTableReport
 {
+    /// <summary>
+    /// The catalog the table is in, by its name in <c>ChalkEngineOptions.Catalogs</c>. Null for an engine
+    /// made with <c>Sources</c>, whose one catalog has no name.
+    /// </summary>
+    public string? Catalog { get; init; }
+
     public required string Schema { get; init; }
 
     public required string Table { get; init; }
@@ -286,6 +292,12 @@ public sealed class EntitlementsExplanation
 /// <summary>One entitled table, as the policy resolved it for this principal.</summary>
 public sealed class ExplainedTable
 {
+    /// <summary>
+    /// The catalog the table is in, by its name in <c>ChalkEngineOptions.Catalogs</c>. Null for an engine
+    /// made with <c>Sources</c>, whose one catalog has no name.
+    /// </summary>
+    public string? Catalog { get; init; }
+
     public required string Schema { get; init; }
 
     public required string Table { get; init; }

@@ -247,10 +247,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         ChalkEngineOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (options.Sources.Count == 0)
-        {
-            throw new ArgumentException("an engine needs at least one source", nameof(options));
-        }
+        var held = ChalkCatalog.Of(options);
 
         if (options.Execution.BatchSize < 1)
         {
@@ -285,7 +282,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         var binding = new ValueBinding(options.BindingConverters);
 
         var identity = new object();
-        var claimed = new List<SourceRegistration>(options.Sources.Count);
+        var claimed = new List<SourceRegistration>(held.Count);
 
         // Engines may share a planner client; it is disposed with the last of them (F290).
         PlannerLeases.Acquire(options.Planner);
@@ -293,7 +290,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         try
         {
             var sources = new Dictionary<string, ISourceRuntime>(StringComparer.Ordinal);
-            foreach (var source in options.Sources)
+            foreach (var (_, source) in held)
             {
                 if (!sources.TryAdd(source.SourceId, source))
                 {
@@ -316,9 +313,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
             using var sharedLease = await AcquireSharedSourcesAsync(sharedSourceStates, ct).ConfigureAwait(false);
 
             var schemas = new List<SchemaDescriptor>(sourceRegistrations.Length);
-            foreach (var registration in sourceRegistrations)
+            for (var i = 0; i < sourceRegistrations.Length; i++)
             {
-                schemas.Add(registration.Source.DescribeSchema());
+                schemas.Add(In(held[i].Catalog, sourceRegistrations[i].Source.DescribeSchema()));
             }
 
             // The engine's instance version (D271 (a)): a ULID minted for this engine alone, unique
@@ -442,6 +439,10 @@ public sealed partial class ChalkEngine : IAsyncDisposable
         }
     }
     
+    /// <summary>A source's schema, in the catalog the host put the source in.</summary>
+    private static SchemaDescriptor In(string catalog, SchemaDescriptor schema) =>
+        schema.Catalog == catalog ? schema : schema.In(catalog);
+
     private static async ValueTask<SharedSourceLease?> AcquireSharedSourcesAsync(
         IEnumerable<SharedSourceState> sourceStates,
         CancellationToken ct)
@@ -2368,9 +2369,9 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     {
         var policies = given ?? _policies;
         var schemas = new List<SchemaDescriptor>(_sourceRegistrations.Length);
-        foreach (var registration in _sourceRegistrations)
+        for (var i = 0; i < _sourceRegistrations.Length; i++)
         {
-            schemas.Add(policies.Over(registration.Source.DescribeSchema()));
+            schemas.Add(In(Catalog.Schemas[i].Catalog, policies.Over(_sourceRegistrations[i].Source.DescribeSchema())));
         }
 
         var current = Catalog;
@@ -2619,7 +2620,7 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 Tables = tables,
                 Functions = schema.Functions,
                 TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-                Zone = schema.Zone,
+                Catalog = schema.Catalog,
             });
         }
 
@@ -3405,7 +3406,21 @@ public sealed partial class ChalkEngine : IAsyncDisposable
     internal static IReadOnlyList<TableKey>? TablesRead(Plan plan)
     {
         List<TableKey> tables = [];
-        return Collect(plan.Root, tables) ? tables : null;
+        if (!Collect(plan.Root, tables))
+        {
+            return null;
+        }
+
+        // A statement over several catalogs reads every table in a catalog's part, beside the root.
+        for (var i = 0; i < plan.Shared.Count; i++)
+        {
+            if (plan.Shared[i].Catalog.Length > 0 && !Collect(plan.Shared[i].Rel, tables))
+            {
+                return null;
+            }
+        }
+
+        return tables;
     }
 
     private static bool Collect(Rel? root, List<TableKey> tables)

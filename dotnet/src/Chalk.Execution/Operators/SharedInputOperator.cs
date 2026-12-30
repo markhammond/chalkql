@@ -84,3 +84,45 @@ internal sealed class SharedInputOperator : OperatorBase
         }
     }
 }
+
+/// <summary>
+/// A statement over several catalogs: each catalog's part read whole, in the order the statement names
+/// them, and then the statement over their rows.
+/// </summary>
+/// <param name="own">The parts no use of the statement built, which this disposes.</param>
+internal sealed class CatalogPartsOperator(
+    OperatorContext context,
+    ArrowSchema schema,
+    IReadOnlyList<ChalkType> columnTypes,
+    IBatchOperator statement,
+    IReadOnlyList<SharedResult> parts,
+    IReadOnlyList<SharedResult> own)
+    : OperatorBase(context, schema, columnTypes, "root")
+{
+    private ColumnarBatch? _output;
+
+    protected override async ValueTask DisposeCoreAsync()
+    {
+        await statement.DisposeAsync().ConfigureAwait(false);
+        foreach (var part in own)
+        {
+            await part.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    protected override async IAsyncEnumerable<ColumnarBatch> RunAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        foreach (var part in parts)
+        {
+            await part.FillAsync(ct).ConfigureAwait(false);
+        }
+
+        _output ??= NewOutput();
+        await foreach (var batch in statement.ExecuteAsync(ct).ConfigureAwait(false))
+        {
+            _output.Adopt(batch);
+            yield return _output;
+        }
+    }
+}

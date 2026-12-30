@@ -149,7 +149,7 @@ public sealed class EntitledEngine
         var extensions = await Engine
             .PlanExtensionsAsync(sql, context, With(options, explain: true), ct)
             .ConfigureAwait(false);
-        return Disclosures.Explanation(Disclosures.Find<Rpc.EntitlementsExplain>(extensions));
+        return Disclosures.Explanation(Disclosures.Find<Rpc.EntitlementsExplain>(extensions), Engine.Catalog);
     }
 
     /// <summary>
@@ -188,7 +188,7 @@ public sealed class EntitledQuery
         _audit = audit;
         Query = prepared;
         _reported = prepared.Extension<Rpc.EntitlementsReport>();
-        Entitlements = Disclosures.Report(prepared);
+        Entitlements = Disclosures.Report(prepared, engine.Engine.Catalog);
 
         // The plan against the report (I-IR-E's last clause, §3.10, D201). The core validated
         // everything its own catalog can answer for before it compiled; this is the clause that

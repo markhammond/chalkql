@@ -42,6 +42,7 @@ internal interface IReadKeeper
 internal sealed class ReadSite
 {
     private int? _hash;
+    private (object Asked, int Hash)? _sent;
 
     public ReadSite(object asks, string sourceId, IReadOnlyList<(string SourceId, string Table)> tables)
     {
@@ -67,10 +68,55 @@ internal sealed class ReadSite
     /// <summary>Takes two sites for one when they ask the same.</summary>
     public static IEqualityComparer<ReadSite> ByWhatIsAsked { get; } = new Asked();
 
+    /// <summary>
+    /// The same, whatever rows the planner expected of either. Those move with a table's numbers, and a
+    /// statement planned again for them may still send the query it did.
+    /// </summary>
+    public static IEqualityComparer<ReadSite> ByWhatIsSent { get; } = new SentAlike();
+
+    /// <summary>What <paramref name="asks"/> asks, without the rows the planner expected of it.</summary>
+    public static object WithoutEstimates(object asks)
+    {
+        if (asks is not RemoteQuery { PushedPlan: not null } query)
+        {
+            return asks;
+        }
+
+        var copy = query.Clone();
+        foreach (var rel in PlanWalker.Rels(copy.PushedPlan))
+        {
+            rel.EstRowCount = 0;
+        }
+
+        return copy;
+    }
+
+    private (object Asked, int Hash) Sent
+    {
+        get
+        {
+            if (_sent is { } sent)
+            {
+                return sent;
+            }
+
+            var asked = WithoutEstimates(Asks);
+            _sent = sent = (asked, asked.GetHashCode());
+            return sent;
+        }
+    }
+
     private sealed class Asked : IEqualityComparer<ReadSite>
     {
         public bool Equals(ReadSite? x, ReadSite? y) => ReferenceEquals(x, y) || (x is not null && y is not null && x.Asks.Equals(y.Asks));
 
         public int GetHashCode(ReadSite site) => site._hash ??= site.Asks.GetHashCode();
+    }
+
+    private sealed class SentAlike : IEqualityComparer<ReadSite>
+    {
+        public bool Equals(ReadSite? x, ReadSite? y) => ReferenceEquals(x, y) || (x is not null && y is not null && x.Sent.Asked.Equals(y.Sent.Asked));
+
+        public int GetHashCode(ReadSite site) => site.Sent.Hash;
     }
 }

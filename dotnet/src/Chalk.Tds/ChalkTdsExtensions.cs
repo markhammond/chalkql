@@ -24,14 +24,14 @@ public static class ChalkTdsExtensions
     public static IServiceCollection AddChalkTds(this IServiceCollection services, ChalkEngine engine, ChalkTdsOptions options)
     {
         ArgumentNullException.ThrowIfNull(engine);
-        return Add(services, options, o => engine.AsDataSource(o));
+        return Add(services, engine, options, o => engine.AsDataSource(o));
     }
 
     /// <summary>Serves <paramref name="entitled"/>'s engine under its access policy, as <paramref name="options"/> say.</summary>
     public static IServiceCollection AddChalkTds(this IServiceCollection services, EntitledEngine entitled, ChalkTdsOptions options)
     {
         ArgumentNullException.ThrowIfNull(entitled);
-        return Add(services, options, o => entitled.AsDataSource(o));
+        return Add(services, entitled.Engine, options, o => entitled.AsDataSource(o));
     }
 
     /// <summary>Hands this Kestrel endpoint's connections to the SQL Server protocol endpoint.</summary>
@@ -42,10 +42,12 @@ public static class ChalkTdsExtensions
         return listen;
     }
 
-    private static IServiceCollection Add(IServiceCollection services, ChalkTdsOptions options, Func<ChalkDataSourceOptions, ChalkDataSource> dataSource)
+    private static IServiceCollection Add(
+        IServiceCollection services, ChalkEngine engine, ChalkTdsOptions options, Func<ChalkDataSourceOptions, ChalkDataSource> dataSource)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(options);
+        RefuseSeveralCatalogs(engine);
         if (!options.Certificate.HasPrivateKey)
         {
             throw new ArgumentException("Certificate has no private key, and the server cannot prove itself without one.", nameof(options));
@@ -74,6 +76,23 @@ public static class ChalkTdsExtensions
             provider));
         services.AddSingleton<TdsConnectionHandler>();
         return services;
+    }
+
+    /// <summary>
+    /// A client of this protocol takes a catalog for a database: it asks for the list of them, connects to one
+    /// and changes to another. The endpoint has one database, so an engine with several catalogs is refused
+    /// here rather than have all of them listed as if they were one.
+    /// </summary>
+    private static void RefuseSeveralCatalogs(ChalkEngine engine)
+    {
+        var catalogs = engine.Catalog.Schemas.Select(schema => schema.Catalog).Distinct(StringComparer.Ordinal).ToList();
+        if (catalogs.Count > 1)
+        {
+            throw new NotSupportedException(
+                "The SQL Server protocol endpoint serves an engine with one catalog, and this one has "
+                + $"{string.Join(", ", catalogs.Select(name => $"'{name}'"))}. Serve an engine made of one of them, or use "
+                + "ChalkQL's own API or ADO.NET for a statement over several.");
+        }
     }
 }
 

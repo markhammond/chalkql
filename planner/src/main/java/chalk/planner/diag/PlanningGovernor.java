@@ -159,6 +159,11 @@ public final class PlanningGovernor implements RelOptListener {
   /** Time spent waiting for a permit so far, not counting a wait still in progress (D242). */
   private volatile long queuedElapsedNanos;
 
+  /** Rule matches and slices of the parts planned before the search this governor is attached to. */
+  private long partEvaluations;
+
+  private long partSlices;
+
   /** The first of the reasons to be decided wins, whether it came from here or from the timer. */
   private final AtomicReference<Termination> termination = new AtomicReference<>();
 
@@ -280,7 +285,7 @@ public final class PlanningGovernor implements RelOptListener {
     lookRequested = false;
     // The first slice: whether or not a scheduler is watching, a planning that never yields still
     // ran in exactly one (D240).
-    slices = 1;
+    slices = 1 + partSlices;
     samples.clear();
     first = null;
     best = null;
@@ -491,6 +496,11 @@ public final class PlanningGovernor implements RelOptListener {
     return List.copyOf(samples);
   }
 
+  /** Whether the call went away, so that no plan is wanted of what is still to be planned. */
+  public boolean cancelled() {
+    return cancelRequested;
+  }
+
   /** Whether this governor is the reason the search stopped. */
   public boolean raised() {
     return termination.get() != null;
@@ -544,6 +554,30 @@ public final class PlanningGovernor implements RelOptListener {
         recordGranted();
         slices++;
       }
+    }
+  }
+
+  /**
+   * The same of the search for one part of a statement that is planned a part at a time. A part is
+   * planned in full, whatever this request's budget, patience or stop: cut short, what its source is
+   * asked would turn on how long the parts before it took. So only a cancelled call ends it, whose
+   * plan nobody will run. It takes its turns with the other plannings as any search does.
+   */
+  private void partAttempted(RuleAttemptedEvent event, CancelFlag part) {
+    if (!event.isBefore()) {
+      return;
+    }
+    if (cancelRequested) {
+      part.requestCancel();
+      return;
+    }
+    boolean look = countMode ? ++partEvaluations % interval == 0 : lookRequested;
+    SliceGate gate = sliceGate;
+    if (look && gate != null) {
+      recordYielding();
+      gate.yield();
+      recordGranted();
+      partSlices++;
     }
   }
 
@@ -655,16 +689,30 @@ public final class PlanningGovernor implements RelOptListener {
    */
   public static final class Slot implements RelOptListener {
     private volatile @Nullable PlanningGovernor target;
+    private volatile @Nullable CancelFlag part;
 
     /** Points this slot at one run's governor, or at nothing for an ungoverned run. */
     public void set(@Nullable PlanningGovernor governor) {
+      this.part = null;
+      this.target = governor;
+    }
+
+    /** The same for the search of one part of the run's statement, which {@code flag} ends. */
+    public void setPart(@Nullable PlanningGovernor governor, CancelFlag flag) {
+      this.part = flag;
       this.target = governor;
     }
 
     @Override
     public void ruleAttempted(RuleAttemptedEvent event) {
       PlanningGovernor governor = target;
-      if (governor != null) {
+      CancelFlag flag = part;
+      if (governor == null) {
+        return;
+      }
+      if (flag != null) {
+        governor.partAttempted(event, flag);
+      } else {
         governor.ruleAttempted(event);
       }
     }

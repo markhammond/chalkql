@@ -205,7 +205,8 @@ public final class PlannerPipeline implements AutoCloseable {
       long convertMicros,
       long optimizeMicros,
       PlanningState planningState,
-      TotalOrdering.@Nullable Assessment totalOrdering) {}
+      TotalOrdering.@Nullable Assessment totalOrdering,
+      List<chalk.planner.plan.rel.ChalkCatalogPart> catalogParts) {}
 
   /**
    * How this run's optimiser ended, and what the governor saw while it ran (D237).
@@ -683,7 +684,20 @@ public final class PlannerPipeline implements AutoCloseable {
       org.apache.calcite.rel.metadata.RelMetadataProvider metadataProvider,
       long parseMicros,
       long validateMicros,
-      long convertMicros) {}
+      long convertMicros,
+      String sql,
+      java.util.List<chalk.ir.v1.Type> declaredParameterTypes,
+      java.util.List<Integer> parameterSameAs,
+      java.util.Set<String> catalogs) {
+
+    /** Puts the cluster back as conversion left it, whatever was planned on it since. */
+    void start() {
+      if (metadataProvider != null) {
+        root.rel.getCluster().setMetadataProvider(metadataProvider);
+        root.rel.getCluster().invalidateMetadataQuery();
+      }
+    }
+  }
 
   /** Says which database a statement in SQL Server's SQL may write before a schema; empty for none. */
   public void statementDatabase(String name) {
@@ -867,7 +881,16 @@ public final class PlannerPipeline implements AutoCloseable {
         root.rel.getCluster().getMetadataProvider(),
         micros(t0, t1),
         micros(t1, t2),
-        micros(t2, t3));
+        micros(t2, t3),
+        sql,
+        declaredParameterTypes,
+        parameterSameAs,
+        catalog.catalogNames().isEmpty()
+            ? java.util.Set.of()
+            : StatementForm.catalogsNamed(
+                validated,
+                java.util.Objects.requireNonNull(planner.validator()),
+                root.rel));
   }
 
   /**
@@ -981,10 +1004,7 @@ public final class PlannerPipeline implements AutoCloseable {
       throws RelConversionException {
     this.governor = governor;
     long t3start = System.nanoTime();
-    if (front.metadataProvider() != null) {
-      front.root().rel.getCluster().setMetadataProvider(front.metadataProvider());
-      front.root().rel.getCluster().invalidateMetadataQuery();
-    }
+    front.start();
     SqlNode validated = front.validated();
     RelRoot root = front.root();
     RelDataType parameterRowType = front.parameterRowType();
@@ -1026,14 +1046,7 @@ public final class PlannerPipeline implements AutoCloseable {
                 + " execution.");
       }
       stages.add(STAGE_ENTITLEMENTS);
-      chalk.planner.entitlement.EntitlementPass.Result rewritten =
-          chalk.planner.entitlement.EntitlementPass.apply(
-              logical,
-              descriptorConverter(logical, context),
-              context,
-              policyOptions,
-              catalog.descriptor().getAssociationsList(),
-              rexExecutor());
+      chalk.planner.entitlement.EntitlementPass.Result rewritten = policyStep(logical, context);
       logical = rewritten.rel();
       entitledLeaves = rewritten.leaves();
       explained = rewritten.explained();
@@ -1058,6 +1071,28 @@ public final class PlannerPipeline implements AutoCloseable {
     // The statement's identity, before any rule (D342): the rules below read statistics in two
     // places, and this must not move with them.
     long logicalDigest = LogicalDigest.of(logical, context);
+
+    // A statement over several catalogs is planned a catalog at a time. What ran above judged it as
+    // one catalog's, so it is refused for whatever that would refuse; its plan is made below. How
+    // many it is over is read from its words: the tree above may read none of a table because of what
+    // is known of a column, and that may not decide whether another catalog is asked.
+    CatalogParts parts = null;
+    PlannerPipeline search = this;
+    if (front.catalogs().size() > 1) {
+      parts = CatalogParts.of(this, front, context, flow);
+      search = parts.pipeline();
+      root = parts.root();
+      logical = AnyValues.rewrite(parts.rest());
+      if (parts.policy() != null) {
+        flow = parts.policy().disclosures();
+        explained = parts.policy().explained();
+        entitledLeaves = parts.policy().leaves();
+        siblings = parts.policy().siblings();
+        rowPredicates = parts.policy().rowPredicates();
+        throughJoins = parts.policy().throughJoins();
+        refusalModel = new RefusalModel(root.fields, logical, flow);
+      }
+    }
 
     // Which of this request's parameters were planned against a value the caller expected (D284).
     // The ordinals and nothing else: a hint's value never reaches a stage list, a log line, an
@@ -1121,6 +1156,7 @@ public final class PlannerPipeline implements AutoCloseable {
               logical,
               requiredCollation(root, logical),
               keyedResult,
+              parts == null ? List.of() : parts.open(),
               logical.getCluster().getMetadataQuery());
       if (totalOrdering == TotalOrdering.Policy.REQUIRE && !ordering.total()) {
         throw new TotalOrdering.NotTotallyOrderedException(ordering);
@@ -1138,23 +1174,21 @@ public final class PlannerPipeline implements AutoCloseable {
       // because it changes which alternatives are explored and therefore the golden plans.
       volcano.setTopDownOpt(true);
     }
-    if (includePlanText && !ruleTraceInstalled) {
+    if (includePlanText && !search.ruleTraceInstalled) {
       // Once per pipeline, whatever it is re-entered with: the planner's listener is a multicast and
-      // a second registration would count every rule twice (D233).
-      optPlanner.addListener(ruleTrace);
-      ruleTraceInstalled = true;
+      // a second registration would count every rule twice (D233). It is the searching pipeline's: a
+      // statement over several catalogs is searched by a pipeline of this run's own.
+      optPlanner.addListener(search.ruleTrace);
+      search.ruleTraceInstalled = true;
     }
-    ruleTrace.reset();
+    search.ruleTrace.reset();
 
     // The governor, on the same terms and for the same reason (D235). The *slot* is registered once
     // and points at this run's governor; `attach` is what clears the previous run's cancel flag,
     // counts and samples.
-    governorSlot.set(governor);
+    search.governorSlot.set(governor);
     if (governor != null) {
-      if (!governorInstalled) {
-        optPlanner.addListener(governorSlot);
-        governorInstalled = true;
-      }
+      search.installGovernor(optPlanner);
       if (optPlanner instanceof VolcanoPlanner volcano) {
         governor.attach(volcano, cancelFlag);
       }
@@ -1176,7 +1210,7 @@ public final class PlannerPipeline implements AutoCloseable {
             .simplify();
     RelNode optimised;
     try {
-      optimised = planner.transform(programFor(logical), required, logical);
+      optimised = search.planner.transform(programFor(logical), required, logical);
     } catch (RelOptPlanner.CannotPlanException cannotPlan) {
       // The flag was raised before the root held anything to build from, so there is no plan and
       // saying "not enough rules" would be a lie (D235). Everything else this can mean — a query
@@ -1203,6 +1237,11 @@ public final class PlannerPipeline implements AutoCloseable {
       AsOfSeeks.Result seeks = AsOfSeeks.reprice(optimised);
       optimised = seeks.plan();
       seeksAfterSearch = seeks.swapped();
+    }
+
+    if (parts != null) {
+      optimised = parts.graft(optimised);
+      checkAlone(parts.plans(), rowPredicates, throughJoins);
     }
 
     // What the caller is told (§3.12), computed on the optimised tree before the root projection,
@@ -1277,20 +1316,24 @@ public final class PlannerPipeline implements AutoCloseable {
       stages.add(STAGE_ASOF_SEEKS + " " + seeksAfterSearch);
     }
     stages.add(STAGE_ROOT_PROJECT);
+    if (parts != null) {
+      // The plan is out of it, and it is the largest thing the plan's cluster holds.
+      optPlanner.clear();
+    }
     return new Result(
         physical,
         parameterRowType,
         logicalDigest,
         logicalText,
         includePlanText ? explainWithCost(physical, redactor) : "",
-        ruleTrace.rulesFired(),
+        search.ruleTrace.rulesFired(),
         ImmutableList.copyOf(stages),
         entitledLeaves,
         explained,
         disclosures,
         pushed,
-        chalk.planner.entitlement.DisclosureReport.requiredRelations(physical),
-        chalk.planner.entitlement.DisclosureReport.requiredScalars(physical),
+        required(physical, parts, chalk.planner.entitlement.DisclosureReport::requiredRelations),
+        required(physical, parts, chalk.planner.entitlement.DisclosureReport::requiredScalars),
         omitDegraded,
         // What *this* request spent. A narrowing that started from a retained tree did not parse,
         // validate or convert anything, and saying so is the point of measuring at all (D233); what
@@ -1300,7 +1343,265 @@ public final class PlannerPipeline implements AutoCloseable {
         (narrowedFrom == null ? front.convertMicros() : 0L) + passMicros,
         micros(t3, t4),
         state,
-        ordering);
+        ordering,
+        parts == null
+            ? ImmutableList.of()
+            : parts.plans().stream()
+                .map(FilteredArguments::guard)
+                .map(chalk.planner.plan.rel.ChalkCatalogPart.class::cast)
+                .toList());
+  }
+
+  /** The names a plan binds, its catalogs' parts included, which run whether it reads them or not. */
+  private static List<String> required(
+      RelNode physical,
+      @Nullable CatalogParts parts,
+      java.util.function.Function<RelNode, List<String>> names) {
+    if (parts == null) {
+      return names.apply(physical);
+    }
+    java.util.Set<String> all = new java.util.LinkedHashSet<>(names.apply(physical));
+    parts.plans().forEach(part -> all.addAll(names.apply(part)));
+    return List.copyOf(all);
+  }
+
+  // ------------------------------------------------------------------ a statement over catalogs
+
+  /**
+   * This request over bare tables, for {@link CatalogParts}: a planner of its own whose statement
+   * knows only names and types, sharing this one's rules, hints and cancel flag. The policy step and
+   * the tables a part is dressed in are the real ones.
+   */
+  PlannerPipeline overBareTables() {
+    PlannerPipeline bare =
+        new PlannerPipeline(
+            new ChalkPlanner(
+                config(
+                    catalog,
+                    policy,
+                    conformance,
+                    dialect,
+                    libraries,
+                    true,
+                    joinPolicy,
+                    catalog.bareSchema(),
+                    cancelFlag,
+                    parameterHints),
+                SqlConfigs.parser(conformance)),
+            policy,
+            volcanoRules,
+            catalog,
+            conformance,
+            dialect,
+            libraries,
+            joinPolicy,
+            context,
+            defaultSchema,
+            declaredSchema,
+            policyOptions,
+            cancelFlag,
+            parameterHints);
+    bare.statementDatabase(statementDatabase);
+    bare.totalOrdering(totalOrdering);
+    return bare;
+  }
+
+  private void installGovernor(RelOptPlanner optPlanner) {
+    if (!governorInstalled) {
+      optPlanner.addListener(governorSlot);
+      governorInstalled = true;
+    }
+  }
+
+  /** What may end this run early, for {@link CatalogParts}. */
+  chalk.planner.diag.@Nullable PlanningGovernor governor() {
+    return governor;
+  }
+
+  /** {@code cut} over the real tables of {@code catalogs}. */
+  RelNode dressed(RelNode cut, java.util.Set<String> catalogs) {
+    org.apache.calcite.schema.SchemaPlus root = defaultSchema;
+    while (root.getParentSchema() != null) {
+      root = root.getParentSchema();
+    }
+    return Dressing.of(
+        cut,
+        new org.apache.calcite.prepare.CalciteCatalogReader(
+            org.apache.calcite.jdbc.CalciteSchema.from(root),
+            org.apache.calcite.jdbc.CalciteSchema.from(defaultSchema).path(null),
+            cut.getCluster().getTypeFactory(),
+            SqlConfigs.connectionConfig()),
+        catalogs);
+  }
+
+  /** The policy step over {@code logical}, or null where no table of any catalog has a policy. */
+  chalk.planner.entitlement.EntitlementPass.@Nullable Result policyStep(
+      RelNode logical, chalk.planner.entitlement.BoundContext context) {
+    if (!catalog.hasEntitlements()) {
+      return null;
+    }
+    return chalk.planner.entitlement.EntitlementPass.apply(
+        logical,
+        scopes(logical, context),
+        policyOptions,
+        catalog.descriptor().getAssociationsList(),
+        rexExecutor());
+  }
+
+  private chalk.planner.entitlement.EntitlementPass.Scopes scopes(
+      RelNode logical, chalk.planner.entitlement.BoundContext context) {
+    if (catalog.catalogNames().isEmpty()) {
+      return chalk.planner.entitlement.EntitlementPass.Scopes.of(
+          descriptorConverter(logical, context), context);
+    }
+    java.util.Map<String, chalk.planner.entitlement.EntitlementPass.Scopes> byCatalog =
+        new java.util.HashMap<>();
+    List<String> names = catalog.catalogNames();
+    for (int i = 0; i < names.size(); i++) {
+      chalk.planner.entitlement.BoundContext own =
+          context.ofCatalog(names.get(i), i, catalog.contextNames(names.get(i)));
+      byCatalog.put(
+          names.get(i),
+          chalk.planner.entitlement.EntitlementPass.Scopes.of(
+              descriptorConverter(logical, own), own));
+    }
+    return new chalk.planner.entitlement.EntitlementPass.Scopes() {
+      @Override
+      public chalk.planner.entitlement.DescriptorConverter converter(
+          chalk.planner.catalog.ChalkTable table) {
+        return byCatalog.get(table.catalogName()).converter(table);
+      }
+
+      @Override
+      public chalk.planner.entitlement.BoundContext context(
+          chalk.planner.catalog.ChalkTable table) {
+        return byCatalog.get(table.catalogName()).context(table);
+      }
+    };
+  }
+
+  /** That every value a native query reads is bound, as is checked of a statement over one catalog. */
+  void checkNativeQueries(RelNode logical, chalk.planner.entitlement.BoundContext context) {
+    if (catalog.hasNativeQueryValues()) {
+      NativeQueryCalls.check(logical, context);
+    }
+  }
+
+  /**
+   * One catalog's part, optimised by itself, and in full whatever may end this run early: only a call
+   * that went away ends it ({@link chalk.planner.diag.PlanningGovernor.Slot#setPart}).
+   *
+   * @param open is given what the part leaves open of the rows it answers with, where that was asked
+   */
+  RelNode planPart(
+      RelNode part,
+      chalk.planner.diag.@Nullable PlanningGovernor governor,
+      List<TotalOrdering.Reason> open)
+      throws RelConversionException {
+    RelNode logical = AnyValues.rewrite(part);
+    try {
+      logical = hep(logical);
+    } catch (AssertionError e) {
+      throw decorrelationFailure(e);
+    } catch (RuntimeException e) {
+      if (thrownByDecorrelator(e)) {
+        throw decorrelatorFault(e);
+      }
+      throw e;
+    }
+    WindowSupport.check(logical);
+    CorrelateSupport.check(logical);
+    RelOptCluster cluster = logical.getCluster();
+    cluster.setMetadataProvider(ChalkRelMetadata.SOURCE);
+    cluster.invalidateMetadataQuery();
+    if (totalOrdering != TotalOrdering.Policy.OFF) {
+      // Here and not over the whole statement, where a part is rows of no known origin.
+      logical = TotalOrdering.stabilise(logical, cluster.getMetadataQuery());
+      cluster.invalidateMetadataQuery();
+      open.addAll(TotalOrdering.openRows(logical, cluster.getMetadataQuery()));
+    }
+    if (cluster.getPlanner() instanceof VolcanoPlanner volcano) {
+      volcano.setTopDownOpt(true);
+    }
+    // A run of a kept pipeline that was ended early leaves the flag up, and this one starts here.
+    cancelFlag.clearCancel();
+    governorSlot.setPart(governor, cancelFlag);
+    if (governor != null) {
+      installGovernor(cluster.getPlanner());
+    }
+    RelNode optimised;
+    try {
+      optimised =
+          planner.transform(
+              programFor(logical),
+              cluster.traitSet().replace(ChalkConvention.LOCAL).simplify(),
+              logical);
+    } catch (RelOptPlanner.CannotPlanException cannotPlan) {
+      if (governor != null && governor.cancelled()) {
+        throw new PlanningAbortedException(governor, cannotPlan);
+      }
+      throw cannotPlan;
+    }
+    if (governor != null && governor.cancelled()) {
+      throw new PlanningAbortedException(governor, null);
+    }
+    return policy.allowsIndexLookup() ? AsOfSeeks.reprice(optimised).plan() : optimised;
+  }
+
+  /** {@code logical} without its sub-queries and without the columns nothing in it reads. */
+  static RelNode trimmed(RelNode logical) {
+    RelNode reduced =
+        rewrite(
+            logical,
+            ImmutableList.of(
+                chalk.planner.plan.rules.OneValueSubQueryRule.FILTER,
+                chalk.planner.plan.rules.OneValueSubQueryRule.PROJECT,
+                chalk.planner.plan.rules.OneValueSubQueryRule.JOIN));
+    RelBuilder relBuilder = RelFactories.LOGICAL_BUILDER.create(reduced.getCluster(), null);
+    if (hasCorrelation(reduced)) {
+      reduced = ConstantKeyAggregates.rewrite(reduced, relBuilder);
+      reduced = RelDecorrelator.decorrelateQuery(reduced, relBuilder);
+    }
+    reduced =
+        rewrite(
+            reduced,
+            ImmutableList.of(
+                org.apache.calcite.rel.rules.CoreRules.MARK_TO_SEMI_OR_ANTI_JOIN_RULE,
+                org.apache.calcite.rel.rules.CoreRules.FILTER_MERGE,
+                org.apache.calcite.rel.rules.CoreRules.FILTER_PROJECT_TRANSPOSE,
+                org.apache.calcite.rel.rules.CoreRules.PROJECT_MERGE,
+                org.apache.calcite.rel.rules.CoreRules.PROJECT_REMOVE));
+    return new ChalkFieldTrimmer(relBuilder).trim(reduced);
+  }
+
+  /**
+   * What is checked of a whole plan, of each catalog's part by itself: it is asked whether or not the
+   * rest still reads it, so nothing the rest dropped goes unchecked.
+   */
+  private void checkAlone(
+      List<chalk.planner.plan.rel.ChalkCatalogPart> parts,
+      java.util.Map<String, RexNode> rowPredicates,
+      List<chalk.planner.entitlement.TaintCheck.ThroughEvidence> throughJoins) {
+    for (chalk.planner.plan.rel.ChalkCatalogPart part : parts) {
+      part.getCluster().invalidateMetadataQuery();
+      chalk.planner.entitlement.TaintCheck.part(
+          part,
+          rowPredicates,
+          throughJoins,
+          part.getCluster().getMetadataQuery(),
+          part.getCluster().getRexBuilder(),
+          rexExecutor());
+      CrossSourceSupport.check(part, joinPolicy);
+      chalk.planner.entitlement.PushdownRequired.check(
+          part,
+          rowPredicates,
+          throughJoins,
+          chalk.planner.entitlement.DisclosureReport.pushedRowPredicates(
+              part, rowPredicates, throughJoins),
+          this::gateFor,
+          new chalk.planner.entitlement.PushdownRequired.Exchanges(
+              joinPolicy, this::sourceOfSchema));
+    }
   }
 
   /** What the governor saw, or {@link PlanningState#UNGOVERNED} for a run that had none. */
@@ -1345,7 +1646,7 @@ public final class PlannerPipeline implements AutoCloseable {
     private final transient PlanningState state;
 
     PlanningAbortedException(
-        chalk.planner.diag.PlanningGovernor governor, Throwable cause) {
+        chalk.planner.diag.PlanningGovernor governor, @Nullable Throwable cause) {
       super(
           "planning was ended before the optimiser had a complete plan ("
               + String.valueOf(governor.termination())

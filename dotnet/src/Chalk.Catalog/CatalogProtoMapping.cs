@@ -151,7 +151,7 @@ internal static class CatalogProtoMapping
             DialectProfile = ToProto(schema.DialectProfile),
             CostProfile = ToProto(schema.CostProfile),
             TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-            Zone = schema.Zone ?? string.Empty,
+            Catalog = schema.Catalog ?? string.Empty,
         };
         message.Tables.AddRange(schema.Tables.Select(ToProto));
         message.Functions.AddRange(schema.Functions.Select(ToProto));
@@ -375,7 +375,7 @@ internal static class CatalogProtoMapping
             : FromProto(message.DialectProfile),
         CostProfile = FromProto(message.CostProfile),
         TrustSourceRowLevelSecurity = message.TrustSourceRowLevelSecurity,
-        Zone = message.Zone,
+        Catalog = message.Catalog,
         Tables = message.Tables.Select(FromProto).ToArray(),
         Functions = message.Functions.Select(FromProto).ToArray(),
     };
