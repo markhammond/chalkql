@@ -91,6 +91,9 @@ final class WrittenOutConvertlets {
         || operator.getKind() == SqlKind.TIMESTAMP_ADD) {
       return WrittenOutConvertlets::moved;
     }
+    if ((operator.getKind() == SqlKind.LAG || operator.getKind() == SqlKind.LEAD) && call.operandCount() == 3) {
+      return WrittenOutConvertlets::withDefault;
+    }
     return operator == ChalkOperatorTable.TRUNC
             || operator == SqlStdOperatorTable.ROUND
             || operator == SqlStdOperatorTable.TRUNCATE
@@ -152,6 +155,24 @@ final class WrittenOutConvertlets {
     return from == sum.getOperands().get(0) && type.equals(sum.getType())
         ? sum
         : rex.makeCall(type, sum.getOperator(), List.of(from, by));
+  }
+
+  /**
+   * {@code LAG(x, 1, 0)} and {@code LEAD}, over {@code x} in the type it shares with the default, which is
+   * the type of the answer. The executor copies {@code x} as it is.
+   */
+  private static RexNode withDefault(SqlRexContext cx, SqlCall call) {
+    RexNode made = StandardConvertletTable.INSTANCE.get(call).convertCall(cx, call);
+    RelDataType of = made instanceof RexCall read ? read.getOperands().get(0).getType() : made.getType();
+    if (SqlTypeUtil.isCharacter(of) || SqlTypeUtil.equalSansNullability(cx.getTypeFactory(), of, made.getType())) {
+      return made;
+    }
+    List<RexNode> operands = new java.util.ArrayList<>(((RexCall) made).getOperands());
+    RexBuilder rex = cx.getRexBuilder();
+    operands.set(
+        0,
+        rex.makeCast(rex.getTypeFactory().createTypeWithNullability(made.getType(), of.isNullable()), operands.get(0)));
+    return rex.makeCall(made.getType(), ((RexCall) made).getOperator(), operands);
   }
 
   private static RexNode power(SqlRexContext cx, SqlCall call) {
