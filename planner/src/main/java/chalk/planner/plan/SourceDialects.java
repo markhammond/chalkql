@@ -798,10 +798,10 @@ public final class SourceDialects {
   }
 
   /**
-   * Whether a time of day is kept as the text it came in, as SQLite's is: compared there, {@code
-   * '09:04:07'} is not {@code '09:04:07.000000'}, so what reads a time stays with Chalk.
+   * Whether a time, or a date and a time, is kept as the text it came in, as SQLite's are: compared there,
+   * {@code '09:04:07'} is not {@code '09:04:07.000000'}, so what reads one stays with Chalk.
    */
-  static boolean keepsATimeAsWritten(SqlDialect dialect) {
+  static boolean keepsTimesAsWritten(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Sqlite;
   }
 

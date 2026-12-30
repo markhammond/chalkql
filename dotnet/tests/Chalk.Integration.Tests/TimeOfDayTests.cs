@@ -133,4 +133,41 @@ public sealed class TimeOfDayTests(SharedSidecar sidecar, SharedPostgres postgre
         Task Expect(string sql, string answer, params object?[] values) =>
             TablePlaces.ExpectAsync(engine, wrong, sql, answer, values);
     }
+
+    /// <summary>
+    /// So is a date and a time, whatever digits its column declares. With three or fewer, a statement's own was sent
+    /// with as many as it wrote, and the same moment kept with more or fewer was not equal to it.
+    /// </summary>
+    [Theory]
+    [InlineData("TIMESTAMP(3)")]
+    [InlineData("TIMESTAMP(0)")]
+    [InlineData("TIMESTAMP(6)")]
+    public async Task A_timestamp_kept_as_text_is_found_however_many_digits_it_has(string declared)
+    {
+        var rings =
+            $"CREATE TABLE rings(id INTEGER NOT NULL, rung {declared} NOT NULL); INSERT INTO rings VALUES "
+            + "(1, '2024-03-31 09:04:07'), (2, '2024-03-31 09:04:07.000'), (3, '2024-03-31 09:04:08'), (4, '2024-03-31 09:04:08.000000')";
+        await using var engine = await _places.EngineAsync("sqlite", "rings", Array.Empty<Shift>(), rings);
+        var wrong = new List<string>();
+        const string Seven = "TIMESTAMP '2024-03-31 09:04:07'", Eight = "TIMESTAMP '2024-03-31 09:04:08'";
+
+        await Expect($"SELECT id FROM rings WHERE rung = {Seven} ORDER BY id", "1 2");
+        await Expect("SELECT id FROM rings WHERE rung = @at ORDER BY id", "1 2", new DateTime(2024, 3, 31, 9, 4, 7));
+        await Expect($"SELECT id FROM rings WHERE rung <> {Seven} ORDER BY id", "3 4");
+        await Expect($"SELECT id FROM rings WHERE rung > {Seven} ORDER BY id", "3 4");
+        await Expect($"SELECT id FROM rings WHERE rung <= {Seven} ORDER BY id", "1 2");
+        await Expect($"SELECT id FROM rings WHERE rung IN ({Seven}, {Eight}) ORDER BY id", "1 2 3 4");
+        await Expect($"SELECT id FROM rings WHERE rung BETWEEN {Eight} AND {Eight} ORDER BY id", "3 4");
+        await Expect($"SELECT CASE WHEN rung = {Seven} THEN 1 ELSE 0 END FROM rings ORDER BY id", "1 1 0 0");
+        await Expect($"SELECT COUNT(*) FILTER (WHERE rung = {Seven}) FROM rings", "2");
+        await Expect("SELECT a.id FROM rings AS a JOIN rings AS b ON a.rung = b.rung WHERE b.id = 1 ORDER BY a.id", "1 2");
+        await Expect("SELECT COUNT(*) FROM rings GROUP BY rung ORDER BY rung", "2 2");
+        await Expect("SELECT COUNT(DISTINCT rung) FROM rings", "2");
+        await Expect("SELECT id FROM rings WHERE rung = (SELECT MIN(rung) FROM rings) ORDER BY id", "1 2");
+        await Expect("SELECT id FROM rings ORDER BY rung DESC, id", "3 4 1 2");
+
+        TablePlaces.AssertNone(wrong);
+        Task Expect(string sql, string answer, params object?[] values) =>
+            TablePlaces.ExpectAsync(engine, wrong, sql, answer, values);
+    }
 }
