@@ -50,9 +50,11 @@ empty.
 SQLSTATE `42710` (duplicate object).
 
 Two schemas, tables, columns, functions, parameters, indexes, foreign keys or fields share a
-name where names must be unique. Names of schemas and fields match ignoring case.
+name where names must be unique. Names of schemas, tables, columns and fields match ignoring case, so
+discovery refuses a database's two tables `"Emp"` and `emp`.
 
-**What to do:** Rename one of them.
+**What to do:** Rename one of them. Give one of two discovered tables another name with
+`AddTable(name, remoteName)`.
 
 ### UnknownName
 
