@@ -581,7 +581,10 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
         return super.validate(statement);
       }
 
-      /** Calcite lets a list of {@code DISTINCT} values be ordered by anything. */
+      /**
+       * Calcite lets a list of {@code DISTINCT} values be ordered by anything, and hands on a {@code
+       * WITHIN DISTINCT} that nothing here follows.
+       */
       @Override
       public void validateAggregateParams(
           org.apache.calcite.sql.SqlCall aggregate,
@@ -590,6 +593,13 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
           org.apache.calcite.sql.@Nullable SqlNodeList order,
           org.apache.calcite.sql.validate.SqlValidatorScope scope) {
         super.validateAggregateParams(aggregate, filter, distinct, order, scope);
+        if (distinct != null) {
+          throw new chalk.planner.UnsupportedFeatureException(
+              chalk.planner.ErrorCode.UNSUPPORTED_SQL,
+              "WITHIN DISTINCT",
+              "Every row would be counted. Keep one row for each key in a sub-query with GROUP BY, "
+                  + "and aggregate that.");
+        }
         ListOrders.refuseAnotherColumn(aggregate, order, node -> expand(node, scope));
       }
 

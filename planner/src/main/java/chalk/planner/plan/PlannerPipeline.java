@@ -1396,10 +1396,21 @@ public final class PlannerPipeline implements AutoCloseable {
     } catch (AssertionError e) {
       throw decorrelationFailure(e);
     } catch (RuntimeException e) {
-      throw outerAggregate(e).orElseThrow(() -> e);
+      throw refusalWithin(e).or(() -> outerAggregate(e)).orElseThrow(() -> e);
     }
     // Before the policy step and the writing of a source's SQL, neither of which knows a NULL type.
     return converted.withRel(UntypedNulls.type(converted.rel));
+  }
+
+  /** A refusal of ours, which the converter wraps in an error of its own where the call is within another. */
+  private static java.util.Optional<chalk.planner.UnsupportedFeatureException> refusalWithin(
+      RuntimeException failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof chalk.planner.UnsupportedFeatureException refusal) {
+        return java.util.Optional.of(refusal);
+      }
+    }
+    return java.util.Optional.empty();
   }
 
   /**

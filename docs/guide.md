@@ -3245,6 +3245,9 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
 part of one is refused.
 
+A `CAST` with a `FORMAT`, such as `CAST(x AS DATE FORMAT 'YYYY-DD-MM')`, is taken over a constant only.
+Over a column it is refused.
+
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
@@ -3509,6 +3512,9 @@ mean:
 
 With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
 your own.
+
+Spark's `ADD_MONTHS`, and Spark's and Hive's `DATE_ADD` and `DATE_SUB`, take a whole number, of months or
+of days. An interval is refused there: write `d + INTERVAL '2' MONTH`.
 
 ### `Babel` also changes the parser
 

@@ -59,7 +59,8 @@ number: `1e5`, `6.023E-23` and `1.23e-4` are doubles. A number written without o
 `0.000123` is a `DECIMAL(7, 6)`, `123.45` a `DECIMAL(5, 2)`, and a whole number an `INTEGER`,
 or a `BIGINT` where it needs one. Calcite's
 [SQL reference](https://calcite.apache.org/docs/reference.html#scalar-types) gives the same
-examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`.
+examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`. A number's
+digits are written together: `1_000` is refused.
 
 To have a DECIMAL where you would write an exponent, use one of:
 
