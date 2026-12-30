@@ -574,7 +574,7 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
 
       @Override
       public SqlNode validate(SqlNode written) {
-        SqlNode statement = ListOrders.withCommas(written);
+        SqlNode statement = LibraryForms.writtenOut(written);
         ListOrders.writeOut(statement);
         ChalkOperatorTable.asOwn(statement);
         inText.read(statement);
