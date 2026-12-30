@@ -2,7 +2,7 @@ using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
 
-/// <summary>What a window function may be given: a default of another type.</summary>
+/// <summary>What a window function may be given: a default of another type, and no <c>FILTER</c>.</summary>
 [Collection(SidecarCollection.Name)]
 public sealed class WindowCallTests(SharedSidecar sidecar, SharedPostgres postgres) : IAsyncLifetime
 {
@@ -49,5 +49,30 @@ public sealed class WindowCallTests(SharedSidecar sidecar, SharedPostgres postgr
 
         TablePlaces.AssertNone(wrong);
         Task Expect(string sql, string answer) => TablePlaces.ExpectAsync(engine, wrong, sql, answer);
+    }
+
+    /// <summary>
+    /// <c>FILTER</c> chooses an aggregate's rows. On a function that reads one row of its window, it is refused by name,
+    /// as PostgreSQL refuses it. It was an internal error.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TablePlaces.All), MemberType = typeof(TablePlaces))]
+    public async Task FILTER_on_a_window_function_is_refused_by_name(string place)
+    {
+        await using var engine = await _places.EngineAsync(place, "lots", Lots, Table);
+
+        foreach (var (name, call) in new[]
+        {
+            ("FIRST_VALUE", "FIRST_VALUE(qty)"), ("LAST_VALUE", "LAST_VALUE(qty)"), ("NTH_VALUE", "NTH_VALUE(qty, 1)"),
+            ("LAG", "LAG(qty)"), ("LEAD", "LEAD(qty)"), ("ROW_NUMBER", "ROW_NUMBER()"), ("RANK", "RANK()"),
+        })
+        {
+            var said = await TablePlaces.AnswerAsync(engine, $"SELECT {call} FILTER (WHERE id > 1) OVER (ORDER BY id) FROM lots");
+            Assert.Contains($"FILTER on {name} is not supported", said, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(
+            "null 32767 65534 65535",
+            await TablePlaces.AnswerAsync(engine, "SELECT SUM(qty) FILTER (WHERE id > 1) OVER (ORDER BY id) FROM lots ORDER BY id"));
     }
 }
