@@ -788,6 +788,31 @@ class GeneratedSqlTest {
         .contains("ORDER BY \"c_name\" DESC NULLS FIRST");
   }
 
+  /**
+   * An {@code ORDER BY} finds a new column before the table's own, so a key that a new column has the
+   * name of, in any case, is written with its table. One that it does not is written as before.
+   * Calcite writes a position instead for a dialect it knows to do so, which MySQL's is.
+   */
+  @Test
+  void a_sort_key_that_a_new_column_hides_is_written_with_its_table() {
+    String of = "SELECT c_nationkey AS c_acctbal, c_acctbal AS k FROM db.customer AS c ";
+    for (DialectProfile profile :
+        List.of(
+            TestCatalogs.duckDbProfile(),
+            TestCatalogs.sqliteProfile(),
+            TestCatalogs.postgresProfile())) {
+      assertThat(inDialect(profile, of + "ORDER BY c.c_acctbal"))
+          .contains("ORDER BY \"customer\".\"c_acctbal\"");
+      assertThat(inDialect(profile, of.replace("AS c_acctbal,", "AS C_ACCTBAL,") + "ORDER BY c.c_acctbal"))
+          .contains("ORDER BY \"customer\".\"c_acctbal\"");
+      assertThat(inDialect(profile, of.replace("AS c_acctbal,", "AS n,") + "ORDER BY c.c_acctbal"))
+          .doesNotContain("\"customer\".\"c_acctbal\"");
+      assertThat(inDialect(profile, "SELECT c_acctbal FROM db.customer ORDER BY c_acctbal"))
+          .doesNotContain("\"customer\".\"c_acctbal\"");
+    }
+    assertThat(inDialect(mysqlProfile(), of + "ORDER BY c.c_acctbal")).contains("ORDER BY 2");
+  }
+
   @Test
   void an_integer_divide_is_duckdbs_own_operator_and_every_other_dialect_keeps_the_slash() {
     String integers = "SELECT volume / 3 AS q FROM db.bars WHERE volume / 3 = 2";
