@@ -2620,7 +2620,6 @@ public sealed partial class ChalkEngine : IAsyncDisposable
                 Tables = tables,
                 Functions = schema.Functions,
                 TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-                Zone = schema.Zone,
                 Catalog = schema.Catalog,
             });
         }

@@ -85,7 +85,7 @@ internal sealed class CatalogChange
         nameof(SchemaDescriptor.Dialect), nameof(SchemaDescriptor.Capabilities),
         nameof(SchemaDescriptor.DialectProfile), nameof(SchemaDescriptor.CostProfile),
         nameof(SchemaDescriptor.Tables), nameof(SchemaDescriptor.Functions),
-        nameof(SchemaDescriptor.TrustSourceRowLevelSecurity), nameof(SchemaDescriptor.Zone),
+        nameof(SchemaDescriptor.TrustSourceRowLevelSecurity),
         nameof(SchemaDescriptor.Catalog),
     ];
 
@@ -170,7 +170,6 @@ internal sealed class CatalogChange
         && ReferenceEquals(was.CostProfile, now.CostProfile)
         && ReferenceEquals(was.Functions, now.Functions)
         && was.TrustSourceRowLevelSecurity == now.TrustSourceRowLevelSecurity
-        && string.Equals(was.Zone, now.Zone, StringComparison.Ordinal)
         && string.Equals(was.Catalog, now.Catalog, StringComparison.Ordinal)
         && was.Tables.Count == now.Tables.Count;
 

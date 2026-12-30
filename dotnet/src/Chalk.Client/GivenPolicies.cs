@@ -89,7 +89,6 @@ internal sealed class GivenPolicies(IReadOnlyDictionary<TableKey, TableEntitleme
         Tables = tables,
         Functions = schema.Functions,
         TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-        Zone = schema.Zone,
         Catalog = schema.Catalog,
     };
 }

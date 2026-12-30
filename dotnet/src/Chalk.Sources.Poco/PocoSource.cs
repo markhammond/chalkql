@@ -21,7 +21,6 @@ public sealed class PocoSource
         IDeferredStatisticsSource, ITrackedSource, IColumnarSeekSource
 {
     private readonly PocoTableRuntime[] _tables;
-    private readonly string _zone;
     private readonly FunctionDescriptor[] _functions;
 
     /// <summary>One refresh of this source at a time; snapshots are built one table after another.</summary>
@@ -49,10 +48,8 @@ public sealed class PocoSource
         string schemaName,
         PocoTableRuntime[] tables,
         FunctionDescriptor[] functions,
-        IReadOnlyDictionary<string, PocoTableBinding>? bindings,
-        string zone = "")
+        IReadOnlyDictionary<string, PocoTableBinding>? bindings)
     {
-        _zone = zone;
         _runtime = new(sharing);
         SourceId = sourceId;
         SchemaName = schemaName;
@@ -479,7 +476,6 @@ public sealed class PocoSource
         {
             SourceId = SourceId,
             Name = SchemaName,
-            Zone = _zone,
             Kind = SourceKind.Local,
             Capabilities = SourceCapabilities.None,
             Tables = tables,

@@ -49,11 +49,6 @@ public enum ErrorCode {
   INVALID_CAPABILITIES("InvalidCapabilities"),
   /** Join-policy limits or pair rules that cannot apply. */
   INVALID_JOIN_POLICY("InvalidJoinPolicy"),
-  /**
-   * The sources of one catalog declare different security domains, or a zone is written with white
-   * space around it.
-   */
-  INVALID_ZONE("InvalidZone"),
 
   // Entitlement declarations.
 
