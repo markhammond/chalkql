@@ -1,4 +1,6 @@
 using System.Globalization;
+using Chalk.Client;
+using Chalk.Sources.Poco;
 using Microsoft.Data.SqlClient;
 using static Chalk.Tds.Tests.Desk;
 
@@ -411,6 +413,54 @@ public sealed class DialectTests(SharedSidecar sidecar)
         {
             var refused = await Assert.ThrowsAsync<SqlException>(() => TdsHost.QueryAsync(connection, other));
             Assert.Contains("not found", refused.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// SQL Server's clients write a function's schema always, and may write the database before it. Two schemas
+    /// may have a function of one name, and the call is of the one it names.
+    /// </summary>
+    [Fact]
+    public async Task A_function_may_be_called_by_its_database_and_schema()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        static PocoSource Source(string name, int by) =>
+            new PocoSourceBuilder(name, name).AddTable("ids", new[] { new { Id = 2 } })
+                .AddFunction("rate", f => f.Scalar<int, int>("x").Sql($"x * {by}"))
+                .AddFunction("host", f => f.Scalar<int, int>("x").Strict().Client(name)).Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions
+            {
+                ContextId = "function-names-" + Guid.NewGuid().ToString("N"),
+                Sources = [Source("main", 10), Source("boston", 1000)],
+                Functions = registry =>
+                {
+                    registry.AddScalar<int, int>("main", static x => x * 10);
+                    registry.AddScalar<int, int>("boston", static x => x * 1000);
+                },
+                Planner = sidecar.CreatePlanner(),
+            },
+            TestContext.Current.CancellationToken);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync(more: b => b.InitialCatalog = "desk");
+
+        foreach (var function in new[] { "rate", "host" })
+        {
+            foreach (var (call, answer) in new[]
+            {
+                ($"main.{function}(Id)", 20), ($"boston.{function}(Id)", 2000), ($"[Boston].[{function}](Id)", 2000),
+                ($"desk.boston.{function}(Id)", 2000), ($"[DESK].[boston].[{function}](Id)", 2000),
+            })
+            {
+                Assert.Equal(answer, (await TdsHost.QueryAsync(connection, $"SELECT {call} FROM boston.ids")).Single()[0]);
+            }
+
+            foreach (var none in new[] { "dbo", "other.boston" })
+            {
+                var refused = await Assert.ThrowsAsync<SqlException>(
+                    () => TdsHost.QueryAsync(connection, $"SELECT {none}.{function}(Id) FROM boston.ids"));
+                Assert.Contains($"there is no function {none}.{function}", refused.Message, StringComparison.Ordinal);
+            }
         }
     }
 

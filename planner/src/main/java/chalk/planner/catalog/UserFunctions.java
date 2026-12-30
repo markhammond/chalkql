@@ -38,25 +38,22 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 public final class UserFunctions {
   /** A catalog that declares nothing. Cheap, and the common case. */
   public static final UserFunctions EMPTY =
-      new UserFunctions(ImmutableList.of(), Map.of(), new IdentityHashMap<>(), Map.of());
+      new UserFunctions(ImmutableList.of(), Map.of(), new IdentityHashMap<>());
 
   private final List<UserFunction> declarations;
   private final Map<String, SqlOperator> byName;
   private final Map<SqlOperator, UserFunction> declarationOf;
-  private final Map<String, UserFunction> byQualifiedName;
   private final boolean anyNativeQuery;
   private final SqlOperatorTable operatorTable = new UserOperatorTable();
 
   private UserFunctions(
       List<UserFunction> declarations,
       Map<String, SqlOperator> byName,
-      Map<SqlOperator, UserFunction> declarationOf,
-      Map<String, UserFunction> byQualifiedName) {
+      Map<SqlOperator, UserFunction> declarationOf) {
     this.declarations = declarations;
     this.anyNativeQuery = declarations.stream().anyMatch(UserFunction::isNativeQuery);
     this.byName = byName;
     this.declarationOf = declarationOf;
-    this.byQualifiedName = byQualifiedName;
   }
 
   /**
@@ -83,13 +80,11 @@ public final class UserFunctions {
     String defaultSchema = catalog.getSchemas(0).getName();
     Map<String, SqlOperator> byName = new LinkedHashMap<>();
     Map<SqlOperator, UserFunction> declarationOf = new IdentityHashMap<>();
-    Map<String, UserFunction> byQualifiedName = new LinkedHashMap<>();
     for (UserFunction declaration : declarations) {
       refuseBuiltInClash(declaration.name(), "a built-in", builtIn(declaration.name()));
 
       SqlOperator operator = UserOperators.create(declaration);
       declarationOf.put(operator, declaration);
-      byQualifiedName.put(UserFunction.key(declaration.qualifiedName()), declaration);
       byName.put(UserFunction.key(declaration.qualifiedName()), operator);
       if (declaration.schemaName().equals(defaultSchema)) {
         byName.put(UserFunction.key(declaration.name()), operator);
@@ -99,8 +94,7 @@ public final class UserFunctions {
     return new UserFunctions(
         ImmutableList.copyOf(declarations),
         Map.copyOf(byName),
-        declarationOf,
-        Map.copyOf(byQualifiedName));
+        declarationOf);
   }
 
   public boolean isEmpty() {
@@ -126,9 +120,22 @@ public final class UserFunctions {
     return declarationOf.get(operator);
   }
 
-  /** The declaration named {@code schema.name}, or null. */
-  public @Nullable UserFunction byQualifiedName(String qualified) {
-    return byQualifiedName.get(UserFunction.key(qualified));
+  /**
+   * The declaration a call of {@code name} is of, or null. A name with a schema is that schema's, and
+   * one with a catalog before it is that catalog's. A name alone is the default schema's, or else that
+   * of the first schema to have one.
+   */
+  public @Nullable UserFunction named(List<String> name) {
+    int own = name.size() - 1;
+    for (UserFunction declaration : declarations) {
+      if (own < 3
+          && declaration.name().equalsIgnoreCase(name.get(own))
+          && (own < 1 || declaration.schemaName().equalsIgnoreCase(name.get(own - 1)))
+          && (own < 2 || declaration.catalogName().equalsIgnoreCase(name.get(own - 2)))) {
+        return declaration;
+      }
+    }
+    return null;
   }
 
   /**
@@ -178,7 +185,7 @@ public final class UserFunctions {
 
   /**
    * The chain link. Calcite hands the whole identifier down, so {@code main.pct_change} and a bare
-   * {@code pct_change} in the default schema are both answered from one map.
+   * {@code pct_change} in the default schema are both answered from one map. A catalog may come first.
    */
   private final class UserOperatorTable implements SqlOperatorTable {
     @Override
@@ -188,10 +195,18 @@ public final class UserFunctions {
         SqlSyntax syntax,
         List<SqlOperator> operatorList,
         SqlNameMatcher nameMatcher) {
-      if (syntax != SqlSyntax.FUNCTION || opName.names.size() > 2) {
+      if (syntax != SqlSyntax.FUNCTION) {
         return;
       }
-      SqlOperator operator = byName.get(UserFunction.key(String.join(".", opName.names)));
+      String name = String.join(".", opName.names);
+      if (opName.names.size() > 2) {
+        UserFunction declaration = named(opName.names);
+        if (declaration == null) {
+          return;
+        }
+        name = declaration.qualifiedName();
+      }
+      SqlOperator operator = byName.get(UserFunction.key(name));
       if (operator != null && !operatorList.contains(operator)) {
         operatorList.add(operator);
       }

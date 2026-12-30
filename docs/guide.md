@@ -4869,6 +4869,13 @@ await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 });
 ```
 
+**A function belongs to its schema, as a table does.** `main.pct_change(a, b)` calls the one in `main`,
+and two schemas may each have a function of one name. A call without a schema is of the first schema's,
+so name the schema for any other. The same goes for a call in a SQL body. With
+[several catalogs](#several-catalogs-sources-that-must-not-hear-of-each-other) the catalog may come first,
+as in `us.us_orders.rate(x)`. A call that names a schema without that function is refused, and the message
+says which schemas have one.
+
 There are three kinds of implementation, and the planner treats each as what it is:
 
 | Kind | Written as | What the planner does | Where it may run |
