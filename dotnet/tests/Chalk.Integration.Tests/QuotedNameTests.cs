@@ -263,6 +263,62 @@ public sealed class QuotedNameTests(SharedSidecar sidecar, SharedPostgres postgr
     }
 
     /// <summary>
+    /// A name that starts with a catalog follows the same rule in each of its parts, in a statement over one
+    /// catalog and over two, which is cut into a query for each.
+    /// </summary>
+    [Theory]
+    [InlineData(ExecutionEngine.Vectorised)]
+    [InlineData(ExecutionEngine.Reference)]
+    public async Task A_catalog_is_held_to_the_same_rule(ExecutionEngine execution)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions
+            {
+                ContextId = "quoted-catalogs-" + execution,
+                Catalogs = [new ChalkCatalog("eu", [Desk("paris")]), new ChalkCatalog("us", [Desk("boston")])],
+                Planner = sidecar.CreatePlanner(),
+                Execution = new ExecutionOptions { Engine = execution },
+            },
+            TestContext.Current.CancellationToken);
+        var wrong = new List<string>();
+
+        await Expect("SELECT ID FROM EU.PARIS.STAFF ORDER BY ID", "1 2 3");
+        await Expect("SELECT \"id\" FROM \"eu\".\"paris\".\"staff\" ORDER BY \"id\"", "1 2 3");
+        await Expect("SELECT \"eu\".\"paris\".\"twice\"(id) FROM paris.staff ORDER BY id", "2 4 6");
+        await Expect("SELECT EU.PARIS.TWICE(id) FROM paris.staff ORDER BY id", "2 4 6");
+        await Refused("SELECT id FROM \"EU\".paris.staff", "EU", "eu");
+        await Refused("SELECT id FROM eu.\"Paris\".staff", "Paris", "paris");
+        await Refused("SELECT id FROM eu.paris.\"Staff\"", "Staff", "staff");
+        await Refused("SELECT \"EU\".paris.twice(id) FROM paris.staff", "EU", "eu");
+        await Refused("SELECT eu.\"Paris\".twice(id) FROM paris.staff", "Paris", "paris");
+
+        const string Both = "SELECT a.id FROM {0} AS a JOIN us.boston.staff AS b ON a.id = b.id WHERE {1} > 1 ORDER BY {2}";
+        await Expect(string.Format(null, Both, "\"eu\".\"paris\".\"staff\"", "\"b\".\"id\"", "\"a\".\"id\""), "2 3");
+        await Expect(string.Format(null, Both, "EU.paris.STAFF", "B.ID", "A.Id"), "2 3");
+        await Refused(string.Format(null, Both, "\"Eu\".paris.staff", "b.id", "a.id"), "Eu", "eu");
+        await Refused(string.Format(null, Both, "eu.\"PARIS\".staff", "b.id", "a.id"), "PARIS", "paris");
+        await Refused(string.Format(null, Both, "eu.paris.staff", "b.\"ID\"", "a.id"), "ID", "id");
+        await Refused(string.Format(null, Both, "eu.paris.staff", "\"B\".id", "a.id"), "B", "b");
+        await Refused(string.Format(null, Both, "eu.paris.staff", "b.id", "a.\"Id\""), "Id", "id");
+        await Refused(string.Format(null, Both, "eu.paris.staff", "\"EU\".paris.twice(a.id)", "a.id"), "EU", "eu");
+
+        TablePlaces.AssertNone(wrong);
+        static PocoSource Desk(string name) =>
+            new PocoSourceBuilder(name, name).NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("staff", Staff)
+                .AddFunction("twice", f => f.Scalar<int, int>("x").Sql("x * 2")).Build();
+        Task Expect(string sql, string answer) => TablePlaces.ExpectAsync(engine, wrong, sql, answer);
+        async Task Refused(string sql, string quoted, string spelled)
+        {
+            var answer = await TablePlaces.AnswerAsync(engine, sql);
+            if (!answer.Contains($"\"{quoted}\" is spelled \"{spelled}\"", StringComparison.Ordinal))
+            {
+                wrong.Add($"{sql}\n   answered {answer}");
+            }
+        }
+    }
+
+    /// <summary>
     /// PostgreSQL may have both "Emp" and emp. Discovery made one table of them: refused for a column used twice
     /// where they shared one, and otherwise a table that the database does not have.
     /// </summary>

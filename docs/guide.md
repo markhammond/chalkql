@@ -2892,7 +2892,7 @@ column, and `"Symbol"` is refused with the spelling to use:
 "Symbol" is spelled "symbol": a name in double quotes is matched exactly, and one without them in any case
 ```
 
-- **Every name follows this rule**: a schema, table, column or function of the catalog, and a name the
+- **Every name follows this rule**: a catalog, schema, table, column or function, and a name the
   statement itself gives, after `AS` or in `WITH`. A name that `WITH` gives is found before a table of
   that name.
 - **ChalkQL's own functions**, such as `UPPER`, are found in any case, quoted or not.

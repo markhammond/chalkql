@@ -253,18 +253,23 @@ public final class QuotedNames {
   /** Refuses a call of a host's function by another spelling. ChalkQL's own are found in any case. */
   private static void checkFunction(SqlIdentifier name, SqlOperatorTable operators) {
     List<SqlOperator> found = new ArrayList<>();
+    // The table knows a function by its schema and its name; a statement may write the catalog first.
+    int parts = name.names.size();
+    SqlIdentifier known = parts > 2 ? name.getComponent(parts - 2, parts) : name;
     operators.lookupOperatorOverloads(
-        name, null, SqlSyntax.FUNCTION, found, SqlNameMatchers.withCaseSensitive(false));
+        known, null, SqlSyntax.FUNCTION, found, SqlNameMatchers.withCaseSensitive(false));
     for (SqlOperator operator : found) {
       UserFunction declared = UserOperators.declarationOf(operator);
       if (declared == null) {
         continue;
       }
-      List<String> spelled = List.of(declared.schemaName(), declared.name());
-      for (int i = 0; i < name.names.size() && i < spelled.size(); i++) {
-        int part = name.names.size() - 1 - i;
+      List<String> spelled = List.of(declared.catalogName(), declared.schemaName(), declared.name());
+      for (int i = 0; i < parts && i < spelled.size(); i++) {
+        int part = parts - 1 - i;
         String spelling = spelled.get(spelled.size() - 1 - i);
-        if (isQuoted(name, part) && !name.names.get(part).equals(spelling)) {
+        if (isQuoted(name, part)
+            && !name.names.get(part).equals(spelling)
+            && name.names.get(part).equalsIgnoreCase(spelling)) {
           throw refusal(new Quoted(name.names.get(part), name.getComponentParserPosition(part)), spelling);
         }
       }
