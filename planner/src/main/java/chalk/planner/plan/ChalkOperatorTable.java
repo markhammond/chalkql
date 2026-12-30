@@ -2,11 +2,16 @@ package chalk.planner.plan;
 
 import com.google.common.collect.ImmutableList;
 import java.util.List;
+import org.apache.calcite.sql.SqlAggFunction;
+import org.apache.calcite.sql.SqlBasicCall;
+import org.apache.calcite.sql.SqlCall;
 import org.apache.calcite.sql.SqlFunction;
 import org.apache.calcite.sql.SqlFunctionCategory;
 import org.apache.calcite.sql.SqlKind;
+import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlOperator;
 import org.apache.calcite.sql.SqlOperatorTable;
+import org.apache.calcite.sql.fun.SqlBasicAggFunction;
 import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.fun.SqlLibraryOperatorTableFactory;
 import org.apache.calcite.sql.fun.SqlLibraryOperators;
@@ -15,7 +20,10 @@ import org.apache.calcite.sql.type.OperandTypes;
 import org.apache.calcite.sql.type.ReturnTypes;
 import org.apache.calcite.sql.type.SqlTypeFamily;
 import org.apache.calcite.sql.type.SqlTypeName;
+import org.apache.calcite.sql.util.SqlBasicVisitor;
 import org.apache.calcite.sql.util.SqlOperatorTables;
+import org.apache.calcite.util.Optionality;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * The functions Chalk adds to the standard operator table (D52,
@@ -445,6 +453,50 @@ public final class ChalkOperatorTable {
   public static final SqlFunction LOCALTIME = new StandardTime("LOCALTIME");
 
   /**
+   * {@code PERCENTILE_CONT}, whose answer lies between two values and so is a {@code DOUBLE} over any
+   * number, as PostgreSQL's and SQL Server's is. Calcite gives it the type of the column, and half way
+   * between 2 and 3 is no INTEGER. Over no rows it is NULL, whether or not the column can be. The parser
+   * names Calcite's itself, so {@link #asOwn} puts this one in its place.
+   */
+  public static final SqlAggFunction PERCENTILE_CONT =
+      percentile(
+          SqlKind.PERCENTILE_CONT,
+          binding ->
+              binding
+                  .getTypeFactory()
+                  .createTypeWithNullability(
+                      binding.getTypeFactory().createSqlType(SqlTypeName.DOUBLE),
+                      binding.getCollationType().isNullable() || mayBeOfNothing(binding)));
+
+  private static SqlAggFunction percentile(
+      SqlKind kind, org.apache.calcite.sql.type.SqlReturnTypeInference type) {
+    return SqlBasicAggFunction.create(kind, type, OperandTypes.UNIT_INTERVAL_NUMERIC_LITERAL)
+        .withFunctionType(SqlFunctionCategory.SYSTEM)
+        .withGroupOrder(Optionality.MANDATORY)
+        .withPercentile(true)
+        .withAllowsFraming(false);
+  }
+
+  /** Makes each call the parser gives Calcite's {@code PERCENTILE_CONT} a call of ChalkQL's, in place. */
+  static void asOwn(SqlNode statement) {
+    statement.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public @Nullable Void visit(SqlCall call) {
+            if (call.getOperator() == SqlStdOperatorTable.PERCENTILE_CONT) {
+              ((SqlBasicCall) call).setOperator(PERCENTILE_CONT);
+            }
+            return super.visit(call);
+          }
+        });
+  }
+
+  /** Whether an aggregate may be asked of no rows: a statement's one group, or what a filter leaves. */
+  private static boolean mayBeOfNothing(org.apache.calcite.sql.SqlOperatorBinding binding) {
+    return binding.hasEmptyGroup() || binding.hasFilter();
+  }
+
+  /**
    * Chained before the standard table, so a statement resolves these rather than Calcite's: a
    * chain answers a name with every table's operator in order, and the first is the one used.
    */
@@ -538,6 +590,6 @@ public final class ChalkOperatorTable {
    * puts it in its own cache key (D60).
    */
   public static String summary() {
-    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY+BITWISE";
+    return "operators=std+TIME_BUCKET+FINGERPRINT+PRESENT+ILIKE+BOOL_AND+BOOL_OR+MAX_BY+MIN_BY+ORDINARY+BITWISE+PERCENTILE_CONT";
   }
 }

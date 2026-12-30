@@ -142,6 +142,10 @@ zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB an
 the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
 drops it. An average of a double or a float is a double.
 
+**Percentiles.** `PERCENTILE_CONT` lies between two values, so over any number it is a `DOUBLE`, as in
+PostgreSQL and SQL Server: `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` over 2 and 3 is 2.5, whatever
+`x`'s type. Over no rows it is NULL.
+
 ### Comparing decimals, and choosing between them
 
 Two DECIMALs are compared exactly, whatever their precisions and scales. 0.6 in a
