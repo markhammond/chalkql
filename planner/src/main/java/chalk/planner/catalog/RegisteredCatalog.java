@@ -67,6 +67,13 @@ public final class RegisteredCatalog {
                 descriptor, defaultSchema, functions)
             : chalk.planner.entitlement.DisclosedNullability.NONE;
     this.disclosed = disclosedTrees(descriptor, nullability);
+    this.catalogNames =
+        descriptor.getSchemasList().stream()
+            .map(Schema::getCatalog)
+            .filter(name -> !name.isEmpty())
+            .distinct()
+            .toList();
+    this.contextNames = contextNamesOf(descriptor);
   }
 
   /**
@@ -94,13 +101,7 @@ public final class RegisteredCatalog {
         built.add(new ChalkSchema(schema, nullability.ofSchema(policy, schema.getName())));
       }
       SchemaPlus root = newRoot();
-      SchemaPlus first = null;
-      for (ChalkSchema schema : built) {
-        SchemaPlus added = root.add(schema.name(), schema);
-        if (first == null) {
-          first = added;
-        }
-      }
+      SchemaPlus first = addTo(root, built);
       trees.put(policy, new Disclosed(java.util.List.copyOf(built), root, first));
     }
     return trees;
@@ -137,6 +138,115 @@ public final class RegisteredCatalog {
     return root;
   }
 
+  /**
+   * Adds {@code schemas} to {@code root}, each by its own name and under its catalog's where it has
+   * one, and answers the first, which is the default.
+   */
+  private static SchemaPlus addTo(SchemaPlus root, java.util.List<ChalkSchema> schemas) {
+    SchemaPlus first = null;
+    java.util.Map<String, java.util.Map<String, org.apache.calcite.schema.Schema>> catalogs =
+        new java.util.LinkedHashMap<>();
+    for (ChalkSchema schema : schemas) {
+      SchemaPlus added = root.add(schema.name(), schema);
+      if (first == null) {
+        first = added;
+      }
+      if (!schema.descriptor().getCatalog().isEmpty()) {
+        catalogs
+            .computeIfAbsent(schema.descriptor().getCatalog(), name -> new java.util.LinkedHashMap<>())
+            .put(schema.name(), schema);
+      }
+    }
+    catalogs.forEach((name, own) -> root.add(name, new ChalkSchema.Catalog(own)));
+    return first;
+  }
+
+  /** The names of the engine's catalogs, in order; empty for one made with sources alone. */
+  public java.util.List<String> catalogNames() {
+    return catalogNames;
+  }
+
+  private final java.util.List<String> catalogNames;
+
+  /** The names one catalog's policies write after {@code @ctx.}, in the order they write them. */
+  public java.util.Set<String> contextNames(String catalog) {
+    return contextNames.getOrDefault(catalog, java.util.Set.of());
+  }
+
+  private final java.util.Map<String, java.util.Set<String>> contextNames;
+
+  private static java.util.Map<String, java.util.Set<String>> contextNamesOf(
+      CatalogContext descriptor) {
+    java.util.Map<String, java.util.Set<String>> names = new java.util.LinkedHashMap<>();
+    for (Schema schema : descriptor.getSchemasList()) {
+      if (schema.getCatalog().isEmpty()) {
+        continue;
+      }
+      java.util.Set<String> own =
+          names.computeIfAbsent(schema.getCatalog(), name -> new java.util.LinkedHashSet<>());
+      for (chalk.ir.v1.Table table : schema.getTablesList()) {
+        if (table.hasEntitlement()) {
+          collectNames(table.getEntitlement(), own);
+        }
+      }
+    }
+    return names;
+  }
+
+  /** Every string a policy holds is read, so a field added to one cannot be missed here. */
+  private static void collectNames(
+      com.google.protobuf.MessageOrBuilder policy, java.util.Set<String> names) {
+    for (Object value : policy.getAllFields().values()) {
+      for (Object item : value instanceof java.util.List<?> list ? list : java.util.List.of(value)) {
+        if (item instanceof String text) {
+          chalk.planner.entitlement.ContextSql.collectNames(text, names);
+        } else if (item instanceof com.google.protobuf.MessageOrBuilder message) {
+          collectNames(message, names);
+        }
+      }
+    }
+  }
+
+  /**
+   * The names and types of the tables and nothing else: what a statement over several catalogs is
+   * cut on. Every column is nullable, since which are not is a fact about a catalog and about its
+   * policy, and neither may reach another catalog's query.
+   */
+  public SchemaPlus bareSchema() {
+    SchemaPlus built = bareSchema;
+    if (built == null) {
+      java.util.List<ChalkSchema> bare = new java.util.ArrayList<>();
+      for (Schema schema : descriptor.getSchemasList()) {
+        Schema.Builder only =
+            Schema.newBuilder()
+                .setSourceId(schema.getSourceId())
+                .setName(schema.getName())
+                .setCatalog(schema.getCatalog())
+                .setKind(chalk.ir.v1.SourceKind.SOURCE_KIND_REMOTE)
+                .setCapabilities(
+                    chalk.ir.v1.SourceCapabilities.newBuilder()
+                        .setQueryLanguage(chalk.ir.v1.QueryLanguage.QUERY_LANGUAGE_SQL));
+        for (chalk.ir.v1.Table table : schema.getTablesList()) {
+          chalk.ir.v1.Table.Builder names =
+              chalk.ir.v1.Table.newBuilder().setName(table.getName()).setRowCount(-1);
+          for (chalk.ir.v1.Column column : table.getColumnsList()) {
+            names.addColumns(
+                chalk.ir.v1.Column.newBuilder()
+                    .setName(column.getName())
+                    .setType(column.getType().toBuilder().setNullable(true)));
+          }
+          only.addTables(names);
+        }
+        bare.add(new ChalkSchema(only.build()));
+      }
+      built = addTo(newRoot(), bare);
+      bareSchema = built;
+    }
+    return built;
+  }
+
+  private volatile SchemaPlus bareSchema;
+
   /** Validates the descriptor and builds the Calcite schemas. */
   public static RegisteredCatalog of(CatalogContext descriptor) {
     CatalogValidator.validate(descriptor);
@@ -148,13 +258,7 @@ public final class RegisteredCatalog {
     }
 
     SchemaPlus root = newRoot();
-    SchemaPlus first = null;
-    for (ChalkSchema schema : schemas) {
-      SchemaPlus added = root.add(schema.name(), schema);
-      if (first == null) {
-        first = added;
-      }
-    }
+    SchemaPlus first = addTo(root, schemas);
     // CatalogValidator has already rejected a catalog with no schemas.
     return new RegisteredCatalog(descriptor, root, first, schemas);
   }
@@ -189,13 +293,7 @@ public final class RegisteredCatalog {
   private static SchemaPlus defaultSchemaWith(
       java.util.List<ChalkSchema> over, String name, org.apache.calcite.schema.Schema extra) {
     SchemaPlus root = newRoot();
-    SchemaPlus first = null;
-    for (ChalkSchema schema : over) {
-      SchemaPlus added = root.add(schema.name(), schema);
-      if (first == null) {
-        first = added;
-      }
-    }
+    SchemaPlus first = addTo(root, over);
     root.add(name, extra);
     return first;
   }

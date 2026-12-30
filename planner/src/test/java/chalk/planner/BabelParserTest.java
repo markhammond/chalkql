@@ -199,7 +199,6 @@ class BabelParserTest {
         "SELECT symbol FROM bars",
         "SELECT SYMBOL FROM bars",
         "SELECT \"symbol\" FROM bars",
-        "SELECT \"SYMBOL\" FROM bars",
         "SELECT symbol AS \"MixedCase\" FROM bars"
       })
   void identifiers_resolve_the_same_under_babel_as_under_default(String sql) {
@@ -208,6 +207,15 @@ class BabelParserTest {
 
     assertThat(babel.getOutputType()).isEqualTo(standard.getOutputType());
     assertThat(babel.getRoot()).isEqualTo(standard.getRoot());
+  }
+
+  @Test
+  void a_quoted_name_is_exact_under_babel_as_under_default() {
+    String sql = "SELECT \"SYMBOL\" FROM bars";
+
+    assertThatThrownBy(() -> babel(sql)).hasStackTraceContaining("\"SYMBOL\" is spelled \"symbol\"");
+    assertThatThrownBy(() -> plan(sql, SqlConformanceEnum.DEFAULT, List.of()))
+        .hasStackTraceContaining("\"SYMBOL\" is spelled \"symbol\"");
   }
 
   // ------------------------------------------------- accepted by Babel, not carryable

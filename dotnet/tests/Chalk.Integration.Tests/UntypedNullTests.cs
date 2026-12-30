@@ -53,7 +53,7 @@ public sealed class UntypedNullTests(SharedSidecar sidecar, SharedPostgres postg
         { "SELECT book FROM notes GROUP BY book HAVING MAX(NULL) IS NULL", "utf8view", "A B C" },
         { "SELECT MIN(x) AS a, COUNT(x) AS b, COUNT(*) AS c FROM (SELECT NULL AS x FROM notes) AS t", "int32?, int64, int64", "NULL:0:8" },
         { "SELECT id, MAX(x) OVER (PARTITION BY book) AS y FROM (SELECT id, book, NULL AS x FROM notes) AS t WHERE id < 3", "int32, int32?", "1:NULL 2:NULL" },
-        { "SELECT id, LAG(NULL) OVER (ORDER BY id) AS y, SUM(id) OVER (ORDER BY id) AS s FROM notes WHERE id < 3", "int32, int32?, int32", "1:NULL:1 2:NULL:3" },
+        { "SELECT id, LAG(NULL) OVER (ORDER BY id) AS y, SUM(id) OVER (ORDER BY id) AS s FROM notes WHERE id < 3", "int32, int32?, int64", "1:NULL:1 2:NULL:3" },
         { "SELECT n.id, t.x FROM notes AS n LEFT JOIN (SELECT id, NULL AS x FROM notes) AS t ON n.id = t.id WHERE n.id < 3", "int32, int32?", "1:NULL 2:NULL" },
         { "SELECT id, (SELECT NULL) AS x FROM notes WHERE id < 3", "int32, int32?", "1:NULL 2:NULL" },
         { "SELECT CASE WHEN id = 1 THEN NULL END AS x FROM notes WHERE id < 3", "int32?", "NULL NULL" },

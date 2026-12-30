@@ -215,7 +215,7 @@ internal static class SchemaCollections
         table.Columns.Add("SOURCE_ID", typeof(string));
         foreach (var (schema, each) in TablesIn(catalog, restrictions))
         {
-            table.Rows.Add(null, schema.Name, each.Name, "TABLE", schema.SourceId);
+            table.Rows.Add(CatalogOf(schema), schema.Name, each.Name, "TABLE", schema.SourceId);
         }
 
         return table;
@@ -247,7 +247,7 @@ internal static class SchemaCollections
 
                 var isDecimal = c.Type.Kind == TypeKind.Decimal;
                 table.Rows.Add(
-                    null,
+                    CatalogOf(schema),
                     schema.Name,
                     each.Name,
                     c.Name,
@@ -281,7 +281,7 @@ internal static class SchemaCollections
                 var name = string.Create(CultureInfo.InvariantCulture, $"{each.Name}_unique_key_{k + 1}");
                 for (var i = 0; i < key.Columns.Count; i++)
                 {
-                    table.Rows.Add(null, schema.Name, each.Name, name, each.Columns[key.Columns[i]].Name, i + 1, true);
+                    table.Rows.Add(CatalogOf(schema), schema.Name, each.Name, name, each.Columns[key.Columns[i]].Name, i + 1, true);
                 }
             }
         }
@@ -315,6 +315,9 @@ internal static class SchemaCollections
             }
         }
     }
+
+    /// <summary>The catalog a statement may write before the schema, or null for an engine whose one catalog has no name.</summary>
+    private static string? CatalogOf(SchemaDescriptor schema) => schema.Catalog.Length == 0 ? null : schema.Catalog;
 
     private static string? Restriction(string?[] restrictions, int index) =>
         index < restrictions.Length ? restrictions[index] : null;

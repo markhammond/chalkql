@@ -84,12 +84,16 @@ internal sealed class TablePlaces(SharedSidecar sidecar, SharedPostgres postgres
     }
 
     /// <summary>The first column of a statement's answer, in order, or its refusal.</summary>
-    public static async Task<string> AnswerAsync(ChalkEngine engine, string sql, params object?[] values)
+    public static Task<string> AnswerAsync(ChalkEngine engine, string sql, params object?[] values) =>
+        AnswerAsync(engine, null, sql, values);
+
+    /// <summary>The same, of a statement prepared with <paramref name="options"/>.</summary>
+    public static async Task<string> AnswerAsync(ChalkEngine engine, PrepareOptions? options, string sql, params object?[] values)
     {
         var ct = TestContext.Current.CancellationToken;
         try
         {
-            var prepared = await engine.PrepareAsync(sql, ct: ct);
+            var prepared = await engine.PrepareAsync(sql, options, ct: ct);
             await using var run = await engine.ExecuteAsync(prepared, (IReadOnlyList<object?>)values, ct: ct);
             var rows = new List<string>();
             await foreach (var batch in run.Batches)

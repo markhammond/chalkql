@@ -150,6 +150,14 @@ public final class RexToIr extends RexVisitorImpl<Expr> {
         if (count != null) {
           return count;
         }
+        // Calcite follows a constant's FORMAT when it works the cast out. Nothing here would.
+        if (call.getOperands().size() > 1 && !RexLiteral.isNullLiteral(call.getOperands().get(1))) {
+          throw new UnsupportedFeatureException(
+              ErrorCode.UNSUPPORTED_CAST,
+              "CAST with a FORMAT, over anything but a constant",
+              "The cast would be made without it. A date or a time casts to and from text as "
+                  + "2024-03-31 and 2024-03-31 10:20:30; EXTRACT and SUBSTRING give its parts.");
+        }
         return Expr.newBuilder()
             .setType(type)
             .setCast(

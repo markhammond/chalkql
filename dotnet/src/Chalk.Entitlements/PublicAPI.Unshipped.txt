@@ -31,6 +31,8 @@ Chalk.Entitlements.EntitledTableReport.DescriptorHash.init -> void
 Chalk.Entitlements.EntitledTableReport.EntitledTableReport() -> void
 Chalk.Entitlements.EntitledTableReport.RowPredicatePushed.get -> bool
 Chalk.Entitlements.EntitledTableReport.RowPredicatePushed.init -> void
+Chalk.Entitlements.EntitledTableReport.Catalog.get -> string?
+Chalk.Entitlements.EntitledTableReport.Catalog.init -> void
 Chalk.Entitlements.EntitledTableReport.Schema.get -> string!
 Chalk.Entitlements.EntitledTableReport.Schema.init -> void
 Chalk.Entitlements.EntitledTableReport.Table.get -> string!
@@ -163,6 +165,8 @@ Chalk.Entitlements.ExplainedTable.RowPredicate.get -> string!
 Chalk.Entitlements.ExplainedTable.RowPredicate.init -> void
 Chalk.Entitlements.ExplainedTable.RowPredicatePushed.get -> bool
 Chalk.Entitlements.ExplainedTable.RowPredicatePushed.init -> void
+Chalk.Entitlements.ExplainedTable.Catalog.get -> string?
+Chalk.Entitlements.ExplainedTable.Catalog.init -> void
 Chalk.Entitlements.ExplainedTable.Schema.get -> string!
 Chalk.Entitlements.ExplainedTable.Schema.init -> void
 Chalk.Entitlements.ExplainedTable.Table.get -> string!

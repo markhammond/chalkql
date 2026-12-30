@@ -1867,3 +1867,10 @@ const Chalk.Client.Rpc.PlannerOptions.StatementDialectFieldNumber = 14 -> int
 const Chalk.Client.Rpc.RedactSqlRequest.StatementDialectFieldNumber = 6 -> int
 ~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.get -> string
 ~Chalk.Client.Rpc.RedactSqlRequest.StatementDialect.set -> void
+Chalk.Client.ChalkEngineOptions.Catalogs.get -> System.Collections.Generic.IReadOnlyList<Chalk.Client.ChalkCatalog!>!
+Chalk.Client.ChalkEngineOptions.Catalogs.init -> void
+Chalk.Client.ChalkCatalog
+Chalk.Client.ChalkCatalog.ChalkCatalog(string! name, System.Collections.Generic.IReadOnlyList<Chalk.Sources.ISourceRuntime!>! sources) -> void
+Chalk.Client.ChalkCatalog.Name.get -> string!
+Chalk.Client.ChalkCatalog.Sources.get -> System.Collections.Generic.IReadOnlyList<Chalk.Sources.ISourceRuntime!>!
+static Chalk.Client.RequestContext.ForCatalogs(System.Collections.Generic.IReadOnlyDictionary<string!, Chalk.Client.RequestContext!>! byCatalog) -> Chalk.Client.RequestContext!

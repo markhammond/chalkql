@@ -1,6 +1,9 @@
+using System.Globalization;
 using Chalk.Arrow;
 using Chalk.Client;
+using Chalk.Ir;
 using Chalk.Sources.Poco;
+using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
 
@@ -120,7 +123,7 @@ public sealed class SubQueryAnswerTests(SharedSidecar sidecar)
         await using var engine = await EngineAsync();
 
         Assert.Equal(
-            Rows(R("A", 2L, 3)),
+            Rows(R("A", 2L, 3L)),
             await RowsAsync(engine,
                 "SELECT CustomerId, COUNT(*), SUM(Id) FROM orders GROUP BY CustomerId HAVING COUNT(*) > 1 "
                 + "ORDER BY COUNT(*), CustomerId"));
@@ -169,15 +172,46 @@ public sealed class SubQueryAnswerTests(SharedSidecar sidecar)
     {
         await using var engine = await EngineAsync();
 
-        var refusal = await Assert.ThrowsAsync<PlanningException>(
-            () => engine.PrepareAsync(
-                "SELECT COALESCE((SELECT COALESCE((SELECT l.Qty FROM lines l WHERE o.Id = l.OrderId AND l.OrderId <> CHAR_LENGTH(c.Id) "
-                + "ORDER BY l.OrderId, l.Product FETCH FIRST 1 ROWS ONLY), 0) FROM orders o WHERE c.Id = o.CustomerId "
-                + "ORDER BY o.Id FETCH FIRST 1 ROWS ONLY), 0) FROM customers c ORDER BY c.Id", ct: Ct).AsTask());
+        var refusal = await Assert.ThrowsAsync<PlanningException>(() => engine.PrepareAsync(NestedTwoDeep, ct: Ct).AsTask());
 
         Assert.Equal(PlanErrorKinds.Unsupported, refusal.Kind);
         Assert.Contains("correlated subquery could not be decorrelated", refusal.Message, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// The planner keeps nothing of a statement it fails on. However often it does, the refusal says the same, and
+    /// every other statement has the plan and the rows it had before, in between and at the same time.
+    /// </summary>
+    [Fact]
+    public async Task Statements_the_planner_fails_on_change_nothing_for_the_others()
+    {
+        await using var engine = await EngineAsync();
+        const string Other = "SELECT c.Id FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.CustomerId = c.Id AND o.Amount > {0}) ORDER BY c.Id";
+        var before = await engine.PrepareAsync(string.Format(CultureInfo.InvariantCulture, Other, 0), ct: Ct);
+
+        var refusals = await Task.WhenAll(Enumerable.Range(1, 200).Select(async i =>
+        {
+            // A different text each time, so that each is planned.
+            var refusal = await Assert.ThrowsAsync<PlanningException>(() => engine.PrepareAsync(NestedTwoDeep + $" LIMIT {i}", ct: Ct).AsTask());
+            if (i % 20 == 0)
+            {
+                var other = await engine.PrepareAsync(string.Format(CultureInfo.InvariantCulture, Other, -i), ct: Ct);
+                Assert.Equal(PlanWalker.Rels(before.Plan).Select(r => r.KindCase), PlanWalker.Rels(other.Plan).Select(r => r.KindCase));
+            }
+
+            return (refusal.Kind, Text: refusal.Message);
+        }));
+
+        var kind = Assert.Single(refusals.Select(r => r.Kind).Distinct());
+        Assert.Equal(PlanErrorKinds.Unsupported, kind);
+        Assert.All(refusals, r => Assert.Contains("correlated subquery could not be decorrelated", r.Text, StringComparison.Ordinal));
+        Assert.Equal(Rows(R("A"), R("B")), await RowsAsync(engine, string.Format(CultureInfo.InvariantCulture, Other, 1)));
+    }
+
+    private const string NestedTwoDeep =
+        "SELECT COALESCE((SELECT COALESCE((SELECT l.Qty FROM lines l WHERE o.Id = l.OrderId AND l.OrderId <> CHAR_LENGTH(c.Id) "
+        + "ORDER BY l.OrderId, l.Product FETCH FIRST 1 ROWS ONLY), 0) FROM orders o WHERE c.Id = o.CustomerId "
+        + "ORDER BY o.Id FETCH FIRST 1 ROWS ONLY), 0) FROM customers c ORDER BY c.Id";
 
     private static object?[] R(params object?[] values) => values;
 

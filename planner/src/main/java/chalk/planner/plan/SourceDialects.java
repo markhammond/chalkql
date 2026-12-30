@@ -797,6 +797,14 @@ public final class SourceDialects {
     return !(dialect instanceof ChalkSqlDialects.Oracle oracle) || oracle.supportBooleanCaseWhen();
   }
 
+  /**
+   * Whether a time, or a date and a time, is kept as the text it came in, as SQLite's are: compared there,
+   * {@code '09:04:07'} is not {@code '09:04:07.000000'}, so what reads one stays with Chalk.
+   */
+  static boolean keepsTimesAsWritten(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite;
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }

@@ -79,10 +79,16 @@ internal readonly struct CivilInstant
 /// <summary>Splits DATE and TIMESTAMP storage into civil fields.</summary>
 internal static class TemporalLanes
 {
-    /// <summary>How many storage units make one second for this type; 1 for DATE, which counts days.</summary>
-    public static long UnitsPerSecond(ChalkType type) => type.Kind == TypeKind.Date
-        ? 1
-        : IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+    /// <summary>
+    /// How many storage units make one second for this type: 1 for DATE, which counts days, and a million
+    /// for TIME, which counts microseconds however few digits it is declared with.
+    /// </summary>
+    public static long UnitsPerSecond(ChalkType type) => type.Kind switch
+    {
+        TypeKind.Date => 1,
+        TypeKind.Time => 1_000_000L,
+        _ => IrTypes.TimestampUnitsPerSecond((uint)type.Precision),
+    };
 
     public static CivilInstant Split(long value, ChalkType type)
     {
@@ -91,7 +97,7 @@ internal static class TemporalLanes
             return new CivilInstant(value, 0, 0, 1);
         }
 
-        var unitsPerSecond = IrTypes.TimestampUnitsPerSecond((uint)type.Precision);
+        var unitsPerSecond = UnitsPerSecond(type);
         var seconds = CivilTime.FloorDiv(value, unitsPerSecond);
         var subSecond = value - (seconds * unitsPerSecond);
         var days = CivilTime.FloorDiv(seconds, CivilTime.SecondsPerDay);
@@ -306,6 +312,9 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
     private readonly bool _subtract;
     private readonly bool _wide;
 
+    /// <summary>The units in a day where a time of day is moved, which comes round at midnight; else 0.</summary>
+    private readonly long _day;
+
     public TemporalIntervalExpr(
         ChalkType type, IVectorExpr temporal, IVectorExpr interval, bool subtract)
         : base(type)
@@ -314,6 +323,7 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
         _interval = interval;
         _subtract = subtract;
         _wide = ColumnKinds.Of(type) == ColumnKind.Int64;
+        _day = type.Kind == TypeKind.Time ? CivilTime.SecondsPerDay * TemporalLanes.UnitsPerSecond(type) : 0;
     }
 
     public override Vector Evaluate(EvalContext context)
@@ -351,7 +361,7 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
             var moved = _subtract ? checked(current - units) : checked(current + units);
             if (_wide)
             {
-                wideResult[i] = moved;
+                wideResult[i] = _day == 0 ? moved : CivilTime.FloorMod(moved, _day);
             }
             else
             {
@@ -369,10 +379,10 @@ internal sealed class TemporalIntervalExpr : VectorExprBase
             return CivilTime.FloorDiv(microseconds, 86_400_000_000L);
         }
 
-        var perSecond = IrTypes.TimestampUnitsPerSecond((uint)Type.Precision);
+        var perSecond = TemporalLanes.UnitsPerSecond(Type);
         return perSecond >= 1_000_000L
-            ? microseconds * ((long)perSecond / 1_000_000L)
-            : microseconds / (1_000_000L / (long)perSecond);
+            ? microseconds * (perSecond / 1_000_000L)
+            : microseconds / (1_000_000L / perSecond);
     }
 }
 

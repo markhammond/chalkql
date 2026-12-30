@@ -112,6 +112,8 @@ internal static class PlanCompiler
             PlanValidator.Validate(plan, new PlanValidationOptions { NestingLimit = settings.PlanNestingLimit });
         }
 
+        CatalogsApart.Check(plan, catalog);
+
         // The context scalars this plan reads at execution, and the slots they take after the
         // statement's own parameters (16-entitlements.md §2, D209). Empty under prepare-time binding.
         var boundScalars = Chalk.Ir.BoundScalars.Of(plan);
@@ -124,7 +126,7 @@ internal static class PlanCompiler
             settings.ForceBufferedWindows,
             redactedQueryText);
         compilation.Share(plan.Shared);
-        var root = compilation.Node(plan.Root, "root");
+        var root = compilation.PartsFirst(plan, compilation.Node(plan.Root, "root"));
 
         // D244: the output row's STRING columns are declared here, once, and every batch carries an
         // array of exactly the declared type.
@@ -236,6 +238,54 @@ internal static class PlanCompiler
         public OperatorFactory SharedRef(Rel rel, string path)
         {
             var id = rel.SharedRef.Id;
+            var body = SharedBody(id, path);
+            var schema = ArrowTypeMapping.ToArrowSchema(rel.RowType);
+            var types = Types(rel.RowType);
+            return context =>
+            {
+                var result = context.Shared(id, () => new SharedResult(context, body(context), types), out var created);
+                return new SharedInputOperator(context, path, schema, types, result, created);
+            };
+        }
+
+        /// <summary>
+        /// <paramref name="root"/>, run once each catalog's part of the statement has been read whole:
+        /// a <c>LIMIT</c>, an empty input or a part nothing reads could otherwise say whether a catalog
+        /// is asked, by what another returned.
+        /// </summary>
+        public OperatorFactory PartsFirst(Plan plan, OperatorFactory root) =>
+            CatalogsApart.HasParts(plan) ? AfterParts(plan, root) : root;
+
+        private OperatorFactory AfterParts(Plan plan, OperatorFactory root)
+        {
+            var parts = plan.Shared
+                .Where(s => s.Catalog.Length > 0)
+                .Select(s => (s.Id, Body: SharedBody(s.Id, "root"), Types: Types(s.Rel.RowType)))
+                .ToArray();
+            var schema = ArrowTypeMapping.ToArrowSchema(plan.Root.RowType);
+            var types = Types(plan.Root.RowType);
+            return context =>
+            {
+                var statement = root(context);
+                var own = new List<SharedResult>();
+                var all = new List<SharedResult>(parts.Length);
+                foreach (var part in parts)
+                {
+                    var result = context.Shared(
+                        part.Id, () => new SharedResult(context, part.Body(context), part.Types), out var created);
+                    all.Add(result);
+                    if (created)
+                    {
+                        own.Add(result);
+                    }
+                }
+
+                return new CatalogPartsOperator(context, schema, types, statement, all, own);
+            };
+        }
+
+        private OperatorFactory SharedBody(uint id, string path)
+        {
             if (!_sharedFactories.TryGetValue(id, out var body))
             {
                 var plan = _sharedPlans.TryGetValue(id, out var shared)
@@ -245,13 +295,7 @@ internal static class PlanCompiler
                 _sharedFactories[id] = body;
             }
 
-            var schema = ArrowTypeMapping.ToArrowSchema(rel.RowType);
-            var types = Types(rel.RowType);
-            return context =>
-            {
-                var result = context.Shared(id, () => new SharedResult(context, body(context), types), out var created);
-                return new SharedInputOperator(context, path, schema, types, result, created);
-            };
+            return body;
         }
 
         /// <summary>The redaction recorded for this pushed query, or null when there is none.</summary>

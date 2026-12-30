@@ -49,7 +49,7 @@ import org.apache.calcite.sql.type.SqlTypeUtil;
  * that changed a type's <em>kind</em> would be changing the statement's meaning, which the pass has
  * no business doing.
  */
-final class RelRetyper {
+public final class RelRetyper {
   private RelRetyper() {}
 
   /**
@@ -58,8 +58,14 @@ final class RelRetyper {
    */
   static RelNode rebuild(RelNode rel, List<RelNode> inputs) {
     RexBuilder rexBuilder = rel.getCluster().getRexBuilder();
-    RexShuttle refs = new InputRefRetyper(concatenatedFields(inputs), rexBuilder);
+    return rebuild(rel, inputs, new InputRefRetyper(concatenatedFields(inputs), rexBuilder));
+  }
 
+  /** The same, re-typing each expression with {@code refs}. */
+  public static RelNode rebuild(RelNode rel, List<RelNode> inputs, RexShuttle refs) {
+    if (rel instanceof chalk.planner.plan.rel.CatalogPart) {
+      return rel.copy(rel.getTraitSet(), inputs);
+    }
     if (rel instanceof Project project) {
       List<RexNode> exprs = refs.apply(project.getProjects());
       return LogicalProject.create(
@@ -216,7 +222,8 @@ final class RelRetyper {
     return true;
   }
 
-  private static List<RelDataTypeField> concatenatedFields(List<RelNode> inputs) {
+  /** The fields a node over {@code inputs} reads by index. */
+  public static List<RelDataTypeField> concatenatedFields(List<RelNode> inputs) {
     if (inputs.size() == 1) {
       return inputs.get(0).getRowType().getFieldList();
     }

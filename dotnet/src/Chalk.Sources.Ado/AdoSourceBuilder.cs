@@ -68,7 +68,6 @@ public sealed class AdoSourceBuilder
     private IRemoteFetch _fetch = DbDataReaderFetch.Instance;
     private AdoProviderTraits? _traits;
     private bool _trustSourceRowLevelSecurity;
-    private string _zone = string.Empty;
 
     /// <param name="sourceId">Identifies this source in the catalog and in every <c>TableRef</c>.</param>
     /// <param name="factory">The provider's factory; the host references the provider package, Chalk does not.</param>
@@ -477,19 +476,6 @@ public sealed class AdoSourceBuilder
     }
 
     /// <summary>
-    /// The sovereign zone this source's data belongs to (D311): a jurisdiction, a residency boundary,
-    /// whatever the host governs by. One catalog is one zone, so an engine whose sources declare two
-    /// zones, or where some declare one and others none, is refused when it is created; a host serving
-    /// several zones builds one engine per zone. Nothing in planning reads the zone.
-    /// </summary>
-    public AdoSourceBuilder Zone(string zone)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(zone);
-        _zone = zone;
-        return this;
-    }
-
-    /// <summary>
     /// Declares a function on this schema (D77, D81). A <c>Native</c> body is the one that matters
     /// here: the source evaluates it itself, and its name is added to the capability list so the two
     /// claims cannot disagree.
@@ -591,8 +577,7 @@ public sealed class AdoSourceBuilder
             [.. _functions],
             _fetch,
             _traits,
-            _trustSourceRowLevelSecurity,
-            _zone);
+            _trustSourceRowLevelSecurity);
 
         // The handles taken at registration acquire the source they name now that there is one
         // (D271 (h)).
@@ -639,6 +624,27 @@ public sealed class AdoSourceBuilder
                     + "out or giving them a type the database converts to; discovery then skips it.");
         }
     }
+
+    private static TableRegistration[] Named(
+        TableRegistration[] discovered, string remoteName, StringComparison comparison) =>
+        [.. discovered.Where(t =>
+            string.Equals(t.RemoteName, remoteName, comparison)
+            || string.Equals(t.Descriptor.Name, remoteName, comparison))];
+
+    /// <summary>
+    /// Whether the host's own registration takes the place of a discovered table: by its name here, or by the
+    /// name the database has for it. That is the table spelled as the host spells it, or else the one so named
+    /// in any case.
+    /// </summary>
+    private static bool Replaces(
+        TableRegistration registered, TableRegistration discovered, TableRegistration[] all) =>
+        string.Equals(registered.Descriptor.Name, discovered.Descriptor.Name, StringComparison.OrdinalIgnoreCase)
+        || (string.Equals(registered.RemoteName, discovered.RemoteName, StringComparison.OrdinalIgnoreCase)
+            && (registered.RemoteName == discovered.RemoteName
+                || !all.Any(t => t.RemoteName == registered.RemoteName)));
+
+    private static bool DifferOnlyInCase(string name, string other) =>
+        name != other && string.Equals(name, other, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The tables as the database has them now: the hand-registered ones, the individually
@@ -706,32 +712,22 @@ public sealed class AdoSourceBuilder
                             + "AddTable overload for a given Chalk table name.");
                     }
 
-                    TableRegistration? match = null;
-
-                    foreach (var candidate in discovered)
+                    // The one spelled as the host spells it, or else the one that is so in any case.
+                    var matches = Named(discovered, request.RemoteName, StringComparison.Ordinal);
+                    if (matches.Length == 0)
                     {
-                        if (!string.Equals(
-                                candidate.RemoteName,
-                                request.RemoteName,
-                                StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(
-                                candidate.Descriptor.Name,
-                                request.RemoteName,
-                                StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        if (match is not null)
-                        {
-                            throw new InvalidOperationException(
-                                $"Source '{_sourceId}' found more than one table named "
-                                + $"'{request.RemoteName}' while registering '{request.Name}'. "
-                                + "Specify a schema whose table name is unambiguous.");
-                        }
-
-                        match = candidate;
+                        matches = Named(discovered, request.RemoteName, StringComparison.OrdinalIgnoreCase);
                     }
+
+                    if (matches.Length > 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"Source '{_sourceId}' found more than one table named "
+                            + $"'{request.RemoteName}' while registering '{request.Name}'. "
+                            + "Specify a schema whose table name is unambiguous.");
+                    }
+
+                    var match = matches.SingleOrDefault();
 
                     if (match is null)
                     {
@@ -752,21 +748,31 @@ public sealed class AdoSourceBuilder
             }
 
             // Broad discovery adds only tables not already explicitly or individually registered.
+            var ofTheHost = registrations.Count;
             foreach (var schema in _discover)
             {
-                foreach (var discovered in Discover(schema))
+                var found = Discover(schema);
+                foreach (var discovered in found)
                 {
-                    var alreadyRegistered = registrations.Any(t =>
-                        string.Equals(
-                            t.Descriptor.Name,
-                            discovered.Descriptor.Name,
-                            StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(
-                            t.RemoteName,
-                            discovered.RemoteName,
-                            StringComparison.OrdinalIgnoreCase));
+                    if (registrations.Take(ofTheHost).Any(t => Replaces(t, discovered, found)))
+                    {
+                        continue;
+                    }
 
-                    if (!alreadyRegistered)
+                    // Never left out without a word: `emp` would then read the rows of `Emp`.
+                    if (registrations.Skip(ofTheHost).FirstOrDefault(t => DifferOnlyInCase(t.RemoteName, discovered.RemoteName))
+                        is { } other)
+                    {
+                        throw new CatalogValidationException(
+                            ChalkErrorCodes.DuplicateName,
+                            $"table '{discovered.RemoteName}'",
+                            $"the database also has a table '{other.RemoteName}', and two tables of a catalog may not have names "
+                                + "that differ only in case. Give one of them another name with AddTable(name, remoteName); "
+                                + "discovery then finds the other.");
+                    }
+
+                    if (!registrations.Any(t => string.Equals(
+                        t.Descriptor.Name, discovered.Descriptor.Name, StringComparison.OrdinalIgnoreCase)))
                     {
                         RefuseUnheld(discovered);
                         registrations.Add(discovered);

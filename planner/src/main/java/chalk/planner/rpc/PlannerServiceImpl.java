@@ -486,6 +486,7 @@ public final class PlannerServiceImpl extends PlannerServiceGrpc.PlannerServiceI
             Plan plan =
                 toIr.toPlan(
                     result.physical(),
+                    result.catalogParts(),
                     parameterRowType,
                     catalog.contextId(),
                     catalog.epoch(),

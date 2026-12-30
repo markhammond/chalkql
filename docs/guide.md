@@ -1325,8 +1325,8 @@ So the in-box preset no longer claims the `LIKE` shapes for SQLite.
 
 ## Federation
 
-Every source is a schema in one catalog, and a query may name as many of them as it
-likes. `main.customers JOIN warehouse.orders JOIN metrics.bars` is one statement, one
+The sources you give an engine are the schemas of one catalog, and a query may name as many
+of them as it likes. `main.customers JOIN warehouse.orders JOIN metrics.bars` is one statement, one
 plan and one result. Nothing in the query says where each table's rows live.
 
 ```csharp
@@ -1417,45 +1417,101 @@ An adaptive join can turn to fetching the other table whole while it runs. Where
 be more than the limit allows, it isn't used, and a lookup join takes its place. If the keys
 turn out to be many, that is many calls to the database, never the whole table in one.
 
-### Zones: one catalog is one zone
+### Several catalogs: sources that must not hear of each other
 
 A source keeps the queries it receives: in its statement log, its slow-query log, its
-audit trail. So whatever a plan writes into a source's query can be read by whoever runs
-that source. That might be another source's keys, or the groups the *principal* (the
-user a query runs for) belongs to. Chalk does not try to police this inside a plan.
+audit trail. In one catalog ChalkQL uses that. It sends one source's keys to another, to look
+up only the rows that match, and it applies a policy's condition on one table to the table it
+is joined to. So whoever runs a source can read values that came from another, or learn which
+groups the *principal* (the user a query runs for) belongs to.
 
-The model is simpler: **one catalog is one sovereign zone.** A host that serves several
-zones builds one engine per zone, over that zone's sources alone. It picks the engine
-for each request by its own rule. A report that needs two zones is two statements
-against two engines, joined in application code. There, the seam between the zones is
-visible and deliberate.
-
-Declare the zone on each source, so the assumption is checked rather than assumed. When
-the engine is created, it refuses a catalog whose sources declare two zones, or where
-some declare one and others none. The error names the zones and the sources:
+Where that isn't allowed, give the engine a list of catalogs in place of `Sources`:
 
 ```csharp
-var euOrders = DuckDbSources.AddDuckDbSource("orders", "DataSource=orders-eu.duckdb")
-    .Zone("eu")
-    .Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb))
-    .DiscoverTables()
-    .Build();
-var euCatalogue = new PocoSourceBuilder("catalogue").Zone("eu").AddTable("items", items).Build();
-
-await using var eu = await ChalkEngine.CreateAsync(new ChalkEngineOptions
+await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
 {
-    ContextId = "eu",
-    Sources = [euOrders, euCatalogue],      // one zone; a "us" source here is refused by name
+    ContextId = "regions",
+    Catalogs =
+    [
+        new ChalkCatalog("eu", [euOrders, euCustomers]),
+        new ChalkCatalog("us", [usOrders]),
+    ],
     Planner = planner,
 });
 
-// elsewhere: the same for "us", and the host picks `eu` or `us` per request.
+var prepared = await engine.PrepareAsync(
+    "SELECT o.region, SUM(o.amount) FROM eu.eu_orders.orders o JOIN us_orders.budgets b ON b.region = o.region GROUP BY o.region");
 ```
 
-Planning never reads the zone. A catalog that declares none is planned and sent exactly
-as before. A source does learn about the *principal*: a policy's row filter, and the tenants
-it names, are part of the query that source is sent (see
-[Entitlements](#entitlements--row-and-column-disclosure)).
+**What a catalog is asked depends on the statement and on that catalog, and on nothing in any
+other.** There is no setting that makes an exception.
+
+| | Within a catalog | Between catalogs |
+|---|---|---|
+| Keys found in one table, to look up in another | Sent | Never sent |
+| A policy's condition on one table, applied to the table it is joined to | Sent | Never sent |
+| A condition the statement writes on a table | Sent | Sent to that table's catalog |
+| A condition that follows from the statement alone: `a.k = b.k AND b.k = 5` gives `a.k = 5` | Sent | Sent |
+| Row counts, unique keys and sort order | Choose any query | Choose only how ChalkQL joins the results |
+
+Each catalog's part of a statement is planned with every other catalog out of sight, and ChalkQL
+joins what comes back. A statement that reads one catalog is planned as it always was, and an
+engine made with `Sources` has one catalog and is not changed by any of this.
+
+**Names.** Every source has a name of its own across the whole engine, so `us_orders.budgets` is
+always enough. A statement may write the catalog first: `us.us_orders.budgets`. ADO.NET's
+`GetSchema` gives each table's as `TABLE_CATALOG`, and the entitlements report, the audit and
+`ExplainAsync` give it as `Catalog`. An engine is refused when two catalogs share a name, when a
+source is in two of them, or when a catalog has the name of a source.
+
+**What it costs.** A join between two catalogs can't look up only the rows it needs, so it reads
+each side whole, after the conditions the statement writes on it. A hundred orders joined to a
+million customers reads a million customers. So:
+
+- write a condition on the large table where there is one;
+- keep tables that belong together in one catalog;
+- set `LocalJoinMaxRows`, to have such a join refused when it is prepared, not found out while it runs.
+  It holds each database to the limit by itself, between catalogs as within one;
+- or carry the keys yourself: run the first query, and pass its keys to the second as a parameter.
+  They then cross in your own code, where a reviewer can see it.
+
+**Policies.** Each table's policy reads its own catalog. A policy, a path or an association that names
+another catalog's table is refused when the engine is created. Compile a tenancy policy for each
+catalog over that catalog's own sources, bind the caller to each, and put the results together:
+
+```csharp
+var caller = RequestContext.ForCatalogs(new Dictionary<string, RequestContext>
+{
+    ["eu"] = euEntitlements.Bind(principalInEurope),
+    ["us"] = usEntitlements.Bind(principalInAmerica),
+});
+```
+
+A value given for one catalog is never read by another's policy, even where both use the same name
+for it. A value bound without a catalog, as in any other context, is read by every policy that names it.
+
+**What is refused.** Between catalogs, a `SourcePairRule` that asks for a lookup or a broadcast is
+refused, since it could only be ignored. So is a call of a native query with arguments in a statement
+over several. A view over several catalogs is computed again at each update: one made with
+`ViewMaintenance.Incremental` is refused, because it follows a change by looking up its matches. A view
+keeps what it read of each catalog, and asks again only the one whose tables a refresh names. The
+SQL Server protocol endpoint serves an engine with one catalog.
+
+**What isn't hidden:**
+
+- **The principal, from the table's own database.** A policy's row filter, and the tenants it names, are
+  part of the query that source is sent (see [Entitlements](#entitlements--row-and-column-disclosure)).
+- **A failure.** Catalogs are asked one after another, in the order the statement names them, and a
+  statement ends at the first that fails. A catalog can tell from not being asked that another failed, and
+  nothing more.
+- **The moment.** When one catalog's sizes change enough, the whole statement is planned again, and
+  another may see its own query change then. What the query says still depends on that catalog alone.
+- **A search you end early.** A [planning budget](#planning-on-a-budget) or a stop governs only the search
+  for how the catalogs' rows are joined. What each is asked is always planned in full first, so it never
+  turns on how long another took. A cancelled call ends planning at any point.
+
+Two engines are still the stronger proof. They can have separate processes, credentials and logs. Use
+them where an auditor must be shown that no path exists, rather than that a rule holds.
 
 ### Partitioned tables
 
@@ -2138,6 +2194,11 @@ string concatenation as `||`, `%` as `MOD`, `&`, `|`, `^` and `~` as
 `TRUE`, `DATE '…'`, `TIMESTAMP '…'`. `u.Rights.HasFlag(Rights.Write)`, over a column of a `[Flags]` enum,
 is `BITAND` too.
 
+**Names.** EF Core quotes every name it writes, and [a quoted name is exact](#identifiers). So a model spells
+its schemas, tables, columns and functions as the catalog does: a property `Symbol` over a column `symbol`
+needs `HasColumnName("symbol")`, or a naming convention for the whole model. One that is spelled otherwise
+is refused with the catalog's spelling.
+
 **Lists.** `ids.Contains(t.Id)` sends one parameter per element, EF Core's default, or constants with
 `UseParameterizedCollectionMode(ParameterTranslationMode.Constant)`. A list as one array parameter is
 refused as it is configured: ChalkQL binds no array parameter.
@@ -2336,6 +2397,10 @@ encrypt before it sends a login. TLS begins inside the protocol, so give the end
 **Nothing changes data.** Statements that would change rows or tables, transactions begun by name, bulk loads and
 batches of several statements are refused by name. When a person cancels a refresh, the statement stops, in its sources too.
 
+**One catalog.** A client of this protocol takes a catalog for a database, and the endpoint has one database. So
+`AddChalkTds` refuses an engine with [several catalogs](#several-catalogs-sources-that-must-not-hear-of-each-other),
+naming them.
+
 ### Signing in
 
 Excel keeps credentials in its own store. So what Excel holds is kept apart from what proves the person:
@@ -2486,6 +2551,7 @@ SQL Server's answer, in process and from every database:
 | `CAST(2.7 AS int)`, `CONVERT(int, 2.7)` | 2: the fraction is cut, not rounded |
 | `CAST(@p AS int)` | The value is converted from the type it was sent as, so a decimal 2.7 is 2 as well. Anywhere else a fraction bound to a whole number is refused |
 | `COUNT(*)`, `YEAR(Day)`, `DATEPART(hour, At)` | An `int`. A count past 2,147,483,647 is an error, so write `COUNT_BIG` for one. In a `PIVOT`, `COUNT` is a `bigint` |
+| `SUM(Id)` | An `int` for `int`, `smallint` and `tinyint`, and past 2,147,483,647 an error. Write `SUM(CAST(Id AS bigint))` for more |
 | `CAST(Live AS nvarchar(5))`, `CONCAT(Live, '')` | A `bit` as text or as a number is 1 or 0, not `true` or `false` |
 | `CAST(Ref AS varchar(36))` | A `uniqueidentifier` as text is in upper case. Fewer than 36 characters is refused |
 | `ORDER BY` | `NULL` comes first when ascending, and last when descending |
@@ -2817,9 +2883,27 @@ write the NULL out: `Utf8String? x = default; if (flag) { x = value; }`.
 
 ## Identifiers
 
-Unquoted identifiers keep their case, but match regardless of case. Double quotes make
-an identifier exact. So `SELECT Symbol FROM Bars` finds a `symbol` column and names the
-output field `Symbol`, while `"symbol"` matches exactly.
+Unquoted identifiers keep their case, but match regardless of case. So `SELECT Symbol FROM
+Bars` finds a `symbol` column and names the output field `Symbol`.
+
+Double quotes make an identifier exact, as in PostgreSQL and Oracle. `"symbol"` reads that
+column, and `"Symbol"` is refused with the spelling to use:
+
+```text
+"Symbol" is spelled "symbol": a name in double quotes is matched exactly, and one without them in any case
+```
+
+- **Every name follows this rule**: a catalog, schema, table, column or function, and a name the
+  statement itself gives, after `AS` or in `WITH`. A name that `WITH` gives is found before a table of
+  that name.
+- **ChalkQL's own functions**, such as `UPPER`, are found in any case, quoted or not.
+- **A policy's conditions and masks** are matched exactly, quoted or not. One that names a column in another
+  case is refused when the catalog is registered.
+- **A client of the [SQL Server endpoint](#excel-chalkql-as-a-sql-server)** may write a name in any case, in brackets
+  or quotes, as SQL Server's clients expect.
+- **Two names in one place may not differ only in case**: two tables of a schema, or two columns of a table.
+  A database may have both `"Emp"` and `emp`. `DiscoverTables` refuses the pair and names both, and
+  `AddTable("staff", "Emp")` gives one of them another name.
 
 SQL reserves a few hundred words, among them ordinary .NET property and database names
 such as `Open`, `Close`, `At`, `Value`, `Year` and `national`
@@ -3270,6 +3354,9 @@ DuckDB write one in a session at UTC, and reads back as the same instant.
 `EXTRACT` reads the `HOUR`, `MINUTE` or `SECOND` of a `TIME` as it does of a timestamp. Any other
 part of one is refused.
 
+A `CAST` with a `FORMAT`, such as `CAST(x AS DATE FORMAT 'YYYY-DD-MM')`, is taken over a constant only.
+Over a column it is refused.
+
 `CAST` of a timestamp to `TIME` gives its time of day, cut to the time's precision. A `TIME`
 with no precision written has none, so `CAST(ts AS TIME)` is a time to the second, and
 `CAST(ts AS TIME(6))` keeps the microseconds.
@@ -3345,6 +3432,13 @@ GROUP BY book
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
 - **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
+- **`STRING_AGG(x)`**, with no separator, puts a comma between the values, as DuckDB does.
+- **`GROUP_CONCAT`**, with MySQL's library named, is read as MySQL reads it:
+  - A comma stands between the rows unless you name another `SEPARATOR`.
+  - Several values are joined for each row: `GROUP_CONCAT(name, ';')` is `a;,b;`. A row with a NULL among
+    them is left out.
+  - A NULL key is the lowest: first in an ascending order and last with `DESC`. Write `NULLS FIRST` or
+    `NULLS LAST` to say otherwise.
 - A group with no rows gives NULL.
 
 A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
@@ -3505,6 +3599,23 @@ count `TIMESTAMPDIFF` gives in its last unit: `CAST((to - from) MINUTE AS BIGINT
 compare the column with a bound, `ts >= CURRENT_TIMESTAMP - INTERVAL '5' MINUTE`, rather
 than a difference with an interval: the bound can use an index on `ts`.
 
+A `DATE` moved by hours, minutes or seconds is a `TIMESTAMP`: `DATE '2026-01-08' + INTERVAL '1' HOUR`
+is 01:00 on that day. Moved by days, weeks, months or years, it is still a `DATE`.
+
+A part of a second added to a `TIMESTAMP` of whole seconds is kept: half a second after 12:00:00 is
+12:00:00.5.
+
+A `TIME` comes round at midnight, either way: two hours after 23:30 is 01:30.
+
+### The day of the week
+
+| | Sunday | Monday | Saturday |
+|---|---|---|---|
+| `DAYOFWEEK(x)` | 1 | 2 | 7 |
+| `EXTRACT(DOW FROM x)` | 0 | 1 | 6 |
+
+`DAYOFWEEK` counts as MySQL's does, and `EXTRACT(DOW FROM x)` as PostgreSQL's and DuckDB's do.
+
 ### Months, quarters and years added to a date
 
 `placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
@@ -3530,6 +3641,9 @@ mean:
 
 With both named, it is Oracle's. With neither, there is no `ADD_MONTHS`, and you can declare
 your own.
+
+Spark's `ADD_MONTHS`, and Spark's and Hive's `DATE_ADD` and `DATE_SUB`, take a whole number, of months or
+of days. An interval is refused there: write `d + INTERVAL '2' MONTH`.
 
 ### `Babel` also changes the parser
 

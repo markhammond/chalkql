@@ -18,7 +18,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * the same thing. See docs/adr/0001-calcite-facts.md, V5.
  */
 public final class ChalkTypeSystem extends RelDataTypeSystemImpl {
-  public static final RelDataTypeSystem INSTANCE = new ChalkTypeSystem();
+  public static final RelDataTypeSystem INSTANCE = new ChalkTypeSystem(SqlTypeName.BIGINT);
+
+  /** For a statement written in SQL Server's SQL, whose sum of {@code INT}s or less is an {@code INT}. */
+  public static final RelDataTypeSystem SQL_SERVER = new ChalkTypeSystem(SqlTypeName.INTEGER);
 
   /** DECIMAL(p, s) with p up to 38, per the IR (docs/design/02-ir.md §3). */
   public static final int MAX_DECIMAL_PRECISION = 38;
@@ -29,7 +32,12 @@ public final class ChalkTypeSystem extends RelDataTypeSystemImpl {
   /** TIME is microseconds in the IR. */
   public static final int MAX_TIME_PRECISION = 6;
 
-  private ChalkTypeSystem() {}
+  /** The type of a sum of {@code TINYINT}s, {@code SMALLINT}s or {@code INTEGER}s. */
+  private final SqlTypeName sumOfSmall;
+
+  private ChalkTypeSystem(SqlTypeName sumOfSmall) {
+    this.sumOfSmall = sumOfSmall;
+  }
 
   /**
    * The fewest fractional digits a DECIMAL product or quotient gives up its integer digits for:
@@ -137,6 +145,23 @@ public final class ChalkTypeSystem extends RelDataTypeSystemImpl {
     int scale = SqlTypeUtil.isDecimal(argumentType) ? argumentType.getScale() : 0;
     return typeFactory.createTypeWithNullability(
         decimal(typeFactory, MAX_DECIMAL_PRECISION, Math.max(scale, 6)), argumentType.isNullable());
+  }
+
+  /**
+   * A sum of {@code TINYINT}s, {@code SMALLINT}s or {@code INTEGER}s is a {@code BIGINT}, as PostgreSQL
+   * has it, and MySQL and DuckDB in a wider type still. Calcite's default is the argument's own type, in
+   * which a sum of {@code SMALLINT}s overflows past 32,767. An average is a sum over a count, so it was the
+   * same. In SQL Server's SQL it is an {@code INTEGER}, which is what a program that reads one there expects.
+   * A sum of any other type is Calcite's.
+   */
+  @Override
+  public RelDataType deriveSumType(RelDataTypeFactory typeFactory, RelDataType argumentType) {
+    return switch (argumentType.getSqlTypeName()) {
+      case TINYINT, SMALLINT, INTEGER ->
+          typeFactory.createTypeWithNullability(
+              typeFactory.createSqlType(sumOfSmall), argumentType.isNullable());
+      default -> super.deriveSumType(typeFactory, argumentType);
+    };
   }
 
   @Override

@@ -205,7 +205,19 @@ public sealed class ChalkEngineOptions
     /// </remarks>
     public string? ContextId { get; init; }
 
-    public required IReadOnlyList<ISourceRuntime> Sources { get; init; }
+    /// <summary>
+    /// The engine's sources, as one catalog: a condition or a key read from one may be sent to
+    /// another. Give these or <see cref="Catalogs"/>.
+    /// </summary>
+    public IReadOnlyList<ISourceRuntime> Sources { get; init; } = [];
+
+    /// <summary>
+    /// The engine's catalogs, each with sources of its own. What a catalog is asked depends on the
+    /// statement and on that catalog, and on nothing in any other: no value read from one, and nothing
+    /// its policy holds, reaches another's sources. A statement may join them; the joining runs here.
+    /// Give these or <see cref="Sources"/>.
+    /// </summary>
+    public IReadOnlyList<ChalkCatalog> Catalogs { get; init; } = [];
 
     /// <summary>The planner client this engine plans with.</summary>
     /// <remarks>

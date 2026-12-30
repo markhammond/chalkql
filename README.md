@@ -157,7 +157,7 @@ Policy is woven into that plan before optimisation and execution. Enforcing rule
 
 Sovereignty at the seams. Federation introduces a subtle trust boundary: a query spanning independently governed sources can inadvertently disclose information from one source to another simply through pushed-down work.
 
-Sovereignty implications quickly become non-obvious once encoded inside a query plan. ChalkQL favours a deliberately simple approach: model each sovereign zone as a separate catalogue and pick the right one per request, so a single query can never cross a sovereign boundary by construction.
+Sovereignty implications quickly become non-obvious once encoded inside a query plan. ChalkQL favours a deliberately simple approach: give each sovereign zone a catalogue of its own. What a catalogue is asked depends on the statement and on that catalogue, and on nothing in any other, so a query can read several without telling one what another holds.
 
 ### Privacy-aware diagnostics
 

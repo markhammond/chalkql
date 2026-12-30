@@ -610,7 +610,10 @@ public final class SqlBodyInliner extends SqlShuttle {
     }
 
     SqlNode body = parseQuery(declaration).accept(new ParameterBinder(bound));
-    String expanded = body.toSqlString(CalciteSqlDialect.DEFAULT).getSql();
+    // Only what the host quoted is quoted: a quoted name is matched exactly.
+    String expanded =
+        body.toSqlString(c -> c.withDialect(CalciteSqlDialect.DEFAULT).withQuoteAllIdentifiers(false))
+            .getSql();
     return new MacroTable(declaration, expanded);
   }
 

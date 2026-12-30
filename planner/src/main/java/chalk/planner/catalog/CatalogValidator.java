@@ -29,8 +29,10 @@ import chalk.planner.ErrorCode;
 import chalk.planner.plan.SourceDialects;
 import chalk.planner.plan.SqlConfigs;
 import chalk.planner.types.ChalkTypeSystem;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.sql.fun.SqlLibrary;
 import org.apache.calcite.sql.validate.SqlConformanceEnum;
@@ -101,12 +103,91 @@ public final class CatalogValidator {
       }
     }
 
+    validateCatalogs(catalog);
+
     // M5 (D104): the policy travels with the catalog, so a contradictory one is caught here rather
     // than at the first join that reads it.
     String wrong = whatIsWrongWith(catalog.getJoinPolicy(), catalog);
     if (wrong != null) {
       throw new InvalidCatalogException(ErrorCode.INVALID_JOIN_POLICY, "join_policy", wrong);
     }
+  }
+
+  /**
+   * That nothing declared in one catalog names a table of another, where the engine has several: the
+   * query the one is sent would carry what the other holds. The client says the same with the
+   * catalogs' names in it; this is for a caller that isn't one.
+   */
+  private static void validateCatalogs(CatalogContext catalog) {
+    Map<String, String> of = new HashMap<>();
+    Map<String, String> bySource = new HashMap<>();
+    for (Schema schema : catalog.getSchemasList()) {
+      of.put(lower(schema.getName()), schema.getCatalog());
+      String other = bySource.putIfAbsent(schema.getSourceId(), schema.getCatalog());
+      if (other != null && !other.equals(schema.getCatalog())) {
+        throw across("source '" + schema.getSourceId() + "'", other, schema.getCatalog());
+      }
+    }
+    if (of.values().stream().allMatch(String::isEmpty)) {
+      return;
+    }
+    for (Schema schema : catalog.getSchemasList()) {
+      if (schema.getCatalog().isEmpty()) {
+        throw new InvalidCatalogException(
+            ErrorCode.INCOMPLETE_DECLARATION,
+            "schemas", "schema '" + schema.getName() + "' belongs to no catalog, and others do");
+      }
+      if (of.containsKey(lower(schema.getCatalog()))) {
+        throw new InvalidCatalogException(
+            ErrorCode.DUPLICATE_NAME,
+            "schemas", "'" + schema.getCatalog() + "' names both a catalog and a schema");
+      }
+    }
+
+    for (chalk.ir.v1.Association tie : catalog.getAssociationsList()) {
+      within(of, tie.getFromSchema(), tie.getToSchema(), "association '" + tie.getName() + "'");
+    }
+    for (Schema schema : catalog.getSchemasList()) {
+      for (Table table : schema.getTablesList()) {
+        String what = "'" + schema.getName() + "." + table.getName() + "'";
+        for (chalk.ir.v1.ParentVisibility parent : table.getEntitlement().getThroughList()) {
+          within(of, schema.getName(), parent.getParentSchema(), "the policy of " + what);
+        }
+        for (chalk.ir.v1.InheritedVisibility path : table.getEntitlement().getInheritedList()) {
+          within(of, schema.getName(), path.getEndpointSchema(), "the policy of " + what);
+          for (chalk.ir.v1.VisibilityStep step : path.getStepsList()) {
+            within(of, schema.getName(), step.getSchema(), "the policy of " + what);
+          }
+        }
+        for (chalk.ir.v1.Partition partition : table.getPartitioning().getPartitionsList()) {
+          String to = bySource.get(partition.getSourceId());
+          if (to != null && !to.equals(schema.getCatalog())) {
+            throw across("a partition of " + what, schema.getCatalog(), to);
+          }
+        }
+      }
+    }
+  }
+
+  private static void within(
+      Map<String, String> catalogs, String from, String to, String what) {
+    String there = to.isEmpty() ? null : catalogs.get(lower(to));
+    String here = catalogs.get(lower(from));
+    if (there != null && here != null && !there.equals(here)) {
+      throw across(what, here, there);
+    }
+  }
+
+  private static InvalidCatalogException across(String what, String from, String to) {
+    return new InvalidCatalogException(
+        ErrorCode.INCOMPLETE_DECLARATION,
+        "schemas",
+        what
+            + " reaches from the catalog '"
+            + from
+            + "' into '"
+            + to
+            + "', and what a catalog is asked depends on that catalog alone");
   }
 
   /**
@@ -731,8 +812,37 @@ public final class CatalogValidator {
               + "; an empty id is any of them";
         }
       }
+      if (sendsRows(rule)
+          && !rule.getLeftSource().isEmpty()
+          && !rule.getRightSource().isEmpty()
+          && !catalogOf(catalog, rule.getLeftSource())
+              .equals(catalogOf(catalog, rule.getRightSource()))) {
+        return pair
+            + " names a source of the catalog '"
+            + catalogOf(catalog, rule.getLeftSource())
+            + "' and one of '"
+            + catalogOf(catalog, rule.getRightSource())
+            + "', and asks for a join that sends rows of one to the other; every join between two"
+            + " catalogs is a local one";
+      }
     }
     return null;
+  }
+
+  /** Whether no local join satisfies the rule. */
+  private static boolean sendsRows(chalk.ir.v1.SourcePairRule rule) {
+    chalk.ir.v1.JoinStrategy local = chalk.ir.v1.JoinStrategy.JOIN_STRATEGY_LOCAL;
+    return (rule.getAllowedCount() > 0 && !rule.getAllowedList().contains(local))
+        || (rule.getPreferred() != chalk.ir.v1.JoinStrategy.JOIN_STRATEGY_UNSPECIFIED
+            && rule.getPreferred() != local);
+  }
+
+  private static String catalogOf(CatalogContext catalog, String source) {
+    return catalog.getSchemasList().stream()
+        .filter(schema -> schema.getSourceId().equals(source))
+        .map(Schema::getCatalog)
+        .findFirst()
+        .orElse("");
   }
 
   /** Whether a descriptor claims any work at all beyond a plain scan. */

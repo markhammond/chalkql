@@ -99,7 +99,8 @@ internal static class AdoDiscovery
             return [];
         }
 
-        var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.OrdinalIgnoreCase);
+        // By the exact name: two tables may differ only in case, and each has its own columns.
+        var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.Ordinal);
         foreach (var row in Ordered(columnRows))
         {
             var table = Text(row, "TABLE_NAME");
@@ -166,7 +167,8 @@ internal static class AdoDiscovery
         DialectProfileDescriptor profile)
     {
         var filter = schema.Length == 0 ? string.Empty : " AND table_schema = '" + schema.Replace("'", "''", StringComparison.Ordinal) + "'";
-        var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.OrdinalIgnoreCase);
+        // By the exact name: two tables may differ only in case, and each has its own columns.
+        var columns = new Dictionary<string, List<ColumnDescriptor>>(StringComparer.Ordinal);
         try
         {
             using var command = connection.CreateCommand();
@@ -430,7 +432,7 @@ internal static class AdoDiscovery
         {
             try
             {
-                var found = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var found = new Dictionary<string, int>(StringComparer.Ordinal);
                 using var command = connection.CreateCommand();
                 command.CommandText = sql;
                 using var reader = command.ExecuteReader();

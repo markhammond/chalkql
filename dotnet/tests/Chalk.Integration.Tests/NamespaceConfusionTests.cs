@@ -47,14 +47,14 @@ public sealed class NamespaceConfusionTests(SharedSidecar sidecar)
         new(Path.Combine(RepoLayout.Corpus.FullName, "plans", "m7-namespace"));
 
     /// <summary>One statement of the family: the name its golden takes, and the SQL.</summary>
-    private sealed record Statement(string Name, string Sql);
+    internal sealed record Statement(string Name, string Sql);
 
     /// <summary>
     /// The family, in the order the goldens read best: each source's orders alone, the two joined,
     /// the unqualified name that has to pick one of them, each source's lines, and the three-table
     /// statement that meets both sources and one source twice.
     /// </summary>
-    private static readonly IReadOnlyList<Statement> Family =
+    internal static readonly IReadOnlyList<Statement> Family =
     [
         new("01_ledger_orders", "SELECT id, org_id, amount, note FROM ledger.orders ORDER BY id"),
         new("02_archive_orders", "SELECT id, org_id, amount, note FROM archive.orders ORDER BY id"),

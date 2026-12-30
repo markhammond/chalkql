@@ -42,7 +42,6 @@ public static class ChalkSqlStates
         [ChalkErrorCodes.InvalidFunction] = "42P13",
         [ChalkErrorCodes.InvalidCapabilities] = "42P17",
         [ChalkErrorCodes.InvalidJoinPolicy] = "42P17",
-        [ChalkErrorCodes.InvalidZone] = "42P17",
         // Entitlement declarations.
         [ChalkErrorCodes.InvalidEntitlement] = "42P17",
         [ChalkErrorCodes.MaskReadsProtectedColumn] = "42P17",

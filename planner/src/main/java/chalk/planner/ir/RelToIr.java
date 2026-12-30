@@ -145,16 +145,19 @@ public final class RelToIr {
    */
   public Plan toPlan(
       RelNode physical, RelDataType parameterRowType, String contextId, long catalogEpoch) {
-    return toPlan(physical, parameterRowType, contextId, catalogEpoch, List.of());
+    return toPlan(physical, List.of(), parameterRowType, contextId, catalogEpoch, List.of());
   }
 
   /**
-   * The same, naming the parameters SQL Server's SQL reads as patterns with sets of characters.
+   * The same for a statement over several catalogs, each part of one written as a shared plan of its
+   * own, in order, whether or not the rest reads it: the executor computes them all first.
    *
-   * @param setPatternParameters {@code Plan.set_pattern_parameters}
+   * @param setPatternParameters the parameters SQL Server's SQL reads as patterns with sets of
+   *     characters, for {@code Plan.set_pattern_parameters}
    */
   public Plan toPlan(
       RelNode physical,
+      List<chalk.planner.plan.rel.ChalkCatalogPart> parts,
       RelDataType parameterRowType,
       String contextId,
       long catalogEpoch,
@@ -174,8 +177,19 @@ public final class RelToIr {
       plan.addParameterTypes(types.toIr(field.getType()));
     }
     // A subtree the plan repeats, such as a WITH block read twice, is written once (D338).
-    Plan withoutDigest = SharedSubtrees.share(plan.build());
+    for (chalk.planner.plan.rel.ChalkCatalogPart part : parts) {
+      plan.addShared(
+          chalk.ir.v1.SharedPlan.newBuilder()
+              .setId(sharedId(part))
+              .setRel(toRel(part.getInput()))
+              .setCatalog(part.catalog()));
+    }
+    Plan withoutDigest = parts.isEmpty() ? SharedSubtrees.share(plan.build()) : plan.build();
     return withoutDigest.toBuilder().setPlanDigest(PlanDigest.compute(withoutDigest)).build();
+  }
+
+  private static int sharedId(chalk.planner.plan.rel.ChalkCatalogPart part) {
+    return part.ordinal() + 1;
   }
 
   /** One relation and everything under it. */
@@ -197,7 +211,9 @@ public final class RelToIr {
       builder.setPolicyInjected(true);
     }
 
-    if (node instanceof ChalkTableScan scan) {
+    if (node instanceof chalk.planner.plan.rel.ChalkCatalogPart part) {
+      builder.setSharedRef(chalk.ir.v1.SharedRef.newBuilder().setId(sharedId(part)));
+    } else if (node instanceof ChalkTableScan scan) {
       builder.setRead(read(scan));
     } else if (node instanceof ChalkIndexLookup lookup) {
       builder.setIndexLookup(indexLookup(lookup));
@@ -1455,16 +1471,32 @@ public final class RelToIr {
     }
     for (int i = 0; i < operands.size(); i++) {
       Type constantType = constantArgumentType(windowFunction, i, resultType);
-      ir.addArgs(
-          constantType == null
-              ? rex.convert(operands.get(i))
-              : constant(computedBy(operands.get(i), input), constantType));
+      if (constantType == null) {
+        ir.addArgs(rex.convert(operands.get(i)));
+        continue;
+      }
+      RexNode constant = computedBy(operands.get(i), input);
+      if (constantType.getKind() == TypeKind.TYPE_KIND_I64 && i < 2) {
+        refusePartOfARow(function, constant);
+      }
+      ir.addArgs(constant(constant, constantType));
     }
 
     // WindowCall.order_by exists for a holistic aggregate over a frame, and stays empty here:
     // Calcite 1.42's RexWinAggCall carries no collation, because WITHIN GROUP is not an aggregate
     // call and OVER therefore refuses one (V22, ADR 0018).
     return ir.build();
+  }
+
+  /** {@code LAG(x, 1.0 + 0.5)}, which is no literal where the statement's own numbers are checked. */
+  private static void refusePartOfARow(SqlAggFunction function, RexNode count) {
+    if (count instanceof RexLiteral literal
+        && !chalk.planner.plan.RowCounts.isWhole(literal.getValueAs(java.math.BigDecimal.class))) {
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_SQL,
+          function.getName() + " by " + literal + " rows",
+          "It counts rows, so it has to be a whole number.");
+    }
   }
 
   /**

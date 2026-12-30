@@ -125,10 +125,11 @@ public final class ContextSql {
       out.append(marker()).append("('").append(name).append("')");
       return i;
     }
-    if (context.scalars().containsKey(name)) {
-      out.append(marker()).append("('").append(name).append("')");
-    } else if (context.relations().containsKey(name)) {
-      out.append(marker()).append(".\"").append(name).append('"');
+    String bound = context.boundName(name);
+    if (context.scalars().containsKey(bound)) {
+      out.append(marker()).append("('").append(bound).append("')");
+    } else if (context.relations().containsKey(bound)) {
+      out.append(marker()).append(".\"").append(bound).append('"');
     } else {
       throw new InvalidArgumentException(
           ErrorCode.INVALID_CONTEXT,
@@ -136,6 +137,19 @@ public final class ContextSql {
               + ".");
     }
     return i;
+  }
+
+  /** Adds to {@code names} each name {@code sql} writes after {@code @ctx.}, in order. */
+  public static void collectNames(String sql, java.util.Set<String> names) {
+    for (int at = indexOfIgnoreCase(sql, 0); at >= 0; at = indexOfIgnoreCase(sql, at + 1)) {
+      int end = at + PREFIX.length();
+      while (end < sql.length() && isNameChar(sql.charAt(end))) {
+        end++;
+      }
+      if (end > at + PREFIX.length()) {
+        names.add(sql.substring(at + PREFIX.length(), end));
+      }
+    }
   }
 
   /** The reserved name, quoted — the only spelling of it the parser accepts (D223). */

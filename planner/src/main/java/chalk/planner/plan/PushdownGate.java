@@ -705,7 +705,10 @@ public final class PushdownGate {
     }
     if (name == SqlTypeName.TIMESTAMP || name == SqlTypeName.TIMESTAMP_WITH_LOCAL_TIME_ZONE) {
       int max = profile.getMaxTimestampPrecision();
-      return max > 0 && type.getPrecision() > max;
+      return max > 0 && type.getPrecision() > max || SourceDialects.keepsTimesAsWritten(dialect());
+    }
+    if (name == SqlTypeName.TIME) {
+      return SourceDialects.keepsTimesAsWritten(dialect());
     }
     if (name == SqlTypeName.BOOLEAN) {
       return !profile.getHasBoolean();

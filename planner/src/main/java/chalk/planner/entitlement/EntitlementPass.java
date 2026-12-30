@@ -55,8 +55,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * {@code ORDER BY last_name} sorts by initials rather than returning nothing.
  */
 public final class EntitlementPass {
-  private final DescriptorConverter converter;
-  private final BoundContext context;
+  private final Scopes scopes;
   private final PolicyOptions options;
   private final RexBuilder rexBuilder;
   private final RelDataTypeFactory typeFactory;
@@ -87,15 +86,38 @@ public final class EntitlementPass {
    */
   private final ImmutableList<chalk.ir.v1.Association> associations;
 
+  /**
+   * What a table's policy is converted and folded with. One pair for every table of an engine with
+   * one catalog; a catalog's own pair where there are several, so no catalog's policy reads what
+   * another's is given.
+   */
+  public interface Scopes {
+    DescriptorConverter converter(ChalkTable table);
+
+    BoundContext context(ChalkTable table);
+
+    static Scopes of(DescriptorConverter converter, BoundContext context) {
+      return new Scopes() {
+        @Override
+        public DescriptorConverter converter(ChalkTable table) {
+          return converter;
+        }
+
+        @Override
+        public BoundContext context(ChalkTable table) {
+          return context;
+        }
+      };
+    }
+  }
+
   private EntitlementPass(
-      DescriptorConverter converter,
-      BoundContext context,
+      Scopes scopes,
       PolicyOptions options,
       List<chalk.ir.v1.Association> associations,
       RexBuilder rexBuilder,
       RexExecutor executor) {
-    this.converter = converter;
-    this.context = context;
+    this.scopes = scopes;
     this.options = options;
     this.associations = ImmutableList.copyOf(associations);
     this.rexBuilder = rexBuilder;
@@ -150,9 +172,19 @@ public final class EntitlementPass {
       PolicyOptions options,
       List<chalk.ir.v1.Association> associations,
       RexExecutor executor) {
+    return apply(rel, Scopes.of(converter, context), options, associations, executor);
+  }
+
+  /** The same, reading each table's policy with its own catalog's bindings. */
+  public static Result apply(
+      RelNode rel,
+      Scopes scopes,
+      PolicyOptions options,
+      List<chalk.ir.v1.Association> associations,
+      RexExecutor executor) {
     EntitlementPass pass =
         new EntitlementPass(
-            converter, context, options, associations, rel.getCluster().getRexBuilder(), executor);
+            scopes, options, associations, rel.getCluster().getRexBuilder(), executor);
     RelNode occurrences = pass.distinctOccurrences(rel);
     // Whether this statement is one a statistical column may be read raw in (§3.4, D203) — every
     // output an aggregate or a group key, and no window. It is a property of the whole statement, so
@@ -843,7 +875,9 @@ public final class EntitlementPass {
     }
     return converted.computeIfAbsent(
         relOptTable,
-        key -> DescriptorExpressions.of(table, key, converter, layoutOf(scan).from()));
+        key ->
+            DescriptorExpressions.of(
+                table, key, scopes.converter(table), layoutOf(scan).from()));
   }
 
   // ------------------------------------------------------------------ through (§3.13)
@@ -1075,7 +1109,7 @@ public final class EntitlementPass {
     }
     if (!texts.isEmpty()) {
       List<RexNode> converted =
-          converter.convert(
+          scopes.converter(table).convert(
               texts,
               chalk.planner.plan.rel.CalledRelOptTable.declaredName(scan.getTable()),
               resolvedFrom,
@@ -1251,7 +1285,7 @@ public final class EntitlementPass {
    * (D161, ADR 0038) — a nullability the source does not produce. The two have to be one row type.
    */
   private RelOptTable resolved(List<String> qualified, ChalkTable table) {
-    RelOptTable found = converter.declaredTable(qualified);
+    RelOptTable found = scopes.converter(table).declaredTable(qualified);
     if (found == null) {
       // Registration proved every step is in the catalog (D265 §3), so this is a catalog the
       // planner did not register — a bug rather than a policy, and refused as one.
@@ -1280,7 +1314,7 @@ public final class EntitlementPass {
       return null;
     }
     ChalkTable table = endpoint.unwrap(ChalkTable.class);
-    return converter.convert(List.of("(" + sql + ")"), endpoint, table).get(0);
+    return scopes.converter(table).convert(List.of("(" + sql + ")"), endpoint, table).get(0);
   }
 
   /**
@@ -2048,7 +2082,7 @@ public final class EntitlementPass {
     if (fold.through() != null) {
       return emitThrough(scan, fold, null);
     }
-    if (context.anyShape()) {
+    if (scopes.context(fold.table()).anyShape()) {
       // Execute-time binding (D209), or partial binding with a shape among the names this leaf
       // reads (D232): a membership over a name nothing folded is a sub-query, and the markers of
       // §3.2 are what let a sanitiser be a projection at all. What *was* folded is literal in the
@@ -2461,7 +2495,7 @@ public final class EntitlementPass {
     if (fold.through() != null) {
       return emitThrough(scan, fold, projection);
     }
-    if (context.anyShape()) {
+    if (scopes.context(fold.table()).anyShape()) {
       return emitMarked(scan, fold, projection);
     }
     // A list too large to fold is still a sub-query here, and the split of F36 is a leaf's alone:

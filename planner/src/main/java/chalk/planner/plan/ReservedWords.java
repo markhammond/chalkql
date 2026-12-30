@@ -1,5 +1,7 @@
 package chalk.planner.plan;
 
+import chalk.planner.ErrorCode;
+import chalk.planner.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -106,6 +108,9 @@ public final class ReservedWords {
       Pattern.compile(
           "(?<![A-Za-z0-9_$])DATE_TRUNC\\s*\\(\\s*'[^']*'\\s*,\\s*([A-Za-z_]+)\\s*$", Pattern.CASE_INSENSITIVE);
 
+  /** The rest of {@code 1_000}, from the digit before its underscore. */
+  private static final Pattern DIGITS_AFTER_ONE = Pattern.compile("[0-9]_[0-9]");
+
   private static final Pattern NEAR_KEYWORD = Pattern.compile("near the keyword '[A-Za-z_]+'");
 
   private ReservedWords() {}
@@ -139,23 +144,99 @@ public final class ReservedWords {
       throws SqlParseException {
     String current = text;
     Set<String> labels = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    List<Integer> added = new ArrayList<>();
     for (int quoted = 0; ; quoted++) {
       try {
         T node = parse.parse(current);
+        markAdded(node, current, added);
         readUnitsFirst(node, current);
+        WithNames.asDeclared(node, config.quoting() != Quoting.BRACKET);
+        if (config.quoting() != Quoting.BRACKET) {
+          refuseSplitNumbers(node, current);
+        }
         return new Parsed<>(node, current, labels);
       } catch (SqlParseException e) {
         List<Word> reserved = reservedNear(current, e, config);
         if (reserved.isEmpty()) {
           reserved = afterUnit(current, e);
         }
-        String next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels, config.quoting()) : null;
+        Requoted next = quoted < MAX_QUOTED ? quoteNamed(current, reserved, names, labels, config.quoting()) : null;
         if (next == null) {
           throw explained(e, reserved.isEmpty() ? null : reserved.get(0).text(), config.quoting());
         }
-        current = next;
+        int longer = next.text().length() - current.length();
+        added.replaceAll(at -> at > next.at() ? at + longer : at);
+        added.add(next.at());
+        current = next.text();
       }
     }
+  }
+
+  /** A text with one more name quoted, which starts at {@code at}. */
+  private record Requoted(String text, int at) {}
+
+  /** Where a name is that is quoted here and not by the host, so its case is not the host's choice. */
+  static final class Added extends SqlParserPos {
+    private static final long serialVersionUID = 1L;
+
+    private Added(SqlParserPos pos) {
+      super(pos.getLineNum(), pos.getColumnNum(), pos.getEndLineNum(), pos.getEndColumnNum());
+    }
+
+    @Override
+    public boolean isQuoted() {
+      return true;
+    }
+  }
+
+  private static void markAdded(SqlNode node, String text, List<Integer> added) {
+    if (added.isEmpty()) {
+      return;
+    }
+    node.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public Void visit(SqlIdentifier id) {
+            List<SqlParserPos> positions = new ArrayList<>();
+            boolean any = false;
+            for (int i = 0; i < id.names.size(); i++) {
+              SqlParserPos pos = id.getComponentParserPosition(i);
+              boolean ours =
+                  pos.isQuoted() && added.contains(offset(text, pos.getLineNum(), pos.getColumnNum()));
+              positions.add(ours ? new Added(pos) : pos);
+              any |= ours;
+            }
+            if (any) {
+              id.setNames(id.names, positions);
+            }
+            return null;
+          }
+        });
+  }
+
+  /**
+   * Refuses {@code SELECT 1_000}, which the parser reads as 1 in a column named {@code _000}. Newer
+   * databases read a thousand. SQL Server does read it so, and its SQL is left alone.
+   */
+  private static void refuseSplitNumbers(SqlNode node, String text) {
+    node.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public Void visit(SqlCall call) {
+            if (call.getKind() == SqlKind.AS && call.operand(1) instanceof SqlIdentifier label) {
+              SqlParserPos pos = label.getParserPosition();
+              int at = offset(text, pos.getLineNum(), pos.getColumnNum());
+              if (at > 0 && DIGITS_AFTER_ONE.matcher(text).region(at - 1, text.length()).lookingAt()) {
+                throw new UnsupportedFeatureException(
+                    ErrorCode.UNSUPPORTED_SQL,
+                    "A number with an underscore in it (at line "
+                        + pos.getLineNum() + ", column " + pos.getColumnNum() + ")",
+                    "Write its digits together, 1000 for 1_000. A label is written after a space or AS.");
+              }
+            }
+            return super.visit(call);
+          }
+        });
   }
 
   /**
@@ -204,7 +285,7 @@ public final class ReservedWords {
    * The text with the first of these words that is a name quoted, or null where none is: one given
    * after {@code AS}, which joins {@code labels}, one the catalog names, or one of the labels.
    */
-  private static @Nullable String quoteNamed(
+  private static @Nullable Requoted quoteNamed(
       String text,
       List<Word> reserved,
       Function<String, @Nullable String> names,
@@ -224,7 +305,9 @@ public final class ReservedWords {
         labels.add(spelling);
       }
       if (spelling != null) {
-        return text.substring(0, word.start()) + quote(spelling, quoting) + text.substring(word.end());
+        return new Requoted(
+            text.substring(0, word.start()) + quote(spelling, quoting) + text.substring(word.end()),
+            word.start());
       }
     }
     return null;
