@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.calcite.plan.RelOptTable;
+import org.apache.calcite.rel.RelCollations;
+import org.apache.calcite.rel.RelFieldCollation;
 import org.apache.calcite.rel.RelNode;
 import org.apache.calcite.rel.core.Join;
 import org.apache.calcite.rel.core.JoinRelType;
@@ -132,7 +134,8 @@ public final class SourceSql {
                       ? new RexShuttle()
                       : new SourceRelToSqlConverter.TypedDecimals(rel.getCluster().getRexBuilder()));
     }
-    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived).visitRoot(written);
+    SqlImplementor.Result result = new SourceRelToSqlConverter(dialect, derived, profile.getSupportsNullOrderingClause())
+            .visitRoot(written);
     // Never a star (F35): the source would answer with its physical columns in its own order.
     SqlNode node =
         ByteLiterals.written(
@@ -229,16 +232,23 @@ public final class SourceSql {
     // Public, and so is its visit method: Calcite dispatches to it reflectively, and a public
     // method on a package-private class is not callable that way.
     public SourceRelToSqlConverter(SqlDialect dialect) {
-      this(dialect, new java.util.HashMap<>());
+      this(dialect, new java.util.HashMap<>(), true);
     }
 
-    /** The same, putting each value a native query's text takes into {@code derived}, by its index. */
-    SourceRelToSqlConverter(SqlDialect dialect, Map<Integer, RexNode> derived) {
+    /**
+     * The same, putting each value a native query's text takes into {@code derived}, by its index,
+     * for a database that takes {@code NULLS FIRST} and {@code NULLS LAST} or does not.
+     */
+    SourceRelToSqlConverter(
+        SqlDialect dialect, Map<Integer, RexNode> derived, boolean takesNullOrder) {
       super(dialect);
       this.derived = derived;
+      this.takesNullOrder = takesNullOrder;
     }
 
     private final Map<Integer, RexNode> derived;
+
+    private final boolean takesNullOrder;
 
     /** How many values the native queries written so far take. */
     private int nativeValues;
@@ -293,6 +303,33 @@ public final class SourceSql {
         items.set(index, alias == null ? cast : SqlStdOperatorTable.AS.createCall(POS, cast, alias));
       }
       return result;
+    }
+
+    /**
+     * A sort that says nothing of NULL for a key that is never NULL, where the database has no clause
+     * to say it with or the dialect would write an expression in its place: {@code ORDER BY "id" IS
+     * NULL, "id"} may keep a database from reading the rows in an index's order.
+     */
+    @Override
+    public Result visit(org.apache.calcite.rel.core.Sort sort) {
+      List<RelDataTypeField> fields = sort.getInput().getRowType().getFieldList();
+      List<RelFieldCollation> keys = new ArrayList<>();
+      for (RelFieldCollation key : sort.getCollation().getFieldCollations()) {
+        boolean needless =
+            !fields.get(key.getFieldIndex()).getType().isNullable()
+                && key.nullDirection != RelFieldCollation.NullDirection.UNSPECIFIED
+                && (!takesNullOrder
+                    || SourceDialects.placesNulls(
+                        dialect,
+                        key.nullDirection == RelFieldCollation.NullDirection.FIRST,
+                        key.getDirection().isDescending()));
+        keys.add(needless ? key.withNullDirection(RelFieldCollation.NullDirection.UNSPECIFIED) : key);
+      }
+      return super.visit(
+          keys.equals(sort.getCollation().getFieldCollations())
+              ? sort
+              : org.apache.calcite.rel.logical.LogicalSort.create(
+                  sort.getInput(), RelCollations.of(keys), sort.offset, sort.fetch));
     }
 
     /** The rows an aggregate being written reads by name, from a sub-query of their own. */

@@ -850,9 +850,10 @@ the conformance kit against it yet; that is the host's job.
 A source is described by two things:
 
 - The **profile** says how the source writes and *evaluates* SQL: identifier quoting and
-  case, string collation, where NULLs sort, decimal and timestamp precision, whether it
-  may count distinct values approximately, and the placeholder style its driver takes. It
-  also says how much [DECIMAL arithmetic](numbers.md#pushing-decimal-arithmetic-down) is pushed down.
+  case, string collation, [where NULLs sort](#where-null-comes-in-an-order), decimal and
+  timestamp precision, whether it may count distinct values approximately, and the placeholder
+  style its driver takes. It also says how much
+  [DECIMAL arithmetic](numbers.md#pushing-decimal-arithmetic-down) is pushed down.
 - The **capabilities** say what the source may be asked to do: which filter shapes,
   functions and aggregates it takes; whether projection, sorts, limits, grouping and
   joins can be sent to it; and limits on the number of rows pushed to it and the length
@@ -3141,6 +3142,31 @@ write them, and they mean what they do there.
 SQLite, DuckDB, PostgreSQL, MySQL and Oracle are sent those they have
 ([the table](#adonet--a-real-database) says which); ChalkQL works out the rest. An index on the
 column doesn't serve a filter like these. Keep a flag you often search by in a column of its own.
+
+### Where `NULL` comes in an order
+
+`ORDER BY price` puts `NULL` last, and `ORDER BY price DESC` puts it first. Write `NULLS FIRST` or
+`NULLS LAST` after a key to say otherwise. Either way, the order is the same over every source,
+whatever the database does by itself. So a statement is portable with the clause or without it.
+
+Two places have a rule of their own:
+
+- The keys inside [`LISTAGG`, `STRING_AGG` and `ARRAY_AGG`](#listagg-string_agg-and-array_agg) put
+  `NULL` last with `DESC` too.
+- A client of the [SQL Server endpoint](#where-answers-follow-sql-server) gets SQL Server's order.
+
+What a database is sent depends on its profile:
+
+- **`SupportsNullOrderingClause = true`** says that the database takes `NULLS FIRST` and `NULLS LAST`. It
+  is sent the clause where its own order is another. All the presets say so.
+- **`false`, for MySQL and SQL Server**, which have no such clause. Say where they put `NULL` themselves,
+  with `DefaultNullCollation = NullCollation.Low`. MySQL is then sent `ORDER BY price IS NULL, price`, and
+  SQL Server a `CASE` that does the same.
+- **`false`, for any other database**, or with no `DefaultNullCollation`: ChalkQL sorts the rows itself
+  where the database would put `NULL` elsewhere. The answer is right, but every row the filter keeps is
+  read, even with a `LIMIT`.
+
+A column that is never `NULL` needs none of this. Declare it so, and its order is always the database's work.
 
 ### A `NULL` with no type
 
