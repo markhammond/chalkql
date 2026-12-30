@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Data;
@@ -58,15 +59,34 @@ public sealed class SharedTableSubQueryTests(SharedSidecar sidecar) : IDisposabl
     [MemberData(nameof(Statements))]
     public async Task A_table_read_twice_beside_a_subquery_gives_the_rows_counted_by_hand(string sql, string answer)
     {
-        foreach (var place in new[] { "vectorised", "reference", "duckdb" })
+        foreach (var place in new[] { "vectorised", "reference", "duckdb", "apart" })
         {
             await using var engine = await EngineAsync(place);
+            sql = place == "apart" ? Apart(sql) : sql;
             Assert.Equal($"{place}: {answer}", $"{place}: {string.Join(' ', await RowsAsync(engine, await engine.PrepareAsync(sql, ct: Ct)))}");
 
             await using var connections = engine.AsDataSource();
             await using var command = connections.CreateCommand(sql);
             await using var reader = await command.ExecuteReaderAsync(Ct);
             Assert.Equal($"{place}: {answer}", $"{place}: {string.Join(' ', await ReadAsync(reader))}");
+        }
+    }
+
+    /// <summary>
+    /// A <c>NOT IN</c> reads its rows twice, to count them and to look among them: of another catalog, or of
+    /// the same one.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT o.id FROM orders o WHERE o.id NOT IN (SELECT t.id + 100 FROM notes t WHERE t.amount > 1) AND " + InTheNotes + " ORDER BY 1", "102 105 107")]
+    [InlineData("SELECT o.id FROM orders o WHERE o.amount NOT IN (SELECT MAX(p.amount) FROM orders p WHERE p.customer > 0 GROUP BY p.customer) AND " + InTheNotes + " ORDER BY 1", "101 105 107")]
+    [InlineData("SELECT o.id FROM orders o WHERE o.amount NOT IN (SELECT MAX(t.amount) FROM notes t WHERE t.id < 4 GROUP BY t.region) AND " + InTheNotes + " ORDER BY 1", "101 102 103")]
+    public async Task Rows_read_twice_beside_a_subquery_are_told_apart_across_catalogs(string sql, string answer)
+    {
+        foreach (var place in new[] { "vectorised", "apart" })
+        {
+            await using var engine = await EngineAsync(place);
+            var prepared = await engine.PrepareAsync(place == "apart" ? Apart(sql) : sql, ct: Ct);
+            Assert.Equal($"{place}: {answer}", $"{place}: {string.Join(' ', await RowsAsync(engine, prepared))}");
         }
     }
 
@@ -93,6 +113,7 @@ public sealed class SharedTableSubQueryTests(SharedSidecar sidecar) : IDisposabl
     [InlineData("vectorised", 0)]
     [InlineData("vectorised", 1)]
     [InlineData("duckdb", 2)]
+    [InlineData("apart", 3)]
     public async Task Statements_at_random_give_the_rows_the_database_gives(string place, int part)
     {
         await using var engine = await EngineAsync(place);
@@ -108,7 +129,7 @@ public sealed class SharedTableSubQueryTests(SharedSidecar sidecar) : IDisposabl
             var expected = await ReadAsync(reader);
             try
             {
-                var actual = await RowsAsync(engine, await engine.PrepareAsync(sql, ct: Ct));
+                var actual = await RowsAsync(engine, await engine.PrepareAsync(place == "apart" ? Apart(sql) : sql, ct: Ct));
                 if (!expected.Order(StringComparer.Ordinal).SequenceEqual(actual.Order(StringComparer.Ordinal)))
                 {
                     different.Add($"{seed}: {expected.Count} rows, gave {actual.Count}: {sql}");
@@ -127,6 +148,21 @@ public sealed class SharedTableSubQueryTests(SharedSidecar sidecar) : IDisposabl
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         ISourceRuntime source;
+        if (place == "apart")
+        {
+            return await ChalkEngine.CreateAsync(
+                new ChalkEngineOptions
+                {
+                    Catalogs =
+                    [
+                        new("east", [new PocoSourceBuilder("db", "db").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("orders", Orders).Build()]),
+                        new("west", [new PocoSourceBuilder("other", "other").NamingPolicy(PocoNamingPolicy.SnakeCase).AddTable("notes", Notes).Build()]),
+                    ],
+                    Planner = sidecar.CreatePlanner(),
+                },
+                Ct);
+        }
+
         if (place == "duckdb")
         {
             var builder = DuckDbSources.AddDuckDbSource("db", "DataSource=" + await FileAsync()).Capabilities(AdoCapabilities.For(DialectProfiles.DuckDb)).DiscoverTables();
@@ -148,6 +184,10 @@ public sealed class SharedTableSubQueryTests(SharedSidecar sidecar) : IDisposabl
             },
             Ct);
     }
+
+    /// <summary>The statement with the orders in one catalog and the notes in another.</summary>
+    private static string Apart(string sql) => Regex.Replace(
+        sql, "(FROM|JOIN) (orders|notes)", m => $"{m.Groups[1].Value} {(m.Groups[2].Value == "orders" ? "db" : "other")}.{m.Groups[2].Value}");
 
     /// <summary>The same rows in a DuckDB file.</summary>
     private async Task<string> FileAsync()
