@@ -172,6 +172,23 @@ public sealed class PlannerProcessTests
         Assert.Contains(sidecar.Diagnostics(), line => line.Contains("[class,load]", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Java leaves the message and stack trace out of an exception it has thrown often, unless told not to. A
+    /// host's own arguments come after ChalkQL's, so a host still decides.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "-XX:-OmitStackTraceInFastThrow")]
+    [InlineData("-XX:+OmitStackTraceInFastThrow", "-XX:+OmitStackTraceInFastThrow")]
+    public async Task A_repeated_error_keeps_its_stack_trace_unless_a_host_says_otherwise(string? given, string flag)
+    {
+        SkipWithoutJar();
+        string[] arguments = given is null ? ["-XX:+PrintCommandLineFlags"] : ["-XX:+PrintCommandLineFlags", given];
+        await using var sidecar = await PlannerProcess.StartAsync(
+            new PlannerProcessOptions { JarPath = Jar, JvmArguments = arguments }, TestContext.Current.CancellationToken);
+
+        Assert.Contains(sidecar.Diagnostics(), line => line.Contains(flag, StringComparison.Ordinal));
+    }
+
     private sealed record Number(int Id);
 
     /// <summary>
