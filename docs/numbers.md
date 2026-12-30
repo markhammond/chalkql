@@ -59,7 +59,8 @@ number: `1e5`, `6.023E-23` and `1.23e-4` are doubles. A number written without o
 `0.000123` is a `DECIMAL(7, 6)`, `123.45` a `DECIMAL(5, 2)`, and a whole number an `INTEGER`,
 or a `BIGINT` where it needs one. Calcite's
 [SQL reference](https://calcite.apache.org/docs/reference.html#scalar-types) gives the same
-examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`.
+examples. So `0.3` is exactly three tenths, while `0.3E0` is really `0.29999999999999998…`. A number's
+digits are written together: `1_000` is refused.
 
 To have a DECIMAL where you would write an exponent, use one of:
 
@@ -141,6 +142,10 @@ SQL Server types a DECIMAL's average, so it keeps a fraction: `AVG` over 1 and 2
 zero to that scale, in a window as in a `GROUP BY`. PostgreSQL, MySQL, DuckDB and SQLite keep
 the fraction too, each in a type of its own; SQL Server averages integers as an integer, and
 drops it. An average of a double or a float is a double.
+
+**Percentiles.** `PERCENTILE_CONT` lies between two values, so over any number it is a `DOUBLE`, as in
+PostgreSQL and SQL Server: `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)` over 2 and 3 is 2.5, whatever
+`x`'s type. Over no rows it is NULL.
 
 ### Comparing decimals, and choosing between them
 

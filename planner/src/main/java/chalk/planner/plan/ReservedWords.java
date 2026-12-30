@@ -1,5 +1,7 @@
 package chalk.planner.plan;
 
+import chalk.planner.ErrorCode;
+import chalk.planner.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -106,6 +108,9 @@ public final class ReservedWords {
       Pattern.compile(
           "(?<![A-Za-z0-9_$])DATE_TRUNC\\s*\\(\\s*'[^']*'\\s*,\\s*([A-Za-z_]+)\\s*$", Pattern.CASE_INSENSITIVE);
 
+  /** The rest of {@code 1_000}, from the digit before its underscore. */
+  private static final Pattern DIGITS_AFTER_ONE = Pattern.compile("[0-9]_[0-9]");
+
   private static final Pattern NEAR_KEYWORD = Pattern.compile("near the keyword '[A-Za-z_]+'");
 
   private ReservedWords() {}
@@ -143,6 +148,10 @@ public final class ReservedWords {
       try {
         T node = parse.parse(current);
         readUnitsFirst(node, current);
+        WithNames.asDeclared(node);
+        if (config.quoting() != Quoting.BRACKET) {
+          refuseSplitNumbers(node, current);
+        }
         return new Parsed<>(node, current, labels);
       } catch (SqlParseException e) {
         List<Word> reserved = reservedNear(current, e, config);
@@ -156,6 +165,31 @@ public final class ReservedWords {
         current = next;
       }
     }
+  }
+
+  /**
+   * Refuses {@code SELECT 1_000}, which the parser reads as 1 in a column named {@code _000}. Newer
+   * databases read a thousand. SQL Server does read it so, and its SQL is left alone.
+   */
+  private static void refuseSplitNumbers(SqlNode node, String text) {
+    node.accept(
+        new SqlBasicVisitor<Void>() {
+          @Override
+          public Void visit(SqlCall call) {
+            if (call.getKind() == SqlKind.AS && call.operand(1) instanceof SqlIdentifier label) {
+              SqlParserPos pos = label.getParserPosition();
+              int at = offset(text, pos.getLineNum(), pos.getColumnNum());
+              if (at > 0 && DIGITS_AFTER_ONE.matcher(text).region(at - 1, text.length()).lookingAt()) {
+                throw new UnsupportedFeatureException(
+                    ErrorCode.UNSUPPORTED_SQL,
+                    "A number with an underscore in it (at line "
+                        + pos.getLineNum() + ", column " + pos.getColumnNum() + ")",
+                    "Write its digits together, 1000 for 1_000. A label is written after a space or AS.");
+              }
+            }
+            return super.visit(call);
+          }
+        });
   }
 
   /**

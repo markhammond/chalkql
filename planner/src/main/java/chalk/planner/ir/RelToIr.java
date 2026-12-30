@@ -1471,16 +1471,32 @@ public final class RelToIr {
     }
     for (int i = 0; i < operands.size(); i++) {
       Type constantType = constantArgumentType(windowFunction, i, resultType);
-      ir.addArgs(
-          constantType == null
-              ? rex.convert(operands.get(i))
-              : constant(computedBy(operands.get(i), input), constantType));
+      if (constantType == null) {
+        ir.addArgs(rex.convert(operands.get(i)));
+        continue;
+      }
+      RexNode constant = computedBy(operands.get(i), input);
+      if (constantType.getKind() == TypeKind.TYPE_KIND_I64 && i < 2) {
+        refusePartOfARow(function, constant);
+      }
+      ir.addArgs(constant(constant, constantType));
     }
 
     // WindowCall.order_by exists for a holistic aggregate over a frame, and stays empty here:
     // Calcite 1.42's RexWinAggCall carries no collation, because WITHIN GROUP is not an aggregate
     // call and OVER therefore refuses one (V22, ADR 0018).
     return ir.build();
+  }
+
+  /** {@code LAG(x, 1.0 + 0.5)}, which is no literal where the statement's own numbers are checked. */
+  private static void refusePartOfARow(SqlAggFunction function, RexNode count) {
+    if (count instanceof RexLiteral literal
+        && !chalk.planner.plan.RowCounts.isWhole(literal.getValueAs(java.math.BigDecimal.class))) {
+      throw new UnsupportedFeatureException(
+          ErrorCode.UNSUPPORTED_SQL,
+          function.getName() + " by " + literal + " rows",
+          "It counts rows, so it has to be a whole number.");
+    }
   }
 
   /**
