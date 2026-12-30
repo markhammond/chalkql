@@ -213,7 +213,43 @@ internal static class CatalogStatements
         new("SELECT t.k, g.c FROM (SELECT DISTINCT company AS k FROM own.links) t JOIN (SELECT DISTINCT l.company AS k, s.company AS c FROM own.links l JOIN db.staff s ON s.label <> l.company) g ON g.k = t.k JOIN other.firms f ON f.name = g.c WHERE t.k IN (SELECT firm FROM other.visits) AND t.k IN (SELECT company FROM db.members)", ["acme|acme", "acme|apex", "apex|acme", "apex|apex"]),
     ];
 
-    public static readonly CatalogStatement[] All = [.. Telling, .. More];
+    /// <summary>What a statement may say that is typed, rewritten or read ahead of the rest of it.</summary>
+    private static readonly CatalogStatement[] Later =
+    [
+        // A window that counts rows and reads no column of them.
+        new("SELECT s.id, COUNT(*) OVER () FROM db.staff s JOIN other.firms f ON f.name = s.company", ["2|3", "3|3", "4|3"]),
+        new("SELECT x.n, f.city FROM (SELECT company, COUNT(*) OVER () AS n FROM db.staff) x JOIN other.firms f ON f.name = x.company", ["3|Bern", "3|Rome", "3|Rome"]),
+        new("SELECT x.n, COUNT(*) FROM (SELECT COUNT(*) OVER () AS n FROM other.firms) x CROSS JOIN db.teams t GROUP BY x.n", ["4002|12006"]),
+        new("SELECT DISTINCT COUNT(*) OVER () FROM other.visits v WHERE v.member IN (SELECT id FROM db.staff)", ["3"]),
+
+        // The first row of a sub-query, for a value.
+        new("SELECT s.id, (SELECT v.fee FROM other.visits v WHERE v.firm = s.company ORDER BY v.id DESC FETCH FIRST 1 ROW ONLY) FROM db.staff s", ["2|20", "3|20", "4|80"]),
+        new("SELECT s.id FROM db.staff s WHERE s.company = (SELECT f.name FROM other.firms f ORDER BY f.rank, f.name FETCH FIRST 1 ROW ONLY)", ["2", "3"]),
+        new("SELECT f.name, (SELECT s.label FROM db.staff s WHERE s.company = f.name ORDER BY s.id DESC FETCH FIRST 1 ROW ONLY) FROM other.firms f WHERE f.rank = 1", ["acme|s3", "f1|NULL"]),
+
+        // A NULL written with no type.
+        new("SELECT s.id, NULL AS n, f.city FROM db.staff s JOIN other.firms f ON f.name = s.company", ["2|NULL|Rome", "3|NULL|Rome", "4|NULL|Bern"]),
+        new("SELECT s.id, COALESCE(NULL, f.city) FROM db.staff s JOIN other.firms f ON f.name = s.company", ["2|Rome", "3|Rome", "4|Bern"]),
+        new("SELECT id, NULL AS c FROM db.staff UNION ALL SELECT NULL, city FROM other.firms WHERE rank = 1", ["2|NULL", "3|NULL", "4|NULL", "NULL|Rome", "NULL|x"]),
+
+        // Lists, whose order and whose NULLs are settled where the statement doesn't.
+        new("SELECT LISTAGG(f.city, ',') WITHIN GROUP (ORDER BY f.city) FROM db.staff s LEFT JOIN other.firms f ON f.name = s.company AND f.rank = 1", ["Rome,Rome"]),
+        new("SELECT f.city, CARDINALITY(ARRAY_AGG(s.label ORDER BY s.label DESC)) FROM db.staff s RIGHT JOIN other.firms f ON f.name = s.company WHERE f.rank = 1 GROUP BY f.city", ["Rome|2", "x|1"]),
+
+        // Two conditions compared as values, and joins that keep the rows neither side matched.
+        new("SELECT s.id FROM db.staff s JOIN other.firms f ON f.name = s.company WHERE (s.label LIKE '%2') = (f.city LIKE 'R%')", ["2", "4"]),
+        new("SELECT x.t, x.s, f.city FROM (SELECT t.company AS t, s.label AS s FROM db.teams t FULL JOIN db.staff s ON s.id = t.id) x LEFT JOIN other.firms f ON f.name = x.t", ["NULL|s4|NULL", "acme|s2|Rome", "apex|s3|Bern", "rival|NULL|NULL"]),
+
+        // Bits, texts cut short, a table joined to itself and a key both sides filter.
+        new("SELECT s.id, BITAND(s.id, f.rank) FROM db.staff s JOIN other.firms f ON f.name = s.company", ["2|0", "3|1", "4|0"]),
+        new("SELECT s.id FROM db.staff s JOIN other.firms f ON f.name = s.company AND f.rank = BITAND(s.id, 1) + 1", ["2"]),
+        new("SELECT s.id, f.city FROM db.staff s JOIN other.firms f ON CAST(f.name AS VARCHAR(2)) = CAST(s.company AS VARCHAR(2)) WHERE f.rank < 3", ["2|Rome", "3|Rome", "4|Bern"]),
+        new("SELECT s.id, f.city FROM db.staff s JOIN other.firms f ON LEFT(f.name, 3) = LEFT(s.company, 3) AND RIGHT(f.name, 1) = RIGHT(s.company, 1)", ["2|Rome", "3|Rome", "4|Bern"]),
+        new("SELECT a.id, b.id FROM db.staff a JOIN db.staff b ON b.id = a.id + 1 JOIN other.firms f ON f.name = b.company AND f.rank <= a.id", ["2|3", "3|4"]),
+        new("SELECT s.id FROM (SELECT id, company FROM db.staff WHERE company = 'acme') s JOIN (SELECT name FROM other.firms WHERE name = 'acme') f ON f.name = s.company", ["2", "3"]),
+    ];
+
+    public static readonly CatalogStatement[] All = [.. Telling, .. More, .. Later];
 
     /// <summary>
     /// Statements that say nothing of one catalog to another even when both are one: each side of a union
@@ -234,6 +270,7 @@ internal static class CatalogStatements
         "SELECT COUNT(*) FROM db.staff WHERE company IN (SELECT name FROM other.firms WHERE FALSE)",
         "SELECT id FROM db.staff WHERE id < 3 UNION ALL SELECT rank FROM other.firms WHERE FALSE",
         "SELECT id, label FROM db.staff UNION ALL SELECT rank, code FROM other.firms WHERE rank < 3 AND code = 'A'",
+        "SELECT id, NULL AS c FROM db.staff UNION ALL SELECT NULL, city FROM other.firms WHERE rank = 1",
         "SELECT COUNT(*) FROM other.firms f JOIN db.teams t ON f.rank = t.id WHERE t.company IS NULL",
         "SELECT f.name FROM other.firms f LEFT JOIN db.teams t ON f.rank = t.id AND t.company IS NULL WHERE f.rank < 3",
         "SELECT f.name FROM other.firms f WHERE f.rank < 3 AND NOT EXISTS (SELECT 1 FROM db.teams t WHERE t.company IS NULL)",

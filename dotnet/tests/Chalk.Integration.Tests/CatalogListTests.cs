@@ -1,6 +1,7 @@
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Entitlements;
+using Chalk.Ir;
 using Chalk.Sources;
 using Chalk.Sources.Ado;
 using Chalk.Sources.Poco;
@@ -68,6 +69,40 @@ public sealed class CatalogListTests(SharedSidecar sidecar, SharedPostgres postg
         await using var running = await StartAsync(new CatalogWorld { Apart = apart, Reference = reference, Way = way, AtRun = atRun });
 
         await GivesItsRowsAsync(running, everyCatalogIsAsked: apart);
+    }
+
+    /// <summary>
+    /// A list of one catalog is the engine it is without a list: each statement has the same plan, to the
+    /// last number in it, asks the same and gives the same, whichever way its joins are made.
+    /// </summary>
+    [Theory]
+    [InlineData(false, JoinStrategy.Unspecified, false)]
+    [InlineData(true, JoinStrategy.Unspecified, false)]
+    [InlineData(false, JoinStrategy.Lookup, false)]
+    [InlineData(false, JoinStrategy.Local, true)]
+    public async Task One_catalog_in_a_list_is_planned_as_sources_alone_are(bool reference, JoinStrategy way, bool atRun)
+    {
+        var world = new CatalogWorld { Apart = false, Reference = reference, Way = way, AtRun = atRun };
+        await using var sources = await StartAsync(world);
+        await using var list = await StartAsync(world with { Named = true });
+        Assert.All(sources.Engine.Catalog.Schemas, schema => Assert.Equal(string.Empty, schema.Catalog));
+        Assert.All(list.Engine.Catalog.Schemas, schema => Assert.Equal("all", schema.Catalog));
+
+        foreach (var statement in CatalogStatements.All)
+        {
+            var expected = await sources.AskAsync(statement.Sql, statement.Parameters);
+            var found = await list.AskAsync(statement.Sql, statement.Parameters);
+
+            Assert.True(expected.Prepared is not null && found.Prepared is not null, $"{statement.Sql}\n{expected.Refused}\n{found.Refused}");
+            Assert.Equal(expected.Prepared.Plan.ToString(), found.Prepared.Plan.ToString());
+            Assert.Equal(expected.Asked, found.Asked);
+            Assert.Equal(statement.Rows, found.Rows);
+        }
+
+        foreach (var sql in CatalogStatements.Refused)
+        {
+            Assert.Equal((await sources.AskAsync(sql)).Refused?.Message, (await list.AskAsync(sql)).Refused?.Message);
+        }
     }
 
     [Theory]
@@ -207,11 +242,74 @@ public sealed class CatalogListTests(SharedSidecar sidecar, SharedPostgres postg
         Assert.Equal(["1|rival", "2|NULL", "4|NULL"], (await two.AskAsync(
             "SELECT m.id, f.name FROM db.members m LEFT JOIN other.firms f ON f.name = m.company")).Rows);
 
+        // Values given for a catalog the engine doesn't have are nobody's, so its own policy has none.
+        await using var mistaken = await StartAsync(world with
+        {
+            Caller = RequestContext.ForCatalogs(new Dictionary<string, RequestContext>
+            {
+                ["esat"] = Seeing(1, "acme"),
+                ["west"] = Seeing(2, "rival"),
+            }),
+        });
+        var answer = await mistaken.AskAsync("SELECT m.id, f.name FROM db.members m LEFT JOIN other.firms f ON f.name = m.company");
+        Assert.Contains("seen", Assert.IsAssignableFrom<ChalkException>(answer.Refused).Message, StringComparison.Ordinal);
+        Assert.All(answer.Asked, asked => Assert.Empty(asked.Value));
+
         static RequestContext Seeing(int own, string seen) => new()
         {
             Scalars = new Dictionary<string, object?> { ["own"] = own },
             Lists = new Dictionary<string, ContextRelation> { ["seen"] = ContextRelation.Of("seen", seen) },
         };
+    }
+
+    private sealed record Place(string Name, string City, string Code, int Rank);
+
+    /// <summary>
+    /// A table of this process is read by an index of its own where one serves, forwards or backwards and
+    /// under its policy, whether the others are in its catalog or not.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_table_of_this_process_is_read_by_a_descending_index(bool apart, bool reference)
+    {
+        var world = new CatalogWorld { Apart = apart, Reference = reference };
+        await using var running = await StartAsync(world with { Other = world.Other with { Instead = Places } });
+
+        (string Sql, string[] Rows)[] statements =
+        [
+            ("SELECT m.id, f.city FROM db.members m JOIN other.firms f ON f.name = m.company", ["2|Rome", "3|Bern", "4|Rome"]),
+            ("SELECT s.id, f.city FROM db.staff s JOIN other.firms f ON f.rank = s.id - 1 AND f.rank BETWEEN 1 AND 3", ["2|Rome", "3|Bern"]),
+            ("SELECT s.id, x.rank FROM db.staff s CROSS JOIN (SELECT rank FROM other.firms WHERE rank < 5 ORDER BY rank DESC FETCH FIRST 1 ROW ONLY) x", ["2|4", "3|4", "4|4"]),
+            ("SELECT s.id, (SELECT MIN(f.rank) FROM other.firms f WHERE f.rank > 2) FROM db.staff s", ["2|4", "3|4", "4|4"]),
+            ("SELECT s.id, f.rank FROM db.staff s ASOF JOIN other.firms f MATCH_CONDITION s.id > f.rank ON f.name = s.company", ["2|1", "3|1", "4|2"]),
+        ];
+        var read = 0;
+        foreach (var (sql, rows) in statements)
+        {
+            var answer = await running.AskAsync(sql);
+            Assert.True(answer.Refused is null, $"{sql}\n{answer.Refused}");
+            Assert.Equal(rows, answer.Rows);
+            read += PlanWalker.Has(answer.Prepared!.Query.Plan, Rel.KindOneofCase.IndexLookup) ? 1 : 0;
+        }
+
+        // The reference executor is given plans that read every table whole.
+        Assert.True(reference || read > 1, $"only {read} read the index");
+
+        static ISourceRuntime Places() =>
+            new PocoSourceBuilder("other", "other").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                .AddTable(
+                    "firms",
+                    (Place[])
+                    [
+                        new("rival", "Oslo", "RIVAL", 3), new("apex", "Bern", "APEX", 2), new("acme", "Rome", "ACME", 1),
+                        .. Enumerable.Range(1, 5_000).Select(i => new Place($"f{i}", "x", $"F{i}", i + 3)),
+                    ],
+                    t => t.UniqueKey(p => p.Name)
+                        .Index("by_rank", IndexKind.Ordered, unique: false, [SortDirection.DescNullsFirst], p => p.Rank)
+                        .Entitlement(CatalogWorld.Firms("city IN (@ctx.cities)")))
+                .Build();
     }
 
     /// <summary>What isn't planned apart is refused by its name, and nobody is asked anything.</summary>

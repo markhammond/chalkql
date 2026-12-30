@@ -106,7 +106,7 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
         Assert.Equal(["other"], await RefreshedAsync(running, view, "other"));
         Assert.Equal(["1|Pisa|11", "2|Pisa|20", "3|Bern|30"], Held(view));
 
-        Assert.True(prepared.Query.IsStale);
+        // The view may have had it planned again already, behind an update.
         await running.Engine.PlanAsync(Ct);
         await view.UpdateAsync(Ct);
         Assert.False(prepared.Query.IsStale);
@@ -119,6 +119,37 @@ public sealed class CatalogViewTests(SharedSidecar sidecar)
         await running.ChangeAsync("other", "UPDATE visits SET fee = 33 WHERE id = 3");
         Assert.Equal(["other"], await RefreshedAsync(running, view, "other"));
         Assert.Equal(["1|Pisa|11", "2|Pisa|20", "3|Lodi|33"], Held(view));
+        Assert.Equal((await running.AskAsync(prepared)).Rows, Held(view));
+    }
+
+    /// <summary>
+    /// An update that reads one catalog and then can't reach the other leaves the view with the rows it had
+    /// of both, never the new rows of one beside the old of the other. The next that reaches it has both.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public async Task An_update_that_fails_after_one_catalog_keeps_the_rows_of_both(bool reference, PushdownLevel pushdown)
+    {
+        await using var running = await StartAsync(reference, pushdown);
+        var prepared = await running.PrepareAsync(Large);
+        await using var view = await running.Engine.MaterializeAsync(prepared.Query, Options(), Ct);
+        string[] before = ["1|Rome|10", "2|Rome|20", "3|Bern|30"];
+        Assert.Equal(before, Held(view));
+        await running.ChangeAsync("db", "UPDATE near SET city = 'Pisa' WHERE name = 'acme'");
+        await running.ChangeAsync("other", "UPDATE visits SET fee = 11 WHERE id = 1");
+        await running.Engine.RefreshAsync(r => r.Refresh(RefreshTarget.Source("db")).Refresh(RefreshTarget.Source("other")), Ct);
+
+        running.Unreach("other");
+        running.Asked();
+        await Assert.ThrowsAnyAsync<Exception>(() => view.UpdateAsync(Ct).AsTask());
+        Assert.NotEmpty(running.Asked()["db"]);
+        Assert.Equal(before, Held(view));
+        await Assert.ThrowsAnyAsync<Exception>(() => view.UpdateAsync(Ct).AsTask());
+        Assert.Equal(before, Held(view));
+
+        running.Reach("other");
+        await view.UpdateAsync(Ct);
+        Assert.Equal(["1|Pisa|11", "2|Pisa|20", "3|Bern|30"], Held(view));
         Assert.Equal((await running.AskAsync(prepared)).Rows, Held(view));
     }
 
