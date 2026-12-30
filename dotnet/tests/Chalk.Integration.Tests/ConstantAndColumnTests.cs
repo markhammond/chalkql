@@ -32,9 +32,6 @@ public sealed class ConstantAndColumnTests(SharedSidecar sidecar)
     /// </summary>
     private static readonly IReadOnlyDictionary<string, string> KnownDefects = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        // Over a column, it does not answer as its own database does.
-        ["DAYOFWEEK(DATE '2008-02-24')"] = "F466",
-
         // The planner works out a constant by Calcite's rules, and the column is right.
         ["CAST(U&'\\001F1\\001F' AS INTEGER)"] = "F467",
         ["CAST(U&'\\001F1.5\\001F' AS DOUBLE)"] = "F467",
@@ -51,8 +48,6 @@ public sealed class ConstantAndColumnTests(SharedSidecar sidecar)
         ["CAST('abc' AS CHAR)"] = "F467",
         ["CAST('12:42:25.34' AS TIME)"] = "F467",
         ["CAST('1945-02-24 12:42:25.34' AS TIMESTAMP)"] = "F467",
-        ["EXTRACT(DOW FROM DATE '2008-02-23')"] = "F467",
-        ["EXTRACT(DOW FROM DATE '2008-02-24')"] = "F467",
         ["CHAR_LENGTH('a\U0001F600b')"] = "F467",
         ["UPPER('straße')"] = "F467",
         ["SUBSTRING('a\U0001F600b' FROM 1 FOR 2)"] = "F467",

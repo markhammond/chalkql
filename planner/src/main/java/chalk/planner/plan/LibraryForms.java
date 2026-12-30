@@ -4,8 +4,11 @@ import chalk.planner.ErrorCode;
 import chalk.planner.UnsupportedFeatureException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import org.apache.calcite.avatica.util.TimeUnit;
 import org.apache.calcite.sql.SqlCall;
+import org.apache.calcite.sql.SqlIntervalQualifier;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.SqlLiteral;
 import org.apache.calcite.sql.SqlNode;
@@ -39,10 +42,32 @@ public final class LibraryForms {
                 return switch (written.getKind()) {
                   case GROUP_CONCAT -> groupConcat(written);
                   case STRING_AGG -> stringAgg(written);
-                  default -> written;
+                  default -> isDayOfWeek(written) ? dayOfWeek(written) : written;
                 };
               }
             }));
+  }
+
+  /** {@code DAYOFWEEK(x)}, or JDBC's {@code {fn DAYOFWEEK(x)}}. */
+  private static boolean isDayOfWeek(SqlCall call) {
+    if (call.operandCount() != 1) {
+      return false;
+    }
+    String name = call.getOperator().getName().toUpperCase(Locale.ROOT);
+    return name.equals("DAYOFWEEK") || call.getKind() == SqlKind.JDBC_FN && name.equals("{FN DAYOFWEEK}");
+  }
+
+  /**
+   * {@code DAYOFWEEK} counts from 1 for a Sunday, as MySQL's and JDBC's do, where {@code EXTRACT(DOW FROM
+   * x)} counts from 0, as PostgreSQL's and DuckDB's do. Calcite takes the two for one.
+   */
+  private static SqlNode dayOfWeek(SqlCall call) {
+    SqlParserPos pos = call.getParserPosition();
+    return SqlStdOperatorTable.PLUS.createCall(
+        pos,
+        SqlStdOperatorTable.EXTRACT.createCall(
+            pos, new SqlIntervalQualifier(TimeUnit.DOW, null, pos), call.operand(0)),
+        SqlLiteral.createExactNumeric("1", pos));
   }
 
   /** {@code STRING_AGG(x)} puts a comma between the values, as DuckDB's and BigQuery's do. */

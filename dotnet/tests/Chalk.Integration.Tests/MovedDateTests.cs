@@ -1,3 +1,5 @@
+using Chalk.Catalog;
+using Chalk.Client;
 using Chalk.TestKit;
 
 namespace Chalk.Integration.Tests;
@@ -101,5 +103,47 @@ public sealed class MovedDateTests(SharedSidecar sidecar, SharedPostgres postgre
         Task Same(string sql, string answer) => TablePlaces.ExpectAsync(engine, wrong, sql, answer);
         Task Expect(string moved, string answer) =>
             Same($"SELECT CASE WHEN {moved} = TIMESTAMP '{answer}' THEN 'same' ELSE CAST({moved} AS VARCHAR) END FROM days WHERE id = 1", "same");
+    }
+
+    /// <summary>
+    /// <c>DAYOFWEEK</c> is 1 for a Sunday, as MySQL's is, and <c>EXTRACT(DOW FROM x)</c> is 0, as PostgreSQL's and
+    /// DuckDB's are. Each was the other over a constant or over a column.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TablePlaces.All), MemberType = typeof(TablePlaces))]
+    public async Task The_day_of_the_week_is_counted_as_its_database_counts_it(string place)
+    {
+        await using var engine = await _places.EngineAsync(place, "days", Days, Table);
+        var wrong = new List<string>();
+
+        foreach (var library in new SqlLibrary?[] { null, SqlLibrary.Mysql })
+        {
+            await Expect("SELECT DAYOFWEEK(\"on\") FROM days ORDER BY id", "1 2 7");
+            await Expect("SELECT DAYOFWEEK(until) FROM days ORDER BY id", "2 null 1");
+            await Expect("SELECT DAYOFWEEK(CAST(\"on\" AS TIMESTAMP)) FROM days ORDER BY id", "1 2 7");
+            await Expect("SELECT {fn DAYOFWEEK(\"on\")} FROM days ORDER BY id", "1 2 7");
+            await Expect("SELECT DAYOFWEEK(DATE '2024-03-31'), 1 FROM days WHERE id = 1", "1");
+            await Expect("SELECT DAYOFWEEK(DATE '2024-04-06') FROM days WHERE id = 1", "7");
+            await Expect("SELECT id FROM days WHERE DAYOFWEEK(\"on\") = 1", "1");
+            await Expect("SELECT COUNT(*) FROM days GROUP BY DAYOFWEEK(\"on\") IN (1, 7) ORDER BY 1", "1 2");
+            await Expect("SELECT id FROM days ORDER BY DAYOFWEEK(\"on\") DESC", "3 2 1");
+            await Expect("SELECT MAX(DAYOFWEEK(\"on\")) FROM days", "7");
+
+            await Expect("SELECT EXTRACT(DOW FROM \"on\") FROM days ORDER BY id", "0 1 6");
+            await Expect("SELECT EXTRACT(DOW FROM DATE '2024-03-31') FROM days WHERE id = 1", "0");
+            await Expect("SELECT EXTRACT(DOW FROM TIMESTAMP '2024-04-06 12:00:00') FROM days WHERE id = 1", "6");
+            await Expect("SELECT id FROM days WHERE EXTRACT(DOW FROM \"on\") = EXTRACT(DOW FROM DATE '2024-03-31')", "1");
+
+            async Task Expect(string sql, string answer)
+            {
+                var got = await TablePlaces.AnswerAsync(engine, library is { } named ? new PrepareOptions { Libraries = [named] } : null, sql);
+                if (got != answer)
+                {
+                    wrong.Add($"{library} {sql}\n   answered {got}\n   not      {answer}");
+                }
+            }
+        }
+
+        TablePlaces.AssertNone(wrong);
     }
 }

@@ -2,6 +2,7 @@ package chalk.planner.plan;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -18,6 +19,7 @@ import org.apache.calcite.rex.RexVisitorImpl;
 import org.apache.calcite.sql.SqlKind;
 import org.apache.calcite.sql.type.SqlTypeName;
 import org.apache.calcite.sql.type.SqlTypeUtil;
+import org.apache.calcite.util.DateString;
 import org.apache.calcite.util.TimeString;
 import org.apache.calcite.util.TimestampString;
 import org.apache.calcite.util.Util;
@@ -32,6 +34,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * added nothing. A time of day is the same: {@code CAST(TIMESTAMP '… 23:59:59.123456' AS TIME(6))} gave
  * 23:59:59.123. A constant timestamp or time with an interval beside it is folded here, and so is the time
  * of day of a constant timestamp. What is left that could lose a digit is left for the executor.
+ *
+ * <p>So is a day of the week. Calcite counts from 1 for a Sunday in {@code EXTRACT(DOW FROM d)}, where the
+ * executor, PostgreSQL and DuckDB count from 0.
  */
 final class ChalkDatetimes {
   private ChalkDatetimes() {}
@@ -68,7 +73,10 @@ final class ChalkDatetimes {
     return expression.accept(new Folder(rexBuilder));
   }
 
-  /** Whether {@code expression} still does arithmetic that whole milliseconds may be too coarse for. */
+  /**
+   * Whether {@code expression} still does arithmetic that whole milliseconds may be too coarse for, or reads
+   * a day of the week.
+   */
   static boolean losesDigits(RexNode expression) {
     try {
       expression.accept(
@@ -77,6 +85,7 @@ final class ChalkDatetimes {
             public Void visitCall(RexCall call) {
               if (movesATimestamp(call)
                   || isScaled(call)
+                  || isDayOfWeek(call)
                   || readsFineDigits(call)) {
                 throw Util.FoundOne.NULL;
               }
@@ -119,6 +128,12 @@ final class ChalkDatetimes {
         && (unit.getValue() == TimeUnitRange.MICROSECOND || unit.getValue() == TimeUnitRange.NANOSECOND);
   }
 
+  private static boolean isDayOfWeek(RexCall call) {
+    return call.getKind() == SqlKind.EXTRACT
+        && call.getOperands().get(0) instanceof RexLiteral unit
+        && unit.getValue() == TimeUnitRange.DOW;
+  }
+
   private static boolean isScaled(RexCall call) {
     return (call.getKind() == SqlKind.TIMES || call.getKind() == SqlKind.DIVIDE)
         && call.getOperands().size() == 2
@@ -150,8 +165,28 @@ final class ChalkDatetimes {
       RexNode folded =
           movesATimestamp(known)
               ? moved(known)
-              : isScaled(known) ? scaled(known) : readsFineDigits(known) ? timeOfDay(known) : null;
+              : isScaled(known)
+                  ? scaled(known)
+                  : isDayOfWeek(known) ? dayOfWeek(known) : readsFineDigits(known) ? timeOfDay(known) : null;
       return folded == null ? visited : folded;
+    }
+
+    /** The day of the week of a constant, 0 for a Sunday. An instant's is read in UTC, by the executor. */
+    private @Nullable RexNode dayOfWeek(RexCall call) {
+      if (!(call.getOperands().get(1) instanceof RexLiteral of)) {
+        return null;
+      }
+      Object day =
+          switch (of.getType().getSqlTypeName()) {
+            case DATE -> of.getValueAs(DateString.class);
+            case TIMESTAMP -> of.getValueAs(TimestampString.class);
+            default -> null;
+          };
+      return day == null
+          ? null
+          : rexBuilder.makeLiteral(
+              BigDecimal.valueOf(LocalDate.parse(day.toString().substring(0, 10)).getDayOfWeek().getValue() % 7),
+              call.getType());
     }
 
     /** An interval times or divided by a number, where that is a whole number of milliseconds. */

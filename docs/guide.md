@@ -3499,6 +3499,15 @@ A part of a second added to a `TIMESTAMP` of whole seconds is kept: half a secon
 
 A `TIME` comes round at midnight, either way: two hours after 23:30 is 01:30.
 
+### The day of the week
+
+| | Sunday | Monday | Saturday |
+|---|---|---|---|
+| `DAYOFWEEK(x)` | 1 | 2 | 7 |
+| `EXTRACT(DOW FROM x)` | 0 | 1 | 6 |
+
+`DAYOFWEEK` counts as MySQL's does, and `EXTRACT(DOW FROM x)` as PostgreSQL's and DuckDB's do.
+
 ### Months, quarters and years added to a date
 
 `placed_on + INTERVAL '1' MONTH` moves a `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE`
