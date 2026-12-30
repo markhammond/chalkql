@@ -573,7 +573,8 @@ public final class ChalkPlanner implements Planner, RelOptTable.ViewExpander {
       private final ParameterInText inText = new ParameterInText(getTypeFactory());
 
       @Override
-      public SqlNode validate(SqlNode statement) {
+      public SqlNode validate(SqlNode written) {
+        SqlNode statement = ListOrders.withCommas(written);
         ListOrders.writeOut(statement);
         ChalkOperatorTable.asOwn(statement);
         inText.read(statement);

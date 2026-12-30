@@ -3320,6 +3320,8 @@ GROUP BY book
 - **NULL values:** `ARRAY_AGG` keeps them, even where a group has nothing else. To leave them out, write
   `ARRAY_AGG(x IGNORE NULLS)` or `FILTER (WHERE x IS NOT NULL)`. `LISTAGG` and `STRING_AGG` skip them, since a text can't show one.
 - **`DISTINCT`** keeps one of each value, and one NULL. Over a window, it looks at the rows of the frame.
+- **`GROUP_CONCAT`**, with MySQL's library named, puts a comma between the values unless you name another
+  `SEPARATOR`.
 - A group with no rows gives NULL.
 
 A list of `DISTINCT` values can be in the order of those values only. In the order of another column it is
