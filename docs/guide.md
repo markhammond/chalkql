@@ -4423,7 +4423,19 @@ left rows and its right rows by key, an aggregate its groups — so an update re
   row, which a row at or after it matches — at the clock, in the usual case. The statement's own seek
   finds the rest, and each key's last row once a row is appended under the key.
 - **Ties** break as the executor breaks them: an as-of join's right rows keep their places in their
-  table, and an as-of seek's ties are the seek's own.
+  in-process table, and an as-of seek's ties are the seek's own.
+- **As-of joins to a database, another catalog, a join or groups.** Such a right input has no order
+  that lasts from one update to the next, so nothing could decide between two of its rows with one key
+  and time. The join is maintained where there can be no two: where a unique key of the right input is
+  within the join's keys and its time. For `ASOF JOIN rates r MATCH_CONDITION r.ts <= f.ts ON
+  r.symbol = f.symbol`, that is a unique key on `(symbol, ts)`, or on either alone. A database's own
+  keys are found with its tables, and `UniqueKey` in the table's registration declares one. `GROUP BY
+  symbol, ts` makes one of any rows. A column held equal to a constant, as by `ON r.symbol = 'EUR'`,
+  counts as one of the join's keys, and so does one cast to a wider type. A column computed in another
+  way, or shown under a mask, does not. Without such a key the view is refused when it is made, naming
+  the columns to declare or group by. Where the data breaks a key that was declared, the view matches
+  one of the tied rows, the same one whatever order they came in. A row with a NULL key or time matches
+  nothing.
 - **Lookups.** An index lookup pinned to keys, as a constant key or an `IN` list makes, is read as
   its table is: the table's changes, kept to those keys. Under an as-of join, such as one keyed
   `ON r.symbol = 'EUR'`, it is maintained when it looks up one key, forwards, through an ordered index
@@ -4513,13 +4525,12 @@ left rows and its right rows by key, an aggregate its groups — so an update re
   - set operations but `UNION ALL`;
   - full joins;
   - `DISTINCT`, ordered, holistic and host aggregates;
-  - an as-of join whose right input is not a table read, or a lookup of one key in the table's
-    order, through filters and projections;
+  - an as-of join whose right input may hold two rows with one key and time, unless it is an in-process
+    table read, or a lookup of one key in the table's order, through filters and projections;
   - an as-of seek whose key has one type in its table and another on its left;
   - the clock in a join's condition;
-  - a source outside the engine's epochs, unless `DatabaseReads = WhenRefreshed`; with it, an as-of join
-    whose right input is a database's table or another catalog's, and `PlanSwap = LowJitter`, which
-    would ask the database for a second instance of the view;
+  - a source outside the engine's epochs, unless `DatabaseReads = WhenRefreshed`; with it, `PlanSwap =
+    LowJitter`, which would ask the database for a second instance of the view;
   - a `LIST`, composite or `BINARY` value in what an operator keeps;
   - the reference executor.
 

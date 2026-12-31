@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Chalk.Catalog;
 using Chalk.Execution.Aggregation;
 using Chalk.Execution.Operators;
@@ -10,19 +11,27 @@ namespace Chalk.Execution.Maintenance;
 
 /// <summary>
 /// A maintained as-of join (D343, design 68 §2, §5): the left rows by key, each with the right row it
-/// matches now; the right rows by key, ordered by time and then by their place in the table.
+/// matches now; the right rows by key, ordered by time and then by what decides between two of one time.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The right input is a table read, or a lookup of one key whose ties are the table's (§19), through
-/// filters and projections only, so its changes are rows appended, in the table's order, or, after
-/// the table was rewritten, every row afresh: an append re-matches the left rows of the keys it
-/// reached, and a rewrite places every right row again and re-matches every left row. Either way a
-/// left row's output changes only when its match's values do.
+/// <b>By place.</b> The right input is a table read, or a lookup of one key whose ties are the table's
+/// (§19), through filters and projections only, so its changes are rows appended, in the table's order,
+/// or, after the table was rewritten, every row afresh: an append re-matches the left rows of the keys it
+/// reached, and a rewrite places every right row again and re-matches every left row. Ties break as the
+/// executor's as-of join breaks them: the first of the closest rows in the right input's order.
 /// </para>
 /// <para>
-/// Ties break as the executor's as-of join breaks them: the first of the closest rows in the right
-/// input's order. An as-of seek, which breaks them by its index, is <see cref="SeekState"/>.
+/// <b>By value</b> (design 100 §15). The right input is anything else in which no two rows share the
+/// join's keys and a time: a database's table, another catalog's, a join or an aggregate, which has no
+/// order to break a tie by and needs none. Its changes are rows in and rows out, added up: a row that
+/// leaves is found by its time and taken out of its key's run, one that arrives is put in, and the left
+/// rows of the keys reached are matched again. Where the data breaks the unique key it declares, the
+/// first of the tied rows by their values is the match, whatever order they came in.
+/// </para>
+/// <para>
+/// Either way a left row's output changes only when its match's values do. An as-of seek, which breaks
+/// ties by its index, is <see cref="SeekState"/>.
 /// </para>
 /// </remarks>
 internal sealed class AsOfState : IMaintainedState
@@ -37,7 +46,7 @@ internal sealed class AsOfState : IMaintainedState
         int rightTime,
         AsOfMatch match,
         bool leftJoin,
-        ReadState rightRead,
+        ReadState? rightRead,
         int batchSize)
     {
         LeftWidth = leftTypes.Count;
@@ -58,6 +67,7 @@ internal sealed class AsOfState : IMaintainedState
         LeftChanges = new ChangeSet(leftTypes);
         Output = new ChangeWriter(outputTypes, batchSize);
         Arrived = new ChangeWriter(rightTypes, batchSize);
+        RightChanges = rightRead is null ? new ChangeSet(rightTypes) : null;
     }
 
     public int LeftWidth { get; }
@@ -80,8 +90,11 @@ internal sealed class AsOfState : IMaintainedState
 
     public bool LeftJoin { get; }
 
-    /// <summary>The read under the right input, which says when the table was rewritten.</summary>
-    public ReadState RightRead { get; }
+    /// <summary>
+    /// The read under the right input, which says when the table was rewritten; null where the right rows
+    /// are kept by value.
+    /// </summary>
+    public ReadState? RightRead { get; }
 
     public TimeOrder Times { get; }
 
@@ -98,6 +111,24 @@ internal sealed class AsOfState : IMaintainedState
 
     /// <summary>The right changes of this update, in the order they arrived: never added up, since a rewrite gives every row again and its order is the table's.</summary>
     public ChangeWriter Arrived { get; }
+
+    /// <summary>The right changes of this update, added up, where the right rows are kept by value; or null.</summary>
+    public ChangeSet? RightChanges { get; }
+
+    /// <summary>
+    /// The runs this update's right changes reached, where they are kept by value: how many rows each held
+    /// before, and the first place one was taken out of, or past them all.
+    /// </summary>
+    public Dictionary<Run, (int Held, int FirstOut)> Moved { get; } = [];
+
+    /// <summary>
+    /// The slots of the right rows this update took out, let go only once every left row that matched one
+    /// has been matched again.
+    /// </summary>
+    public List<int> Out { get; } = [];
+
+    /// <summary>Scratch: the rows put into a run, while they are merged into it.</summary>
+    public List<(int Slot, long Arrival)> In { get; } = [];
 
     /// <summary>The keys this update's right rows reached.</summary>
     public HashSet<byte[]> Reached { get; } = new(ByteKeys.Instance);
@@ -134,7 +165,10 @@ internal sealed class AsOfState : IMaintainedState
         + HeapSizes.Array(LeftCounts.Length, sizeof(long)) + HeapSizes.Array(LeftMatches.Length, sizeof(int))
         + LeftSlots.Bytes + LeftBuckets.Bytes
         + HeapSizes.Of(Runs, HeapSizes.ReferenceEntry) + HeapSizes.Of(SpareRuns, HeapSizes.ReferenceEntry) + RunBytes
-        + HeapSizes.DictionaryOf(Reached.EnsureCapacity(0), 16);
+        + HeapSizes.DictionaryOf(Reached.EnsureCapacity(0), 16)
+        + (RightChanges is null
+            ? 0
+            : RightChanges.Bytes + HeapSizes.Of(Moved, HeapSizes.ReferenceEntry) + HeapSizes.Of(Out, sizeof(int)) + HeapSizes.Of(In, Run.Entry));
 
     public (long Live, long Slots) Occupancy => (Left.Count + (long)Right.Count, Left.Slots + (long)Right.Slots);
 
@@ -151,6 +185,10 @@ internal sealed class AsOfState : IMaintainedState
         SpareRuns.Clear();
         RunBytes = 0;
         Arrived.Clear();
+        RightChanges?.Clear();
+        Moved.Clear();
+        Out.Clear();
+        In.Clear();
         Reached.Clear();
         NextArrival = 0;
     }
@@ -160,11 +198,21 @@ internal sealed class AsOfState : IMaintainedState
         LeftChanges.Trim();
         Output.Trim();
         Arrived.Trim();
+        RightChanges?.Trim();
+        Moved.Clear();
+        Moved.TrimExcess();
+        Out.Clear();
+        Out.TrimExcess();
+        In.Clear();
+        In.TrimExcess();
         Reached.Clear();
         Reached.TrimExcess();
     }
 
-    /// <summary>One key's right rows, ordered by time and then by arrival.</summary>
+    /// <summary>
+    /// One key's right rows, ordered by time and then by arrival, or by their values where they are kept
+    /// so, which then have no arrival.
+    /// </summary>
     internal sealed class Run(byte[] key)
     {
         /// <summary>A run's own object, and its list before it holds a row.</summary>
@@ -218,6 +266,7 @@ internal sealed class AsOfChanges : MaintainedOperator
     private readonly KeyEncoder _first = new();
     private readonly KeyEncoder _second = new();
     private readonly int[] _rightColumns;
+    private readonly Comparison<(int Slot, long Arrival)> _byValue;
 
     /// <summary>How many slots the last rebuild's store reached, to make room for at once the next time.</summary>
     private int _rebuiltSize;
@@ -236,6 +285,7 @@ internal sealed class AsOfChanges : MaintainedOperator
         _left = left;
         _right = right;
         _rightColumns = [.. Enumerable.Range(0, state.RightWidth)];
+        _byValue = CompareByValue;
     }
 
     protected override async ValueTask DisposeCoreAsync()
@@ -248,6 +298,14 @@ internal sealed class AsOfChanges : MaintainedOperator
     {
         var state = _state;
         await DrainAsync(_left, state.LeftChanges, ct).ConfigureAwait(false);
+        if (state.RightChanges is { } changes)
+        {
+            await DrainAsync(_right, changes, ct).ConfigureAwait(false);
+            state.Output.Clear();
+            Follow(changes);
+            ApplyLeft();
+            return state.Output;
+        }
 
         // The right changes in the order they arrived: never added up, since a rewrite gives every row
         // again and its order is the table's.
@@ -264,7 +322,7 @@ internal sealed class AsOfChanges : MaintainedOperator
         }
 
         state.Output.Clear();
-        if (state.RightRead.Rewritten)
+        if (state.RightRead!.Rewritten)
         {
             Rebuild();
         }
@@ -366,6 +424,265 @@ internal sealed class AsOfChanges : MaintainedOperator
         state.SpareRuns.TrimExcess();
         state.Runs = runs;
         state.RunBytes = bytes;
+    }
+
+    /// <summary>
+    /// Right rows out and in, kept by value: each taken out of its key's run or put into it, and the left
+    /// rows of each key they reached matched again.
+    /// </summary>
+    private void Follow(ChangeSet changes)
+    {
+        var state = _state;
+        var moved = state.Moved;
+        moved.Clear();
+        state.Out.Clear();
+
+        // A row out is marked where it stands, and one in is put at its run's end, so that each run is
+        // brought in order once, whatever the number of its rows that changed.
+        for (var row = 0; row < changes.Count; row++)
+        {
+            for (var copy = changes.Weight(row); copy < 0; copy++)
+            {
+                TakeOut(changes, row);
+            }
+        }
+
+        for (var row = 0; row < changes.Count; row++)
+        {
+            for (var copy = changes.Weight(row); copy > 0; copy--)
+            {
+                PutIn(changes, row);
+            }
+        }
+
+        foreach (var (run, (held, firstOut)) in moved)
+        {
+            Settle(run, held, firstOut);
+            var left = run.Rows.Count > 0 ? run : null;
+            if (left is null)
+            {
+                state.Runs.Remove(run.Key);
+                state.RunBytes -= HeapSizes.Array(run.Key.Length, 1) + AsOfState.Run.Empty + HeapSizes.Array(run.Rows.Capacity, AsOfState.Run.Entry);
+            }
+
+            if (state.LeftBuckets.Find(run.Key) is { } bucket)
+            {
+                foreach (var slot in bucket)
+                {
+                    Rematch(slot, left, state.Right, state.Right);
+                }
+            }
+        }
+
+        // Only now: until each left row had been matched again, its old match was read from its slot.
+        foreach (var slot in state.Out)
+        {
+            state.Right.Remove(slot);
+        }
+
+        state.Out.Clear();
+        moved.Clear();
+    }
+
+    /// <summary>The run of a changed right row's key, or null for a row with a NULL key or time, which is kept nowhere.</summary>
+    private AsOfState.Run? RunOf(ChangeSet changes, int row, bool add)
+    {
+        var state = _state;
+        var columns = changes.Columns;
+        if (!columns[state.RightTime].IsValid(row) || !state.RightKeys.Encode(state.Encoder, columns, row, normalise: true))
+        {
+            return null;
+        }
+
+        if (!state.Runs.GetAlternateLookup<ReadOnlySpan<byte>>().TryGetValue(state.Encoder.Span, out var run))
+        {
+            if (!add)
+            {
+                throw NotHeld();
+            }
+
+            var key = state.Encoder.Span.ToArray();
+            run = new AsOfState.Run(key);
+            state.Runs[key] = run;
+            state.RunBytes += HeapSizes.Array(key.Length, 1) + AsOfState.Run.Empty;
+        }
+
+        return run;
+    }
+
+    /// <summary>
+    /// Marks a right row out of its run: the row of its time with its very values, so that where the data
+    /// breaks its unique key none goes for another. The run's order still holds, the mark being the slot's
+    /// complement.
+    /// </summary>
+    private void TakeOut(ChangeSet changes, int row)
+    {
+        var state = _state;
+        if (RunOf(changes, row, add: false) is not { } run)
+        {
+            return;
+        }
+
+        ref var moved = ref CollectionsMarshal.GetValueRefOrAddDefault(state.Moved, run, out var reached);
+        if (!reached)
+        {
+            moved = (run.Rows.Count, run.Rows.Count);
+        }
+
+        var width = state.Times.Width;
+        var time = changes.Columns[state.RightTime].RawLanes(width).Slice(row * width, width);
+        var rows = CollectionsMarshal.AsSpan(run.Rows);
+        var times = state.Right.Column(state.RightTime);
+        var low = 0;
+        var high = rows.Length;
+        while (low < high)
+        {
+            var middle = low + ((high - low) >> 1);
+            if (state.Times.Compare(times.Lane(Slot(rows[middle])), time) < 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        for (var at = low; at < rows.Length && state.Times.Compare(times.Lane(Slot(rows[at])), time) == 0; at++)
+        {
+            var slot = rows[at].Slot;
+            if (slot < 0)
+            {
+                continue;
+            }
+
+            state.RightIdentity.Encode(_first, state.Right, _rightColumns, slot, normalise: false);
+            if (_first.Span.SequenceEqual(changes.Identity(row)))
+            {
+                rows[at].Slot = ~slot;
+                state.Out.Add(slot);
+                moved.FirstOut = Math.Min(moved.FirstOut, at);
+                return;
+            }
+        }
+
+        throw NotHeld();
+    }
+
+    private static InvalidOperationException NotHeld() =>
+        new("a maintained as-of join was asked to take out a right row it does not hold.");
+
+    /// <summary>A run's entry's slot, whether or not it is marked out.</summary>
+    private static int Slot(in (int Slot, long Arrival) entry) => entry.Slot < 0 ? ~entry.Slot : entry.Slot;
+
+    /// <summary>Keeps a right row, at the end of its key's run until <see cref="Settle"/> puts it in its place.</summary>
+    private void PutIn(ChangeSet changes, int row)
+    {
+        var state = _state;
+        if (RunOf(changes, row, add: true) is not { } run)
+        {
+            return;
+        }
+
+        ref var moved = ref CollectionsMarshal.GetValueRefOrAddDefault(state.Moved, run, out var reached);
+        if (!reached)
+        {
+            moved = (run.Rows.Count, run.Rows.Count);
+        }
+
+        var capacity = run.Rows.Capacity;
+        run.Rows.Add((state.Right.Add(changes.Columns, row), 0));
+        state.RunBytes += HeapSizes.Array(run.Rows.Capacity, AsOfState.Run.Entry) - HeapSizes.Array(capacity, AsOfState.Run.Entry);
+    }
+
+    /// <summary>
+    /// Brings a run in order: closes up over the rows marked out, the first at <paramref name="firstOut"/>,
+    /// among the <paramref name="held"/> it had, and merges the rows put in after those into them.
+    /// </summary>
+    private void Settle(AsOfState.Run run, int held, int firstOut)
+    {
+        var all = CollectionsMarshal.AsSpan(run.Rows);
+        var kept = firstOut;
+        for (var at = firstOut; at < held; at++)
+        {
+            if (all[at].Slot >= 0)
+            {
+                all[kept++] = all[at];
+            }
+        }
+
+        var arrived = all[held..];
+        for (var at = 1; at < arrived.Length; at++)
+        {
+            if (CompareByValue(arrived[at - 1], arrived[at]) > 0)
+            {
+                arrived.Sort(_byValue);
+                break;
+            }
+        }
+
+        var total = kept + arrived.Length;
+        if (arrived.Length > 0 && kept > 0 && CompareByValue(all[kept - 1], arrived[0]) > 0)
+        {
+            // From the last: each goes after the held rows it follows, and those it precedes move up once.
+            var scratch = _state.In;
+            scratch.Clear();
+            scratch.AddRange(arrived);
+            var before = kept;
+            for (var at = scratch.Count - 1; at >= 0; at--)
+            {
+                var place = After(all[..before], scratch[at]);
+                all[place..before].CopyTo(all[(place + at + 1)..]);
+                all[place + at] = scratch[at];
+                before = place;
+            }
+        }
+        else if (kept < held)
+        {
+            arrived.CopyTo(all[kept..]);
+        }
+
+        CollectionsMarshal.SetCount(run.Rows, total);
+    }
+
+    /// <summary>The first place in <paramref name="rows"/> whose row comes after <paramref name="entry"/>.</summary>
+    private int After(ReadOnlySpan<(int Slot, long Arrival)> rows, (int Slot, long Arrival) entry)
+    {
+        var low = 0;
+        var high = rows.Length;
+        while (low < high)
+        {
+            var middle = low + ((high - low) >> 1);
+            if (CompareByValue(rows[middle], entry) <= 0)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    /// <summary>
+    /// Orders right rows of one key by time and, where the data gives two of them one time against the key
+    /// it declares, by their values.
+    /// </summary>
+    private int CompareByValue((int Slot, long Arrival) a, (int Slot, long Arrival) b)
+    {
+        var state = _state;
+        var times = state.Right.Column(state.RightTime);
+        var order = state.Times.Compare(times.Lane(a.Slot), times.Lane(b.Slot));
+        if (order != 0 || a.Slot == b.Slot)
+        {
+            return order;
+        }
+
+        state.RightIdentity.Encode(_first, state.Right, _rightColumns, a.Slot, normalise: false);
+        state.RightIdentity.Encode(_second, state.Right, _rightColumns, b.Slot, normalise: false);
+        return _first.Span.SequenceCompareTo(_second.Span);
     }
 
     /// <summary>
