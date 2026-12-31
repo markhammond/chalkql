@@ -274,6 +274,263 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
         }
     }
 
+    private sealed record Fill(int Id, int Symbol, DateTime Ts);
+
+    private sealed record Print(int Symbol, DateTime Ts, DateTime Seen, int Px);
+
+    private const string Clock = "CAST(@now AS TIMESTAMP(9))";
+
+    public static TheoryData<string, string, string, string> UpToTheClock
+    {
+        get
+        {
+            var data = new TheoryData<string, string, string, string>();
+            foreach (var (match, join) in new[] { ("<=", "LEFT"), ("<", ""), (">=", ""), (">", "LEFT") })
+            {
+                data.Add($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock}", "p.symbol = f.symbol", join, match);
+                data.Add($"SELECT symbol, ts, px FROM prints WHERE px <> 7 AND {Clock} - INTERVAL '2' SECOND > ts", "p.symbol = f.symbol", join, match);
+                data.Add($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock}", "p.symbol = 1", join, match);
+            }
+
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// The clock lets a print in once the clock reaches the time the join reads it by, so prints of one
+    /// symbol and time come in together, in their order in the table, and the first of them is the match,
+    /// as in the statement. Prints are added, ahead of the clock and behind it, many of one symbol and
+    /// time; or the table is replaced, trimmed, copied or put in another order. The view then computes its
+    /// rows from nothing in that update, and in no other but the first.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UpToTheClock))]
+    public async Task Rows_let_in_up_to_the_clock_tie_as_the_statements_do(string right, string on, string join, string match)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        for (var table = 0; table < 3; table++)
+        {
+            var random = new Random(table);
+            var price = 0;
+            var now = Open;
+            var prints = Enumerable.Range(0, 30).Select(_ => NewPrint(0, 12)).ToList();
+            var fills = Enumerable.Range(1, 12).Select(id => new Fill(id, random.Next(2), Open.AddSeconds(random.Next(-1, 40)))).ToList();
+            var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                .AddTable("fills", (IReadOnlyList<Fill>)fills, t => t.Keyed(f => f.Id))
+                .AddTable("prints", (IReadOnlyList<Print>)prints, t => _ = table switch
+                {
+                    0 => t,
+                    1 => t.AppendOnly(p => p.Ts, TimeSpan.FromHours(1)),
+                    _ => t.AsOf(p => p.Ts, TimeSpan.FromHours(1), p => p.Symbol),
+                })
+                .Build();
+            await using var engine = await ChalkEngine.CreateAsync(
+                new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+            await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(now, TimeSpan.Zero)), Ct);
+            var prepared = await engine.PrepareAsync(
+                $"SELECT f.id, p.ts, p.px FROM fills f {join} ASOF JOIN ({right}) p MATCH_CONDITION p.ts {match} f.ts ON {on}", ct: Ct);
+            await using var maintained = await prepared.MaintainAsync(Values(), 0, [0], Ct);
+            Assert.NotNull(Assert.Single(maintained.States.OfType<AsOfState>()).RightRead);
+
+            var held = new Dictionary<string, string>();
+            var (tied, restarts) = (0, 0);
+            for (var step = 0; step < 40; step++)
+            {
+                var replaced = step > 0 && random.Next(5) == 0;
+                now = now.AddSeconds(step == 0 ? 0 : random.Next(3));
+                await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(now, TimeSpan.Zero)), Ct);
+                if (replaced)
+                {
+                    prints = random.Next(3) switch
+                    {
+                        0 => [.. prints.Where((_, i) => i % 5 != 0)],
+                        1 => [.. prints.Select(p => p with { })],
+                        _ => [.. prints.OrderBy(_ => random.Next())],
+                    };
+                    await engine.RefreshAsync(r => r.Replace(desk, "prints", (IReadOnlyList<Print>)prints), Ct);
+                }
+
+                if (step > 0 && random.Next(4) > 0)
+                {
+                    var seconds = (int)(now - Open).TotalSeconds;
+                    Print[] more = [.. Enumerable.Range(0, 4).Select(_ => NewPrint(seconds - 3, seconds + 4))];
+                    prints = [.. prints, .. more];
+                    await engine.RefreshAsync(r => r.Append(desk, "prints", (IReadOnlyList<Print>)more), Ct);
+                }
+
+                var update = await maintained.UpdateAsync(
+                    Values(), new DateTimeOffset(now, TimeSpan.Zero), engine.Version, whole: false, Ct);
+                Assert.Equal(step == 0 || replaced, update.Restarted);
+                restarts += step > 0 && update.Restarted ? 1 : 0;
+                if (update.Whole)
+                {
+                    held.Clear();
+                }
+
+                Rows(update.Before).ForEach(row => Assert.True(held.Remove(row.Split('|')[0], out var was) && was == row, $"step {step}: {row} was not held"));
+                Rows(update.Now).ForEach(row => held.Add(row.Split('|')[0], row));
+
+                var rows = new List<string>();
+                await using var run = await engine.ExecuteAsync(prepared, Values(), ct: Ct);
+                await foreach (var batch in run.Batches)
+                {
+                    using (batch)
+                    {
+                        rows.AddRange(BatchReader.ToRows(batch).Select(row => Text([.. row])));
+                    }
+                }
+
+                Assert.Equal(rows.Order(StringComparer.Ordinal), held.Values.Order(StringComparer.Ordinal));
+                tied += held.Values.Count(row => prints.FirstOrDefault(p => row.EndsWith($"|{p.Px}", StringComparison.Ordinal)) is { } matched
+                    && prints.Count(p => p.Symbol == matched.Symbol && p.Ts == matched.Ts) > 1);
+            }
+
+            Assert.InRange(restarts, 2, 20);
+            Assert.InRange(tied, 30, 480);
+
+            object?[] Values() => [DateTime.SpecifyKind(now, DateTimeKind.Unspecified)];
+
+            Print NewPrint(int from, int to) =>
+                new(random.Next(2), Open.AddSeconds(random.Next(from, to)), Open, ++price);
+        }
+    }
+
+    /// <summary>
+    /// The clock does more here than let rows in by the join's time: it takes rows out, lets them in by
+    /// another column, a coarser time or another condition, may turn back, or is in what the join gives.
+    /// Each could part two prints of one symbol and time, so each is refused.
+    /// </summary>
+    [Theory]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts >= {Clock} - INTERVAL '4' SECOND")]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock} AND ts > {Clock} - INTERVAL '4' SECOND")]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock} OR px > 5")]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts = {Clock}")]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock} AND seen <= {Clock}")]
+    [InlineData($"SELECT symbol, ts, px FROM prints WHERE ts <= {Clock} - INTERVAL '1' MONTH")]
+    [InlineData($"SELECT symbol, CAST(ts AS TIMESTAMP(0)) AS ts, px FROM prints WHERE ts <= {Clock}")]
+    [InlineData($"SELECT symbol, ts, EXTRACT(SECOND FROM {Clock}) AS px FROM prints WHERE ts <= {Clock}")]
+    [InlineData("SELECT symbol, ts, px FROM prints WHERE ts <= CAST(@upto AS TIMESTAMP(9))")]
+    public async Task Rows_the_clock_could_part_are_refused(string right)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("fills", (IReadOnlyList<Fill>)[new(1, 1, Open)], t => t.Keyed(f => f.Id))
+            .AddTable("prints", (IReadOnlyList<Print>)[new(1, Open, Open, 7)], t => t.AppendOnly(p => p.Ts))
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+        await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open, TimeSpan.Zero)), Ct);
+        var bound = right.Contains("@upto", StringComparison.Ordinal) ? new Dictionary<string, object?> { ["upto"] = Open } : null;
+
+        var refused = await Assert.ThrowsAsync<StandingViewException>(async () => await engine.MaterializeAsync(
+            $"SELECT f.id AS k, p.px AS v, 0 AS w FROM fills f LEFT ASOF JOIN ({right}) p MATCH_CONDITION p.ts <= f.ts ON p.symbol = f.symbol",
+            Options(ViewMaintenance.Incremental, rebindable: bound),
+            Ct));
+
+        Assert.Equal(ChalkErrorCodes.UnsupportedInView, refused.Code);
+        Assert.Contains("Only a condition that the join's own time is at or before the clock keeps that order.", refused.Message);
+    }
+
+    /// <summary>
+    /// The same as a host has it: a view, under a policy of rows too, of the prints up to the clock, as
+    /// it says it or as the fills up to the clock say it for them. A log is trimmed and grows; the view's
+    /// rows stay the statement's.
+    /// </summary>
+    [Theory]
+    [InlineData("@now", false)]
+    [InlineData("@now", true)]
+    [InlineData(Clock, true)]
+    [InlineData("CURRENT_TIMESTAMP", false)]
+    public async Task A_log_may_be_trimmed_under_a_view_of_its_rows_up_to_the_clock(string clock, bool entitled)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        Print At(int second, int px) => new(1, Open.AddSeconds(second), Open, px);
+        var policy = new TableEntitlementDescriptor { RowPredicate = "px < @ctx.most" };
+        var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("fills", (IReadOnlyList<Fill>)[new(1, 1, Open.AddSeconds(1)), new(2, 1, Open.AddSeconds(5)), new(3, 1, Open.AddSeconds(9))], t => t.Keyed(f => f.Id))
+            .AddTable("prints", (IReadOnlyList<Print>)[At(0, 10), At(1, 111), At(1, 11), At(1, 12), At(5, 50), At(5, 51)], t =>
+            {
+                t.AppendOnly(p => p.Ts, TimeSpan.FromHours(1));
+                if (entitled)
+                {
+                    t.Entitlement(policy);
+                }
+            })
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+        await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open, TimeSpan.Zero)), Ct);
+        const string Join = "LEFT ASOF JOIN {1} p MATCH_CONDITION p.ts <= f.ts ON p.symbol = f.symbol";
+        const string Select = "SELECT f.id AS k, p.px AS v, 0 AS w FROM {0} f " + Join;
+        await using var byPrint = await ViewAsync(string.Format(CultureInfo.InvariantCulture, Select, "fills", $"(SELECT * FROM prints WHERE ts <= {clock})"));
+        await using var byFill = await ViewAsync(string.Format(CultureInfo.InvariantCulture, Select, $"(SELECT * FROM fills WHERE ts <= {clock})", "prints"));
+        var first = entitled ? "11" : "111";
+        await HoldsAsync(0, ["1|10|0", "2|10|0", "3|10|0"], []);
+        await HoldsAsync(1, [$"1|{first}|0", $"2|{first}|0", $"3|{first}|0"], [$"1|{first}|0"]);
+
+        // One more of a time already in comes after it, and one ahead of the clock waits.
+        await engine.RefreshAsync(r => r.Append(desk, "prints", (IReadOnlyList<Print>)[At(1, 13), At(9, 90)]), Ct);
+        await HoldsAsync(2, [$"1|{first}|0", $"2|{first}|0", $"3|{first}|0"], [$"1|{first}|0"]);
+
+        // Trimmed of what the clock has passed but the last, which ties with none now.
+        await engine.RefreshAsync(r => r.Replace(desk, "prints", (IReadOnlyList<Print>)[At(1, 13), At(5, 50), At(5, 51), At(9, 90)]), Ct);
+        await HoldsAsync(3, ["1|13|0", "2|13|0", "3|13|0"], ["1|13|0"]);
+        await HoldsAsync(5, ["1|13|0", "2|50|0", "3|50|0"], ["1|13|0", "2|50|0"]);
+        await engine.RefreshAsync(r => r.Append(desk, "prints", (IReadOnlyList<Print>)[At(5, 52), At(9, 91)]), Ct);
+        await HoldsAsync(9, ["1|13|0", "2|50|0", "3|90|0"], ["1|13|0", "2|50|0", "3|90|0"]);
+
+        async Task<StandingView<int, Pair>> ViewAsync(string sql)
+        {
+            if (!entitled)
+            {
+                return await engine.MaterializeAsync(sql, Options(ViewMaintenance.Incremental), Ct);
+            }
+
+            var prepared = await engine.WithEntitlements(new EntitlementsOptions()).PrepareAsync(
+                sql,
+                new RequestContext { Scalars = new Dictionary<string, object?> { ["most"] = 100 } },
+                new PrepareOptions { JoinPolicy = new Chalk.Catalog.CrossSourceJoinPolicy { LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows } },
+                Ct);
+            return await engine.MaterializeAsync(prepared.Query, Options(ViewMaintenance.Incremental), Ct);
+        }
+
+        async Task HoldsAsync(int second, string[] prints, string[] fills)
+        {
+            await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open.AddSeconds(second), TimeSpan.Zero)), Ct);
+            await byPrint.UpdateAsync(Ct);
+            await byFill.UpdateAsync(Ct);
+            Assert.Equal(prints, Held(byPrint));
+            Assert.Equal(fills, Held(byFill));
+        }
+    }
+
+    private sealed record Moment(int Id, DateTimeOffset Ts);
+
+    /// <summary>A time with an offset is bounded by the clock as one without is.</summary>
+    [Fact]
+    public async Task A_time_with_an_offset_may_be_up_to_the_clock()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var open = new DateTimeOffset(Open, TimeSpan.Zero);
+        var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("asks", (IReadOnlyList<Moment>)[new(1, open.AddSeconds(9))], t => t.Keyed(a => a.Id))
+            .AddTable("moments", (IReadOnlyList<Moment>)[.. Enumerable.Range(0, 5).Select(at => new Moment(at, open.AddSeconds(at / 2 * 2)))], t => t.AppendOnly(m => m.Ts))
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+        await engine.RefreshAsync(r => r.AdvanceClock(open), Ct);
+        await using var view = await engine.MaterializeAsync(
+            "SELECT a.id AS k, m.id AS v, 0 AS w FROM asks a ASOF JOIN (SELECT id, ts FROM moments WHERE ts <= @now) m MATCH_CONDITION m.ts <= a.ts ON TRUE",
+            Options(ViewMaintenance.Incremental),
+            Ct);
+        foreach (var (second, first) in new[] { (0, 0), (1, 0), (2, 2), (5, 4) })
+        {
+            await engine.RefreshAsync(r => r.AdvanceClock(open.AddSeconds(second)), Ct);
+            await view.UpdateAsync(Ct);
+            Assert.Equal([$"1|{first}|0"], Held(view));
+        }
+    }
+
     private static List<string> Rows(Apache.Arrow.RecordBatch batch) =>
         [.. Enumerable.Range(0, batch.Length).Select(row => Text(
             [.. Enumerable.Range(0, batch.ColumnCount).Select(c => Chalk.Arrow.RecordBatchExtensions.ValueAt(batch.Column(c), row))]))];

@@ -262,7 +262,7 @@ _Live streaming queries the ~~hard~~ easy way — make every last delta count._
 
 A **standing view** stays active as inputs change, maintaining one row per key and delivering only the deltas since each reader’s last read. Express live views over changing state in idiomatic SQL: streaming state and temporal joins and tenancy-aware access control. Oh my!
 
-Updates recompute in full by default. Opt into **incremental view maintenance** (`CHALK003`, experimental) to propagate only input deltas through a supported plan — on the shoulders of DBSP and Differential Dataflow. See [`Chalk.Incremental`](dotnet/src/Chalk.Incremental/README.md) and the [tutorial](docs/tutorial.md).
+Updates recompute in full by default. Opt into **incremental view maintenance** (`CHALK003`, experimental) to propagate only input deltas through a supported plan — on the shoulders of DBSP and Differential Dataflow. See [Standing views](docs/guide.md#standing-views) in the guide, [`Chalk.Incremental`](dotnet/src/Chalk.Incremental/README.md) and the [tutorial](docs/tutorial.md).
 
 Live views never stall upstream feeds: an update a refresh overtakes is published at the version it read, and every commit carries a stamp hosts can wait on to read their own writes. Parameters rebind without re-planning, window functions are maintained from the rows a change reaches, and an optional low-jitter profile trades twice the memory budget for tighter tail latency.
 

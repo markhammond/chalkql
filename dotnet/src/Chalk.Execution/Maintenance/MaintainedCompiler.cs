@@ -327,6 +327,15 @@ internal sealed class MaintainedCompiler
     /// </summary>
     private Rel Lookup(Rel rel, string path)
     {
+        var (kept, read) = AsFilteredRead(rel, path);
+        var rewritten = Rewrite(kept, path);
+        _reads[rel] = _reads[read];
+        return rewritten;
+    }
+
+    /// <summary>An index lookup as the filters and projections over a read of its table that give its rows, and that read.</summary>
+    private (Rel Rows, Rel Read) AsFilteredRead(Rel rel, string path)
+    {
         var lookup = rel.IndexLookup;
         if (lookup.Ranges.Any(r => r.Prefix))
         {
@@ -376,9 +385,7 @@ internal sealed class MaintainedCompiler
             kept = new Rel { RowType = rel.RowType, Filter = new Ir.Filter { Input = kept, Condition = residual } };
         }
 
-        var rewritten = Rewrite(kept, path);
-        _reads[rel] = _reads[read];
-        return rewritten;
+        return (kept, read);
     }
 
     /// <summary>Whether a range is one key: equal bounds over the same columns, both inclusive, and no prefix.</summary>
@@ -1580,11 +1587,13 @@ internal sealed class MaintainedCompiler
         // database's table or another catalog's among them, has no order that lasts from one update to the
         // next, so it is kept by value, and only where no two rows can tie (design 100 §15). So is a table
         // of which the clock, or a parameter the view binds again, decides which rows are in: they come and
-        // go out of their order in the table (F607).
+        // go out of their order in the table (F607), unless it only lets them in by the join's own time.
         var rightRead = TableUnder(join.Right);
         var moves = rightRead is not null && ReadsClock(join.Right);
         var ordered = rightRead is not { KindCase: Rel.KindOneofCase.IndexLookup } || InTableOrder(join, rightRead.IndexLookup);
-        if ((rightRead is null || moves || !ordered) && !RightCannotTie(join))
+        var tieless = RightCannotTie(join);
+        var arrives = moves && ordered && !tieless && ComeInOrder(join.Right, (int)join.RightTime, path);
+        if ((rightRead is null || (moves && !arrives) || !ordered) && !tieless)
         {
             throw new NotMaintainedException(
                 rightRead is null ? MayTie(join)
@@ -1600,11 +1609,13 @@ internal sealed class MaintainedCompiler
         var leftFactory = Node(Rewrite(join.Left, path), path);
         var rightFactory = Node(Rewrite(join.Right, path), path);
         ReadState? placed = null;
-        if (rightRead is not null && !moves && ordered)
+        if (rightRead is not null && (!moves || arrives) && ordered)
         {
-            // Its right rows are placed by their order in the table, so a replacement is read whole.
+            // Its right rows are placed by their order in the table, so a replacement is read whole, or
+            // computes the plan from nothing where a filter between them would give only what differs.
             placed = _reads[rightRead];
             placed.WholeOnRewrite = true;
+            placed.StartsAgainOnRewrite = arrives;
         }
 
         var state = new AsOfState(
@@ -1774,7 +1785,8 @@ internal sealed class MaintainedCompiler
     private static string MayTieAsItMoves(AsOfJoin join) =>
         "an as-of join is maintained where the clock, or a parameter the view binds again, changes what its right "
         + "input holds, only where no two of its right rows can tie: they come and go out of their order in the "
-        + $"table, which is what decides between them. {KeyFor(join)}";
+        + "table, which is what decides between them. Only a condition that the join's own time is at or before the "
+        + $"clock keeps that order. {KeyFor(join)}";
 
     /// <summary>What keeps an as-of join's right rows from tying: the unique key to declare, or the columns to group by.</summary>
     private static string KeyFor(AsOfJoin join)
@@ -2029,6 +2041,67 @@ internal sealed class MaintainedCompiler
 
         HashSet<int?> joined = [.. join.RightKeys.Select(k => TableColumn(join.Right, (int)k)), TableColumn(join.Right, (int)join.RightTime)];
         return index.Columns.Skip(lookup.Ranges[0].Lower.Count).All(c => joined.Contains(c));
+    }
+
+    /// <summary>
+    /// Whether the clock does no more than let rows in by <paramref name="time"/>, a column of
+    /// <paramref name="rel"/>, as <c>time &lt;= @now</c> does: every read of it is the upper bound of one of
+    /// a filter's conditions on that column, and rises with it. Then, until the table is replaced, no row
+    /// leaves, rows of one time come in together, and one appended later comes after them, so those of one
+    /// time are met in their order in the table.
+    /// </summary>
+    private bool ComeInOrder(Rel rel, int time, string path)
+    {
+        if (!ReadsClock(rel))
+        {
+            return true;
+        }
+
+        switch (rel.KindCase)
+        {
+            case Rel.KindOneofCase.IndexLookup:
+                return ComeInOrder(AsFilteredRead(rel, path).Rows, time, path);
+
+            case Rel.KindOneofCase.Filter:
+                return LetsInBy(rel.Filter.Condition, time, rel.Filter.Input.RowType) && ComeInOrder(rel.Filter.Input, time, path);
+
+            // Beneath it, rows of one time have one value of the column it is made of, or could come apart.
+            case Rel.KindOneofCase.Project:
+                return !rel.Project.Exprs.Any(ReadsClock)
+                    && FieldOf(rel.Project.Exprs[time]) is { } field
+                    && ComeInOrder(rel.Project.Input, field, path);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Whether each condition of a conjunction that reads the clock is <paramref name="time"/> at or before a cut-off that rises with it.</summary>
+    private bool LetsInBy(Expr condition, int time, RowType input)
+    {
+        if (condition is { KindCase: Expr.KindOneofCase.Call, Call.Function: FunctionId.And })
+        {
+            return condition.Call.Args.All(term => LetsInBy(term, time, input));
+        }
+
+        if (!ReadsClock(condition))
+        {
+            return true;
+        }
+
+        if (condition is not { KindCase: Expr.KindOneofCase.Call, Call.Args.Count: 2 })
+        {
+            return false;
+        }
+
+        var (left, right) = (condition.Call.Args[0], condition.Call.Args[1]);
+        var bound = condition.Call.Function switch
+        {
+            FunctionId.Le or FunctionId.Lt => Cut(left, right, input),
+            FunctionId.Ge or FunctionId.Gt => Cut(right, left, input),
+            _ => null,
+        };
+        return bound is { } cut && cut.Column == time && RisesWithTheClock(cut.Cut);
     }
 
     /// <summary>

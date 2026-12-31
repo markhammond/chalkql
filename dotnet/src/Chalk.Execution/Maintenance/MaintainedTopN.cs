@@ -122,9 +122,12 @@ internal sealed class TopNState : IMaintainedState
     }
 }
 
-/// <summary>A bounded top-N short of rows it no longer holds: the plan computes again from nothing (D360).</summary>
-internal sealed class TopNRefillException()
-    : InvalidOperationException("the LIMIT's window is short of rows it no longer holds, so the plan reads its input again.");
+/// <summary>
+/// The plan computes again from nothing in the same update: a bounded top-N is short of rows it no longer
+/// holds (D360), or a table was replaced whose rows a filter let in as the clock rose. It says nothing of
+/// any row, so it is no data error, for which a policy's filter would withhold the result.
+/// </summary>
+internal sealed class StartAgainException(string why) : Exception(why);
 
 /// <summary>The maintained top-N step of a plan: one update's changes in, the window's changes out.</summary>
 internal sealed class TopNChanges : MaintainedOperator
@@ -295,7 +298,7 @@ internal sealed class TopNChanges : MaintainedOperator
 
         if (state.Dropped && state.Held.Count < state.End)
         {
-            throw new TopNRefillException();
+            throw new StartAgainException("the LIMIT's window is short of rows it no longer holds, so the plan reads its input again.");
         }
     }
 

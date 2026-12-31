@@ -203,6 +203,50 @@ public sealed class StandingViewMaintenanceTests(SharedSidecar sidecar)
         await AssertIsTheStatementAsync(desk.Engine, replica, Tripped);
     }
 
+    private sealed record Order(int Id, int Symbol);
+
+    private sealed record Print(int Symbol, DateTime Ts, int Px);
+
+    /// <summary>
+    /// An update after one that failed starts from nothing, and reads the clock, and a parameter bound
+    /// again, as they are now: not as the view's first update had them, whose values an expression kept.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_update_after_one_that_failed_reads_the_clock_and_the_parameters_as_they_are(bool rebound)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+            .AddTable("orders", (IReadOnlyList<Order>)[new(1, 1)], t => t.Keyed(o => o.Id))
+            .AddTable("prints", (IReadOnlyList<Print>)[.. Enumerable.Range(0, 9).Select(at => new Print(1, Open.AddSeconds(at), at))])
+            .Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+        await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open, TimeSpan.Zero)), Ct);
+        var upTo = rebound ? "px <= CAST(@most AS INTEGER)" : $"ts <= CAST(@now AS TIMESTAMP(9))";
+        await using var view = await engine.MaterializeAsync(
+            $"SELECT p.px AS k, o.id AS v, 0 AS w FROM (SELECT * FROM orders WHERE 10 / symbol > 0) o JOIN (SELECT * FROM prints WHERE {upTo}) p ON p.symbol = o.id",
+            CatalogViews.Options(ViewMaintenance.Incremental, rebindable: rebound ? new Dictionary<string, object?> { ["most"] = 0 } : null),
+            Ct);
+        Assert.Equal(["0|1|0"], CatalogViews.Held(view));
+
+        for (var at = 1; at < 8; at++)
+        {
+            await engine.RefreshAsync(r => r.Upsert(desk, "orders", (IReadOnlyList<Order>)[new(1, 0)]), Ct);
+            await Assert.ThrowsAnyAsync<Exception>(async () => await view.UpdateAsync(Ct));
+            await engine.RefreshAsync(
+                r => r.Upsert(desk, "orders", (IReadOnlyList<Order>)[new(1, 1)]).AdvanceClock(new DateTimeOffset(Open.AddSeconds(at), TimeSpan.Zero)), Ct);
+            if (rebound)
+            {
+                await view.RebindAsync(new Dictionary<string, object?> { ["most"] = at }, Ct);
+            }
+
+            await view.UpdateAsync(Ct);
+            Assert.Equal(Enumerable.Range(0, at + 1).Select(px => $"{px}|1|0"), CatalogViews.Held(view));
+        }
+    }
+
     /// <summary>
     /// A subquery that stands for one value fails the update that finds it a second row, and the view keeps what it
     /// held. Two rows for a value no row asks about change nothing, and the view goes on once the second row is gone.
