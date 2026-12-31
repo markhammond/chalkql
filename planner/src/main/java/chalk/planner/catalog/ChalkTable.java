@@ -99,6 +99,11 @@ public final class ChalkTable extends AbstractTable implements ScannableTable, T
     return schema.getKind();
   }
 
+  /** The catalog this table's schema belongs to, or empty for an engine made with sources alone. */
+  public String catalogName() {
+    return schema.getCatalog();
+  }
+
   public String schemaName() {
     return schema.getName();
   }

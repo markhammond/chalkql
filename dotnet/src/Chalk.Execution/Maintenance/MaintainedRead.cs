@@ -53,6 +53,13 @@ internal sealed class ReadState : IMaintainedState
     /// </summary>
     public bool WholeOnRewrite { get; set; }
 
+    /// <summary>
+    /// Whether any change but an append makes the plan compute from nothing in the same update: set when
+    /// a filter that reads the clock is between the table and an as-of join that places its rows by their
+    /// order in it. The filter gives what differs, and the join needs every row.
+    /// </summary>
+    public bool StartsAgainOnRewrite { get; set; }
+
     /// <summary>The state the last update read, or null before the first.</summary>
     public object? Held => _held;
 
@@ -269,6 +276,10 @@ internal sealed class ReadChanges : OperatorBase, IKeepsScratch
                     Add(new Step(held, 0, diff.Removed, -1));
                     Add(new Step(now, 0, diff.Added, +1));
                     Add(new Step(now, diff.AppendedFrom, null, +1));
+                }
+                else if (state.StartsAgainOnRewrite)
+                {
+                    throw new StartAgainException($"'{state.Table}' was replaced, so the plan reads it again.");
                 }
                 else
                 {

@@ -9,18 +9,20 @@ import org.apache.calcite.sql.SqlNode;
 import org.apache.calcite.sql.SqlPivot;
 import org.apache.calcite.sql.SqlSelect;
 import org.apache.calcite.sql.SqlUnpivot;
+import org.apache.calcite.sql.SqlUnresolvedFunction;
 import org.apache.calcite.sql.util.SqlBasicVisitor;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
- * SQL Server's names that begin with a database: {@code [chalk].[main].[trades]} for a table, and {@code
- * [chalk].[main].[trades].[Id]} for a column of it. ChalkQL has schemas and no databases, so a name that
+ * SQL Server's names that begin with a database: {@code [chalk].[main].[trades]} for a table, {@code
+ * [chalk].[main].[trades].[Id]} for a column of it, and {@code [chalk].[main].[rate](x)} for a function. ChalkQL has schemas and no databases, so a name that
  * begins with the one the client is connected to is read without it. One that begins with another stays
  * as it is written, and the validator finds no such table: a client that asks for another database is
  * never given this one's rows.
  */
 final class SqlServerNames {
   private static final int TABLE = 3;
+  private static final int FUNCTION = 3;
   private static final int COLUMN = 4;
 
   private SqlServerNames() {}
@@ -33,6 +35,10 @@ final class SqlServerNames {
           public @Nullable Void visit(SqlCall call) {
             if (call instanceof SqlSelect select) {
               tables(select.getFrom());
+            }
+            if (call.getOperator() instanceof SqlUnresolvedFunction function
+                && function.getSqlIdentifier() != null) {
+              shorten(function.getSqlIdentifier(), FUNCTION);
             }
             return super.visit(call);
           }

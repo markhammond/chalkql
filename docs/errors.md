@@ -50,9 +50,12 @@ empty.
 SQLSTATE `42710` (duplicate object).
 
 Two schemas, tables, columns, functions, parameters, indexes, foreign keys or fields share a
-name where names must be unique. Names of schemas and fields match ignoring case.
+name where names must be unique, or a catalog has the name of a source. Names of schemas, catalogs,
+tables, columns and fields match ignoring case, so discovery refuses a database's two tables `"Emp"`
+and `emp`.
 
-**What to do:** Rename one of them.
+**What to do:** Rename one of them. Give one of two discovered tables another name with
+`AddTable(name, remoteName)`.
 
 ### UnknownName
 
@@ -203,21 +206,12 @@ planner does not know.
 SQLSTATE `42P17` (invalid object definition).
 
 A join policy whose limits are negative, or a pair rule that prefers a strategy it does not
-allow, or that names a source the engine does not have. The engine's own policy is checked when
-the engine is created and at every refresh, and a statement's when it is prepared.
+allow, or that names a source the engine does not have, or that asks for a lookup or a broadcast
+between sources of two catalogs. The engine's own policy is checked when the engine is created and
+at every refresh, and a statement's when it is prepared.
 
 **What to do:** Correct the join policy. A source's id is the one it was built with, in the same
 case, and an empty id stands for any source.
-
-### InvalidZone
-
-SQLSTATE `42P17` (invalid object definition).
-
-The sources of one catalog declare different security domains (zones), or only some of them
-declare one, or a zone is written with white space around it. One catalog is one zone.
-
-**What to do:** Build one engine per zone over that zone's sources, and declare the same zone on
-every source of a catalog.
 
 ## Entitlement declarations
 
@@ -420,10 +414,12 @@ The statement does not parse.
 
 SQLSTATE `42000` (syntax error or access rule violation).
 
-The statement parses, but names a table or column that does not exist, combines types SQL does
-not allow, or writes a LIKE pattern that is malformed under its escape.
+The statement parses, but names a table or column that does not exist, has a name in double quotes
+that is spelled otherwise in the catalog, combines types SQL does not allow, or writes a LIKE pattern
+that is malformed under its escape.
 
-**What to do:** Correct the SQL at the position the message gives.
+**What to do:** Correct the SQL at the position the message gives. A name in double quotes is matched
+exactly: spell it as the message does, or leave the quotes out.
 
 ### UnsupportedStatement
 

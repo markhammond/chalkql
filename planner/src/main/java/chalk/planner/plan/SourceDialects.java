@@ -797,6 +797,14 @@ public final class SourceDialects {
     return !(dialect instanceof ChalkSqlDialects.Oracle oracle) || oracle.supportBooleanCaseWhen();
   }
 
+  /**
+   * Whether a time, or a date and a time, is kept as the text it came in, as SQLite's are: compared there,
+   * {@code '09:04:07'} is not {@code '09:04:07.000000'}, so what reads one stays with Chalk.
+   */
+  static boolean keepsTimesAsWritten(SqlDialect dialect) {
+    return dialect instanceof ChalkSqlDialects.Sqlite;
+  }
+
   public static boolean comparesRowsAsChalkDoes(SqlDialect dialect) {
     return dialect instanceof ChalkSqlDialects.Postgres;
   }
@@ -881,6 +889,16 @@ public final class SourceDialects {
             null);
 
     return select.toSqlString(config -> config.withDialect(dialect)).getSql().contains(OFFSET_PROBE);
+  }
+
+  /**
+   * Whether the dialect has its own way to put NULLs first or last where the database's default is
+   * the other, with no {@code NULLS FIRST} or {@code NULLS LAST}: {@code x IS NULL, x} for MySQL, and
+   * a {@code CASE} before the key for SQL Server.
+   */
+  public static boolean placesNulls(SqlDialect dialect, boolean first, boolean descending) {
+    SqlIdentifier key = new SqlIdentifier("x", SqlParserPos.ZERO);
+    return dialect.emulateNullDirection(key, first, descending) != null;
   }
 
   /**

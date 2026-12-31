@@ -158,7 +158,10 @@ final class DisclosureFlow {
                       || rel instanceof SourceToLocalConverter
                       // An entitled leaf's fence (F288), which passes the leaf's rows unchanged.
                       || rel instanceof chalk.planner.plan.rel.EntitlementBarrier
-                      || rel instanceof chalk.planner.plan.rel.ChalkEntitlementBarrier,
+                      || rel instanceof chalk.planner.plan.rel.ChalkEntitlementBarrier
+                      // One catalog's part, whose rows the rest of the statement reads unchanged.
+                      || rel instanceof chalk.planner.plan.rel.CatalogPart
+                      || rel instanceof chalk.planner.plan.rel.ChalkCatalogPart,
               (flow, rel, width) -> flow.at(rel.getInput(0)),
               Rel.KindCase.SORT,
               Rel.KindCase.FETCH,

@@ -82,7 +82,7 @@ public static class AdoTypeMapping
 
             "DATE" => ChalkType.Date(nullable),
             "TIME" or "TIME WITHOUT TIME ZONE" =>
-                ChalkType.Time(TimePrecision(precision, timePrecision), nullable),
+                ChalkType.Time(TimePrecision(precision, timePrecision, MicrosecondDigits), nullable),
             "TIMESTAMP" or "DATETIME" or "DATETIME2" or "TIMESTAMP WITHOUT TIME ZONE" =>
                 ChalkType.Timestamp(TimePrecision(precision, timePrecision), nullable),
             "TIMESTAMPTZ" or "TIMESTAMP WITH TIME ZONE" or "DATETIMEOFFSET" =>
@@ -185,16 +185,15 @@ public static class AdoTypeMapping
             ? value
             : 0;
 
+    /// <summary>The digits of a second a <c>TIME</c> holds, where a <c>TIMESTAMP</c> holds nine.</summary>
+    private const int MicrosecondDigits = 6;
+
     /// <summary>
-    /// A declared temporal precision, clamped to what the IR carries. Zero — which is what most
-    /// providers report — means "the source did not say", and Chalk's own default applies (D16).
+    /// A known precision as it is; otherwise a declared one above zero, since zero is what most providers
+    /// report where the source did not say (D16); otherwise the finest Chalk holds.
     /// </summary>
-    /// <summary>
-    /// A known precision as it is; otherwise a declared one above zero; otherwise nanoseconds, the
-    /// finest Chalk holds, which is right for a value of any precision.
-    /// </summary>
-    private static int TimePrecision(int precision, int? known) =>
-        known is >= 0 and <= 9 ? known.Value : precision is > 0 and <= 9 ? precision : 9;
+    private static int TimePrecision(int precision, int? known, int finest = 9) =>
+        known is >= 0 and <= 9 ? known.Value : precision is > 0 and <= 9 ? precision : finest;
 
     /// <summary>The CLR type a provider column reports, for a mismatch message.</summary>
     internal static string Describe(DbDataReader reader, int ordinal)

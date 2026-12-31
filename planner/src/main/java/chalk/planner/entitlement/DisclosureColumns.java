@@ -160,6 +160,32 @@ public final class DisclosureColumns {
       }
       return barrier(rel, carriers, emitted, rexBuilder);
     }
+    // One catalog's part of a statement over several keeps its columns where the statement put them
+    // and has what it carries after them, since the statement asked for the former by their places.
+    if (rel instanceof chalk.planner.plan.rel.CatalogPart part) {
+      Carried in = pullUp(part.getInput(), carriers, emitted, rexBuilder);
+      if (isCarrying(in)) {
+        List<RexNode> own = new ArrayList<>();
+        for (int i = 0; i < part.getRowType().getFieldCount(); i++) {
+          own.add(rexBuilder.makeInputRef(part.getInput(), i));
+        }
+        Carried placed =
+            project(
+                LogicalProject.create(
+                    part.getInput(),
+                    ImmutableList.<RelHint>of(),
+                    own,
+                    part.getRowType().getFieldNames(),
+                    Set.<CorrelationId>of()),
+                in,
+                rexBuilder);
+        return new Carried(
+            part.copy(part.getTraitSet(), List.of(placed.rel())),
+            placed.originals(),
+            placed.sources());
+      }
+      return barrier(rel, carriers, emitted, rexBuilder);
+    }
     if (rel instanceof Sort sort) {
       Carried in = pullUp(sort.getInput(), carriers, emitted, rexBuilder);
       if (isCarrying(in)) {

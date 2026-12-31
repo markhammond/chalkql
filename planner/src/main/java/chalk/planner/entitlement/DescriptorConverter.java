@@ -296,12 +296,13 @@ public final class DescriptorConverter {
         SqlValidatorUtil.newValidator(
             operatorTable, catalogReader, cluster.getTypeFactory(), validatorConfig);
 
-    chalk.planner.plan.ListOrders.writeOut(folded.node());
+    SqlNode written = chalk.planner.plan.LibraryForms.writtenOut(folded.node());
+    chalk.planner.plan.ListOrders.writeOut(written);
     SqlNode validated;
     try {
       validated =
           validator.validate(
-              parents.isEmpty() ? folded.node() : qualifyTarget(folded.node(), qualified));
+              parents.isEmpty() ? written : qualifyTarget(written, qualified));
     } catch (RuntimeException e) {
       throw new PolicyException(
           ErrorCode.INVALID_ENTITLEMENT,

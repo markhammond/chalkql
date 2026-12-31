@@ -23,6 +23,12 @@ namespace Chalk.Execution.Maintenance;
 /// The states are made here, once for the plan, and every operator tree built over it shares them.
 /// </para>
 /// <para>
+/// A statement over several catalogs is a shared subtree for each, and a rest that reads only those
+/// (design 100 §6). Each is kept by itself, and what joins them keeps the rows of both sides, so that a
+/// change in one catalog meets the other's rows here: nothing looks through a shared subtree for a table
+/// to seek (<see cref="TableUnder"/>), and no catalog is asked for what changed in another.
+/// </para>
+/// <para>
 /// A plan under an access policy is kept as any other (D361): its row filters and sanitisers are
 /// filters and projections, and its paths joins. The compiled plan is then held to keep every filter
 /// and projection over a governed read (<see cref="PolicyNodes"/>).
@@ -115,8 +121,31 @@ internal sealed class MaintainedCompiler
 
         var rewritten = Rewrite(_plan.Root, "root");
         var root = Node(rewritten, string.Empty);
+        if (CatalogsApart.HasParts(_plan))
+        {
+            root = PartsFirst(root);
+        }
+
         PolicyNodes.Check(_plan, Governed, _compiled, _evaluated);
         return root;
+    }
+
+    /// <summary>
+    /// <paramref name="root"/>, run in each update once every catalog's part has been, as an execution
+    /// runs it: one the rest of the plan came to need no more would otherwise not be asked, and say so.
+    /// </summary>
+    private OperatorFactory PartsFirst(OperatorFactory root)
+    {
+        OperatorFactory[] parts =
+        [
+            .. _plan.Shared.Where(s => s.Catalog.Length > 0).Select(s => Node(
+                Shared(new Rel { RowType = s.Rel.RowType, SharedRef = new SharedRef { Id = s.Id } }, "root"), "root")),
+        ];
+        var weighted = Weighted(_plan.Root.RowType);
+        var schema = ArrowTypeMapping.ToArrowSchema(weighted);
+        var types = Types(weighted);
+        return context => new CatalogPartsChanges(
+            context, schema, types, root(context), [.. parts.Select(part => part(context))]);
     }
 
     /// <summary>A tree compiled into the maintained plan: its operators, and a record of it for the policy's check.</summary>
@@ -141,14 +170,24 @@ internal sealed class MaintainedCompiler
 
     private bool Entitled(TableRef table) => _catalog.FindTable(table.Schema, table.Table)?.Table.Entitlement is not null;
 
+    /// <summary>The entitled tables of the nearest quarantined node above the one being rewritten, or none.</summary>
+    private string _quarantine = string.Empty;
+
     private Rel Rewrite(Rel rel, string parent)
     {
         var path = $"{parent}/{rel.KindCase}";
+        var outer = _quarantine;
+        _quarantine = rel.Quarantine.Length > 0 ? rel.Quarantine : outer;
         try
         {
             if (!ReadsTable(rel))
             {
                 return Island(rel, path);
+            }
+
+            if (OutsideEpochs(rel))
+            {
+                return Quarantined(rel, DatabaseRead(rel, path));
             }
 
             return Quarantined(rel, rel.KindCase switch
@@ -187,6 +226,10 @@ internal sealed class MaintainedCompiler
         {
             throw new NotMaintainedException(refusal.Message) { Path = path };
         }
+        finally
+        {
+            _quarantine = outer;
+        }
     }
 
     /// <summary>
@@ -212,7 +255,8 @@ internal sealed class MaintainedCompiler
         Rel.KindOneofCase.Unnest => "UNNEST over a table is not maintained.",
         Rel.KindOneofCase.RemoteQuery or Rel.KindOneofCase.LookupJoin or Rel.KindOneofCase.AdaptiveJoin
             or Rel.KindOneofCase.PartitionedScan or Rel.KindOneofCase.MaterialisedInput =>
-            "a read of a source outside the engine's epochs is not maintained.",
+            "a read of a source outside the engine's epochs is maintained only as a scan or a query of its "
+            + "own, in a view that reads databases when they are refreshed.",
         _ => $"the operator {rel.KindCase} is not maintained.",
     };
 
@@ -227,6 +271,37 @@ internal sealed class MaintainedCompiler
         var schema = ArrowTypeMapping.ToArrowSchema(weighted);
         var weightedTypes = Types(weighted);
         return Substituted(weighted, context => new IslandChanges(context, path, schema, weightedTypes, state));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="rel"/> is itself a read of a source whose rows change outside the engine's
+    /// refreshes, in a view that keeps such reads: a scan of its table, or a query it runs.
+    /// </summary>
+    private bool OutsideEpochs(Rel rel) =>
+        _settings.Reads is not null
+        && rel.KindCase switch
+        {
+            Rel.KindOneofCase.Read => rel.Read.Table.SourceId,
+            Rel.KindOneofCase.RemoteQuery => rel.RemoteQuery.SourceId,
+            _ => null,
+        } is { } id
+        && _sources.TryGetValue(id, out var source)
+        && source is not IRefreshableSource;
+
+    /// <summary>A database's read: made whole when a refresh names one of its tables, and compared.</summary>
+    private Rel DatabaseRead(Rel rel, string path)
+    {
+        // Compiled by itself, so in the quarantine it stands in (F302): what the source raises there is the
+        // policy's to settle, and is not quoted.
+        var read = rel.KindCase == Rel.KindOneofCase.Read
+            ? new Rel { RowType = rel.RowType, Read = rel.Read, Quarantine = _quarantine }
+            : new Rel { RowType = rel.RowType, RemoteQuery = rel.RemoteQuery, Quarantine = _quarantine };
+        var state = new DatabaseReadState(Node(read, path), Types(rel.RowType), _settings.BatchSize);
+        States.Add(state);
+        var weighted = Weighted(rel.RowType);
+        var schema = ArrowTypeMapping.ToArrowSchema(weighted);
+        var types = Types(weighted);
+        return Substituted(weighted, context => new DatabaseReadChanges(context, path, schema, types, state));
     }
 
     private Rel Read(Rel rel, string path)
@@ -251,6 +326,15 @@ internal sealed class MaintainedCompiler
     /// its own residual. A lookup over a range of keys is refused.
     /// </summary>
     private Rel Lookup(Rel rel, string path)
+    {
+        var (kept, read) = AsFilteredRead(rel, path);
+        var rewritten = Rewrite(kept, path);
+        _reads[rel] = _reads[read];
+        return rewritten;
+    }
+
+    /// <summary>An index lookup as the filters and projections over a read of its table that give its rows, and that read.</summary>
+    private (Rel Rows, Rel Read) AsFilteredRead(Rel rel, string path)
     {
         var lookup = rel.IndexLookup;
         if (lookup.Ranges.Any(r => r.Prefix))
@@ -301,9 +385,7 @@ internal sealed class MaintainedCompiler
             kept = new Rel { RowType = rel.RowType, Filter = new Ir.Filter { Input = kept, Condition = residual } };
         }
 
-        var rewritten = Rewrite(kept, path);
-        _reads[rel] = _reads[read];
-        return rewritten;
+        return (kept, read);
     }
 
     /// <summary>Whether a range is one key: equal bounds over the same columns, both inclusive, and no prefix.</summary>
@@ -984,7 +1066,8 @@ internal sealed class MaintainedCompiler
 
     /// <summary>
     /// Sets of a relation's fields that no two of its rows share: a table's declared unique keys and unique
-    /// indexes, carried through filters, projections, sorts and windows, and an aggregate's group keys.
+    /// indexes, carried through filters, projections, sorts, limits, windows and a query pushed to a
+    /// database, and an aggregate's group keys.
     /// </summary>
     private List<HashSet<int>> UniqueKeys(Rel rel)
     {
@@ -998,6 +1081,12 @@ internal sealed class MaintainedCompiler
                 return UniqueKeys(rel.Filter.Input);
             case Rel.KindOneofCase.Sort:
                 return UniqueKeys(rel.Sort.Input);
+            case Rel.KindOneofCase.Fetch:
+                return UniqueKeys(rel.Fetch.Input);
+            case Rel.KindOneofCase.TopN:
+                return UniqueKeys(rel.TopN.Input);
+            case Rel.KindOneofCase.RemoteQuery when rel.RemoteQuery.PushedPlan is { } pushed:
+                return UniqueKeys(pushed);
             case Rel.KindOneofCase.Window:
                 return UniqueKeys(rel.Window.Input);
             case Rel.KindOneofCase.SharedRef when _sharedPlans.TryGetValue(rel.SharedRef.Id, out var body):
@@ -1494,27 +1583,41 @@ internal sealed class MaintainedCompiler
             throw new NotMaintainedException($"a {join.Type} as-of join is not maintained.");
         }
 
-        var rightRead = TableUnder(join.Right)
-            ?? throw new NotMaintainedException(
-                "an as-of join whose right input is not a table read through filters and projections is not "
-                + "maintained: its ties would break by an order the view cannot keep.");
+        // A table's rows keep their places, which decide between two of one key and time. Anything else, a
+        // database's table or another catalog's among them, has no order that lasts from one update to the
+        // next, so it is kept by value, and only where no two rows can tie (design 100 §15). So is a table
+        // of which the clock, or a parameter the view binds again, decides which rows are in: they come and
+        // go out of their order in the table (F607), unless it only lets them in by the join's own time.
+        var rightRead = TableUnder(join.Right);
+        var moves = rightRead is not null && ReadsClock(join.Right);
+        var ordered = rightRead is not { KindCase: Rel.KindOneofCase.IndexLookup } || InTableOrder(join, rightRead.IndexLookup);
+        var tieless = RightCannotTie(join);
+        var arrives = moves && ordered && !tieless && ComeInOrder(join.Right, (int)join.RightTime, path);
+        if ((rightRead is null || (moves && !arrives) || !ordered) && !tieless)
+        {
+            throw new NotMaintainedException(
+                rightRead is null ? MayTie(join)
+                : moves ? MayTieAsItMoves(join)
+                : "an as-of join over an index lookup that may hand over rows of one key and time out of their order "
+                    + "in the table is not maintained: its ties would break by an order the view cannot keep. A lookup "
+                    + "of one key, read forwards through an ordered index the table builds, whose later columns are the "
+                    + "join's keys or its time, is maintained; or key the join on both sides.");
+        }
+
         var leftTypes = Types(join.Left.RowType);
         var rightTypes = Types(join.Right.RowType);
         var leftFactory = Node(Rewrite(join.Left, path), path);
-        var rightRewritten = Rewrite(join.Right, path);
-        if (rightRead.KindCase == Rel.KindOneofCase.IndexLookup && !InTableOrder(join, rightRead.IndexLookup))
+        var rightFactory = Node(Rewrite(join.Right, path), path);
+        ReadState? placed = null;
+        if (rightRead is not null && (!moves || arrives) && ordered)
         {
-            throw new NotMaintainedException(
-                "an as-of join over an index lookup that may hand over rows of one key and time out of their order "
-                + "in the table is not maintained: its ties would break by an order the view cannot keep. A lookup "
-                + "of one key, read forwards through an ordered index the table builds, whose later columns are the "
-                + "join's keys or its time, is maintained; or key the join on both sides.");
+            // Its right rows are placed by their order in the table, so a replacement is read whole, or
+            // computes the plan from nothing where a filter between them would give only what differs.
+            placed = _reads[rightRead];
+            placed.WholeOnRewrite = true;
+            placed.StartsAgainOnRewrite = arrives;
         }
 
-        var rightFactory = Node(rightRewritten, path);
-
-        // Its right rows are placed by their order in the table, so a replacement is read whole.
-        _reads[rightRead].WholeOnRewrite = true;
         var state = new AsOfState(
             leftTypes,
             rightTypes,
@@ -1525,7 +1628,7 @@ internal sealed class MaintainedCompiler
             (int)join.RightTime,
             join.Match,
             join.Type == JoinType.Left,
-            _reads[rightRead],
+            placed,
             _settings.BatchSize);
         States.Add(state);
         var weighted = Weighted(rel.RowType);
@@ -1533,6 +1636,186 @@ internal sealed class MaintainedCompiler
         var types = Types(weighted);
         return Substituted(weighted, context => new AsOfChanges(
             context, path, schema, types, state, leftFactory(context), rightFactory(context)));
+    }
+
+    /// <summary>
+    /// Whether no two right rows of an as-of join can tie: its keys and its time tell every two of them
+    /// apart, so that one row at most is the closest.
+    /// </summary>
+    private bool RightCannotTie(AsOfJoin join) =>
+        TellApart(join.Right, [.. join.RightKeys.Select(k => (int)k), (int)join.RightTime]);
+
+    /// <summary>
+    /// Whether no two rows of <paramref name="rel"/> have the same values in all of <paramref name="fields"/>:
+    /// they cover a unique key of what the rows come from. A field a filter holds equal to a constant is the
+    /// same in every row, so it need not be among them, and one cast to a wider type tells apart what the
+    /// field it is made of does.
+    /// </summary>
+    private bool TellApart(Rel rel, HashSet<int> fields)
+    {
+        switch (rel.KindCase)
+        {
+            case Rel.KindOneofCase.Read:
+                // The filter of a query pushed to a database, which is over the table's columns, not the read's.
+                return TableTellsApart(rel.Read.Table, fields.Select(f => (int)rel.Read.Projection[f]).Concat(HeldEqual(rel.Read.Filter)));
+            case Rel.KindOneofCase.IndexLookup:
+            {
+                var lookup = rel.IndexLookup;
+                var columns = fields.Concat(HeldEqual(lookup.Residual)).Select(f => (int)lookup.Projection[f]);
+                if (lookup.Ranges.Count == 1 && Pinned(lookup.Ranges[0])
+                    && _catalog.FindTable(lookup.Table.Schema, lookup.Table.Table)?.Table.Indexes.FirstOrDefault(
+                        i => string.Equals(i.Name, lookup.Index, StringComparison.OrdinalIgnoreCase)) is { } index)
+                {
+                    columns = columns.Concat(index.Columns.Take(lookup.Ranges[0].Lower.Count));
+                }
+
+                return TableTellsApart(lookup.Table, columns);
+            }
+
+            case Rel.KindOneofCase.Filter:
+                return TellApart(rel.Filter.Input, [.. fields, .. HeldEqual(rel.Filter.Condition)]);
+            case Rel.KindOneofCase.Project:
+                return TellApart(rel.Project.Input, [.. fields.Select(f => FieldOf(rel.Project.Exprs[f])).OfType<int>()]);
+            case Rel.KindOneofCase.Sort:
+                return TellApart(rel.Sort.Input, fields);
+            case Rel.KindOneofCase.RemoteQuery when rel.RemoteQuery.PushedPlan is { } pushed:
+                return TellApart(pushed, fields);
+            case Rel.KindOneofCase.SharedRef when _sharedPlans.TryGetValue(rel.SharedRef.Id, out var body):
+                return TellApart(body, fields);
+            default:
+                return UniqueKeys(rel).Any(unique => unique.IsSubsetOf(fields));
+        }
+    }
+
+    /// <summary>Whether a table declares a unique key or a unique index within <paramref name="columns"/>.</summary>
+    private bool TableTellsApart(TableRef table, IEnumerable<int> columns)
+    {
+        HashSet<int> given = [.. columns];
+        return _catalog.FindTable(table.Schema, table.Table)?.Table is { } descriptor
+            && descriptor.UniqueKeys.Select(k => k.Columns)
+                .Concat(descriptor.Indexes.Where(i => i.Unique).Select(i => i.Columns))
+                .Any(given.IsSupersetOf);
+    }
+
+    /// <summary>The fields a condition holds equal to a literal or a parameter, among its top-level conjuncts.</summary>
+    private static List<int> HeldEqual(Expr? condition)
+    {
+        var held = new List<int>();
+        switch (condition)
+        {
+            case { KindCase: Expr.KindOneofCase.Call, Call.Function: FunctionId.And }:
+                foreach (var arg in condition.Call.Args)
+                {
+                    held.AddRange(HeldEqual(arg));
+                }
+
+                break;
+            case { KindCase: Expr.KindOneofCase.Call, Call.Function: FunctionId.Eq, Call.Args.Count: 2 }:
+                var (a, b) = (condition.Call.Args[0], condition.Call.Args[1]);
+                if ((FieldOf(a) ?? FieldOf(b)) is { } field && (Constant(a) || Constant(b)))
+                {
+                    held.Add(field);
+                }
+
+                break;
+        }
+
+        return held;
+
+        static bool Constant(Expr expr) => expr.KindCase switch
+        {
+            Expr.KindOneofCase.Literal or Expr.KindOneofCase.Param => true,
+            Expr.KindOneofCase.Cast => Constant(expr.Cast.Input),
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// The field whose values an expression hands over, each as itself or cast to a type that has every one
+    /// of them; null for any other expression.
+    /// </summary>
+    private static int? FieldOf(Expr expr) => expr.KindCase switch
+    {
+        Expr.KindOneofCase.FieldRef => (int)expr.FieldRef.Index,
+        Expr.KindOneofCase.Cast when Widens(ChalkType.FromProto(expr.Cast.Input.Type), ChalkType.FromProto(expr.Type)) =>
+            FieldOf(expr.Cast.Input),
+        _ => null,
+    };
+
+    /// <summary>Whether a cast gives two values of <paramref name="from"/> that differ two that differ, and none that is NULL.</summary>
+    private static bool Widens(ChalkType from, ChalkType to)
+    {
+        if (from.WithNullable(false) == to.WithNullable(false))
+        {
+            return true;
+        }
+
+        return (Digits(from.Kind), to.Kind) switch
+        {
+            ({ } digits, TypeKind.Decimal) => to.Precision - to.Scale >= digits,
+            ({ } digits, _) when Digits(to.Kind) is { } wider => wider >= digits,
+            (<= 10, TypeKind.Fp64) => true,
+            _ => (from.Kind, to.Kind) switch
+            {
+                (TypeKind.Decimal, TypeKind.Decimal) => to.Scale >= from.Scale && to.Precision - to.Scale >= from.Precision - from.Scale,
+                (TypeKind.Fp32, TypeKind.Fp64) => true,
+                (TypeKind.Time, TypeKind.Time) or (TypeKind.Timestamp, TypeKind.Timestamp) or (TypeKind.TimestampTz, TypeKind.TimestampTz) =>
+                    to.Precision >= from.Precision,
+                (TypeKind.Date, TypeKind.Timestamp) => true,
+                _ => false,
+            },
+        };
+
+        // The most digits a whole number of the type has.
+        static int? Digits(TypeKind kind) => kind switch
+        {
+            TypeKind.I8 => 3,
+            TypeKind.I16 => 5,
+            TypeKind.I32 => 10,
+            TypeKind.I64 => 19,
+            _ => null,
+        };
+    }
+
+    private static string MayTie(AsOfJoin join) =>
+        "an as-of join over a database's table, another catalog's, or anything but an in-process table read "
+        + "through filters and projections is maintained only where no two of its right rows can tie: the view "
+        + $"cannot keep an order that decides between them. {KeyFor(join)}";
+
+    private static string MayTieAsItMoves(AsOfJoin join) =>
+        "an as-of join is maintained where the clock, or a parameter the view binds again, changes what its right "
+        + "input holds, only where no two of its right rows can tie: they come and go out of their order in the "
+        + "table, which is what decides between them. Only a condition that the join's own time is at or before the "
+        + $"clock keeps that order. {KeyFor(join)}";
+
+    /// <summary>What keeps an as-of join's right rows from tying: the unique key to declare, or the columns to group by.</summary>
+    private static string KeyFor(AsOfJoin join)
+    {
+        var names = join.RightKeys.Append(join.RightTime).Distinct().Select(k => Named(join.Right, (int)k)).ToArray();
+        if (names.Any(name => name.StartsWith('$')))
+        {
+            return "Group the right input by its keys and its time: one of them is computed, which no unique key of the "
+                + "table it reads holds for.";
+        }
+
+        var quoted = names.Select(name => $"'{name}'").ToArray();
+        var (them, listed) = quoted.Length == 1 ? ("it", quoted[0]) : ("them", $"{string.Join(", ", quoted[..^1])} and {quoted[^1]}");
+        return $"Declare a unique key within {listed} on the table it reads, a column the join holds equal to a constant "
+            + $"included, or group the right input by {them}. A column computed on the way does not count.";
+    }
+
+    /// <summary>A field's name, or that of the column it is a cast of where the planner added it.</summary>
+    private static string Named(Rel rel, int field)
+    {
+        while (rel.RowType.Fields[field].Name.StartsWith('$') && rel.KindCase == Rel.KindOneofCase.Project
+            && rel.Project.Exprs[field] is { KindCase: Expr.KindOneofCase.Cast } cast
+            && cast.Cast.Input is { KindCase: Expr.KindOneofCase.FieldRef } made)
+        {
+            rel = rel.Project.Input;
+            field = (int)made.FieldRef.Index;
+        }
+
+        return rel.RowType.Fields[field].Name;
     }
 
     /// <summary>
@@ -1722,8 +2005,13 @@ internal sealed class MaintainedCompiler
     /// The read or the index lookup at the bottom of an input that is a table read through filters and
     /// projections, or null for any other input (design 68 §5, §19).
     /// </summary>
-    private static Rel? TableUnder(Rel rel) => rel.KindCase switch
+    /// <remarks>
+    /// What is found here may be sought by the keys of a change. So a database's table is not: it would be
+    /// asked for them. Nor is one beneath a shared subtree, which may be another catalog's.
+    /// </remarks>
+    private Rel? TableUnder(Rel rel) => rel.KindCase switch
     {
+        Rel.KindOneofCase.Read when OutsideEpochs(rel) => null,
         Rel.KindOneofCase.Read or Rel.KindOneofCase.IndexLookup => rel,
         Rel.KindOneofCase.Filter => TableUnder(rel.Filter.Input),
         Rel.KindOneofCase.Project => TableUnder(rel.Project.Input),
@@ -1753,6 +2041,67 @@ internal sealed class MaintainedCompiler
 
         HashSet<int?> joined = [.. join.RightKeys.Select(k => TableColumn(join.Right, (int)k)), TableColumn(join.Right, (int)join.RightTime)];
         return index.Columns.Skip(lookup.Ranges[0].Lower.Count).All(c => joined.Contains(c));
+    }
+
+    /// <summary>
+    /// Whether the clock does no more than let rows in by <paramref name="time"/>, a column of
+    /// <paramref name="rel"/>, as <c>time &lt;= @now</c> does: every read of it is the upper bound of one of
+    /// a filter's conditions on that column, and rises with it. Then, until the table is replaced, no row
+    /// leaves, rows of one time come in together, and one appended later comes after them, so those of one
+    /// time are met in their order in the table.
+    /// </summary>
+    private bool ComeInOrder(Rel rel, int time, string path)
+    {
+        if (!ReadsClock(rel))
+        {
+            return true;
+        }
+
+        switch (rel.KindCase)
+        {
+            case Rel.KindOneofCase.IndexLookup:
+                return ComeInOrder(AsFilteredRead(rel, path).Rows, time, path);
+
+            case Rel.KindOneofCase.Filter:
+                return LetsInBy(rel.Filter.Condition, time, rel.Filter.Input.RowType) && ComeInOrder(rel.Filter.Input, time, path);
+
+            // Beneath it, rows of one time have one value of the column it is made of, or could come apart.
+            case Rel.KindOneofCase.Project:
+                return !rel.Project.Exprs.Any(ReadsClock)
+                    && FieldOf(rel.Project.Exprs[time]) is { } field
+                    && ComeInOrder(rel.Project.Input, field, path);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Whether each condition of a conjunction that reads the clock is <paramref name="time"/> at or before a cut-off that rises with it.</summary>
+    private bool LetsInBy(Expr condition, int time, RowType input)
+    {
+        if (condition is { KindCase: Expr.KindOneofCase.Call, Call.Function: FunctionId.And })
+        {
+            return condition.Call.Args.All(term => LetsInBy(term, time, input));
+        }
+
+        if (!ReadsClock(condition))
+        {
+            return true;
+        }
+
+        if (condition is not { KindCase: Expr.KindOneofCase.Call, Call.Args.Count: 2 })
+        {
+            return false;
+        }
+
+        var (left, right) = (condition.Call.Args[0], condition.Call.Args[1]);
+        var bound = condition.Call.Function switch
+        {
+            FunctionId.Le or FunctionId.Lt => Cut(left, right, input),
+            FunctionId.Ge or FunctionId.Gt => Cut(right, left, input),
+            _ => null,
+        };
+        return bound is { } cut && cut.Column == time && RisesWithTheClock(cut.Cut);
     }
 
     /// <summary>

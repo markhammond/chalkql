@@ -85,11 +85,16 @@ public final class SqlBodyInliner extends SqlShuttle {
    */
   private final java.util.Set<SqlCall> normalised;
 
+  /** Whether every call this pass sees is the statement's own, and none a body's. */
+  private final boolean statementsOwn;
+
   private boolean substituted;
 
-  private SqlBodyInliner(UserFunctions functions, java.util.Set<SqlCall> normalised) {
+  private SqlBodyInliner(
+      UserFunctions functions, java.util.Set<SqlCall> normalised, boolean statementsOwn) {
     this.functions = functions;
     this.normalised = normalised;
+    this.statementsOwn = statementsOwn;
   }
 
   /**
@@ -106,7 +111,7 @@ public final class SqlBodyInliner extends SqlShuttle {
         java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     SqlNode current = statement;
     for (int round = 0; round < MAX_ROUNDS; round++) {
-      SqlBodyInliner inliner = new SqlBodyInliner(functions, normalised);
+      SqlBodyInliner inliner = new SqlBodyInliner(functions, normalised, round == 0);
       SqlNode next = current.accept(inliner);
       if (!inliner.substituted) {
         return current;
@@ -209,17 +214,39 @@ public final class SqlBodyInliner extends SqlShuttle {
       return null;
     }
 
-    UserFunction declaration = functions.byQualifiedName(call.getOperator().getName());
-    return declaration != null ? declaration : defaultSchemaFunction(call.getOperator().getName());
+    SqlIdentifier name = call.getOperator().getNameAsId();
+    UserFunction declaration = functions.named(name.names);
+    if (declaration == null && name.names.size() > 1) {
+      refuseElsewhere(name);
+    }
+    return declaration;
   }
 
-  private @Nullable UserFunction defaultSchemaFunction(String name) {
-    for (UserFunction declaration : functions.declarations()) {
-      if (declaration.name().equalsIgnoreCase(name)) {
-        return declaration;
-      }
+  /**
+   * Refuses {@code nosuch.rate} where another schema has a {@code rate}. The validator would refuse it
+   * too, but says only that nothing matches {@code rate}, which the host can see is there.
+   */
+  private void refuseElsewhere(SqlIdentifier name) {
+    String own = Util.last(name.names);
+    List<String> places =
+        functions.declarations().stream()
+            .filter(declaration -> declaration.name().equalsIgnoreCase(own))
+            .map(f -> f.catalogName().isEmpty() ? f.schemaName() : f.catalogName() + "." + f.schemaName())
+            .toList();
+    if (places.isEmpty()) {
+      return;
     }
-    return null;
+    String message =
+        "there is no function " + String.join(".", name.names) + ": a function " + own + " is declared in "
+            + String.join(", ", places);
+    chalk.planner.InvalidArgumentException refusal =
+        new chalk.planner.InvalidArgumentException(ErrorCode.SQL_VALIDATION, message);
+    SqlParserPos pos = name.getParserPosition();
+    if (!statementsOwn) {
+      throw refusal; // where it stands in a body says nothing of the statement
+    }
+    throw new org.apache.calcite.runtime.CalciteContextException(
+        message, refusal, pos.getLineNum(), pos.getColumnNum(), pos.getEndLineNum(), pos.getEndColumnNum());
   }
 
   /**
@@ -610,7 +637,10 @@ public final class SqlBodyInliner extends SqlShuttle {
     }
 
     SqlNode body = parseQuery(declaration).accept(new ParameterBinder(bound));
-    String expanded = body.toSqlString(CalciteSqlDialect.DEFAULT).getSql();
+    // Only what the host quoted is quoted: a quoted name is matched exactly.
+    String expanded =
+        body.toSqlString(c -> c.withDialect(CalciteSqlDialect.DEFAULT).withQuoteAllIdentifiers(false))
+            .getSql();
     return new MacroTable(declaration, expanded);
   }
 

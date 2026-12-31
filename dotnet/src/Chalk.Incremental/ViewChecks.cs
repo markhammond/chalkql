@@ -43,6 +43,16 @@ internal static class ViewChecks
             });
         }
 
+        if (reads && options.PlanSwap == ViewPlanSwap.LowJitter && ViewPlan.ReadsOutsideEpochs(engine, plan))
+        {
+            throw new StandingViewException(
+                ChalkErrorCodes.UnsupportedInView,
+                "The view reads a database, and PlanSwap = ViewPlanSwap.LowJitter would build a second "
+                + "instance of it that asks the database beside the first. Leave PlanSwap at AtNextUpdate: "
+                + "the update that takes a new plan starts from the rows the view keeps of the database, and "
+                + "asks only for those it does not.");
+        }
+
         if (engine.ClockName is null && ViewPlan.ReadsCurrentTime(plan))
         {
             throw new StandingViewException(

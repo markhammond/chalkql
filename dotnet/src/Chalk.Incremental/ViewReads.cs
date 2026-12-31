@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Apache.Arrow;
 using Chalk.Client;
 using Chalk.Ir;
@@ -20,10 +21,16 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
 {
     private readonly ChalkEngine _engine;
     private readonly Lock _gate = new();
-    private readonly Dictionary<ReadSite, Read> _kept = new(ReadSite.ByWhatIsAsked);
+    private readonly Dictionary<ReadSite, Read> _kept;
 
     /// <summary>What this update read whole, to be kept when it applies.</summary>
-    private readonly Dictionary<ReadSite, Read> _staged = new(ReadSite.ByWhatIsAsked);
+    private readonly Dictionary<ReadSite, Read> _staged;
+
+    /// <summary>
+    /// In an engine with a list of catalogs, a new plan keeps every read it still sends, though it expects
+    /// other rows of it: one catalog's refresh is no reason to ask another.
+    /// </summary>
+    private readonly bool _catalogs;
 
     /// <summary>What this update is reading, by the place that reads it: two that ask the same may at once.</summary>
     private readonly Dictionary<ReadSite, Read> _running = new(ReferenceEqualityComparer.Instance);
@@ -36,7 +43,15 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     private EpochStamp? _stamp;
     private long _budget;
 
-    public ViewReads(ChalkEngine engine) => _engine = engine;
+    public ViewReads(ChalkEngine engine)
+    {
+        _engine = engine;
+        _catalogs = engine.Catalog.Schemas is [{ Catalog.Length: > 0 }, ..];
+        _kept = new(Alike);
+        _staged = new(Alike);
+    }
+
+    private IEqualityComparer<ReadSite> Alike => _catalogs ? ReadSite.ByWhatIsSent : ReadSite.ByWhatIsAsked;
 
     /// <summary>What the view keeps, in bytes: every whole read it holds.</summary>
     public long Bytes
@@ -96,15 +111,18 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             }
 
             var asked = PlanWalker.ExecutedRels(plan)
-                .Select(rel => (object?)rel.RemoteQuery ?? rel.Read)
+                .Select(rel => Asked((object?)rel.RemoteQuery ?? rel.Read))
                 .OfType<object>()
                 .ToHashSet();
-            foreach (var (site, read) in _kept.Where(kept => !asked.Contains(kept.Key.Asks)).ToList())
+            foreach (var (site, read) in _kept.Where(kept => !asked.Contains(Asked(kept.Key.Asks))).ToList())
             {
                 _kept.Remove(site);
-                read.Dispose();
+                read.LetGo();
             }
         }
+
+        [return: NotNullIfNotNull(nameof(asks))]
+        object? Asked(object? asks) => _catalogs && asks is not null ? ReadSite.WithoutEstimates(asks) : asks;
     }
 
     /// <inheritdoc />
@@ -113,7 +131,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     /// overtaken, or for another place in the plan that asks the same. Returning null starts the read
     /// afresh.
     /// </remarks>
-    public IReadOnlyList<RecordBatch>? Replay(ReadSite site, object?[] values)
+    public KeptRead? Replay(ReadSite site, object?[] values)
     {
         lock (_gate)
         {
@@ -121,7 +139,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             {
                 if (Current(staged, values))
                 {
-                    return staged.Batches;
+                    return staged;
                 }
 
                 // Let go with the update: another place that asks the same may be reading it now.
@@ -131,18 +149,30 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
 
             if (_kept.TryGetValue(site, out var kept) && Current(kept, values))
             {
-                return kept.Batches;
+                return kept;
             }
 
             var stamp = _stamp ?? throw new InvalidOperationException("a view's read was made outside an update.");
             if (_running.Remove(site, out var partial))
             {
-                partial.Dispose();
+                partial.LetGo();
             }
 
             _running[site] = new Read(site, values, stamp.Epoch, stamp.Version, DateTimeOffset.UtcNow);
             _reads[site.SourceId] = _reads.GetValueOrDefault(site.SourceId) + 1;
             return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public KeptRead? Standing(ReadSite site, object?[] values)
+    {
+        lock (_gate)
+        {
+            return (_staged.TryGetValue(site, out var staged) && Current(staged, values))
+                || (_kept.TryGetValue(site, out staged) && Current(staged, values))
+                    ? staged
+                    : null;
         }
     }
 
@@ -175,15 +205,17 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     }
 
     /// <inheritdoc />
-    public void Kept(ReadSite site, object?[] values)
+    public KeptRead? Kept(ReadSite site, object?[] values)
     {
         lock (_gate)
         {
             // Two places that ask the same may read at once: the first to end is the one kept.
             if (_running.Remove(site, out var read) && !_staged.TryAdd(site, read))
             {
-                read.Dispose();
+                read.LetGo();
             }
+
+            return _staged.GetValueOrDefault(site);
         }
     }
 
@@ -196,7 +228,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
             {
                 if (_kept.Remove(site, out var replaced))
                 {
-                    replaced.Dispose();
+                    replaced.LetGo();
                 }
 
                 _kept[site] = read;
@@ -232,7 +264,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     {
         foreach (var read in reads)
         {
-            read.Dispose();
+            read.LetGo();
         }
     }
 
@@ -301,7 +333,7 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
         foreach (var (site, read) in _kept)
         {
             // What the update reads again gives way to it.
-            if (!_staged.ContainsKey(site) && !_running.Keys.Any(running => ReadSite.ByWhatIsAsked.Equals(running, site)))
+            if (!_staged.ContainsKey(site) && !_running.Keys.Any(running => Alike.Equals(running, site)))
             {
                 bytes += read.Bytes;
             }
@@ -383,25 +415,14 @@ internal sealed class ViewReads : IReadKeeper, IDisposable
     }
 
     /// <summary>One read: what it asked, what it was bound with, when it was made, and what it returned.</summary>
-    private sealed class Read(ReadSite site, object?[] values, long epoch, long version, DateTimeOffset at)
+    private sealed class Read(ReadSite site, object?[] values, long epoch, long version, DateTimeOffset at) : KeptRead
     {
         public ReadSite Site { get; } = site;
         public object?[] Values { get; } = values;
         public long Epoch { get; } = epoch;
         public long Version { get; } = version;
         public DateTimeOffset At { get; } = at;
-        public List<RecordBatch> Batches { get; } = [];
         public long Bytes { get; set; }
         public long Rows { get; set; }
-
-        public void Dispose()
-        {
-            foreach (var batch in Batches)
-            {
-                batch.Dispose();
-            }
-
-            Batches.Clear();
-        }
     }
 }

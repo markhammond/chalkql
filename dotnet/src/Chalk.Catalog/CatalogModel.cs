@@ -117,14 +117,26 @@ public sealed class SchemaDescriptor
     public bool TrustSourceRowLevelSecurity { get; init; }
 
     /// <summary>
-    /// The sovereign zone this source's data belongs to (D311): a jurisdiction, a residency boundary,
-    /// whatever the host governs by. A declaration <see cref="CatalogValidator"/> checks and nothing in
-    /// planning reads: one catalog is one zone, so a catalog whose sources declare two zones, or where
-    /// some declare one and others none, is refused when the engine is created. A host serving several
-    /// zones builds one engine per zone over that zone's sources alone. Empty, the default, declares
-    /// nothing and changes nothing. Zones match exactly, as source ids do.
+    /// The catalog this schema belongs to, for an engine made with a list of them: the engine says it,
+    /// never the source. Empty for an engine made with sources alone.
     /// </summary>
-    public string Zone { get; init; } = string.Empty;
+    public string Catalog { get; init; } = string.Empty;
+
+    /// <summary>The same schema, belonging to <paramref name="catalog"/>.</summary>
+    public SchemaDescriptor In(string catalog) => new()
+    {
+        SourceId = SourceId,
+        Name = Name,
+        Kind = Kind,
+        Dialect = Dialect,
+        Capabilities = Capabilities,
+        DialectProfile = DialectProfile,
+        CostProfile = CostProfile,
+        Tables = Tables,
+        Functions = Functions,
+        TrustSourceRowLevelSecurity = TrustSourceRowLevelSecurity,
+        Catalog = catalog,
+    };
 
     /// <summary>Finds a table by name, case-insensitively (D15).</summary>
     public TableDescriptor? FindTable(string name) =>
@@ -1001,9 +1013,17 @@ public sealed class DialectProfileDescriptor
     /// <summary>The zone the source assumes for zone-less timestamps. Empty means UTC.</summary>
     public string TimeZone { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Where the source puts NULL in an <c>ORDER BY</c> that does not say: <see cref="NullCollation.Low"/> for
+    /// MySQL and SQL Server. Left <see cref="NullCollation.Unspecified"/> with no
+    /// <see cref="SupportsNullOrderingClause"/>, a sort by a column that may be NULL is not sent to the source.
+    /// </summary>
     public NullCollation DefaultNullCollation { get; init; } = NullCollation.Unspecified;
 
-    /// <summary>Whether <c>NULLS FIRST</c> / <c>NULLS LAST</c> is accepted in <c>ORDER BY</c>.</summary>
+    /// <summary>
+    /// Whether <c>NULLS FIRST</c> / <c>NULLS LAST</c> is accepted in <c>ORDER BY</c>. False for MySQL and SQL
+    /// Server, which are sent <c>x IS NULL, x</c> and a <c>CASE</c> in its place.
+    /// </summary>
     public bool SupportsNullOrderingClause { get; init; }
 
     /// <summary>

@@ -152,6 +152,57 @@ public sealed class RequestContext
             .Distinct(StringComparer.Ordinal);
 
     /// <summary>
+    /// One caller's context for an engine with a list of catalogs, from what each catalog's own policy
+    /// binds the caller to. A value here is that catalog's alone: another's policy never reads it, even
+    /// where both name theirs alike.
+    /// </summary>
+    public static RequestContext ForCatalogs(IReadOnlyDictionary<string, RequestContext> byCatalog)
+    {
+        ArgumentNullException.ThrowIfNull(byCatalog);
+        var whole = Empty;
+        var first = true;
+        foreach (var (catalog, own) in byCatalog)
+        {
+            if (!first
+                && (own.FoldMaxRows != whole.FoldMaxRows || own.ShapeOnly != whole.ShapeOnly
+                    || own.Purpose != whole.Purpose || own.Actor != whole.Actor))
+            {
+                throw new ArgumentException(
+                    $"the context for '{catalog}' differs from another catalog's in FoldMaxRows, ShapeOnly, "
+                    + "Purpose or Actor, which are the request's own and one for all of them.",
+                    nameof(byCatalog));
+            }
+
+            first = false;
+            whole = new RequestContext
+            {
+                Scalars = Merged(whole.Scalars, own.Scalars, catalog),
+                ScalarTypes = Merged(whole.ScalarTypes, own.ScalarTypes, catalog),
+                Lists = Merged(whole.Lists, own.Lists, catalog),
+                Relations = Merged(whole.Relations, own.Relations, catalog),
+                ShapeOnly = own.ShapeOnly,
+                FoldMaxRows = own.FoldMaxRows,
+                Purpose = own.Purpose,
+                Actor = own.Actor,
+            };
+        }
+
+        return whole;
+
+        static Dictionary<string, T> Merged<T>(
+            IReadOnlyDictionary<string, T> whole, IReadOnlyDictionary<string, T> own, string catalog)
+        {
+            var merged = new Dictionary<string, T>(whole, StringComparer.Ordinal);
+            foreach (var (name, value) in own)
+            {
+                merged[$"{catalog}.{name}"] = value;
+            }
+
+            return merged;
+        }
+    }
+
+    /// <summary>
     /// This context with one scalar bound to a value — the shape filled in, or a new name added
     /// (D232). Everything else is unchanged.
     /// </summary>

@@ -1315,7 +1315,8 @@ public sealed class PreparedQuery
         int[] key,
         CancellationToken ct,
         RequestContext? context = null,
-        IReadOnlyCollection<int>? rebindableParameters = null)
+        IReadOnlyCollection<int>? rebindableParameters = null,
+        Chalk.Sources.IReadKeeper? reads = null)
     {
         // A statement prepared with values carries them, and each update binds them as an execution
         // does (D361); one prepared for a shape binds the values the view gives it, which must fit
@@ -1341,7 +1342,8 @@ public sealed class PreparedQuery
         Chalk.Execution.Maintenance.MaintainedPlan maintained;
         try
         {
-            maintained = Chalk.Execution.Maintenance.MaintainedPlan.Create(plan.Compiled, clockSlots, rebindableSlots);
+            maintained = Chalk.Execution.Maintenance.MaintainedPlan.Create(
+                reads is null ? plan.Compiled : plan.Compiled.WithReads(reads), clockSlots, rebindableSlots);
         }
         catch (Chalk.Execution.Maintenance.NotMaintainedException refusal)
         {
@@ -1350,7 +1352,7 @@ public sealed class PreparedQuery
 
         maintained.Key = key;
         return new MaintainedQuery(
-            this, maintained, plan.Rendered.Slots, plan.Compiled.ParameterTypes, plan.Compiled.BoundScalars, state, context);
+            this, maintained, plan.Rendered.Slots, plan.Compiled.ParameterTypes, plan.Compiled.BoundScalars, state, context, reads);
     }
 
     /// <summary>

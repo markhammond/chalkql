@@ -56,11 +56,13 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
         new("AAA", "energy", 2, Open), new("BBB", "metals", 3, Open.AddHours(1)), new("CCC", "tech", 4, Open.AddHours(2)),
     ];
 
-    public static TheoryData<ExecutionEngine, PushdownLevel> Paths => new()
+    public static TheoryData<ExecutionEngine, PushdownLevel, ViewMaintenance> Paths => new()
     {
-        { ExecutionEngine.Vectorised, PushdownLevel.Full },
-        { ExecutionEngine.Vectorised, PushdownLevel.None },
-        { ExecutionEngine.Reference, PushdownLevel.None },
+        { ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Recompute },
+        { ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Recompute },
+        { ExecutionEngine.Reference, PushdownLevel.None, ViewMaintenance.Recompute },
+        { ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Incremental },
+        { ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Incremental },
     };
 
     public enum Naming
@@ -70,16 +72,18 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
         Every,
     }
 
-    public static TheoryData<ExecutionEngine, PushdownLevel, Naming> PathsAndNamings
+    public static TheoryData<ExecutionEngine, PushdownLevel, ViewMaintenance, Naming> PathsAndNamings
     {
         get
         {
-            var data = new TheoryData<ExecutionEngine, PushdownLevel, Naming>();
+            var data = new TheoryData<ExecutionEngine, PushdownLevel, ViewMaintenance, Naming>();
             foreach (var naming in Enum.GetValues<Naming>())
             {
-                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, naming);
-                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, naming);
-                data.Add(ExecutionEngine.Reference, PushdownLevel.None, naming);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Recompute, naming);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Recompute, naming);
+                data.Add(ExecutionEngine.Reference, PushdownLevel.None, ViewMaintenance.Recompute, naming);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Incremental, naming);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Incremental, naming);
             }
 
             return data;
@@ -184,11 +188,11 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     [Theory]
     [MemberData(nameof(Paths))]
     public async Task An_in_process_change_replays_what_was_read_from_the_database(
-        ExecutionEngine executor, PushdownLevel pushdown)
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await Desk.CreateAsync(sidecar, executor);
-        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown), Ct);
+        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
         Assert.Equal(Expected(FirstPositions, FirstInstruments), reader.Rows);
@@ -215,11 +219,11 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     [Theory]
     [MemberData(nameof(PathsAndNamings))]
     public async Task A_database_change_is_seen_after_a_refresh_names_the_table(
-        ExecutionEngine executor, PushdownLevel pushdown, Naming naming)
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance, Naming naming)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await Desk.CreateAsync(sidecar, executor);
-        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown), Ct);
+        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
 
@@ -282,15 +286,17 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     /// parameter can be pushed: a read compared with it is read again when the clock moves.
     /// </summary>
     [Theory]
-    [InlineData("CURRENT_TIMESTAMP", 1)]
-    [InlineData("@now", 2)]
-    public async Task A_read_bound_to_the_clock_is_read_again_when_the_clock_moves(string now, int reads)
+    [InlineData("CURRENT_TIMESTAMP", ViewMaintenance.Recompute, 1)]
+    [InlineData("@now", ViewMaintenance.Recompute, 2)]
+    [InlineData("CURRENT_TIMESTAMP", ViewMaintenance.Incremental, 1)]
+    [InlineData("@now", ViewMaintenance.Incremental, 2)]
+    public async Task A_read_bound_to_the_clock_is_read_again_when_the_clock_moves(string now, ViewMaintenance maintenance, int reads)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await Desk.CreateAsync(sidecar, ExecutionEngine.Vectorised);
         await desk.Engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open.AddMinutes(30))), Ct);
         var listed = Exposure.Replace("GROUP BY", $"WHERE i.listed <= {now}\nGROUP BY", StringComparison.Ordinal);
-        await using var view = await desk.Engine.MaterializeAsync(listed, Options(PushdownLevel.Full), Ct);
+        await using var view = await desk.Engine.MaterializeAsync(listed, Options(PushdownLevel.Full, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
         Assert.Equal(Expected(FirstPositions, [FirstInstruments[0]]), reader.Rows);
@@ -307,13 +313,15 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     /// What the view keeps of its database shares its StateBudget. A refresh that would have it keep
     /// more fails the update, and the view keeps the epoch, and the read, it held.
     /// </summary>
-    [Fact]
-    public async Task What_a_view_keeps_of_its_database_counts_against_its_budget()
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task What_a_view_keeps_of_its_database_counts_against_its_budget(ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await Desk.CreateAsync(sidecar, ExecutionEngine.Vectorised);
         await using var view = await desk.Engine.MaterializeAsync(
-            Exposure, Options(PushdownLevel.Full, budget: 64 << 10), Ct);
+            Exposure, Options(PushdownLevel.Full, budget: 64 << 10, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
         var version = view.Version;
@@ -336,11 +344,12 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     /// </summary>
     [Theory]
     [MemberData(nameof(Paths))]
-    public async Task Random_steps_keep_the_view_level_with_what_it_read(ExecutionEngine executor, PushdownLevel pushdown)
+    public async Task Random_steps_keep_the_view_level_with_what_it_read(
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var desk = await Desk.CreateAsync(sidecar, executor);
-        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown), Ct);
+        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(pushdown, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
 
@@ -392,8 +401,10 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
     /// The same over PostgreSQL, through its remote queries: read when the view is made, replayed at
     /// an in-process change, and read again after a refresh names the table.
     /// </summary>
-    [Fact]
-    public async Task A_view_over_postgres_reads_it_when_refreshed()
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_view_over_postgres_reads_it_when_refreshed(ViewMaintenance maintenance)
     {
         var fixture = postgres.Fixture;
         Assert.SkipWhen(fixture.SkipReason is not null, fixture.SkipReason ?? string.Empty);
@@ -401,7 +412,7 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
         var connection = await PostgresDatabaseAsync(fixture.ConnectionString!);
         await using var desk = await Desk.CreateAsync(
             sidecar, ExecutionEngine.Vectorised, () => new NpgsqlConnection(connection), DialectProfiles.PostgreSql);
-        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(PushdownLevel.Full), Ct);
+        await using var view = await desk.Engine.MaterializeAsync(Exposure, Options(PushdownLevel.Full, maintenance: maintenance), Ct);
         var reader = new Reader(view);
         reader.Drain();
         Assert.Equal(Expected(FirstPositions, FirstInstruments), reader.Rows);
@@ -444,11 +455,13 @@ public sealed class StandingViewDatabaseTests(SharedSidecar sidecar, SharedPostg
         ViewDatabaseReads databases = ViewDatabaseReads.WhenRefreshed,
         long cap = StandingViews.DefaultLocalJoinMaxRows,
         long budget = 64L << 20,
-        PrepareOptions? prepare = null) => new()
+        PrepareOptions? prepare = null,
+        ViewMaintenance maintenance = ViewMaintenance.Recompute) => new()
     {
         Key = ["book", "sector"],
         LocalJoinMaxRows = cap,
         DatabaseReads = databases,
+        Maintenance = maintenance,
         StateBudget = budget,
         Prepare = (prepare ?? new PrepareOptions()) with { Pushdown = pushdown },
         Map = static (in ViewRow row, out Key key, out Row value) =>

@@ -155,14 +155,18 @@ public sealed class BlotterHostTests(ITestOutputHelper output)
         var held = (await view.GetAsync(scope.State, 100, 1, CancellationToken.None)).Rows[0];
         view.Held = true;
 
+        // Until fifty more rows sort above the held one. Counting the new orders that are live would not do:
+        // those that came in before the page was read are among the hundred above it already.
         host.Exchange.Send(300);
-        await UntilAsync(() => scope.State.Live.Count(r => r.Version == 1) >= 50);
         var state = scope.State;
-        var again = await view.GetAsync(state, 100, 1, CancellationToken.None);
-        var rank = await host.Pages.RankAsync(state, order, held, CancellationToken.None);
+        await UntilAsync(async () =>
+        {
+            state = scope.State;
+            return await host.Pages.RankAsync(state, order, held, CancellationToken.None) >= 150;
+        });
 
+        var again = await view.GetAsync(state, 100, 1, CancellationToken.None);
         Assert.Equal(held.Id, again.Rows[0].Id);
-        Assert.True(rank >= 150, $"new orders sort above the held row, which ranks {rank}");
 
         // Room made for the rows that arrived: the held row moves down by as many, and the top of the
         // view, read backwards from it, is the newest order.

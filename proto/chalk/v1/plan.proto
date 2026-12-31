@@ -42,6 +42,10 @@ message SharedPlan {
   // Unique within the plan; what a SharedRef names.
   uint32 id = 1;
   Rel rel = 2;
+  // Set for one catalog's part of a statement over several: the catalog's name. Such a plan is
+  // computed whole at the start of every execution, whether or not a SharedRef names it and whatever
+  // another returned, so what a catalog is asked never depends on another catalog's rows.
+  string catalog = 3;
 }
 
 // A use of a shared subtree: its rows, as if the subtree stood here. Rel.row_type is the shared

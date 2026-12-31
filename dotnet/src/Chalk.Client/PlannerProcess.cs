@@ -194,6 +194,10 @@ public sealed class PlannerProcess : IAsyncDisposable
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+
+        // Java leaves the message and stack trace out of an exception one place has thrown often. A
+        // planner runs for weeks, and an internal error it logs is of no use without them.
+        start.ArgumentList.Add("-XX:-OmitStackTraceInFastThrow");
         foreach (var argument in options.JvmArguments)
         {
             start.ArgumentList.Add(argument);

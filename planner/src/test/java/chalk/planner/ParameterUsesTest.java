@@ -337,7 +337,7 @@ class ParameterUsesTest {
   @Test
   void a_parameter_in_arithmetic_is_typed_in_every_clause() {
     assertThat(types("SELECT symbol FROM bars GROUP BY symbol HAVING SUM(trade_count) * ? > ?"))
-        .containsExactly("I32", "I32");
+        .containsExactly("I64", "I64");
     assertThat(types("SELECT SUM(trade_count * ? + 1) AS e FROM bars")).containsExactly("I32");
     assertThat(types("SELECT COUNT(*) FILTER (WHERE trade_count * ? > 3) AS e FROM bars"))
         .containsExactly("I32");

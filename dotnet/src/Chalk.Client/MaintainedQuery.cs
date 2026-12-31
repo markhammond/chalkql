@@ -20,6 +20,7 @@ internal sealed class MaintainedQuery : IAsyncDisposable
     private readonly IReadOnlyList<ChalkType> _parameterTypes;
     private readonly IReadOnlyList<Chalk.Ir.BoundScalar> _boundScalars;
     private readonly RequestContext? _context;
+    private readonly IReadKeeper? _reads;
     private readonly ExecutionArena _arena = new();
 
     internal MaintainedQuery(
@@ -29,7 +30,8 @@ internal sealed class MaintainedQuery : IAsyncDisposable
         IReadOnlyList<ChalkType> parameterTypes,
         IReadOnlyList<Chalk.Ir.BoundScalar> boundScalars,
         PreparedQuery.PlanState plans,
-        RequestContext? context)
+        RequestContext? context,
+        IReadKeeper? reads)
     {
         _query = query;
         _plan = plan;
@@ -37,6 +39,7 @@ internal sealed class MaintainedQuery : IAsyncDisposable
         _parameterTypes = parameterTypes;
         _boundScalars = boundScalars;
         _context = context;
+        _reads = reads;
         PlannedWith = plans;
         PlanDigest = plans.Plan.PlanDigest;
     }
@@ -102,6 +105,7 @@ internal sealed class MaintainedQuery : IAsyncDisposable
     {
         var (flat, relations) = _query.BindUpdate(values, _slots, _parameterTypes, _boundScalars, PlanDigest, version, _context);
         MaintainedChanges changes;
+        _reads?.Runs(_plan.Statement);
         _arena.ReadAt = at;
         try
         {

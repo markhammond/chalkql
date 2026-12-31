@@ -239,6 +239,10 @@ final class PopulationTrace {
     if (rel instanceof Values) {
       return Map.of();
     }
+    // Where a statement over several catalogs is cut: the rows below pass through unchanged.
+    if (rel instanceof chalk.planner.plan.rel.CatalogPart part) {
+      return visit(part.getInput());
+    }
     if (rel instanceof TableFunctionScan functionScan) {
       Map<Integer, Taint> in = concatenatedInputs(functionScan);
       refuseAnyUse(functionScan.getCall(), in, "a table function's argument");

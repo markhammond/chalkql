@@ -101,8 +101,10 @@ public final class ListOrders {
   }
 
   private static SqlNode nullsLast(SqlNode key) {
-    return key.getKind() == SqlKind.NULLS_FIRST || key.getKind() == SqlKind.NULLS_LAST
-        ? key
-        : SqlStdOperatorTable.NULLS_LAST.createCall(key.getParserPosition(), key);
+    return saysWhereNullsGo(key) ? key : SqlStdOperatorTable.NULLS_LAST.createCall(key.getParserPosition(), key);
+  }
+
+  static boolean saysWhereNullsGo(SqlNode key) {
+    return key.getKind() == SqlKind.NULLS_FIRST || key.getKind() == SqlKind.NULLS_LAST;
   }
 }

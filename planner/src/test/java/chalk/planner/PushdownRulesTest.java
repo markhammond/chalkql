@@ -434,9 +434,14 @@ class PushdownRulesTest {
     DialectProfile older =
         TestCatalogs.sqliteProfile().toBuilder().setSupportsNullOrderingClause(false).build();
     String plan =
-        plan(full(), older, "SELECT l_orderkey, l_comment FROM db.lineitem ORDER BY l_comment");
+        plan(full(), older, "SELECT symbol, trade_count FROM db.bars ORDER BY trade_count");
 
     assertThat(plan).contains("ChalkSort");
+
+    // A column that is never NULL has nothing to put in its place.
+    assertThat(plan(full(), older, "SELECT l_orderkey, l_comment FROM db.lineitem ORDER BY l_comment"))
+        .doesNotContain("ChalkSort")
+        .contains("SourceSort");
   }
 
   /** SQLite takes the clause since 3.30, so its preset says so and the sort is pushed (D384). */

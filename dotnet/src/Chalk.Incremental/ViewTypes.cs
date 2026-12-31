@@ -127,7 +127,9 @@ public enum ViewMaintenance
     /// changes to its tables, and its joins, as-of joins and aggregates keep state between updates. A
     /// statement that cannot be maintained so is refused when the view is made, naming what and why.
     /// A <c>DOUBLE</c> or <c>REAL</c> sum is kept exactly and rounded once, so it may differ from a
-    /// recompute's sum, which adds in input order, in the last bits.
+    /// recompute's sum, which adds in input order, in the last bits. A database's table is read whole once
+    /// a refresh names it (<see cref="ViewDatabaseReads.WhenRefreshed"/>), and its changes are the rows by
+    /// which that read differs from the one before.
     /// </summary>
     /// <remarks>
     /// Experimental under <c>CHALK003</c>: a host acknowledges it to ask for incremental maintenance,
@@ -157,7 +159,8 @@ public enum ViewPlanSwap
     /// stalls on the new plan: low jitter, paid for in memory. The first update after the build swaps
     /// the new instance in: it catches up to that update's epoch, and readers keep their place, sent
     /// only the keys whose rows differ. Until then the view holds both instances' state. Refused for a
-    /// view that recomputes, which takes a new plan at no extra cost.
+    /// view that recomputes, which takes a new plan at no extra cost, and for one that reads a database,
+    /// which the second instance would ask beside the first.
     /// </summary>
     LowJitter = 1,
 }
@@ -343,7 +346,8 @@ public sealed class ViewOptions<TKey, TRow>
     /// How an incremental view moves to a plan its statement takes (design 70 §2):
     /// <see cref="ViewPlanSwap.AtNextUpdate"/>, the default, computes it at the next update;
     /// <see cref="ViewPlanSwap.LowJitter"/> builds it beside the plan the view runs, and swaps it in once
-    /// built. <see cref="ViewPlanSwap.LowJitter"/> is refused for a view that recomputes.
+    /// built. <see cref="ViewPlanSwap.LowJitter"/> is refused for a view that recomputes,
+    /// and for one that reads a database.
     /// </summary>
     public ViewPlanSwap PlanSwap { get; init; } = ViewPlanSwap.AtNextUpdate;
 

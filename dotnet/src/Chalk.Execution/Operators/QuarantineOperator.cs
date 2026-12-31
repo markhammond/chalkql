@@ -15,7 +15,7 @@ namespace Chalk.Execution.Operators;
 /// <see cref="PolicyIndeterminateException"/> naming the tables and quoting nothing, and is recorded,
 /// with its cause, for a host's observer. Batches pass through untouched.
 /// </summary>
-internal sealed class QuarantineOperator : OperatorBase
+internal sealed class QuarantineOperator : OperatorBase, IKeptReadOperator
 {
     private readonly IBatchOperator _input;
     private readonly string _tables;
@@ -26,6 +26,13 @@ internal sealed class QuarantineOperator : OperatorBase
         _input = input;
         _tables = tables;
     }
+
+    /// <inheritdoc />
+    /// <remarks>The read beneath, where the quarantine's root is itself a read of a database.</remarks>
+    public KeptRead? Standing() => (_input as IKeptReadOperator)?.Standing();
+
+    /// <inheritdoc />
+    public KeptRead? Whole => (_input as IKeptReadOperator)?.Whole;
 
     protected override ValueTask DisposeCoreAsync() => _input.DisposeAsync();
 

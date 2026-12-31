@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "4442031094569328036",
+  "planDigest": "17705253833880245980",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -22,6 +22,7 @@
         "name": "recent_volumes",
         "type": {
           "kind": "TYPE_KIND_LIST",
+          "nullable": true,
           "element": {
             "kind": "TYPE_KIND_I64"
           }
@@ -49,6 +50,7 @@
           "name": "recent_volumes",
           "type": {
             "kind": "TYPE_KIND_LIST",
+            "nullable": true,
             "element": {
               "kind": "TYPE_KIND_I64"
             }
@@ -111,6 +113,7 @@
               "name": "recent_volumes",
               "type": {
                 "kind": "TYPE_KIND_LIST",
+                "nullable": true,
                 "element": {
                   "kind": "TYPE_KIND_I64"
                 }
@@ -466,6 +469,7 @@
               ],
               "type": {
                 "kind": "TYPE_KIND_LIST",
+                "nullable": true,
                 "element": {
                   "kind": "TYPE_KIND_I64"
                 }
@@ -493,6 +497,7 @@
         {
           "type": {
             "kind": "TYPE_KIND_LIST",
+            "nullable": true,
             "element": {
               "kind": "TYPE_KIND_I64"
             }

@@ -1,4 +1,6 @@
 using System.Globalization;
+using Chalk.Client;
+using Chalk.Sources.Poco;
 using Microsoft.Data.SqlClient;
 using static Chalk.Tds.Tests.Desk;
 
@@ -190,6 +192,24 @@ public sealed class DialectTests(SharedSidecar sidecar)
             Assert.Equal(7, reader.GetInt32(0));
             Assert.False(await reader.ReadAsync(Ct));
         }
+    }
+
+    /// <summary>
+    /// SQL Server ignores the case of a name, in brackets and in quotes, and its clients count on that. In ChalkQL's
+    /// own SQL a quoted name is exact.
+    /// </summary>
+    [Theory]
+    [InlineData("SELECT [ID] FROM [MAIN].[Trades] WHERE [iD] = 7")]
+    [InlineData("SELECT \"ID\" FROM \"Main\".\"TRADES\" WHERE \"id\" = 7")]
+    [InlineData("SELECT [T].[id] FROM [trades] AS [t] WHERE [T].[ID] = 7 ORDER BY [t].[iD]")]
+    [InlineData("WITH [Seven] AS (SELECT [Id] AS [Key] FROM [trades] WHERE [Id] = 7) SELECT [KEY] FROM [SEVEN] ORDER BY [key]")]
+    [InlineData("SELECT COUNT(*) + 6 AS [N] FROM [trades] AS [a] JOIN [Trades] AS [b] ON [A].[ID] = [B].[ID] WHERE [a].[ID] = 7 ORDER BY [n]")]
+    public async Task A_name_is_read_in_any_case(string sql)
+    {
+        await using var engine = await EngineAsync(sidecar);
+        await using var host = await TdsHost.StartAsync(engine);
+
+        Assert.Equal(7, Convert.ToInt32(Assert.Single(await host.QueryAsync(sql))[0], CultureInfo.InvariantCulture));
     }
 
     /// <summary>One statement to a batch, and a row limit that is not a plain count is refused by name.</summary>
@@ -396,6 +416,54 @@ public sealed class DialectTests(SharedSidecar sidecar)
         }
     }
 
+    /// <summary>
+    /// SQL Server's clients write a function's schema always, and may write the database before it. Two schemas
+    /// may have a function of one name, and the call is of the one it names.
+    /// </summary>
+    [Fact]
+    public async Task A_function_may_be_called_by_its_database_and_schema()
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        static PocoSource Source(string name, int by) =>
+            new PocoSourceBuilder(name, name).AddTable("ids", new[] { new { Id = 2 } })
+                .AddFunction("rate", f => f.Scalar<int, int>("x").Sql($"x * {by}"))
+                .AddFunction("host", f => f.Scalar<int, int>("x").Strict().Client(name)).Build();
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions
+            {
+                ContextId = "function-names-" + Guid.NewGuid().ToString("N"),
+                Sources = [Source("main", 10), Source("boston", 1000)],
+                Functions = registry =>
+                {
+                    registry.AddScalar<int, int>("main", static x => x * 10);
+                    registry.AddScalar<int, int>("boston", static x => x * 1000);
+                },
+                Planner = sidecar.CreatePlanner(),
+            },
+            TestContext.Current.CancellationToken);
+        await using var host = await TdsHost.StartAsync(engine);
+        await using var connection = await host.OpenAsync(more: b => b.InitialCatalog = "desk");
+
+        foreach (var function in new[] { "rate", "host" })
+        {
+            foreach (var (call, answer) in new[]
+            {
+                ($"main.{function}(Id)", 20), ($"boston.{function}(Id)", 2000), ($"[Boston].[{function}](Id)", 2000),
+                ($"desk.boston.{function}(Id)", 2000), ($"[DESK].[boston].[{function}](Id)", 2000),
+            })
+            {
+                Assert.Equal(answer, (await TdsHost.QueryAsync(connection, $"SELECT {call} FROM boston.ids")).Single()[0]);
+            }
+
+            foreach (var none in new[] { "dbo", "other.boston" })
+            {
+                var refused = await Assert.ThrowsAsync<SqlException>(
+                    () => TdsHost.QueryAsync(connection, $"SELECT {none}.{function}(Id) FROM boston.ids"));
+                Assert.Contains($"there is no function {none}.{function}", refused.Message, StringComparison.Ordinal);
+            }
+        }
+    }
+
     /// <summary>What a program written for SQL Server puts in its statements, each with SQL Server's answer.</summary>
     [Theory]
     [InlineData("SELECT Id FROM trades WITH (NOLOCK) WHERE Id = 5", 5)]
@@ -404,6 +472,7 @@ public sealed class DialectTests(SharedSidecar sidecar)
     [InlineData("SELECT COUNT(*) FROM trades WHERE Id != 5", 11)]
     [InlineData("SELECT ISNULL(CAST(NULL AS int), 2.7)", 2)]
     [InlineData("SELECT ISNULL(SUM(Qty), 0) FROM trades WHERE Id > 100", 0L)]
+    [InlineData("SELECT SUM(Id) FROM trades WHERE Id < 4", 6)] // An INT, as SQL Server's is, and not ChalkQL's BIGINT.
     [InlineData("SELECT ISNULL(Note, 'none') FROM trades WHERE Id = @null", "none")]
     [InlineData("SELECT IIF(Id = 5, 'five', 'other') FROM trades WHERE Id = 5", "five")]
     [InlineData("SELECT CHARINDEX('P', Symbol) FROM trades WHERE Id = 1", 2)]

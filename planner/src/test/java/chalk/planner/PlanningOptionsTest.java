@@ -60,6 +60,11 @@ class PlanningOptionsTest {
   private record Run(String planText, PlannerPipeline.PlanningState state) {}
 
   private static Run run(String sql, PlanningGovernor governor) throws Exception {
+    return run(catalog, sql, governor);
+  }
+
+  private static Run run(RegisteredCatalog catalog, String sql, PlanningGovernor governor)
+      throws Exception {
     try (PlannerPipeline pipeline =
         PlannerPipeline.create(
             catalog,
@@ -417,6 +422,73 @@ class PlanningOptionsTest {
                 assertThat(((PlannerPipeline.PlanningAbortedException) e).state().termination())
                     .isEqualTo(PlanningGovernor.Termination.ABORTED));
     assertThat(governor.termination()).isEqualTo(PlanningGovernor.Termination.CANCELLED_BY_HOST);
+  }
+
+  /**
+   * Over several catalogs each one's part is searched before the search the options govern. A call that
+   * goes away during one ends planning there, with nothing asked of anybody and no other part begun;
+   * a stop leaves the parts whole, since what a catalog is asked may not turn on how long another took.
+   */
+  @Test
+  void a_cancel_while_a_catalogs_part_is_planned_ends_it_there() throws Exception {
+    RegisteredCatalog apart = eachInItsOwn();
+    PlanningGovernor cancelled = PlanningGovernor.create(0, 0, 0, 1, true);
+    long[] seen = new long[1];
+    cancelled.bindSliceGate(
+        new PlanningGovernor.SliceGate() {
+          @Override
+          public void yield() {
+            if (++seen[0] == 3) {
+              cancelled.requestCancel();
+            }
+          }
+
+          @Override
+          public void expedite() {}
+        });
+
+    assertThatThrownBy(() -> run(apart, LONG_STATEMENT, cancelled))
+        .isInstanceOf(PlannerPipeline.PlanningAbortedException.class)
+        .hasMessageContaining("cancelled by host");
+    assertThat(seen[0]).as("rules matched before it ended").isEqualTo(3);
+    assertThat(cancelled.evaluations()).as("matches of the search the options govern").isZero();
+  }
+
+  @Test
+  void a_stop_leaves_each_catalogs_part_whole() throws Exception {
+    RegisteredCatalog apart = eachInItsOwn();
+    PlanningGovernor stopped = PlanningGovernor.create(0, 0, 0, 0, true);
+    stopped.requestStop();
+
+    Run early = run(apart, LONG_STATEMENT, stopped);
+    Run whole = run(apart, LONG_STATEMENT, null);
+
+    assertThat(early.state().termination()).isEqualTo(PlanningGovernor.Termination.STOPPED_BY_HOST);
+    assertThat(asked(early)).isNotEmpty().isEqualTo(asked(whole));
+  }
+
+  /** What each database is asked, which is the text of its queries. */
+  private static List<String> asked(Run run) {
+    return run.planText()
+        .lines()
+        .filter(line -> line.contains("SourceToLocalConverter") || line.contains("Remote"))
+        .map(String::strip)
+        .sorted()
+        .toList();
+  }
+
+  /** The two sources of {@link #catalog}, in a catalog each. */
+  private static RegisteredCatalog eachInItsOwn() {
+    chalk.ir.v1.CatalogContext.Builder two =
+        TestCatalogs.withRemote(
+                "db",
+                TestCatalogs.fullSqlCapabilities().setSupportsValuesJoin(true).build(),
+                TestCatalogs.duckDbProfile())
+            .toBuilder();
+    for (chalk.ir.v1.Schema.Builder schema : two.getSchemasBuilderList()) {
+      schema.setCatalog("of_" + schema.getName());
+    }
+    return new CatalogRegistry().register(two.build());
   }
 
   static PlanningGovernor governor(int patience, int interval) {

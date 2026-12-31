@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "8711947632496793907",
+  "planDigest": "9616177463963943597",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -14,7 +14,7 @@
       {
         "name": "s",
         "type": {
-          "kind": "TYPE_KIND_I32",
+          "kind": "TYPE_KIND_I64",
           "nullable": true
         }
       }
@@ -32,7 +32,7 @@
         {
           "name": "s",
           "type": {
-            "kind": "TYPE_KIND_I32",
+            "kind": "TYPE_KIND_I64",
             "nullable": true
           }
         }
@@ -86,7 +86,7 @@
             {
               "name": "w0$o1",
               "type": {
-                "kind": "TYPE_KIND_I32"
+                "kind": "TYPE_KIND_I64"
               }
             }
           ]
@@ -139,7 +139,7 @@
                 {
                   "name": "w0$o1",
                   "type": {
-                    "kind": "TYPE_KIND_I32"
+                    "kind": "TYPE_KIND_I64"
                   }
                 }
               ]
@@ -356,7 +356,7 @@
                     }
                   ],
                   "type": {
-                    "kind": "TYPE_KIND_I32"
+                    "kind": "TYPE_KIND_I64"
                   }
                 }
               ]
@@ -384,7 +384,7 @@
         },
         {
           "type": {
-            "kind": "TYPE_KIND_I32",
+            "kind": "TYPE_KIND_I64",
             "nullable": true
           },
           "ifThen": {
@@ -418,7 +418,7 @@
                 },
                 "result": {
                   "type": {
-                    "kind": "TYPE_KIND_I32"
+                    "kind": "TYPE_KIND_I64"
                   },
                   "fieldRef": {
                     "index": 4
@@ -428,7 +428,7 @@
             ],
             "elseBranch": {
               "type": {
-                "kind": "TYPE_KIND_I32",
+                "kind": "TYPE_KIND_I64",
                 "nullable": true
               },
               "literal": {

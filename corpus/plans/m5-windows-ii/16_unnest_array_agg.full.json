@@ -1,6 +1,6 @@
 {
   "irVersion": 1,
-  "planDigest": "16049578035130219576",
+  "planDigest": "2307012688387218260",
   "contextId": "corpus",
   "catalogEpoch": "1",
   "outputType": {
@@ -141,6 +141,7 @@
                       "name": "closes",
                       "type": {
                         "kind": "TYPE_KIND_LIST",
+                        "nullable": true,
                         "element": {
                           "kind": "TYPE_KIND_FP64"
                         }
@@ -169,6 +170,7 @@
                           "name": "closes",
                           "type": {
                             "kind": "TYPE_KIND_LIST",
+                            "nullable": true,
                             "element": {
                               "kind": "TYPE_KIND_FP64"
                             }
@@ -266,6 +268,7 @@
                             ],
                             "type": {
                               "kind": "TYPE_KIND_LIST",
+                              "nullable": true,
                               "element": {
                                 "kind": "TYPE_KIND_FP64"
                               }

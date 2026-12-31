@@ -1,6 +1,7 @@
 using Apache.Arrow;
 using ArrowSchema = Apache.Arrow.Schema;
 
+using Chalk.Catalog;
 using Chalk.Client;
 
 namespace Chalk.Entitlements;
@@ -98,7 +99,7 @@ internal static class Disclosures
     /// package's own types. Empty when no extension carried one, which is every plan the pass did
     /// not run for.
     /// </summary>
-    internal static EntitlementsReport Report(PreparedQuery prepared)
+    internal static EntitlementsReport Report(PreparedQuery prepared, CatalogContext catalog)
     {
         var reported = prepared.Extension<Rpc.EntitlementsReport>();
         if (reported is null)
@@ -114,7 +115,7 @@ internal static class Disclosures
         return new EntitlementsReport
         {
             Columns = Columns(prepared.OutputSchema, reported),
-            Tables = Tables(reported),
+            Tables = Tables(reported, catalog),
             DescriptorHashes = [.. reported.DescriptorHashes],
             RequiredScalars = [.. reported.RequiredScalars],
             RequiredRelations = [.. reported.RequiredRelations],
@@ -127,7 +128,7 @@ internal static class Disclosures
         Outcomes(prepared.Extension<Rpc.EntitlementsReport>());
 
     /// <summary>The oracle, as this package's own types (D207).</summary>
-    internal static EntitlementsExplanation Explanation(Rpc.EntitlementsExplain? explained)
+    internal static EntitlementsExplanation Explanation(Rpc.EntitlementsExplain? explained, CatalogContext catalog)
     {
         var tables = new List<ExplainedTable>();
         foreach (var table in explained?.Tables ?? [])
@@ -191,6 +192,7 @@ internal static class Disclosures
 
             tables.Add(new ExplainedTable
             {
+                Catalog = CatalogOf(table.Schema, catalog),
                 Schema = table.Schema,
                 Table = table.Table,
                 RowPredicate = table.RowPredicate,
@@ -254,8 +256,22 @@ internal static class Disclosures
         return outcomes;
     }
 
+    /// <summary>The catalog that has the schema, by the name the engine's list gives it, or null for one catalog without a name.</summary>
+    private static string? CatalogOf(string schema, CatalogContext catalog)
+    {
+        foreach (var held in catalog.Schemas)
+        {
+            if (string.Equals(held.Name, schema, StringComparison.OrdinalIgnoreCase))
+            {
+                return held.Catalog.Length > 0 ? held.Catalog : null;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>One per entitled table the plan reads, in the order the rewrite met them.</summary>
-    internal static IReadOnlyList<EntitledTableReport> Tables(Rpc.EntitlementsReport? report)
+    internal static IReadOnlyList<EntitledTableReport> Tables(Rpc.EntitlementsReport? report, CatalogContext catalog)
     {
         if (report is null || report.Tables.Count == 0)
         {
@@ -267,6 +283,7 @@ internal static class Disclosures
         {
             tables.Add(new EntitledTableReport
             {
+                Catalog = CatalogOf(table.Schema, catalog),
                 Schema = table.Schema,
                 Table = table.Table,
                 DescriptorHash = table.DescriptorHash,

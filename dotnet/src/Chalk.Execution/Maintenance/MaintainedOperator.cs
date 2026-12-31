@@ -308,3 +308,46 @@ internal sealed class SharedChanges : MaintainedOperator
     }
 }
 
+/// <summary>
+/// The changes of a statement over several catalogs, taken once every catalog's part has given its own,
+/// in the order an execution reads the parts.
+/// </summary>
+internal sealed class CatalogPartsChanges(
+    OperatorContext context,
+    ArrowSchema schema,
+    IReadOnlyList<ChalkType> types,
+    IBatchOperator statement,
+    IReadOnlyList<IBatchOperator> parts)
+    : OperatorBase(context, schema, types, "root")
+{
+    private ColumnarBatch? _output;
+
+    protected override async ValueTask DisposeCoreAsync()
+    {
+        await statement.DisposeAsync().ConfigureAwait(false);
+        foreach (var part in parts)
+        {
+            await part.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    protected override async IAsyncEnumerable<ColumnarBatch> RunAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        foreach (var part in parts)
+        {
+            await foreach (var batch in part.ExecuteAsync(ct).ConfigureAwait(false))
+            {
+                // Held by the part, for whatever reads it in this update.
+                _ = batch;
+            }
+        }
+
+        _output ??= NewOutput();
+        await foreach (var batch in statement.ExecuteAsync(ct).ConfigureAwait(false))
+        {
+            _output.Adopt(batch);
+            yield return _output;
+        }
+    }
+}

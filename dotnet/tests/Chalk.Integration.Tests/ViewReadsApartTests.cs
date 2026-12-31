@@ -58,16 +58,18 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
             ["1|10|20"]),
     ];
 
-    public static TheoryData<ExecutionEngine, PushdownLevel, int> Reads
+    public static TheoryData<ExecutionEngine, PushdownLevel, ViewMaintenance, int> Reads
     {
         get
         {
-            var data = new TheoryData<ExecutionEngine, PushdownLevel, int>();
+            var data = new TheoryData<ExecutionEngine, PushdownLevel, ViewMaintenance, int>();
             for (var i = 0; i < Statements.Length; i++)
             {
-                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, i);
-                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, i);
-                data.Add(ExecutionEngine.Reference, PushdownLevel.None, i);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Recompute, i);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Recompute, i);
+                data.Add(ExecutionEngine.Reference, PushdownLevel.None, ViewMaintenance.Recompute, i);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Incremental, i);
+                data.Add(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Incremental, i);
             }
 
             return data;
@@ -77,7 +79,8 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
     /// <summary>The view gives the statement's rows, when it is made and again when it replays what it kept.</summary>
     [Theory]
     [MemberData(nameof(Reads))]
-    public async Task A_view_gives_its_statements_rows(ExecutionEngine executor, PushdownLevel pushdown, int statement)
+    public async Task A_view_gives_its_statements_rows(
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance, int statement)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         var (sql, rows) = Statements[statement];
@@ -85,7 +88,7 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
 
         Assert.Equal(rows, await world.AnswerAsync(await world.Engine.PrepareAsync(sql, Prepare(pushdown), Ct)));
 
-        await using var view = await world.Engine.MaterializeAsync(sql, Options(pushdown), Ct);
+        await using var view = await world.Engine.MaterializeAsync(sql, Options(maintenance, pushdown), Ct);
         Assert.Equal(rows, Held(view));
 
         // A refresh that names neither database: each read is replayed, and nobody is asked.
@@ -98,15 +101,18 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
 
     /// <summary>A refresh of one database has the view read that one again, and replay what it kept of the other.</summary>
     [Theory]
-    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full)]
-    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None)]
-    [InlineData(ExecutionEngine.Reference, PushdownLevel.None)]
-    public async Task A_refresh_of_one_database_reads_that_one_again(ExecutionEngine executor, PushdownLevel pushdown)
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Reference, PushdownLevel.None, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Incremental)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Incremental)]
+    public async Task A_refresh_of_one_database_reads_that_one_again(
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var world = await World.CreateAsync(sidecar, executor);
         await using var view = await world.Engine.MaterializeAsync(
-            "SELECT a.id AS k, a.v AS v, b.v AS w FROM west.a a JOIN east.b b ON b.id = a.id", Options(pushdown), Ct);
+            "SELECT a.id AS k, a.v AS v, b.v AS w FROM west.a a JOIN east.b b ON b.id = a.id", Options(maintenance, pushdown), Ct);
         world.Write("west", "UPDATE a SET v = v + 1");
         world.Write("east", "UPDATE b SET v = v + 1");
 
@@ -132,10 +138,13 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
     /// <c>a</c> through the mask of <c>b</c>.
     /// </summary>
     [Theory]
-    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full)]
-    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None)]
-    [InlineData(ExecutionEngine.Reference, PushdownLevel.None)]
-    public async Task Each_table_keeps_its_own_mask(ExecutionEngine executor, PushdownLevel pushdown)
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Reference, PushdownLevel.None, ViewMaintenance.Recompute)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.Full, ViewMaintenance.Incremental)]
+    [InlineData(ExecutionEngine.Vectorised, PushdownLevel.None, ViewMaintenance.Incremental)]
+    public async Task Each_table_keeps_its_own_mask(
+        ExecutionEngine executor, PushdownLevel pushdown, ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var world = await World.CreateAsync(sidecar, executor, governed: true);
@@ -154,7 +163,7 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
                 .PrepareAsync(sql, caller, Prepare(pushdown), Ct)).Query;
             Assert.Equal(rows, await world.AnswerAsync(prepared));
 
-            await using var view = await world.Engine.MaterializeAsync(prepared, Options(), Ct);
+            await using var view = await world.Engine.MaterializeAsync(prepared, Options(maintenance), Ct);
             Assert.Equal(rows, Held(view));
         }
     }
@@ -164,8 +173,10 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
     /// and so each read where the other was. The view reads again the one a refresh named, and replays
     /// the other wherever it now is.
     /// </summary>
-    [Fact]
-    public async Task A_new_plan_finds_each_read_where_it_moved_to()
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_new_plan_finds_each_read_where_it_moved_to(ViewMaintenance maintenance)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
         await using var world = await World.CreateAsync(sidecar, ExecutionEngine.Vectorised, counted: true);
@@ -176,7 +187,7 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
             FROM west.a a JOIN main.p p ON p.id = a.id JOIN east.b b ON b.id = p.id
             """;
         var prepared = await world.Engine.PrepareAsync(Sql, Prepare(PushdownLevel.Full), Ct);
-        await using var view = await world.Engine.MaterializeAsync(prepared, Options(), Ct);
+        await using var view = await world.Engine.MaterializeAsync(prepared, Options(maintenance), Ct);
         Assert.Equal(["1|10|100", "2|20|200"], Held(view));
         var planned = prepared.Plan;
 
@@ -213,7 +224,7 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
 
         Assert.Equal(7, Assert.Single(reads.Summary()).Rows);
         reads.Begin(world.Engine.Stamp, long.MaxValue);
-        Assert.Equal(7, Assert.Single(reads.Replay(Site(Query("SELECT v FROM a")), [])!).Length);
+        Assert.Equal(7, Assert.Single(reads.Replay(Site(Query("SELECT v FROM a")), [])!.Batches).Length);
         Assert.Null(reads.Replay(Site(comes), []));
     }
 
@@ -236,7 +247,7 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
         Keep(reads, two, rows: 3);
         Keep(reads, one, rows: 2);
         reads.Kept(one, []);
-        Assert.Equal([3, 2], reads.Replay(Site(Query("SELECT v FROM a")), [])!.Select(b => b.Length));
+        Assert.Equal([3, 2], reads.Replay(Site(Query("SELECT v FROM a")), [])!.Batches.Select(b => b.Length));
         Keep(reads, two, rows: 2);
         reads.Kept(two, []);
         reads.Commit();
@@ -283,9 +294,10 @@ public sealed class ViewReadsApartTests(SharedSidecar sidecar)
         },
     };
 
-    private static ViewOptions<long, Pair> Options(PushdownLevel? pushdown = null) => new()
+    private static ViewOptions<long, Pair> Options(ViewMaintenance maintenance, PushdownLevel? pushdown = null) => new()
     {
         Key = ["k"],
+        Maintenance = maintenance,
         DatabaseReads = ViewDatabaseReads.WhenRefreshed,
         Prepare = pushdown is { } level ? new PrepareOptions { Pushdown = level } : null,
         Map = static (in ViewRow row, out long key, out Pair value) =>

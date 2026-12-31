@@ -59,7 +59,7 @@ internal readonly struct TableKey(string sourceId, string schema, string table)
 /// </para>
 /// <para>
 /// <b>A table's shape carries its schema's structural properties</b> (F145): the source kind, the
-/// dialect and its profile, the capabilities, the row-level-security trust and the zone. Each decides
+/// dialect and its profile, the capabilities, and the row-level-security trust. Each decides
 /// whether a plan over the table is still right — a plan pushing a shape the source no longer
 /// declares, or skipping a predicate the source is no longer trusted to enforce, is wrong rather than
 /// merely stale — so a change to any of them moves every table of the schema and strands the plans
@@ -253,7 +253,7 @@ internal sealed class CatalogShape
             Kind = schema.Kind,
             Dialect = schema.Dialect,
             TrustSourceRowLevelSecurity = schema.TrustSourceRowLevelSecurity,
-            Zone = schema.Zone,
+            Catalog = schema.Catalog,
         };
         if (schema.Capabilities is not null)
         {

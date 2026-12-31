@@ -71,6 +71,15 @@ internal sealed class ReferenceExecutor
                 ContextRelations = name => _relations.TryGetValue(name, out var relation) ? relation : null,
             };
 
+            // Each catalog's part first, whether or not the statement comes to read it.
+            for (var i = 0; i < _plan.Plan.Shared.Count; i++)
+            {
+                if (_plan.Plan.Shared[i].Catalog.Length > 0)
+                {
+                    await SharedAsync(_plan.Plan.Shared[i].Id, "root", interpreter, stats, arena, ct).ConfigureAwait(false);
+                }
+            }
+
             rows = await EvaluateAsync(_plan.Plan.Root, "root", interpreter, stats, arena, ct)
                 .ConfigureAwait(false);
         }
@@ -184,6 +193,25 @@ internal sealed class ReferenceExecutor
     /// nearest quarantined node above, or null outside one. The reference evaluates one node at a time.
     /// </summary>
     private string? _quarantine;
+
+    private async ValueTask<List<object?[]>> SharedAsync(
+        uint id,
+        string path,
+        ReferenceInterpreter interpreter,
+        ExecutionStats stats,
+        ExecutionArena arena,
+        CancellationToken ct)
+    {
+        if (!_sharedRows.TryGetValue(id, out var shared))
+        {
+            var body = _plan.Plan.Shared.FirstOrDefault(s => s.Id == id)?.Rel
+                ?? throw new InvalidPlanException("I-IR-4", path, $"the plan lists no shared plan {id}");
+            shared = await EvaluateAsync(body, $"shared#{id}", interpreter, stats, arena, ct).ConfigureAwait(false);
+            _sharedRows[id] = shared;
+        }
+
+        return shared;
+    }
 
     private async ValueTask<List<object?[]>> EvaluateAsync(
         Rel rel,
@@ -457,21 +485,9 @@ internal sealed class ReferenceExecutor
                     .ConfigureAwait(false);
 
             case Rel.KindOneofCase.SharedRef:
-            {
                 // A shared subtree, evaluated once for the execution, its rows given to every use
                 // (D338). Each use gets its own list, because a sort orders the list it is given.
-                var id = rel.SharedRef.Id;
-                if (!_sharedRows.TryGetValue(id, out var shared))
-                {
-                    var body = _plan.Plan.Shared.FirstOrDefault(s => s.Id == id)?.Rel
-                        ?? throw new InvalidPlanException("I-IR-4", path, $"the plan lists no shared plan {id}");
-                    shared = await EvaluateAsync(body, $"shared#{id}", interpreter, stats, arena, ct)
-                        .ConfigureAwait(false);
-                    _sharedRows[id] = shared;
-                }
-
-                return [.. shared];
-            }
+                return [.. await SharedAsync(rel.SharedRef.Id, path, interpreter, stats, arena, ct).ConfigureAwait(false)];
 
             case Rel.KindOneofCase.Window:
             {
@@ -1136,7 +1152,7 @@ internal sealed class ReferenceExecutor
         var site = keeper is null ? null : new ReadSite(rel.Read, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
         if (keeper?.Replay(site!, NoValues) is { } kept)
         {
-            foreach (var batch in kept)
+            foreach (var batch in kept.Batches)
             {
                 ReferenceValues.ReadBatch(batch, types, rows);
             }

@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * One request's execution context, validated at bind (docs/design/16-entitlements.md §2).
@@ -70,17 +71,89 @@ public final class BoundContext {
     }
   }
 
+  /** The catalog whose policies read these bindings, or null for an engine with one catalog. */
+  private final @Nullable String catalog;
+
+  /** Where this catalog's scalars start among the plan's bound parameters. */
+  private final int firstSlot;
+
   private BoundContext(
       ImmutableMap<String, Expr> scalars,
       ImmutableMap<String, Relation> relations,
       int foldMaxRows,
       boolean shapeOnly,
       ImmutableSet<String> shapes) {
+    this(scalars, relations, foldMaxRows, shapeOnly, shapes, null, 0);
+  }
+
+  private BoundContext(
+      ImmutableMap<String, Expr> scalars,
+      ImmutableMap<String, Relation> relations,
+      int foldMaxRows,
+      boolean shapeOnly,
+      ImmutableSet<String> shapes,
+      @Nullable String catalog,
+      int firstSlot) {
     this.scalars = scalars;
     this.relations = relations;
     this.foldMaxRows = foldMaxRows;
     this.shapeOnly = shapeOnly;
     this.shapes = shapes;
+    this.catalog = catalog;
+    this.firstSlot = firstSlot;
+  }
+
+  /**
+   * These bindings as one catalog's policies read them: the names those policies use and no other,
+   * so nothing about that catalog's plan can depend on what another catalog's policy is given. A
+   * name bound as {@code <catalog>.<name>} is that catalog's own and is read before a plain one.
+   *
+   * @param ordinal the catalog's place in the engine's list, which keeps its scalars' parameters
+   *     apart from another catalog's
+   * @param used the names its policies write after {@code @ctx.}
+   */
+  public BoundContext ofCatalog(String catalog, int ordinal, Set<String> used) {
+    ImmutableMap.Builder<String, Expr> ownScalars = ImmutableMap.builder();
+    ImmutableMap.Builder<String, Relation> ownRelations = ImmutableMap.builder();
+    ImmutableSet.Builder<String> ownShapes = ImmutableSet.builder();
+    for (String name : used) {
+      String bound = isBound(catalog + "." + name) ? catalog + "." + name : name;
+      Expr scalar = scalars.get(bound);
+      if (scalar != null) {
+        ownScalars.put(bound, scalar);
+      }
+      Relation relation = relations.get(bound);
+      if (relation != null) {
+        ownRelations.put(bound, relation);
+      }
+      if (shapes.contains(bound)) {
+        ownShapes.add(bound);
+      }
+    }
+    ImmutableMap<String, Expr> own = ownScalars.build();
+    if (own.size() > SLOTS_PER_CATALOG) {
+      throw new InvalidArgumentException(
+          ErrorCode.INVALID_CONTEXT,
+          "the policies of catalog '" + catalog + "' read " + own.size()
+              + " single values of the caller's, and at most " + SLOTS_PER_CATALOG
+              + " can be told apart from another catalog's. Bind some of them as a list.");
+    }
+    return new BoundContext(
+        own,
+        ownRelations.build(),
+        foldMaxRows,
+        shapeOnly,
+        ownShapes.build(),
+        catalog,
+        Math.multiplyExact(ordinal, SLOTS_PER_CATALOG));
+  }
+
+  /** How many single values one catalog's policies may read, so that no two catalogs share a slot. */
+  private static final int SLOTS_PER_CATALOG = 10_000;
+
+  /** The name {@code @ctx.<name>} is bound under: this catalog's own, or the plain one. */
+  public String boundName(String name) {
+    return catalog != null && isBound(catalog + "." + name) ? catalog + "." + name : name;
   }
 
   /**
@@ -287,7 +360,7 @@ public final class BoundContext {
    * {@code bound_key} parameter takes, and the same for every table of one request.
    */
   public int scalarSlot(String name) {
-    int slot = 0;
+    int slot = firstSlot;
     for (String bound : scalars.keySet()) {
       if (bound.equals(name)) {
         return slot;

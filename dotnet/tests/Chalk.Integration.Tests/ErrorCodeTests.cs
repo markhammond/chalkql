@@ -27,7 +27,7 @@ public sealed class ErrorCodeTests(SharedSidecar sidecar)
     private static readonly Item[] Items = [new(1, "one"), new(2, "two")];
 
     [Fact]
-    public async Task A_catalog_whose_sources_declare_two_zones_is_refused_as_InvalidZone()
+    public async Task A_catalog_with_the_name_of_a_source_is_refused_as_DuplicateName()
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
 
@@ -35,26 +35,26 @@ public sealed class ErrorCodeTests(SharedSidecar sidecar)
         {
             await using var engine = await ChalkEngine.CreateAsync(new ChalkEngineOptions
             {
-                ContextId = "codes-zones",
-                Sources =
+                ContextId = "codes-catalogs",
+                Catalogs =
                 [
-                    new PocoSourceBuilder("eu", "eu").Zone("eu").AddTable("items", Items).Build(),
-                    new PocoSourceBuilder("us", "us").Zone("us").AddTable("items", Items).Build(),
+                    new ChalkCatalog("eu", [new PocoSourceBuilder("orders", "orders").AddTable("items", Items).Build()]),
+                    new ChalkCatalog("us", [new PocoSourceBuilder("eu", "eu").AddTable("items", Items).Build()]),
                 ],
                 Planner = sidecar.CreatePlanner(),
             });
         });
 
-        Assert.Equal(ChalkErrorCodes.InvalidZone, refused.Code);
-        Assert.Contains("one catalog is one zone", refused.Message, StringComparison.Ordinal);
-        Assert.EndsWith(" [InvalidZone]", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(ChalkErrorCodes.DuplicateName, refused.Code);
+        Assert.Contains("'eu' names a catalog and a source of 'us'", refused.Message, StringComparison.Ordinal);
+        Assert.EndsWith(" [DuplicateName]", refused.Message, StringComparison.Ordinal);
 
         // Found by the client, so it carries no planner's kind; its message is the exception's,
         // without the code.
         var violation = Assert.Single(refused.Violations);
-        Assert.Equal(ChalkErrorCodes.InvalidZone, violation.Code);
+        Assert.Equal(ChalkErrorCodes.DuplicateName, violation.Code);
         Assert.Null(violation.Kind);
-        Assert.Equal(refused.Message, $"{violation.Message} [InvalidZone]");
+        Assert.Equal(refused.Message, $"{violation.Message} [DuplicateName]");
     }
 
     [Fact]
