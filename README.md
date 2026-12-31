@@ -127,7 +127,7 @@ var latest = await db.UsdRates
 
 With EF Core in place, ChalkQL doubles as a capable GraphQL backend — relax and enjoy [Hot Chocolate ☕️](https://chillicream.com/docs/hotchocolate) with filtering, sorting, projection and Relay cursor paging over the same federated engine.
 
-Excel and Java programs can connect too, as if to a SQL Server, through `ChalkQL.Tds`: see [the guide](docs/guide.md#excel-chalkql-as-a-sql-server).
+**Quacks like a SQL Server.** Excel and Java programs can connect to ChalkQL as if it were a read-only SQL Server, through an endpoint you host with `ChalkQL.Tds`: see [the guide](docs/guide.md#excel-chalkql-as-a-sql-server).
 
 Keyset pages start at their cursor. ChalkQL compares rows natively, `(placed_at, id) > (@last_placed_at, @last_id)`, and plans a written-out comparison as the same row. PostgreSQL seeks an index straight to it; POCO's ordered and Akade's compound range indexes start their read there. Either way, a page costs the same at any depth. See [Keyset paging](docs/guide.md#keyset-paging-comparing-rows).
 
