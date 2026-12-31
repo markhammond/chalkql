@@ -1,3 +1,4 @@
+using Chalk.Arrow;
 using Chalk.Client;
 using Chalk.TestKit;
 
@@ -45,6 +46,66 @@ public sealed class TransportTests
         var prepared = await engine.PrepareAsync(
             "SELECT symbol, ts FROM bars ORDER BY ts", options: null, TestContext.Current.CancellationToken);
         Assert.NotEqual(0UL, prepared.PlanDigest);
+    }
+
+    /// <summary>
+    /// What a host does with an engine, over each transport: rows for a statement with a parameter, a
+    /// refusal with its code and its place in the SQL, and many statements at once. The rest of the suite
+    /// runs over the default transport alone (D440).
+    /// </summary>
+    [Theory]
+    [InlineData(PlannerTransport.UnixSocket)]
+    [InlineData(PlannerTransport.Tcp)]
+    public async Task A_host_is_answered_and_refused_alike_over_either_transport(PlannerTransport transport)
+    {
+        var jar = RepoLayout.PlannerJar;
+        Assert.SkipWhen(jar is null, "no planner jar; run 'planner/gradlew -p planner shadowJar'");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var sidecar = await PlannerProcess.StartAsync(
+            new PlannerProcessOptions { JarPath = jar!.FullName, Transport = transport }, ct);
+        await using var engine = await ChalkEngine.CreateAsync(
+            new ChalkEngineOptions
+            {
+                ContextId = CorpusFixture.ContextId,
+                Functions = CorpusFunctions.Register,
+                Sources = Fixture.Sources,
+                Planner = sidecar.CreatePlanner(),
+            },
+            ct);
+
+        var symbol = Fixture.Bars[0].Symbol;
+        var expected = Fixture.Bars.LongCount(b => b.Symbol == symbol);
+        var counted = await engine.PrepareAsync("SELECT COUNT(*) AS n FROM bars WHERE symbol = ?", ct: ct);
+        Assert.Equal([expected], await FirstColumnAsync(engine, counted, symbol));
+
+        var refused = await Assert.ThrowsAsync<PlanningException>(
+            async () => await engine.PrepareAsync("SELECT symbol,\n       no_such_column FROM bars", ct: ct));
+        Assert.Equal(ChalkErrorCodes.SqlValidation, refused.Code);
+        Assert.Contains("no_such_column", refused.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, refused.Position?.Line);
+
+        var many = await Task.WhenAll(Enumerable.Range(1, 16).Select(async n =>
+        {
+            var prepared = await engine.PrepareAsync($"SELECT COUNT(*) + {n} AS n FROM bars WHERE symbol = ?", ct: ct);
+            return Assert.Single(await FirstColumnAsync(engine, prepared, symbol));
+        }));
+        Assert.Equal(Enumerable.Range(1, 16).Select(n => expected + n), many.Cast<long>());
+    }
+
+    private static async Task<List<object?>> FirstColumnAsync(ChalkEngine engine, PreparedQuery prepared, params object?[] arguments)
+    {
+        await using var execution = await engine.ExecuteAsync(prepared, arguments, ct: TestContext.Current.CancellationToken);
+        var values = new List<object?>();
+        await foreach (var batch in execution.Batches)
+        {
+            using (batch)
+            {
+                values.AddRange(batch.ToRows().Select(row => row[0]));
+            }
+        }
+
+        return values;
     }
 
     /// <summary>
