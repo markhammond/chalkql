@@ -13,11 +13,15 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). DuckDB is sent a decimal, a timestamp and a negative TimeSpan exactly; a decimal went as text, and could match other rows. SQLite compares a computed decimal with a parameter as a number, where it kept no rows, and a FULL JOIN of two SQLite tables keeps the rows found only on the right. PostgreSQL and DuckDB read a TIMESTAMP WITH TIME ZONE in UTC, whatever the session's zone. A table outside the default schema is queried under its own schema. A TIME or TIMESTAMP(3) filter over SQLite finds rows stored with another number of digits. Discovery refuses two tables whose names differ only by case, which it read as one: AddTable gives one of them another name.
+      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version).
+
+      AddNativeQuery registers a query in the database's own SQL as a table, with bound arguments. If your engine uses access policies, give it one of its own: those on the tables it reads don't reach it.
+
+      Text read through System.Data.Odbc from PostgreSQL is no longer empty. DuckDB is sent a decimal, a timestamp and a negative TimeSpan exactly; a decimal went as text, and could match other rows. SQLite compares a computed decimal with a parameter as a number, where it kept no rows, and a FULL JOIN of two SQLite tables keeps the rows found only on the right. PostgreSQL and DuckDB read a TIMESTAMP WITH TIME ZONE in UTC, whatever the session's zone. A table outside the default schema is queried under its own schema. A TIME or TIMESTAMP(3) filter over SQLite finds rows stored with another number of digits. Discovery refuses two tables whose names differ only by case, which it read as one: AddTable gives one of them another name.
 
       ORDER BY with LIMIT is sent to MySQL and SQL Server when the source's profile sets DefaultNullCollation to NullCollation.Low; every row was read before.
 
-      DecimalPushdown says how much DECIMAL arithmetic a database may do where its last digits differ: Strict, Aggregates (the default) or All. AdoProviderTraits gains ConfigureParameter, WholeDecimalsAsIntegers, Discover and ProfileForServer. A host that registers DuckDB through AdoSourceBuilder sets three parameter types itself; the guide has the code.
+      DecimalPushdown says how much DECIMAL arithmetic a database may do where its last digits differ: Strict, Aggregates (the default) or All. AdoProviderTraits gains ConfigureParameter, WholeDecimalsAsIntegers, Discover, ProfileForServer and SqlState. A host that registers DuckDB through AdoSourceBuilder sets three parameter types itself; the guide has the code.
 
       The conformance kit checks that a collation called binary keeps trailing spaces, so a profile that passed before may fail. A run that could not read its data reports INCOMPLETE.
 

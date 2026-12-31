@@ -13,7 +13,7 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Tds $(Version) is the first release of the SQL Server protocol endpoint, for Excel's Power Query and Microsoft's JDBC driver. With SystemTables = true, tools that read SQL Server's own tables, such as DBeaver, can browse the catalog, each caller seeing only what is theirs.
+      ChalkQL.Tds $(Version) is the first release of the SQL Server-compatible endpoint, which lets Excel and Java connect: Excel with its own SQL Server connector, Java with Microsoft's JDBC driver. It is read-only, and each caller sees what your access policy gives them. With SystemTables = true, tools that read SQL Server's own tables, such as DBeaver, can browse the catalog, and each caller finds only the tables and columns that are theirs.
 
       Requires exactly ChalkQL $(Version).
 
