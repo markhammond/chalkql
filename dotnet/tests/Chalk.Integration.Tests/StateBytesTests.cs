@@ -45,6 +45,11 @@ public sealed class StateBytesTests(SharedSidecar sidecar, ITestOutputHelper out
             [0]
         },
         {
+            "an as-of join to groups, its right rows kept by value",
+            "SELECT o.id, q.px FROM orders o LEFT ASOF JOIN (SELECT customer, ts, MAX(px) AS px FROM quotes GROUP BY customer, ts) q MATCH_CONDITION q.ts <= o.ts ON q.customer = o.customer",
+            [0]
+        },
+        {
             "a semi join",
             "SELECT c.id, c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer = c.id AND o.amount > 500)",
             [0]

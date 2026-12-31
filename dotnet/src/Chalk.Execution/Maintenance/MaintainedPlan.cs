@@ -38,6 +38,9 @@ internal sealed class MaintainedPlan : IAsyncDisposable
     private Tree? _tree;
     private bool _restart = true;
 
+    /// <summary>How many runs the trees before this one began.</summary>
+    private int _runs;
+
     // Whether the states held, after the last update, a quarter of the rows they have room for or fewer.
     private bool _sparse;
 
@@ -164,10 +167,11 @@ internal sealed class MaintainedPlan : IAsyncDisposable
         {
             return await AttemptAsync(parameters, now, whole, arena, stats, relations, ct).ConfigureAwait(false);
         }
-        catch (TopNRefillException)
+        catch (StartAgainException)
         {
-            // A bounded LIMIT ran short of rows it no longer holds (D360). The failed attempt discarded
-            // every state, so this one computes from nothing, as a restart does.
+            // A bounded LIMIT ran short of rows it no longer holds (D360), or a table was replaced that the
+            // clock lets rows in from. The failed attempt discarded every state, so this one computes from
+            // nothing, as a restart does.
             return await AttemptAsync(parameters, now, whole, arena, stats, relations, ct).ConfigureAwait(false);
         }
     }
@@ -189,7 +193,7 @@ internal sealed class MaintainedPlan : IAsyncDisposable
         {
             return await UpdateOnceAsync(parameters, now, whole, arena, stats, relations, ct).ConfigureAwait(false);
         }
-        catch (ExecutionException wrapped) when (wrapped.InnerException is MaintainedKeyException or TopNRefillException)
+        catch (ExecutionException wrapped) when (wrapped.InnerException is MaintainedKeyException or StartAgainException)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(wrapped.InnerException);
             throw;
@@ -316,6 +320,7 @@ internal sealed class MaintainedPlan : IAsyncDisposable
             {
                 // The operators may hold half an update: the next starts from nothing, on a fresh tree.
                 _restart = true;
+                _runs = tree.Context.Generation;
                 _tree = null;
                 foreach (var state in _states)
                 {
@@ -351,7 +356,10 @@ internal sealed class MaintainedPlan : IAsyncDisposable
 
     private Tree Build()
     {
+        // The nodes' expressions are compiled once for every tree, and keep a value they read once for the
+        // run they read it in, so a tree counts its runs on from the last tree's.
         var context = _compiled.NewContext();
+        context.CountRunsFrom(_runs);
         IBatchOperator root;
         OutputMaterialiser output;
         using (new ScratchScope(context))

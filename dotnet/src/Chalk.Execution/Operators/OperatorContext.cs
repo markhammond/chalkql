@@ -80,6 +80,12 @@ internal sealed class OperatorContext
     public int Generation { get; private set; }
 
     /// <summary>
+    /// Counts this tree's runs on from <paramref name="generation"/>, the last of a tree before it that its
+    /// expressions were part of too: a run of either has a number of its own.
+    /// </summary>
+    public void CountRunsFrom(int generation) => Generation = generation;
+
+    /// <summary>
     /// How many times a standing view's rebindable parameters have moved (design 77 §5): read with
     /// <see cref="Now"/> by a maintained node that holds what it last gave, to tell whether a value it
     /// reads has moved since. Zero for every execution that is not a maintained update.

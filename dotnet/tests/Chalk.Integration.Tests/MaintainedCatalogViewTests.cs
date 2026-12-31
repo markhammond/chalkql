@@ -36,7 +36,27 @@ public sealed class MaintainedCatalogViewTests(SharedSidecar sidecar)
         "SELECT v.id AS k, v.firm AS v, v.fee AS w FROM other.visits v WHERE v.firm IN (SELECT company FROM db.teams) ORDER BY v.fee DESC, v.id LIMIT 3",
         "WITH t AS (SELECT id, company, label FROM db.teams) SELECT a.id * 100 + b.id AS k, b.label AS v, f.city AS w FROM t a JOIN t b ON a.id <= b.id JOIN other.firms f ON f.name = b.company",
         "SELECT t.id AS k, t.label AS v, (SELECT MIN(fee) FROM other.visits) AS w FROM db.teams t WHERE t.id < (SELECT COUNT(*) FROM other.firms)",
+
+        // The closest visit to a member of the firm, under each comparison: a visit's number is its key.
+        $"SELECT m.id AS k, v.id AS v, v.fee AS w FROM {Members} ASOF JOIN other.visits v MATCH_CONDITION v.id <= m.at ON v.firm = m.company",
+        $"SELECT m.id AS k, v.id AS v, v.fee AS w FROM {Members} LEFT ASOF JOIN other.visits v MATCH_CONDITION v.id < m.at ON v.firm = m.company",
+        $"SELECT m.id AS k, v.id AS v, v.fee AS w FROM {Members} LEFT ASOF JOIN other.visits v MATCH_CONDITION v.id >= m.at ON v.firm = m.company",
+        $"SELECT m.id AS k, v.id AS v, v.fee AS w FROM {Members} ASOF JOIN other.visits v MATCH_CONDITION v.id > m.at ON v.firm = m.company",
+
+        // Under the right side's own policy: rows the caller never sees, and a column shown by its first letter.
+        "SELECT v.id AS k, s.id AS v, s.label AS w FROM other.visits v LEFT ASOF JOIN db.staff s MATCH_CONDITION s.id <= v.id ON s.company = v.firm",
+        "SELECT v.id AS k, m.id AS v, m.note AS w FROM other.visits v ASOF JOIN db.members m MATCH_CONDITION m.id < v.id ON m.company = v.firm",
+
+        // To groups, to a join, to one key's rows alone, by a wider number than the key is, and twice over.
+        "SELECT t.id AS k, g.member AS v, g.fee AS w FROM db.teams t LEFT ASOF JOIN (SELECT firm, member, SUM(fee) AS fee FROM other.visits GROUP BY firm, member) g MATCH_CONDITION g.member <= t.id ON g.firm = t.company",
+        $"SELECT m.id AS k, j.id AS v, j.city AS w FROM {Members} LEFT ASOF JOIN (SELECT v.id, v.firm, f.city FROM other.visits v JOIN other.firms f ON f.name = v.firm) j MATCH_CONDITION j.id <= m.at ON j.firm = m.company",
+        "SELECT v.id AS k, s.id AS v, s.label AS w FROM other.visits v LEFT ASOF JOIN db.staff s MATCH_CONDITION s.id <= v.member ON s.company = 'acme'",
+        "SELECT s.id AS k, v.id AS v, v.fee AS w FROM (SELECT id, company, CAST(id AS BIGINT) * 3 AS at FROM db.staff) s LEFT ASOF JOIN other.visits v MATCH_CONDITION v.id <= s.at ON v.firm = s.company",
+        "SELECT t.id AS k, v.fee AS v, m.id AS w FROM db.teams t LEFT ASOF JOIN other.visits v MATCH_CONDITION v.id >= t.id ON v.firm = t.company LEFT ASOF JOIN db.members m MATCH_CONDITION m.id <= t.id ON m.company = t.company",
     ];
+
+    /// <summary>The members, each with a number further along the visits' than its own.</summary>
+    private const string Members = "(SELECT id, company, id * 3 AS at FROM db.members) m";
 
     /// <summary>Statements of which one catalog's part decides that nothing of another's is needed.</summary>
     private static readonly string[] Settled =
@@ -268,6 +288,7 @@ public sealed class MaintainedCatalogViewTests(SharedSidecar sidecar)
     [InlineData("SELECT m.id AS k, m.note AS v, f.city AS w FROM db.members m JOIN other.firms f ON f.name = m.company ORDER BY m.id LIMIT 0")]
     [InlineData("SELECT m.id AS k, m.note AS v, 0 AS w FROM db.members m LEFT JOIN other.firms f ON f.name = m.company")]
     [InlineData("SELECT m.id AS k, m.note AS v, 0 AS w FROM db.members m WHERE m.id < 0 AND EXISTS (SELECT 1 FROM other.firms f)")]
+    [InlineData("SELECT m.id AS k, m.note AS v, 0 AS w FROM db.members m LEFT ASOF JOIN other.visits v MATCH_CONDITION v.id <= m.id ON v.firm = m.company")]
     public async Task What_a_view_needs_none_of_is_asked_as_when_it_is_computed(string sql)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
@@ -296,6 +317,8 @@ public sealed class MaintainedCatalogViewTests(SharedSidecar sidecar)
     [InlineData("SELECT b.id AS k, COUNT(a.id) AS v, MIN(a.name) AS w FROM b.items b LEFT JOIN a.items a ON a.of = b.id GROUP BY b.id")]
     [InlineData("SELECT a.id AS k, a.name AS v, 0 AS w FROM a.items a WHERE a.of NOT IN (SELECT b.of FROM b.items b) UNION ALL SELECT b.id + 100, b.name, 1 FROM b.items b")]
     [InlineData("SELECT a.id AS k, a.name AS v, a.of AS w FROM a.items a WHERE EXISTS (SELECT 1 FROM b.items b WHERE b.of = a.id) ORDER BY a.of, a.id LIMIT 3")]
+    [InlineData("SELECT a.id AS k, b.id AS v, b.name AS w FROM a.items a LEFT ASOF JOIN b.items b MATCH_CONDITION b.id <= a.of ON TRUE")]
+    [InlineData("SELECT a.id AS k, b.id AS v, b.name AS w FROM a.items a ASOF JOIN b.items b MATCH_CONDITION b.id > a.id ON b.of = a.of")]
     public async Task Tables_in_the_process_are_followed_in_each_catalog(string sql)
     {
         Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
@@ -399,9 +422,9 @@ public sealed class MaintainedCatalogViewTests(SharedSidecar sidecar)
     /// <summary>What can't be kept up to date is refused by name when the view is made, as over one catalog.</summary>
     [Theory]
     [InlineData(
-        "SELECT m.id AS k, f.rank AS v, 0 AS w FROM db.members m ASOF JOIN other.firms f MATCH_CONDITION m.id >= f.rank ON f.name = m.company",
+        "SELECT m.id AS k, v.fee AS v, 0 AS w FROM db.members m ASOF JOIN other.visits v MATCH_CONDITION v.fee <= m.id ON v.firm = m.company",
         ViewPlanSwap.AtNextUpdate,
-        "an as-of join whose right input is not a table read through filters and projections is not maintained")]
+        "Declare a unique key within 'firm' and 'fee' on the table it reads")]
     [InlineData(
         "SELECT m.id AS k, f.city AS v, 0 AS w FROM db.members m FULL JOIN other.firms f ON f.name = m.company WHERE m.id IS NOT NULL OR f.rank < 0",
         ViewPlanSwap.AtNextUpdate,
