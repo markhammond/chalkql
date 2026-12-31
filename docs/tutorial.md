@@ -1745,9 +1745,9 @@ aggregates before the IR ever sees it.
     ORDER BY supplier_id
 
 plan as Finance:
-    Plan ir_version=1 digest=36a85ee63aa85e92 context_id=tutorial-15 catalog_epoch=1
-      Sort [$0 ASC NULLS LAST] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?] collations=[($0 ASC NULLS LAST)]
-        HashAggregate keys=[6] measures=[SUM($1) FILTER ISTRUE($2)->I32?, SUM($1) FILTER ISTRUE($3)->I32?, SUM($1) FILTER ISTRUE($4)->I32?] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?]
+    Plan ir_version=1 digest=52707e17999a693a context_id=tutorial-15 catalog_epoch=1
+      Sort [$0 ASC NULLS LAST] rows=5.992 out=[supplier_id:STRING, ams_qty:I64?, sfo_qty:I64?, sin_qty:I64?] collations=[($0 ASC NULLS LAST)]
+        HashAggregate keys=[6] measures=[SUM($1) FILTER ISTRUE($2)->I64?, SUM($1) FILTER ISTRUE($3)->I64?, SUM($1) FILTER ISTRUE($4)->I64?] rows=5.992 out=[supplier_id:STRING, ams_qty:I64?, sfo_qty:I64?, sin_qty:I64?]
           HashJoin Inner left_keys=[0] right_keys=[0] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL, product_id0:I32, supplier_id:STRING]
             Project [$1, $2, EQ($0, 'AMS'), EQ($0, 'SFO'), EQ($0, 'SIN')] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL]
               Read shop.main.inventory_positions projection=[0,1,3] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=36 out=[warehouse_id:STRING, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
