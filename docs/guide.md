@@ -4424,8 +4424,9 @@ left rows and its right rows by key, an aggregate its groups — so an update re
   finds the rest, and each key's last row once a row is appended under the key.
 - **Ties** break as the executor breaks them: an as-of join's right rows keep their places in their
   in-process table, and an as-of seek's ties are the seek's own.
-- **As-of joins to a database, another catalog, a join or groups.** Such a right input has no order
-  that lasts from one update to the next, so nothing could decide between two of its rows with one key
+- **As-of joins to a database, another catalog, a join or groups,** and to an in-process table of which
+  the clock, or a parameter the view binds again, decides which rows are in, as `WHERE due <= @now`
+  does. Such a right input has no order that lasts from one update to the next, so nothing could decide between two of its rows with one key
   and time. The join is maintained where there can be no two: where a unique key of the right input is
   within the join's keys and its time. For `ASOF JOIN rates r MATCH_CONDITION r.ts <= f.ts ON
   r.symbol = f.symbol`, that is a unique key on `(symbol, ts)`, or on either alone. A database's own
@@ -4526,7 +4527,8 @@ left rows and its right rows by key, an aggregate its groups — so an update re
   - full joins;
   - `DISTINCT`, ordered, holistic and host aggregates;
   - an as-of join whose right input may hold two rows with one key and time, unless it is an in-process
-    table read, or a lookup of one key in the table's order, through filters and projections;
+    table read, or a lookup of one key in the table's order, through filters and projections that read
+    neither the clock nor a parameter the view binds again;
   - an as-of seek whose key has one type in its table and another on its left;
   - the clock in a join's condition;
   - a source outside the engine's epochs, unless `DatabaseReads = WhenRefreshed`; with it, `PlanSwap =

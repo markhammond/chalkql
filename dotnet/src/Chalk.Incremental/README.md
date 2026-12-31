@@ -152,7 +152,8 @@ await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKe
   table's, so its state does not grow with the table's history; it keeps each key's last row too,
   so a row at the clock needs no seek.
 - An as-of join to a database's table, another catalog's, a join or groups is maintained where a unique
-  key of the right input is within the join's keys and its time, so that no two of its rows can tie.
+  key of the right input is within the join's keys and its time, so that no two of its rows can tie. So
+  is one to an in-process table of which the clock, or a rebindable parameter, decides which rows are in.
 - A `DOUBLE` or `REAL` sum is kept exactly and rounded once, so it never drifts; a recompute adds in
   input order, so the two may differ in the last bits.
 - What the statement keeps counts in `StateBytes`, against `StateBudget`.
@@ -166,7 +167,8 @@ await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKe
   - full joins;
   - `DISTINCT`, ordered, holistic and host aggregates;
   - an as-of join whose right input may hold two rows with one key and time, unless it is an in-process
-    table read, or a lookup of one key in the table's order, through filters and projections;
+    table read, or a lookup of one key in the table's order, through filters and projections that read
+    neither the clock nor a rebindable parameter;
   - an as-of seek whose key has one type in its table and another on its left;
   - the clock in a join's condition;
   - a source outside the engine's epochs, unless the view sets `DatabaseReads`; with it,

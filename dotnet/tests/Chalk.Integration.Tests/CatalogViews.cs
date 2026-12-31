@@ -8,9 +8,14 @@ internal static class CatalogViews
 {
     public static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public static ViewOptions<int, Pair> Options(ViewMaintenance maintenance, ViewPlanSwap swap = ViewPlanSwap.AtNextUpdate) => new()
+    public static ViewOptions<int, Pair> Options(
+        ViewMaintenance maintenance,
+        ViewPlanSwap swap = ViewPlanSwap.AtNextUpdate,
+        IReadOnlyDictionary<string, object?>? rebindable = null) => new()
     {
         Key = ["k"],
+        Parameters = rebindable,
+        Rebindable = rebindable is null ? null : [.. rebindable.Keys.Select(name => new RebindableParameter(name))],
         LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows,
         DatabaseReads = ViewDatabaseReads.WhenRefreshed,
         Maintenance = maintenance,

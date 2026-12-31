@@ -1578,35 +1578,31 @@ internal sealed class MaintainedCompiler
 
         // A table's rows keep their places, which decide between two of one key and time. Anything else, a
         // database's table or another catalog's among them, has no order that lasts from one update to the
-        // next, so it is kept by value, and only where no two rows can tie (design 100 §15).
+        // next, so it is kept by value, and only where no two rows can tie (design 100 §15). So is a table
+        // of which the clock, or a parameter the view binds again, decides which rows are in: they come and
+        // go out of their order in the table (F607).
         var rightRead = TableUnder(join.Right);
-        var tieless = RightCannotTie(join);
-        if (rightRead is null && !tieless)
+        var moves = rightRead is not null && ReadsClock(join.Right);
+        var ordered = rightRead is not { KindCase: Rel.KindOneofCase.IndexLookup } || InTableOrder(join, rightRead.IndexLookup);
+        if ((rightRead is null || moves || !ordered) && !RightCannotTie(join))
         {
-            throw new NotMaintainedException(MayTie(join));
+            throw new NotMaintainedException(
+                rightRead is null ? MayTie(join)
+                : moves ? MayTieAsItMoves(join)
+                : "an as-of join over an index lookup that may hand over rows of one key and time out of their order "
+                    + "in the table is not maintained: its ties would break by an order the view cannot keep. A lookup "
+                    + "of one key, read forwards through an ordered index the table builds, whose later columns are the "
+                    + "join's keys or its time, is maintained; or key the join on both sides.");
         }
 
         var leftTypes = Types(join.Left.RowType);
         var rightTypes = Types(join.Right.RowType);
         var leftFactory = Node(Rewrite(join.Left, path), path);
-        var rightRewritten = Rewrite(join.Right, path);
-        if (rightRead is { KindCase: Rel.KindOneofCase.IndexLookup } && !tieless && !InTableOrder(join, rightRead.IndexLookup))
-        {
-            throw new NotMaintainedException(
-                "an as-of join over an index lookup that may hand over rows of one key and time out of their order "
-                + "in the table is not maintained: its ties would break by an order the view cannot keep. A lookup "
-                + "of one key, read forwards through an ordered index the table builds, whose later columns are the "
-                + "join's keys or its time, is maintained; or key the join on both sides.");
-        }
-
-        var rightFactory = Node(rightRewritten, path);
+        var rightFactory = Node(Rewrite(join.Right, path), path);
         ReadState? placed = null;
-        if (rightRead is not null
-            && !(tieless && (ReadsClock(join.Right)
-                || (rightRead.KindCase == Rel.KindOneofCase.IndexLookup && !InTableOrder(join, rightRead.IndexLookup)))))
+        if (rightRead is not null && !moves && ordered)
         {
-            // Its right rows are placed by their order in the table, so a replacement is read whole. One the
-            // clock moves in and out of the input has no place, nor has one looked up in another order.
+            // Its right rows are placed by their order in the table, so a replacement is read whole.
             placed = _reads[rightRead];
             placed.WholeOnRewrite = true;
         }
@@ -1770,19 +1766,30 @@ internal sealed class MaintainedCompiler
         };
     }
 
-    private static string MayTie(AsOfJoin join)
+    private static string MayTie(AsOfJoin join) =>
+        "an as-of join over a database's table, another catalog's, or anything but an in-process table read "
+        + "through filters and projections is maintained only where no two of its right rows can tie: the view "
+        + $"cannot keep an order that decides between them. {KeyFor(join)}";
+
+    private static string MayTieAsItMoves(AsOfJoin join) =>
+        "an as-of join is maintained where the clock, or a parameter the view binds again, changes what its right "
+        + "input holds, only where no two of its right rows can tie: they come and go out of their order in the "
+        + $"table, which is what decides between them. {KeyFor(join)}";
+
+    /// <summary>What keeps an as-of join's right rows from tying: the unique key to declare, or the columns to group by.</summary>
+    private static string KeyFor(AsOfJoin join)
     {
         var names = join.RightKeys.Append(join.RightTime).Distinct().Select(k => Named(join.Right, (int)k)).ToArray();
+        if (names.Any(name => name.StartsWith('$')))
+        {
+            return "Group the right input by its keys and its time: one of them is computed, which no unique key of the "
+                + "table it reads holds for.";
+        }
+
         var quoted = names.Select(name => $"'{name}'").ToArray();
         var (them, listed) = quoted.Length == 1 ? ("it", quoted[0]) : ("them", $"{string.Join(", ", quoted[..^1])} and {quoted[^1]}");
-        return "an as-of join over a database's table, another catalog's, or anything but an in-process table read "
-            + "through filters and projections is maintained only where no two of its right rows can tie: the view "
-            + "cannot keep an order that decides between them. "
-            + (names.Any(name => name.StartsWith('$'))
-                ? "Group the right input by its keys and its time: one of them is computed, which no unique key of the "
-                    + "table it reads holds for."
-                : $"Declare a unique key within {listed} on the table it reads, a column the join holds equal to a "
-                    + $"constant included, or group the right input by {them}. A column computed on the way does not count.");
+        return $"Declare a unique key within {listed} on the table it reads, a column the join holds equal to a constant "
+            + $"included, or group the right input by {them}. A column computed on the way does not count.";
     }
 
     /// <summary>A field's name, or that of the column it is a cast of where the planner added it.</summary>

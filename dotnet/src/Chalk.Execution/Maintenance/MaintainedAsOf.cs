@@ -16,18 +16,20 @@ namespace Chalk.Execution.Maintenance;
 /// <remarks>
 /// <para>
 /// <b>By place.</b> The right input is a table read, or a lookup of one key whose ties are the table's
-/// (§19), through filters and projections only, so its changes are rows appended, in the table's order,
-/// or, after the table was rewritten, every row afresh: an append re-matches the left rows of the keys it
-/// reached, and a rewrite places every right row again and re-matches every left row. Ties break as the
-/// executor's as-of join breaks them: the first of the closest rows in the right input's order.
+/// (§19), through filters and projections that read no clock, so its changes are rows appended, in the
+/// table's order, or, after the table was rewritten, every row afresh: an append re-matches the left
+/// rows of the keys it reached, and a rewrite places every right row again and re-matches every left
+/// row. Ties break as the executor's as-of join breaks them: the first of the closest rows in the right
+/// input's order.
 /// </para>
 /// <para>
 /// <b>By value</b> (design 100 §15). The right input is anything else in which no two rows share the
-/// join's keys and a time: a database's table, another catalog's, a join or an aggregate, which has no
-/// order to break a tie by and needs none. Its changes are rows in and rows out, added up: a row that
-/// leaves is found by its time and taken out of its key's run, one that arrives is put in, and the left
-/// rows of the keys reached are matched again. Where the data breaks the unique key it declares, the
-/// first of the tied rows by their values is the match, whatever order they came in.
+/// join's keys and a time: a database's table, another catalog's, a join, an aggregate, or a table
+/// whose rows the clock moves in and out. It has no order to break a tie by and needs none. Its changes
+/// are rows in and rows out, added up: a row that leaves is found by its time and taken out of its
+/// key's run, one that arrives is put in, and the left rows of the keys reached are matched again.
+/// Where the data breaks the unique key it declares, the first of the tied rows by their values is the
+/// match, whatever order they came in.
 /// </para>
 /// <para>
 /// Either way a left row's output changes only when its match's values do. An as-of seek, which breaks

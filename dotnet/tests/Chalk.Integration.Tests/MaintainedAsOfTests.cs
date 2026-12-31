@@ -23,7 +23,7 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
 {
     private sealed record Ask(int Id, string? Symbol, double? At);
 
-    private sealed record Quote(int Id, string? Symbol, double? At, DateTime Seen, int Px);
+    private sealed record Quote(int Id, string? Symbol, double? At, DateTime Seen, DateTime Due, int Px);
 
     private sealed record Venue(string Symbol, string Name);
 
@@ -34,10 +34,15 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
         "(SELECT symbol, at, px FROM quotes WHERE seen > CAST(@now AS TIMESTAMP(9)) - INTERVAL '4' SECOND)",
         "(SELECT q.symbol, q.at, q.px FROM quotes q JOIN venues v ON v.symbol = q.symbol AND v.name = 'open')",
         "(SELECT symbol, at, MAX(px) AS px FROM quotes GROUP BY symbol, at)",
+        "(SELECT symbol, at, px FROM quotes WHERE due <= CAST(@now AS TIMESTAMP(9)))",
+        "(SELECT symbol, at, px FROM quotes WHERE px > CAST(@floor AS INTEGER))",
     ];
 
     /// <summary>The one that groups the quotes, of which several may then have one symbol and time.</summary>
     private const int Grouped = 2;
+
+    /// <summary>The one a parameter the view binds again decides the rows of.</summary>
+    private const int Rebound = 4;
 
     public static TheoryData<int, string, string> Joins
     {
@@ -61,8 +66,9 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
 
     /// <summary>
     /// Sixty updates, each after changes to either side or both: quotes put in, taken out, and given
-    /// another symbol, time or price, several of one symbol among them. A symbol or a time may be NULL,
-    /// and a time NaN or either zero. After each the view's rows are the statement's.
+    /// another symbol, time or price, several of one symbol among them, or the whole table replaced; and
+    /// the clock moved, or a parameter bound again. A symbol or a time may be NULL, and a time NaN or
+    /// either zero. After each the view's rows are the statement's.
     /// </summary>
     [Theory]
     [MemberData(nameof(Joins))]
@@ -101,8 +107,10 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
         await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(now, TimeSpan.Zero)), Ct);
         var prepared = await engine.PrepareAsync(
             $"SELECT a.id, q.at, q.px FROM asks a {join} ASOF JOIN {Rights[right]} q MATCH_CONDITION q.at {match} a.at ON q.symbol = a.symbol", ct: Ct);
-        var clock = right == 0 ? 0 : -1;
-        await using var maintained = await prepared.MaintainAsync(Values(), clock, [0], Ct);
+        var clock = right is 0 or 3 ? 0 : -1;
+        var floor = 20;
+        await using var maintained = await prepared.MaintainAsync(
+            Values(), clock, [0], Ct, context: null, rebindableParameters: right == Rebound ? [0] : null);
         Assert.Null(Assert.Single(maintained.States.OfType<AsOfState>()).RightRead);
 
         var held = new Dictionary<string, string>();
@@ -113,6 +121,8 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
             {
                 await ChangeAsync();
             }
+
+            floor = random.Next(3) == 0 ? random.Next(60) : floor;
 
             var update = await maintained.UpdateAsync(
                 Values(), new DateTimeOffset(now, TimeSpan.Zero), engine.Version, whole: false, Ct);
@@ -138,14 +148,14 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
 
         Assert.InRange(moved, 20, 60);
 
-        object?[] Values() => clock < 0 ? [] : [DateTime.SpecifyKind(now, DateTimeKind.Unspecified)];
+        object?[] Values() => right == Rebound ? [floor] : clock < 0 ? [] : [DateTime.SpecifyKind(now, DateTimeKind.Unspecified)];
 
         Ask NewAsk(int id) => new(id, symbols[random.Next(symbols.Length)], times[random.Next(times.Length)]);
 
         // A quote whose symbol and time no other has, the zeros being one time, but where they are grouped.
         Quote? NewQuote(int id)
         {
-            var quote = new Quote(id, symbols[random.Next(symbols.Length)], times[random.Next(times.Length)], now, random.Next(100));
+            var quote = new Quote(id, symbols[random.Next(symbols.Length)], times[random.Next(times.Length)], now, now.AddSeconds(random.Next(6)), random.Next(100));
             return right != Grouped && quotes.Values.Any(q => q.Id != id && q.Symbol == quote.Symbol && (q.At == quote.At || (q.At is double.NaN && quote.At is double.NaN)))
                 ? null
                 : quote;
@@ -175,10 +185,19 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
             asked.ForEach(a => asks[a.Id] = a);
             var flipped = random.Next(4) == 0 ? new Venue("a", venues["a"].Name == "open" ? "shut" : "open") : null;
             now = now.AddSeconds(random.Next(3));
+            var replaced = random.Next(5) == 0;
             await engine.RefreshAsync(
                 r =>
                 {
                     r.AdvanceClock(new DateTimeOffset(now, TimeSpan.Zero));
+                    if (replaced)
+                    {
+                        // Every row another object, in another order.
+                        r.Replace(desk, "quotes", (IReadOnlyList<Quote>)[.. quotes.Values.OrderBy(_ => random.Next()).Select(q => q with { })]);
+                        gone.Clear();
+                        put.Clear();
+                    }
+
                     if (gone.Count > 0)
                     {
                         r.Delete(desk, "quotes", (IReadOnlyList<Quote>)gone);
@@ -201,6 +220,57 @@ public sealed class MaintainedAsOfTests(SharedSidecar sidecar)
                     }
                 },
                 Ct);
+        }
+    }
+
+    /// <summary>
+    /// Where the clock, or a parameter the view binds again, decides which rows of an in-process table are
+    /// the right side, they come and go out of their order in the table, which decides between two that
+    /// tie. So without a unique key within the join's keys and time the view is refused when it is made,
+    /// saying why, and with one it is kept. Before, such a view was accepted, and then failed when a row
+    /// left, kept the wrong one of two that tied, or lost its matches once the table was replaced.
+    /// </summary>
+    [Theory]
+    [InlineData("WHERE seen > CAST(@now AS TIMESTAMP(9)) - INTERVAL '4' SECOND", "q.symbol = a.symbol", "'symbol' and 'at'")]
+    [InlineData("WHERE due <= CAST(@now AS TIMESTAMP(9))", "q.symbol = a.symbol", "'symbol' and 'at'")]
+    [InlineData("WHERE due <= CAST(@now AS TIMESTAMP(9)) OR px > 5", "q.symbol = 'a'", "'at'")]
+    [InlineData("WHERE px > CAST(@floor AS INTEGER)", "q.symbol = a.symbol", "'symbol' and 'at'")]
+    [InlineData("WHERE px > 0", "q.symbol = CAST(@symbol AS VARCHAR)", "'at'")]
+    public async Task Where_right_rows_come_and_go_what_may_tie_is_refused(string where, string on, string within)
+    {
+        Assert.SkipWhen(!sidecar.Sidecar.IsAvailable, sidecar.SkipReason ?? string.Empty);
+        foreach (var keyed in new[] { false, true })
+        {
+            var desk = new PocoSourceBuilder("desk").NamingPolicy(PocoNamingPolicy.SnakeCase)
+                .AddTable("asks", (IReadOnlyList<Ask>)[new(1, "a", 3)], t => t.Keyed(a => a.Id))
+                .AddTable("quotes", (IReadOnlyList<Quote>)[new(1, "a", 2, Open, Open, 7), new(2, "a", 1, Open, Open, 8)], t =>
+                {
+                    t.Index(q => q.Symbol, q => q.At);
+                    if (keyed)
+                    {
+                        t.UniqueKey(q => q.Symbol, q => q.At);
+                    }
+                })
+                .Build();
+            await using var engine = await ChalkEngine.CreateAsync(
+                new() { Sources = [desk], Planner = sidecar.CreatePlanner(), Clock = "now" }, Ct);
+            await engine.RefreshAsync(r => r.AdvanceClock(new DateTimeOffset(Open, TimeSpan.Zero)), Ct);
+            var sql = $"SELECT a.id AS k, q.px AS v, 0 AS w FROM asks a ASOF JOIN (SELECT symbol, at, px FROM quotes {where}) q MATCH_CONDITION q.at <= a.at ON {on}";
+            var bound = new Dictionary<string, object?> { ["floor"] = 5, ["symbol"] = "a" }
+                .Where(p => sql.Contains($"@{p.Key}", StringComparison.Ordinal)).ToDictionary();
+            var options = Options(ViewMaintenance.Incremental, rebindable: bound.Count == 0 ? null : bound);
+            if (keyed)
+            {
+                await using var view = await engine.MaterializeAsync(sql, options, Ct);
+                Assert.Equal(["1|7|0"], Held(view));
+                continue;
+            }
+
+            var refused = await Assert.ThrowsAsync<StandingViewException>(
+                async () => await engine.MaterializeAsync(sql, options, Ct));
+            Assert.Equal(ChalkErrorCodes.UnsupportedInView, refused.Code);
+            Assert.Contains("the clock, or a parameter the view binds again, changes what its right input holds", refused.Message);
+            Assert.Contains($"Declare a unique key within {within} on the table it reads", refused.Message);
         }
     }
 
