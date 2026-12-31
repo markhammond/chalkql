@@ -13,9 +13,13 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). An ADO.NET source sets no CommandTimeout unless SourceOptions.QueryTimeout is set, so the limit the connection string sets applies. It recognises a time limit the database or driver enforced by its code: a TimeoutException, PostgreSQL's SQLSTATE 57014, or AdoProviderTraits.IsTimeout, which a host sets for a driver whose timeouts carry neither, such as MySqlConnector. RemoteFetchRequest.Timeout is TimeSpan?, null leaving the command's timeout alone.
+      ChalkQL.Sources $(Version) accompanies ChalkQL $(Version). DuckDB is sent a decimal, a timestamp and a negative TimeSpan exactly; a decimal went as text, and could match other rows. SQLite compares a computed decimal with a parameter as a number, where it kept no rows, and a FULL JOIN of two SQLite tables keeps the rows found only on the right. PostgreSQL and DuckDB read a TIMESTAMP WITH TIME ZONE in UTC, whatever the session's zone. A table outside the default schema is queried under its own schema. A TIME or TIMESTAMP(3) filter over SQLite finds rows stored with another number of digits. Discovery refuses two tables whose names differ only by case, which it read as one: AddTable gives one of them another name.
 
-      The SQL ChalkQL $(Version) sends these sources computes a DECIMAL division in PostgreSQL exactly. Sent to MySQL, an integer SUM is cast back to its type, || is written CONCAT, a LIKE names no escape character, and a FULL JOIN runs in ChalkQL.
+      ORDER BY with LIMIT is sent to MySQL and SQL Server when the source's profile sets DefaultNullCollation to NullCollation.Low; every row was read before.
+
+      DecimalPushdown says how much DECIMAL arithmetic a database may do where its last digits differ: Strict, Aggregates (the default) or All. AdoProviderTraits gains ConfigureParameter, WholeDecimalsAsIntegers, Discover and ProfileForServer. A host that registers DuckDB through AdoSourceBuilder sets three parameter types itself; the guide has the code.
+
+      The conformance kit checks that a collation called binary keeps trailing spaces, so a profile that passed before may fail. A run that could not read its data reports INCOMPLETE.
 
       Requires exactly ChalkQL $(Version).
 

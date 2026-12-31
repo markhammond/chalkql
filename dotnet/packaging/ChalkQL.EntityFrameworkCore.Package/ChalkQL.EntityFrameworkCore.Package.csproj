@@ -13,7 +13,9 @@
     <PackageProjectUrl>https://github.com/markhammond/chalkql</PackageProjectUrl>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReleaseNotes>
-      ChalkQL.EntityFrameworkCore $(Version) accompanies ChalkQL $(Version), with no changes of its own.
+      ChalkQL.EntityFrameworkCore $(Version) accompanies ChalkQL $(Version). A plan set for one principal with SetChalkPreparedFor is refused to the next. It gave them the first one's rows. Each caller's own context now has its own plan, so a column that only some callers may read is no longer refused to all.
+
+      EF Core quotes every name, and a quoted name must now be spelled as the column is: a property Symbol that reads a column symbol needs HasColumnName("symbol").
 
       Requires exactly ChalkQL $(Version).
 

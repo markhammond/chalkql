@@ -509,7 +509,7 @@ along that customer's orders in date order.
     ORDER BY c.company_name, o.order_date
 
 plan:
-    Plan ir_version=1 digest=4b1af2a47ef9e8d0 context_id=tutorial-05 catalog_epoch=1
+    Plan ir_version=1 digest=34ba5b137ba021bc context_id=tutorial-05 catalog_epoch=1
       Project [$2, $1, $3, $4] rows=3.75 out=[customer:STRING, order_date:TIMESTAMP(9), order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         Sort [$2 ASC NULLS LAST, $1 ASC NULLS LAST] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($2 ASC NULLS LAST, $1 ASC NULLS LAST)]
           Window partition=[$0] order=[$1 ASC NULLS LAST] frame=RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW calls=[SUM($3)->DECIMAL(38,2)] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2), running_revenue:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -517,7 +517,7 @@ plan:
               HashAggregate keys=[1,2,3] measures=[SUM($5)->DECIMAL(38,2)] rows=3.75 out=[customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_value:DECIMAL(38,2)]
                 Project [$2, $3, $4, $5, $0, $1] rows=37.5 out=[order_id:I32, customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING, order_id0:I32, $f3:DECIMAL(38,2)]
                   HashJoin Inner left_keys=[0] right_keys=[0] rows=37.5 out=[order_id:I32, $f3:DECIMAL(38,2), order_id0:I32, customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING]
-                    Project [$0, MULTIPLY($1, CAST($2 AS DECIMAL(28,2)))] rows=150 out=[order_id:I32, $f3:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST)]
+                    Project [$0, MULTIPLY($1, CAST($2 AS DECIMAL(10,0)))] rows=150 out=[order_id:I32, $f3:DECIMAL(38,2)] collations=[($0 ASC NULLS LAST)]
                       Read shop.main.order_details projection=[0,2,3] rows=150 out=[order_id:I32, unit_price:DECIMAL(28,2), quantity:I32] collations=[($0 ASC NULLS LAST)]
                     Project [$0, $1, $2, $4] rows=15 out=[order_id:I32, customer_id:I32, order_date:TIMESTAMP(9), company_name:STRING]
                       HashJoin Inner left_keys=[1] right_keys=[0] rows=15 out=[order_id:I32, customer_id:I32, order_date:TIMESTAMP(9), customer_id0:I32, company_name:STRING]
@@ -659,7 +659,7 @@ cast.
     ORDER BY d.order_id, d.product_id
 
 plan:
-    Plan ir_version=1 digest=6dc2bcd72ef70e3f context_id=tutorial-06 catalog_epoch=1
+    Plan ir_version=1 digest=9692e2f58c72eb59 context_id=tutorial-06 catalog_epoch=1
       Project [$0, $1, $3, $2, $8, CAST(MULTIPLY(CAST($5 AS FP64), $8) AS DECIMAL(18,2))] rows=25000 out=[order_id:I32, product_id:I32, currency:STRING, quantity:I32, rate:FP64, usd:DECIMAL(18,2)] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
         RemoteQuery source=facts dialect=duckdb sql='SELECT "t4"."order_id", "t4"."product_id", "t4"."quantity", "t4"."currency", "t4"."order_date0", "t4"."EXPR$0", "usd_rates"."currency" AS "currency0", "usd_rates"."ts", "usd_rates"."rate" FROM (SELECT "t3"."order_id", "t3"."product_id", "t3"."quantity", "t1"."currency", "t1"."order_date0", "t3"."EXPR$0" FROM (SELECT "order_id", "currency", CAST("order_date" AS DATE) AS "order_date0" FROM (SELECT "order_id", "order_date", "currency" FROM "orders") AS "t" WHERE "order_id" <= 8) AS "t1" INNER JOIN (SELECT "order_id", "product_id", "quantity", CAST("unit_price" AS DECIMAL(28, 2)) * "quantity" * (1 - CAST("discount" AS DECIMAL(28, 2))) AS "EXPR$0" FROM "order_details" WHERE "order_id" <= 8) AS "t3" ON "t1"."order_id" = "t3"."order_id") AS "t4" INNER JOIN "usd_rates" ON "t4"."currency" = "usd_rates"."currency" AND "t4"."order_date0" = "usd_rates"."ts" ORDER BY "t4"."order_id", "t4"."product_id"' pushed_plan=yes rows=25000 out=[order_id:I32, product_id:I32, quantity:I32, currency:STRING, order_date0:DATE, EXPR$0:DECIMAL(38,4), currency0:STRING, ts:DATE, rate:FP64] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
 
@@ -1679,7 +1679,7 @@ of the search worth watching.
 
     patience 3, interval 5: Converged after 180 rule matches, cost ratio 0.8725, a plan the full search improved on
 
-    patience 3, interval 20: Converged after 189 rule matches, cost ratio 0.9786, the plan the full search found
+    patience 3, interval 20: Converged after 190 rule matches, cost ratio 0.9786, the plan the full search found
 
     Sampling sooner stops sooner and settles for the plan it had. The count
     is where an interval comes from: measure the statement once, then pick
@@ -1745,9 +1745,9 @@ aggregates before the IR ever sees it.
     ORDER BY supplier_id
 
 plan as Finance:
-    Plan ir_version=1 digest=36a85ee63aa85e92 context_id=tutorial-15 catalog_epoch=1
-      Sort [$0 ASC NULLS LAST] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?] collations=[($0 ASC NULLS LAST)]
-        HashAggregate keys=[6] measures=[SUM($1) FILTER ISTRUE($2)->I32?, SUM($1) FILTER ISTRUE($3)->I32?, SUM($1) FILTER ISTRUE($4)->I32?] rows=5.992 out=[supplier_id:STRING, ams_qty:I32?, sfo_qty:I32?, sin_qty:I32?]
+    Plan ir_version=1 digest=52707e17999a693a context_id=tutorial-15 catalog_epoch=1
+      Sort [$0 ASC NULLS LAST] rows=5.992 out=[supplier_id:STRING, ams_qty:I64?, sfo_qty:I64?, sin_qty:I64?] collations=[($0 ASC NULLS LAST)]
+        HashAggregate keys=[6] measures=[SUM($1) FILTER ISTRUE($2)->I64?, SUM($1) FILTER ISTRUE($3)->I64?, SUM($1) FILTER ISTRUE($4)->I64?] rows=5.992 out=[supplier_id:STRING, ams_qty:I64?, sfo_qty:I64?, sin_qty:I64?]
           HashJoin Inner left_keys=[0] right_keys=[0] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL, product_id0:I32, supplier_id:STRING]
             Project [$1, $2, EQ($0, 'AMS'), EQ($0, 'SFO'), EQ($0, 'SIN')] rows=36 out=[product_id:I32, quantity:I32, $f3:BOOL, $f4:BOOL, $f5:BOOL]
               Read shop.main.inventory_positions projection=[0,1,3] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=36 out=[warehouse_id:STRING, product_id:I32, quantity:I32] collations=[($0 ASC NULLS LAST, $1 ASC NULLS LAST)]
@@ -2177,10 +2177,10 @@ The pivot clause is chapter 15's, character for character. What changed is under
     product and time, so the plan seeks that index for each movement
     instead of reading every price.
 plan as Finance:
-    Plan ir_version=1 digest=c59874fef84bf146 context_id=tutorial-17 catalog_epoch=1
+    Plan ir_version=1 digest=0b0b4f7e5261436d context_id=tutorial-17 catalog_epoch=1
       Sort [$0 ASC NULLS LAST] rows=2.4 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?] collations=[($0 ASC NULLS LAST)]
-        HashAggregate keys=[0] measures=[SUM($1) FILTER ISTRUE($2)->DECIMAL(38,2)?, SUM($1) FILTER ISTRUE($3)->DECIMAL(38,2)?, SUM($1) FILTER ISTRUE($4)->DECIMAL(38,2)?] rows=2.4 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?]
-          Project [$8, MULTIPLY(CAST($3 AS DECIMAL(28,2)), $6), EQ($1, 'AMS'), EQ($1, 'SFO'), EQ($1, 'SIN')] rows=24 out=[supplier_id:STRING, amount:DECIMAL(38,2), $f3:BOOL, $f4:BOOL, $f5:BOOL]
+        HashAggregate keys=[0] measures=[SUM($1) FILTER ISTRUE($2)->DECIMAL(38,2)?, SUM($5) FILTER ISTRUE($3)->DECIMAL(38,2)?, SUM($6) FILTER ISTRUE($4)->DECIMAL(38,2)?] rows=2.4 out=[supplier_id:STRING, ams_qty:DECIMAL(38,2)?, sfo_qty:DECIMAL(38,2)?, sin_qty:DECIMAL(38,2)?]
+          Project [$8, CASE WHEN EQ($1, 'AMS') THEN MULTIPLY(CAST($3 AS DECIMAL(10,0)), $6) ELSE NULL:DECIMAL(38,2)? END, EQ($1, 'AMS'), EQ($1, 'SFO'), EQ($1, 'SIN'), CASE WHEN EQ($1, 'SFO') THEN MULTIPLY(CAST($3 AS DECIMAL(10,0)), $6) ELSE NULL:DECIMAL(38,2)? END, CASE WHEN EQ($1, 'SIN') THEN MULTIPLY(CAST($3 AS DECIMAL(10,0)), $6) ELSE NULL:DECIMAL(38,2)? END] rows=24 out=[supplier_id:STRING, amount:DECIMAL(38,2)?, $f3:BOOL, $f4:BOOL, $f5:BOOL, $filtered5:DECIMAL(38,2)?, $filtered6:DECIMAL(38,2)?]
             HashJoin Inner left_keys=[2] right_keys=[0] rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32, ts0:TIMESTAMP(9), product_id0:I32, price:DECIMAL(28,2), product_id1:I32, supplier_id:STRING]
               AsOfLookupJoin Inner main.market_prices index=ix_market_prices_product_id_ts projection=[1,2,3] left_keys=[2] right_keys=[1] match=$0 >= $0 rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32, ts0:TIMESTAMP(9), product_id0:I32, price:DECIMAL(28,2)]
                 Read shop.main.inventory_movements projection=[1,2,3,5] descriptor=4e9764dcaed50b7231bc4dd055426317 entitled rows=24 out=[ts:TIMESTAMP(9), warehouse_id:STRING, product_id:I32, delta:I32]
