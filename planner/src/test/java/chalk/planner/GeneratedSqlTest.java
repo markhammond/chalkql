@@ -789,6 +789,64 @@ class GeneratedSqlTest {
   }
 
   /**
+   * MySQL and SQL Server have no {@code NULLS LAST}, and are sent another way to say it. A key that is
+   * never NULL needs none, there or in a database with neither, such as SQLite before 3.30.
+   */
+  @Test
+  void a_sort_puts_nulls_in_their_place_without_the_clause() {
+    DialectProfile mysql = withoutTheClause(mysqlProfile());
+    DialectProfile sqlServer = withoutTheClause(sqlServerProfile());
+    String nullable = "SELECT trade_count FROM db.bars ORDER BY trade_count";
+
+    assertThat(inDialect(mysql, nullable + " LIMIT 10"))
+        .contains("ORDER BY \"trade_count\" IS NULL, \"trade_count\" LIMIT 10");
+    assertThat(inDialect(mysql, nullable + " DESC"))
+        .contains("ORDER BY \"trade_count\" IS NULL DESC, \"trade_count\" DESC");
+    assertThat(inDialect(sqlServer, nullable + " LIMIT 10"))
+        .contains("SELECT TOP (10) \"trade_count\"")
+        .contains("ORDER BY CASE WHEN \"trade_count\" IS NULL THEN 1 ELSE 0 END, \"trade_count\"");
+    assertThat(inDialect(sqlServer, nullable + " DESC"))
+        .contains("ORDER BY CASE WHEN \"trade_count\" IS NULL THEN 0 ELSE 1 END, \"trade_count\" DESC");
+
+    for (DialectProfile profile :
+        List.of(mysql, sqlServer, withoutTheClause(TestCatalogs.sqliteProfile()))) {
+      assertThat(inDialect(profile, nullable + " NULLS FIRST")).endsWith("ORDER BY \"trade_count\"");
+      assertThat(inDialect(profile, nullable + " DESC NULLS LAST"))
+          .endsWith("ORDER BY \"trade_count\" DESC");
+      assertThat(inDialect(profile, "SELECT c_nationkey FROM db.customer ORDER BY c_nationkey"))
+          .endsWith("ORDER BY \"c_nationkey\"");
+      assertThat(inDialect(profile, "SELECT c_nationkey FROM db.customer ORDER BY c_nationkey DESC"))
+          .endsWith("ORDER BY \"c_nationkey\" DESC");
+    }
+    // The clause where it is to be had, though the column is never NULL: nothing else is known to read it.
+    assertThat(
+            inDialect(
+                TestCatalogs.sqliteProfile(),
+                "SELECT c_nationkey FROM db.customer ORDER BY c_nationkey"))
+        .contains("ORDER BY \"c_nationkey\" NULLS LAST");
+  }
+
+  /** Nothing is written without knowing where the database's own order puts NULL. */
+  @Test
+  void a_sort_stays_here_where_the_source_cannot_be_told_of_nulls() {
+    String nullable = "SELECT trade_count FROM db.bars ORDER BY trade_count";
+    DialectProfile unsaid =
+        withoutTheClause(mysqlProfile()).toBuilder().clearDefaultNullCollation().build();
+
+    assertThat(inDialect(unsaid, nullable)).doesNotContain("ORDER BY");
+    assertThat(inDialect(withoutTheClause(TestCatalogs.sqliteProfile()), nullable))
+        .doesNotContain("ORDER BY");
+  }
+
+  /** The profile of a database with no {@code NULLS FIRST}, which holds NULL the lowest value. */
+  private static DialectProfile withoutTheClause(DialectProfile profile) {
+    return profile.toBuilder()
+        .setSupportsNullOrderingClause(false)
+        .setDefaultNullCollation(chalk.ir.v1.NullCollation.NULL_COLLATION_LOW)
+        .build();
+  }
+
+  /**
    * An {@code ORDER BY} finds a new column before the table's own, so a key that a new column has the
    * name of, in any case, is written with its table. One that it does not is written as before.
    * Calcite writes a position instead for a dialect it knows to do so, which MySQL's is.

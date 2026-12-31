@@ -892,6 +892,16 @@ public final class SourceDialects {
   }
 
   /**
+   * Whether the dialect has its own way to put NULLs first or last where the database's default is
+   * the other, with no {@code NULLS FIRST} or {@code NULLS LAST}: {@code x IS NULL, x} for MySQL, and
+   * a {@code CASE} before the key for SQL Server.
+   */
+  public static boolean placesNulls(SqlDialect dialect, boolean first, boolean descending) {
+    SqlIdentifier key = new SqlIdentifier("x", SqlParserPos.ZERO);
+    return dialect.emulateNullDirection(key, first, descending) != null;
+  }
+
+  /**
    * The context every dialect is built from: the profile's own answers where it has one, and
    * Calcite's ANSI defaults where it does not. The type system is Chalk's, so a cast the converter
    * emits is spelled with the precision Chalk's IR carries rather than the dialect's default.

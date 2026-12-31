@@ -1422,8 +1422,9 @@ public final class PushdownGate {
     }
     for (RelFieldCollation field : collation.getFieldCollations()) {
       int index = field.getFieldIndex();
+      RelDataType type = null;
       if (index >= 0 && index < fieldTypes.size()) {
-        RelDataType type = fieldTypes.get(index);
+        type = fieldTypes.get(index);
         if (isCharacter(type) && !binaryCollation()) {
           return false;
         }
@@ -1431,7 +1432,7 @@ public final class PushdownGate {
           return false;
         }
       }
-      if (!nullPlacementHonoured(field)) {
+      if (!nullPlacementHonoured(field, type)) {
         return false;
       }
     }
@@ -1439,12 +1440,15 @@ public final class PushdownGate {
   }
 
   /**
-   * Either the source takes an explicit {@code NULLS FIRST}/{@code NULLS LAST}, or its own default
-   * already puts NULLs where the plan wants them. Anything else would reorder the NULL rows, which
-   * is a different answer for any query that can see them.
+   * Either the key is never NULL, or the source takes an explicit {@code NULLS FIRST}/{@code NULLS
+   * LAST}, or its own default already puts NULLs where the plan wants them, or its dialect has
+   * another way to say so: MySQL's {@code x IS NULL, x}. Anything else would reorder the NULL rows,
+   * which is a different answer for any query that can see them.
    */
-  private boolean nullPlacementHonoured(RelFieldCollation field) {
-    if (profile.getSupportsNullOrderingClause()) {
+  private boolean nullPlacementHonoured(
+      RelFieldCollation field,
+      @org.checkerframework.checker.nullness.qual.Nullable RelDataType type) {
+    if (profile.getSupportsNullOrderingClause() || (type != null && !type.isNullable())) {
       return true;
     }
     boolean ascending = !field.getDirection().isDescending();
@@ -1462,7 +1466,11 @@ public final class PushdownGate {
               ascending ? RelFieldCollation.NullDirection.LAST : RelFieldCollation.NullDirection.FIRST;
           default -> RelFieldCollation.NullDirection.UNSPECIFIED;
         };
-    return actual == wanted;
+    // Another way is written only where the default is not what is wanted, so it has to be known.
+    return actual == wanted
+        || (actual != RelFieldCollation.NullDirection.UNSPECIFIED
+            && SourceDialects.placesNulls(
+                dialect(), wanted == RelFieldCollation.NullDirection.FIRST, !ascending));
   }
 
   /**
@@ -1517,7 +1525,8 @@ public final class PushdownGate {
       return false;
     }
     for (RelFieldCollation key : call.getCollation().getFieldCollations()) {
-      if (!nullPlacementHonoured(key)) {
+      // A list's key is written with its NULLs' place whether or not it can be NULL.
+      if (!nullPlacementHonoured(key, null)) {
         return false;
       }
     }

@@ -1013,9 +1013,17 @@ public sealed class DialectProfileDescriptor
     /// <summary>The zone the source assumes for zone-less timestamps. Empty means UTC.</summary>
     public string TimeZone { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Where the source puts NULL in an <c>ORDER BY</c> that does not say: <see cref="NullCollation.Low"/> for
+    /// MySQL and SQL Server. Left <see cref="NullCollation.Unspecified"/> with no
+    /// <see cref="SupportsNullOrderingClause"/>, a sort by a column that may be NULL is not sent to the source.
+    /// </summary>
     public NullCollation DefaultNullCollation { get; init; } = NullCollation.Unspecified;
 
-    /// <summary>Whether <c>NULLS FIRST</c> / <c>NULLS LAST</c> is accepted in <c>ORDER BY</c>.</summary>
+    /// <summary>
+    /// Whether <c>NULLS FIRST</c> / <c>NULLS LAST</c> is accepted in <c>ORDER BY</c>. False for MySQL and SQL
+    /// Server, which are sent <c>x IS NULL, x</c> and a <c>CASE</c> in its place.
+    /// </summary>
     public bool SupportsNullOrderingClause { get; init; }
 
     /// <summary>

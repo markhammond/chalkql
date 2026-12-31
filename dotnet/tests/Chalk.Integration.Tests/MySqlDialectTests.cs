@@ -70,7 +70,8 @@ public sealed class MySqlDialectTests(SharedSidecar sidecar) : IClassFixture<Sha
 
     /// <summary>
     /// A set in a pattern of SQL Server's SQL is sent as the patterns it stands for, and an order that has
-    /// NULL lowest is MySQL's own, so it is sent as it is; ChalkQL's own order is not, and stays here.
+    /// NULL lowest is MySQL's own, so it is sent as it is. ChalkQL's own order is not, so it is sent with
+    /// a key before it that says where NULL goes.
     /// </summary>
     [Fact]
     public async Task MySql_is_sent_sql_servers_sets_and_orders()
@@ -84,8 +85,10 @@ public sealed class MySqlDialectTests(SharedSidecar sidecar) : IClassFixture<Sha
             StringComparison.Ordinal);
         Assert.EndsWith(
             "ORDER BY `s` DESC LIMIT 2", await SentAsync(MySql, "SELECT TOP 2 s FROM words ORDER BY s DESC", options), StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "ORDER BY", await SentAsync(MySql, "SELECT s FROM words ORDER BY s DESC LIMIT 2"), StringComparison.Ordinal);
+        Assert.EndsWith(
+            "ORDER BY `s` IS NULL DESC, `s` DESC LIMIT 2",
+            await SentAsync(MySql, "SELECT s FROM words ORDER BY s DESC LIMIT 2"),
+            StringComparison.Ordinal);
     }
 
     private static Ir.JoinType? JoinType(Rel rel) => rel.KindCase switch
