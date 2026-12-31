@@ -127,6 +127,9 @@ await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKe
   other change gives its old rows out and its new rows in. A replacement prepared off the refresh lock
   and committed later reaches the view the same way, and a compaction that takes out only rows no
   as-of join matches moves no match.
+- A database's table, under `DatabaseReads = ViewDatabaseReads.WhenRefreshed`, is read whole once a
+  refresh names it, and gives the rows by which that read differs from the one before. A view may be
+  over several catalogs: it asks again only the one a refresh names.
 - A plan the background made under `DeferPlanning()` is taken at the view's first update after a
   refresh, whether that refresh, `ChalkEngine.PlanAsync` or a refresh's `PlanNow()` run swapped it
   in, and maintained from the start; a plan the view cannot maintain is declined, as the one it
@@ -164,7 +167,8 @@ await using var view = await engine.MaterializeAsync(sql, new ViewOptions<CellKe
     order, through filters and projections;
   - an as-of seek whose key has one type in its table and another on its left;
   - the clock in a join's condition;
-  - a source outside the engine's epochs;
+  - a source outside the engine's epochs, unless the view sets `DatabaseReads`; with it, an as-of join
+    whose right input is a database's table or another catalog's, and `ViewPlanSwap.LowJitter`;
   - a `LIST`, composite or `BINARY` value in what an operator keeps;
   - the reference executor.
 

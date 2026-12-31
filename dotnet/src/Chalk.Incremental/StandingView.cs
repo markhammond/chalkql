@@ -1207,6 +1207,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
             // Until it is applied, this update leaves the view behind the statement (D343).
             var whole = _resync;
             _resync = true;
+            _reads?.Begin(stamp, _options.StateBudget - StateRowBytes() - maintained.StateBytes);
             MaintainedUpdate update;
             try
             {
@@ -1366,7 +1367,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
                 ChalkErrorCodes.MemoryBudgetExceeded,
                 $"The view would hold about {bytes} bytes at version {stamp.Version}"
                 + (_maintained is not null
-                    ? $", {kept} of them kept by its incremental maintenance,"
+                    ? $", {kept} of them kept by its incremental maintenance{(_reads?.BytesKept > 0 ? " and from its databases" : string.Empty)},"
                     : kept > 0 ? $", {kept} of them kept from its databases," : string.Empty)
                 + $" past its StateBudget of {_options.StateBudget}. It keeps the epoch it held; raise "
                 + "ViewOptions.StateBudget, or narrow the statement's result.");
@@ -1423,7 +1424,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
             }
         }
 
-        var bytes = _table.BytesWith(added) + (_maintained?.StateBytes ?? 0);
+        var bytes = _table.BytesWith(added) + (_reads?.BytesKept ?? 0) + (_maintained?.StateBytes ?? 0);
         if (bytes > _options.StateBudget)
         {
             throw new StandingViewException(
@@ -1453,6 +1454,7 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
             }
 
             _table.Compact();
+            _reads?.Commit();
             _epoch = stamp.Epoch;
             _version = stamp.Version;
         }
@@ -1472,7 +1474,8 @@ public sealed class StandingView<TKey, TRow> : IAsyncDisposable
                 key,
                 ct,
                 _options.Context,
-                _binding.RebindableIndexes(prepared)).ConfigureAwait(false);
+                _binding.RebindableIndexes(prepared),
+                _reads).ConfigureAwait(false);
         }
         catch (NotMaintainableException refusal)
         {

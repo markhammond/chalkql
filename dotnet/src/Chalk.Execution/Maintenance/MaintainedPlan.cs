@@ -97,6 +97,9 @@ internal sealed class MaintainedPlan : IAsyncDisposable
         return plan;
     }
 
+    /// <summary>The statement's plan, which this one was rewritten from.</summary>
+    internal Chalk.Ir.Plan Statement => _compiled.Plan;
+
     /// <summary>Bytes the operators and the result hold, against the view's state budget.</summary>
     public long StateBytes => _states.Sum(s => s.Bytes) + _result.Bytes;
 

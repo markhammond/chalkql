@@ -1152,7 +1152,7 @@ internal sealed class ReferenceExecutor
         var site = keeper is null ? null : new ReadSite(rel.Read, table.SourceId, [(table.SourceId, descriptor.Table.Name)]);
         if (keeper?.Replay(site!, NoValues) is { } kept)
         {
-            foreach (var batch in kept)
+            foreach (var batch in kept.Batches)
             {
                 ReferenceValues.ReadBatch(batch, types, rows);
             }

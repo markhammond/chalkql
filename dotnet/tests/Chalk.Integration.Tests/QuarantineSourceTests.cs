@@ -2,6 +2,7 @@ using Chalk.Arrow;
 using Chalk.Catalog;
 using Chalk.Client;
 using Chalk.Entitlements;
+using Chalk.Incremental;
 using Chalk.Sources;
 using Chalk.Sources.Ado;
 using Chalk.Sources.DuckDb;
@@ -128,6 +129,58 @@ public sealed class QuarantineSourceTests(SharedSidecar sidecar, SharedPostgres 
         Assert.Equal(ClosedResolution.StatementWithheld, decision.Resolution);
         Assert.Equal(IndeterminateAt.Source, decision.At);
         Assert.Equal(withheld.CorrelationId, decision.CorrelationId);
+    }
+
+    /// <summary>
+    /// A view has the statement's rows, computed again or kept up to date: of a part evaluated here because
+    /// it can raise, and of one evaluated here because the source did. It keeps those as it keeps a source's
+    /// own answer. Where the predicate must be enforced at the source there are none to keep, and the view is
+    /// not made: the result is withheld, quoting nothing the source said.
+    /// </summary>
+    [Theory]
+    [InlineData(ViewMaintenance.Recompute)]
+    [InlineData(ViewMaintenance.Incremental)]
+    public async Task A_view_is_of_what_the_policy_settled(ViewMaintenance maintenance)
+    {
+        await using var here = await EngineAsync(await DuckAsync(new TableEntitlementDescriptor { RowPredicate = Cast }));
+        await using (var view = await ViewAsync(here, "SELECT CHAR_LENGTH(ReportId) AS k, ReportId AS v, Note AS w FROM reports"))
+        {
+            Assert.Equal(["2|R1|first"], CatalogViews.Held(view));
+        }
+
+        const string Reports = "SELECT CASE report_id WHEN 'R1' THEN 1 WHEN 'R2' THEN 2 ELSE 3 END AS k, report_id AS v, note AS w FROM reports";
+        await using var there = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor { RowPredicate = Overflow }));
+        await using (var view = await ViewAsync(there, Reports))
+        {
+            Assert.Equal(["1|R1|first", "3|R3|third"], CatalogViews.Held(view));
+            var reads = view.DatabaseReads.Single().Reads;
+            await there.RefreshAsync(r => r.Version(5), Ct);
+            await view.UpdateAsync(Ct);
+            Assert.Equal(["1|R1|first", "3|R3|third"], CatalogViews.Held(view));
+            Assert.Equal(reads, view.DatabaseReads.Single().Reads);
+            await there.RefreshAsync(ct: Ct);
+            await view.UpdateAsync(Ct);
+            Assert.Equal(["1|R1|first", "3|R3|third"], CatalogViews.Held(view));
+            Assert.Equal(2 * reads, view.DatabaseReads.Single().Reads);
+        }
+
+        await using var only = await EngineAsync(await PostgresAsync(new TableEntitlementDescriptor
+        {
+            RowPredicate = Overflow, Enforcement = Enforcement.PushdownRequired,
+        }));
+        var withheld = await Assert.ThrowsAsync<PolicyIndeterminateException>(() => ViewAsync(only, Reports));
+        Assert.Equal("main.reports", withheld.Tables);
+        Assert.DoesNotContain("out of range", withheld.ToString(), StringComparison.Ordinal);
+
+        async Task<StandingView<int, CatalogViews.Pair>> ViewAsync(ChalkEngine engine, string sql)
+        {
+            var prepared = await engine.WithEntitlements().PrepareAsync(
+                sql,
+                CatalogWorld.CallerOf(["acme"], ["Rome"]),
+                new PrepareOptions { JoinPolicy = new() { LocalJoinMaxRows = StandingViews.DefaultLocalJoinMaxRows } },
+                Ct);
+            return await engine.MaterializeAsync(prepared.Query, CatalogViews.Options(maintenance), Ct);
+        }
     }
 
     private async Task<ChalkEngine> EngineAsync(ISourceRuntime source) =>

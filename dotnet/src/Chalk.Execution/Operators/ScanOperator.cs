@@ -17,7 +17,7 @@ namespace Chalk.Execution.Operators;
 /// the public Arrow contract of <see cref="ISourceRuntime"/> and its batches are wrapped as views
 /// without a copy, one Arrow graph per source batch — the source's cost, and its choice.
 /// </remarks>
-internal sealed class ScanOperator : OperatorBase
+internal sealed class ScanOperator : OperatorBase, IKeptReadOperator
 {
     private readonly ISourceRuntime _source;
     private readonly ScanRequest _request;
@@ -49,6 +49,13 @@ internal sealed class ScanOperator : OperatorBase
         _site = source is IRefreshableSource ? null : new ReadSite(read, source.SourceId, [(source.SourceId, request.Table)]);
     }
 
+    /// <inheritdoc />
+    public KeptRead? Whole { get; private set; }
+
+    /// <inheritdoc />
+    public KeptRead? Standing() =>
+        _site is not null && Context.Settings.Reads is { } keeper ? keeper.Standing(_site, NoValues) : null;
+
     protected override ValueTask DisposeCoreAsync() => default;
 
     /// <remarks>
@@ -62,9 +69,11 @@ internal sealed class ScanOperator : OperatorBase
     private async IAsyncEnumerable<ColumnarBatch> KeptAsync(
         IReadKeeper keeper, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
+        Whole = null;
         if (keeper.Replay(_site!, NoValues) is { } kept)
         {
-            foreach (var batch in kept)
+            Whole = kept;
+            foreach (var batch in kept.Batches)
             {
                 ArrowBatchViews.Fill(_output, batch, ColumnTypes, _children);
                 yield return _output;
@@ -95,7 +104,7 @@ internal sealed class ScanOperator : OperatorBase
             }
         }
 
-        keeper.Kept(_site!, NoValues);
+        Whole = keeper.Kept(_site!, NoValues);
     }
 
     private async IAsyncEnumerable<ColumnarBatch> ScanAsync(
